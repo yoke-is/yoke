@@ -158,17 +158,17 @@ export type GuestHire = { state: "added" | "waiting"; name: string };
 export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "added" } | { state: "refused"; error: string });
 
 /** What Add agents says about one of those. */
-export function heldHireText(x: HeldHire): string {
-  if (x.state === "waiting") return `${x.name} waits for the host's approval.`;
-  if (x.state === "added") return `The host approved ${x.name}. It shows under Agents when it's ready.`;
+export function heldHireText(x: HeldHire, host = "the host"): string {
+  if (x.state === "waiting") return `${x.name} waits for ${host}'s approval.`;
+  if (x.state === "added") return `${host === "the host" ? "The host" : host} approved ${x.name}. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
 }
 
 /** What Add agents says once the host's Yoke has answered `guest_hire`. */
-export function guestHireText(r: GuestHire): string {
+export function guestHireText(r: GuestHire, host = "the host"): string {
   return r.state === "added"
-    ? `Added ${r.name} on the host's Mac. It shows under Agents when it's ready.`
-    : `Asked the host to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
+    ? `Added ${r.name} on ${host}'s Mac. It shows under Agents when it's ready.`
+    : `Asked ${host} to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
 }
 
 /** The Host setup steps Add agent can run in place of a command. */

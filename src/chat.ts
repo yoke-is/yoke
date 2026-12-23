@@ -23,7 +23,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { callOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
@@ -522,7 +522,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
 export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
   const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, state.joined?.access);
   if (typeof why === "string") {
-    chat.sendError.set(p.id, why);
+    chat.sendError.set(p.id, callOwner(why, p.id));
     render();
     return false;
   }
@@ -564,7 +564,7 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
     const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
     chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
   } catch (e) {
-    chat.sendError.set(p.id, (e as UiError).message);
+    chat.sendError.set(p.id, callOwner((e as UiError).message, p.id));
   } finally {
     interrupting.delete(key);
   }
@@ -739,7 +739,7 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     return null;
   } catch (error) {
     await poll(p.id);
-    return agentActionError(error);
+    return callOwner(agentActionError(error));
   } finally {
     agentActions.delete(key);
     render();
@@ -922,7 +922,7 @@ async function sendTo(p: Project, to: string, text: string, context?: string, co
     return true;
   } catch (e) {
     taken?.();
-    chat.sendError.set(p.id, (e as UiError).message);
+    chat.sendError.set(p.id, callOwner((e as UiError).message, p.id));
     render();
     return false;
   }

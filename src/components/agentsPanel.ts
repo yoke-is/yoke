@@ -17,7 +17,7 @@ import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } f
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { featuresIn, isGuestIn, onServer } from "../role";
+import { callOwner, featuresIn, isGuestIn, onServer } from "../role";
 import { BotPlus, ChevronRight, Monitor, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
@@ -194,7 +194,7 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
   const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Owner unknown");
-  const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
+  const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest)) } : {};
   const add = g.you && canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "owner-add-agent") : null;
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name), add);
 }
@@ -329,7 +329,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   };
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson(), guest);
-  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
+  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: callOwner(ownerTitle(a.owner, guest)) }, owned) : null;
   // Yoke holds the agents' thread until the host writes. While stopped, writing wouldn't resume it.
   const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
     ? h("span", { class: "now thread-paused" }, `Agents' thread paused. Write in ${remote ? `${p.name}'s` : "this"} chat to resume it.`)

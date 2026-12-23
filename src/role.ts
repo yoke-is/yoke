@@ -5,6 +5,7 @@
 import { state, type GuestView } from "./app";
 import { chat } from "./chat";
 import type { Project } from "./logic";
+import { ownerWords } from "./ownerWords";
 import { featuresFor, ON_SERVER, type Access, type Features } from "./roleFeaturesLogic";
 import type { Author } from "./thread";
 
@@ -20,6 +21,9 @@ export const onServer = (id: Id) => (id && state.joined?.room === id ? state.joi
 export function roleIn(id: Id): typeof state.role {
   return isGuestIn(id) ? "guest" : state.role;
 }
+
+/** `text` with the owner of someone else's project called by name, once this Yoke has the name. */
+export const callOwner = (text: string, id: Id = state.selected): string => isGuestIn(id) ? ownerWords(text, state.joined?.host?.name) : text;
 
 /** Whether the project on screen is someone else's. */
 export const guestHere = () => isGuestIn(state.selected);

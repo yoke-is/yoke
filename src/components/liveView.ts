@@ -17,7 +17,7 @@ import { liveOwnerLine, ownerTitle } from "../ownerLogic";
 import { markdown } from "./markdownView";
 import type { AgentState, Project, UiError } from "../logic";
 import { macOverChat } from "./macOverChat";
-import { isGuestIn } from "../role";
+import { callOwner, isGuestIn } from "../role";
 import { openAutonomy } from "./dialogs";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
@@ -186,7 +186,7 @@ function paint() {
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
   const guest = isGuestIn(live.project.id);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);
-  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, guest) }, ` · ${owned}`) : "");
+  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: callOwner(ownerTitle(a.owner, guest)) }, ` · ${owned}`) : "");
   // The Concierge has no level of its own to set, and a guest isn't told an agent's. Until this
   // view's own status read is in, the level on hand may be from before its last change.
   const level = live.fresh && a && a.role !== "sous" && !guest ? a.autonomy : undefined;

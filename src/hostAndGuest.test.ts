@@ -240,7 +240,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
 
   it("keeps joined Owner controls separate from its own projects' tools", async () => {
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["Lena Ortiz's Concierge · you're Ana Lee, Owner"]);
     expect(texts(".thread .msg.them .who b")).toContain("Lena Ortiz");
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
@@ -350,7 +350,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     await launch();
     expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["Lena Ortiz's Concierge · you're Ana Lee, Owner"]);
   });
 
   it("keeps its own project when it leaves the shared one", async () => {
@@ -358,7 +358,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     await waitFor(() => expect(libraryReads()).toBe(1));
     (await import("./app")).setView("chat");
     press("main", "Leave project…");
-    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
+    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link Lena Ortiz hasn't revoked, or a new invite.");
     press("main", "Leave project");
     await waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
     expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
@@ -415,7 +415,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
 
   it("can only view the shared project: no message box, steer, attachments or prompt cards", async () => {
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Viewer"]);
+    expect(texts(".app-bar .meta")).toEqual(["Lena Ortiz's Concierge · you're Ana Lee, Viewer"]);
     const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap.view-only textarea")!;
     expect([box.disabled, box.placeholder]).toEqual([true, "You can view only"]);
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
@@ -468,7 +468,7 @@ describe("a Mac that hosts a project, removed from someone else's", TESTS, () =>
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
     expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
     app.setView("board");
-    await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The host removed you from this project."));
+    await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("Lena Ortiz removed you from this project."));
     expect(has("main.board .banner", "Leave project")).toBe(true);
     expect(has(".projects", "Leave Rocket")).toBe(true);
     expect(has(".projects", "Leave Harbor")).toBe(false);
@@ -495,6 +495,6 @@ describe("a Mac joined to someone else's project as a Team lead", TESTS, () => {
 
   it("names the role in full at the top of the project", async () => {
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Team lead"]);
+    expect(texts(".app-bar .meta")).toEqual(["Lena Ortiz's Concierge · you're Ana Lee, Team lead"]);
   });
 });

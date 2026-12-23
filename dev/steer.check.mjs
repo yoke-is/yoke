@@ -53,7 +53,7 @@ try {
     await guestBox.fill('@mock use the v2 endpoint instead');
     await page.keyboard.press('Escape');
     await guestBox.press('Alt+Enter');
-    await page.getByText(access === 'owner' ? 'The host approves each request to their agents first' : 'Only an Owner can steer').waitFor();
+    await page.getByText(access === 'owner' ? 'DROdio approves each request to their agents first' : 'Only an Owner can steer').waitFor();
     assert.equal(await guestBox.evaluate((el) => el.value), '@mock use the v2 endpoint instead');
     await page.screenshot({ path: `${out}/6-guest-${access}.png` });
   }

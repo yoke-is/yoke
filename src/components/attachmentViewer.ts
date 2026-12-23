@@ -1,5 +1,6 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
+import { callOwner } from "../role";
 import { Copy, Download, MessageSquare } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
@@ -295,7 +296,7 @@ async function showPages(v: Viewed, pages: HTMLElement, detail: HTMLElement, not
   if (!path) return partial("The PDF isn't on this Mac.");
   const { call, host } = await backend();
   if (!open()) return;
-  if (!host) return partial("The PDF is on the project owner's Mac.");
+  if (!host) return partial(callOwner("The PDF is on the project owner's Mac."));
   let loading = false;
   const more = h("div", { class: "viewer-more", "aria-hidden": "true" });
   const add = (got: Pages) => {

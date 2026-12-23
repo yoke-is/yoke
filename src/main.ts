@@ -10,7 +10,7 @@ import { call, loadProjects, onRender, refreshProject, selectedProject, setMode,
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
-import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
+import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus, mount } from "./dom";
@@ -226,8 +226,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
     const deploy = state.view === "deploy";
     main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Deploy" : "Shipped"), h("p", { class: "note" }, deploy
-      ? "Deploy settings for this project are on the host’s Mac."
-      : "Shipped products for this project are listed on the host’s Mac."));
+      ? callOwner("Deploy settings for this project are on the host’s Mac.", p.id)
+      : callOwner("Shipped products for this project are listed on the host’s Mac.", p.id)));
   }
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);

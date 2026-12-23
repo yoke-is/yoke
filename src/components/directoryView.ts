@@ -17,7 +17,7 @@ import { inboxView } from "./inboxView";
 import { personDetails } from "./personPanel";
 import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
-import { featuresIn, isGuestIn } from "../role";
+import { callOwner, featuresIn, isGuestIn } from "../role";
 import type { Project, UiError } from "../logic";
 
 /** Each project's room members, read when the directory opens on it; a project without a room has none. */
@@ -196,7 +196,7 @@ function personPage(project: Project, p: Person, people: readonly Person[]): HTM
 function unread(project: string): HTMLElement | null {
   const why = failed.get(project);
   if (why === undefined) return null;
-  return h("p", { class: "note dir-failed" }, `Couldn't ask the project owner's Yoke who's here: ${why} `, button("Try again", () => {
+  return h("p", { class: "note dir-failed" }, `${callOwner("Couldn't ask the project owner's Yoke who's here", project)}: ${why} `, button("Try again", () => {
     failed.delete(project);
     leaveDirectory();
     render();
@@ -210,7 +210,7 @@ export function directoryView(): HTMLElement {
   const p = selectedProject();
   if (!p) return h("main", { class: "form-view directory", "aria-label": "People" }, h("p", { class: "muted" }, "Add a project to see who's in it."));
   if (!shownProject())
-    return h("main", { class: "form-view directory", "aria-label": `People in ${p.name}` }, h("p", { class: "muted" }, `People lists the projects you run. ${p.name} is run from the project owner's Mac.`));
+    return h("main", { class: "form-view directory", "aria-label": `People in ${p.name}` }, h("p", { class: "muted" }, `People lists the projects you run. ${p.name} is run from ${callOwner("the project owner", p.id)}'s Mac.`));
   const people = currentDirectory();
   const key = state.mode.kind === "people" ? state.mode.person : undefined;
   if (key !== undefined) {

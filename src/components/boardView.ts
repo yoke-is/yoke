@@ -13,7 +13,7 @@ import { openLinear } from "./dialogs";
 import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
-import { accessIn, isGuestIn, onServer, roleIn } from "../role";
+import { callOwner, accessIn, isGuestIn, onServer, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
 import { memoryChip, showInChat } from "./chatView";
@@ -206,7 +206,7 @@ function copyNote(p: Project): HTMLElement | null {
 export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
-  const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
+  const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on ${callOwner("the host", p.id)}'s board didn't fit and aren't shown here.`) : null;
   const linear = p.task_tracker === "linear";
   const tracker = isGuestIn(p.id) ? null :
     h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",

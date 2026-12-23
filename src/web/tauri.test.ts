@@ -187,10 +187,11 @@ for (const alreadyOpen of [false, true]) it(`opens a stored room from a used inv
   const id = 'a'.repeat(32), key = encode(new Uint8Array(32));
   const saved = { room: id, relay: 'https://yoke.is', key, name: 'A', member: 'member', last_seq: 42, events: { e1: { text: 'saved chat' } }, beads: { beads: [{ id: 'card' }] }, outbox: [{ id: 'queued', text: 'unsent', at: 1 }] };
   await store.write(sub, saved); let closes = 0, calls = 0;
-  const bridge = createGuestBridge(store, { fetch: (async () => {
-    calls++; expect(await store.rooms(sub)).toEqual([saved]);
+  const bridge = createGuestBridge(store, { fetch: (async (url: string) => {
+    if (url.endsWith('/redeem')) calls++;
+    expect(await store.rooms(sub)).toEqual([saved]);
     return new Response(JSON.stringify({ error: 'invite_used_or_unknown' }), { status: 403 });
-  }) as typeof fetch, token: async () => 'test', socket: () => ({ close: () => { closes++; } }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  }) as unknown as typeof fetch, token: async () => 'test', socket: () => ({ close: () => { closes++; } }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
   try {
     if (alreadyOpen) await bridge.invoke('guest_open', { room: id });
     await expect(bridge.invoke('guest_join', { link: `https://yoke.is/join/${id}#k=${key}&i=used`, name: 'A' })).resolves.toMatchObject({ room: id, member: 'member' });
@@ -254,7 +255,7 @@ it('connects a stored pending invite before redeeming when the link is reopened'
   await store.signIn({ sub, name: sub, signedIn: true });
   const pending = { room, relay: 'https://yoke.is', key, name: 'A', secret: 'spent-invite' }; await store.write(sub, pending);
   let redeems = 0, sockets = 0;
-  const bridge = createGuestBridge(store, { fetch: (async () => { redeems++; throw new Error('must recover first'); }) as typeof fetch, token: async () => 'test', socket: () => { sockets++; return { close: () => {} } as WebSocket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  const bridge = createGuestBridge(store, { fetch: (async (url: string) => { if (url.endsWith('/redeem')) redeems++; throw new Error('must recover first'); }) as unknown as typeof fetch, token: async () => 'test', socket: () => { sockets++; return { close: () => {} } as WebSocket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
   try {
     await bridge.invoke('guest_join', { link: `https://yoke.is/join/${room}#k=${key}&i=spent-invite`, name: 'new display name' });
     expect(sockets).toBe(1); expect(redeems).toBe(0); expect(await store.rooms(sub)).toEqual([pending]);
@@ -356,7 +357,7 @@ it('recovers membership from the old invite before using a newer link for the sa
   await store.signIn({ sub, name: sub, signedIn: true });
   await store.write(sub, { room, relay: 'https://yoke.is', key, name: 'A', secret: 'landed-invite' });
   let redeems = 0; const sockets: WebSocket[] = [];
-  const bridge = createGuestBridge(store, { fetch: (async () => { redeems++; throw new Error('must recover first'); }) as typeof fetch, token: async () => 'test', socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  const bridge = createGuestBridge(store, { fetch: (async (url: string) => { if (url.endsWith('/redeem')) redeems++; throw new Error('must recover first'); }) as unknown as typeof fetch, token: async () => 'test', socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
   try {
     await bridge.invoke('guest_join', { link: `https://yoke.is/join/${room}#k=${key}&i=newer-invite`, name: 'A' });
     sockets[0].onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: true, access: 'collaborator' }) } as MessageEvent);

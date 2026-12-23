@@ -1,6 +1,6 @@
 // Headless check of a guest's Library in the mock: a Viewer opens items and adds nothing; a
 // Collaborator adds under their own name and can't edit or remove; a Team lead edits and removes
-// only what neither an Owner nor the host added; an Owner edits and removes.
+// only what neither an Owner nor DROdio added; an Owner edits and removes.
 //   python3 scripts/check-ui.py -- node dev/libraryGuest.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -25,7 +25,7 @@ try {
     await page.locator('.lib-preview.image img').waitFor();
     if (access === 'viewer') {
       assert.equal(await page.locator('.lib-adders').count(), 0, 'a Viewer adds nothing');
-      assert.equal(await page.locator('.lib-guest').textContent(), "Kept on the project owner's Mac.");
+      assert.equal(await page.locator('.lib-guest').textContent(), "Kept on DROdio's Mac.");
       await page.screenshot({ path: `${out}/guest-viewer.png` });
     } else if (owner) {
       await page.getByRole('button', { name: 'Edit Launch checklist' }).click();
@@ -44,7 +44,7 @@ try {
       await page.locator('.lib-status', { hasText: 'Removed yoke.is.' }).getByRole('button', { name: 'Undo' }).click();
       await page.locator('.lib-item', { hasText: 'yoke.is' }).waitFor();
     } else if (access === 'lead') {
-      assert.equal(await page.locator('.lib-guest').textContent(), "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Owner nor the host added.");
+      assert.equal(await page.locator('.lib-guest').textContent(), "Kept on DROdio's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Owner nor DROdio added.");
       await page.getByRole('button', { name: 'Paste content' }).click();
       await page.getByLabel('Title').fill('Sam’s agenda');
       await page.getByLabel('Content to add').fill('Walk the team through the launch plan.');

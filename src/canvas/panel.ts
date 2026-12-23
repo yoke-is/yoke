@@ -43,6 +43,8 @@ const PICTURE_PX = 2400;
 const PICTURE_MS = 10_000;
 
 export interface CanvasOptions {
+  /** Says this panel's lines about the project's owner with their name, where the window knows it. */
+  words?: (text: string) => string;
   /** Which of the bead's canvases this is. */
   canvas: string;
   /** Already added to the bead: it loads, and each edit saves. A new canvas saves nothing until it is added. */
@@ -118,6 +120,8 @@ export class CanvasPanel {
     if (document.visibilityState === "hidden") void this.queue.flush();
   };
 
+  private readonly words: (text: string) => string;
+
   constructor(
     readonly bead: string,
     private readonly projectId: string,
@@ -129,7 +133,8 @@ export class CanvasPanel {
     this.canvas = opts.canvas;
     this.attached = opts.attached;
     this.live = opts.live ?? null;
-    this.status.textContent = this.live && !this.live.saves ? SHARED : this.attached ? SAVED : "";
+    this.words = opts.words ?? ((text) => text);
+    this.status.textContent = this.live && !this.live.saves ? this.words(SHARED) : this.attached ? SAVED : "";
     this.unheard = this.live?.problems((m) => this.say(m)) ?? (() => {});
     this.add = h("button", { type: "button", class: "add-canvas", disabled: "" }, `Add to ${opts.kind}`);
     this.add.hidden = this.attached;
@@ -347,13 +352,13 @@ export class CanvasPanel {
   /** A guest's Send: the host snapshots its own copy, which has every edit that reached it,
    *  and says so if there's nothing on it; this Mac's copy may not have the host's yet. */
   private async ask(askHost: () => Promise<void>) {
-    this.status.textContent = "Asking the project owner to send it to agents…";
+    this.status.textContent = this.words("Asking the project owner to send it to agents…");
     this.status.classList.remove("error");
     try {
       // The host snapshots its own copy: what was drawn here goes first, so it's in it.
       await this.live?.flush();
       await askHost();
-      this.status.textContent = "Asked the project owner to send it to agents. Your message in the chat shows how it went.";
+      this.status.textContent = this.words("Asked the project owner to send it to agents. Your message in the chat shows how it went.");
     } catch (e) {
       this.status.textContent = `Couldn't send it: ${this.why(e)}`;
       this.status.classList.add("error");

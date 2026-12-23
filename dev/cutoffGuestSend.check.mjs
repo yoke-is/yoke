@@ -5,7 +5,7 @@
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
-const REASON = "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.";
+const REASON = "This project no longer lets your Yoke account in. Ask DROdio for a new link, or leave it to join another.";
 // What the core answers a send once the guest is out: `ended` (left_org) in src-tauri/src/guest.rs.
 const REFUSAL = 'This project no longer lets your Yoke account in.';
 const NOTE = "You can't send messages in this project any more.";

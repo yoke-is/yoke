@@ -2,7 +2,7 @@ import { call, loadProjects, type GuestView } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { agentContext, compareRegistry, registryRows, environments, type Registry } from "../registryLogic";
-import { isGuestIn, shutOut } from "../role";
+import { callOwner, isGuestIn, shutOut } from "../role";
 import { closeX } from "./closeX";
 import "./projectRegistry.css";
 
@@ -46,7 +46,7 @@ export function openRegistry(project: Project) {
     if (room) {
       const pasted = h("textarea", { rows: "3", placeholder: "Paste a teammate’s copied project details", "aria-label": "Teammate’s project details" });
       const result = h("p", { role: "status" });
-      pasted.oninput = () => { result.textContent = pasted.value ? compareRegistry(r, room, pasted.value) : ""; };
+      pasted.oninput = () => { result.textContent = pasted.value ? callOwner(compareRegistry(r, room, pasted.value), id) : ""; };
       const compare = h("details", {}, h("summary", {}, "Compare with a teammate"), pasted, result);
       body.append(compare);
     }
@@ -117,8 +117,8 @@ export function openRegistry(project: Project) {
       body.textContent = "No registry received yet. Check that the host and server support project registries.";
     } else {
       show(v.registry, v.room, !v.connected ? "Offline. Showing the last registry received."
-        : !v.host_online ? "Connected to the room. Showing the last registry received from the host."
-        : "Connected to the room. The host is online.");
+        : !v.host_online ? callOwner("Connected to the room. Showing the last registry received from the host.", id)
+        : callOwner("Connected to the room. The host is online.", id));
     }
   }
   void read().catch(() => { body.textContent = "Couldn’t read this registry. Reopen it to try again."; });

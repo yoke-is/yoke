@@ -1,0 +1,68 @@
+import { expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
+import { BrowserStore } from './store';
+import { createGuestBridge } from './tauri';
+import { encode, seal } from './seal';
+
+const room = 'a'.repeat(32), relay = 'https://yoke.is', key = new Uint8Array(32).fill(7);
+
+/** A browser with a project joined on someone's Mac. `listed`: the owner's name in the server's list. */
+async function browser(listed: string, now = () => 1000) {
+  const store = await BrowserStore.open(new IDBFactory());
+  await store.signIn({ sub: 'ann', name: 'Ann', signedIn: true });
+  let projects: object[] = [];
+  const listing = () => ({ project: room, name: 'Arcanist', role: 'owner', admitted: true, host: listed, onServer: false });
+  const asked = vi.fn();
+  const net = (async (url: string) => {
+    if (String(url).endsWith('/redeem')) {
+      projects = [listing()];
+      return Response.json({ member: 'me', name: 'Ann', role: 'owner', admitted: true }, { status: 201 });
+    }
+    asked();
+    return Response.json({ projects, invites: [] });
+  }) as unknown as typeof fetch;
+  const sockets: WebSocket[] = [];
+  const socket = () => { const s = { send: () => {}, close: () => {}, readyState: 1 } as unknown as WebSocket; sockets.push(s); return s; };
+  const bridge = createGuestBridge(store, { fetch: net, token: async () => 'test', socket, persist: async () => {}, changed: () => {}, stale: () => {}, now }, () => 'ann', relay, [relay]);
+  const frame = (data: object) => sockets.at(-1)!.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
+  const link = `${relay}/join/${room}#k=${encode(key)}&i=${'s'.repeat(22)}&r=owner`;
+  return { store, bridge, frame, link, asked, close: () => { bridge.dispose(); store.db.close(); } };
+}
+type Seen = { host: { name: string } | null };
+
+it('names the owner of a project whose agents never came, from a list read after the join', async () => {
+  const f = await browser('DROdio');
+  try {
+    // The window reads the list before the join, when the project isn't in it, and it still counts as fresh.
+    await f.bridge.invoke('list_projects');
+    const drawn = vi.fn();
+    await f.bridge.listen('guest-changed', drawn);
+    await f.bridge.invoke('guest_join', { link: f.link, name: 'Ann' });
+    await vi.waitFor(async () => expect((await f.bridge.invoke<Seen>('guest_view')).host).toEqual({ name: 'DROdio', photo: null }));
+    expect(drawn).toHaveBeenCalled();
+    expect(await f.bridge.invoke('list_projects')).toMatchObject([{ id: room, kitchen: { host: "DROdio's Mac" } }]);
+    expect((await f.bridge.invoke<{ room: Seen }>('app_mode')).room.host).toEqual({ name: 'DROdio', photo: null });
+    await expect(f.bridge.invoke('library_list', { id: room })).rejects.toThrow("DROdio's Yoke has to be open and online to show its Library; try again.");
+  } finally { f.close(); }
+});
+
+it("takes the name the owner's Yoke shares over the listed one", async () => {
+  const f = await browser('Listed Name');
+  try {
+    await f.bridge.invoke('guest_join', { link: f.link, name: 'Ann' });
+    f.frame({ type: 'hello', host: 'h', member: 'me', admitted: true, access: 'owner' });
+    f.frame({ type: 'agents', from: 'h', seq: 1, body: seal(key, 'host', 'agents', room, 'a1', new TextEncoder().encode(JSON.stringify({ host: { name: 'Shared Name' }, agents: [] }))) });
+    await vi.waitFor(async () => expect((await f.bridge.invoke<Seen>('guest_view')).host?.name).toBe('Shared Name'));
+  } finally { f.close(); }
+});
+
+it('gives no name when the server has none, and keeps the plain words', async () => {
+  const f = await browser('');
+  try {
+    await f.bridge.invoke('guest_join', { link: f.link, name: 'Ann' });
+    await vi.waitFor(() => expect(f.asked).toHaveBeenCalled());
+    expect((await f.bridge.invoke<Seen>('guest_view')).host).toBeNull();
+    expect(await f.bridge.invoke('list_projects')).toMatchObject([{ kitchen: { host: "the host's Mac" } }]);
+    await expect(f.bridge.invoke('library_list', { id: room })).rejects.toThrow("The host's Yoke has to be open and online to show its Library; try again.");
+  } finally { f.close(); }
+});

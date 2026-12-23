@@ -3,6 +3,7 @@
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
+import { callOwner } from "./role";
 import type { RiskSettings } from "./autonomyLogic";
 import { button, focusAgain } from "./dom";
 import { browserGuest } from "./platform";
@@ -762,7 +763,7 @@ class Board {
     const fallback = told ?? guessed;
     const unsure = this.room && cites && !told;
     const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
-    const defaultOption = unsure ? "Default (the project owner's Mac works it out)" : ownerRepeated ? "Project owner" : defaultLabel(fallback);
+    const defaultOption = unsure ? callOwner("Default (the project owner's Mac works it out)") : ownerRepeated ? "Project owner" : defaultLabel(fallback);
     // One option per person: two who share a name are told apart by their role, then their id.
     const choices = sent && this.room ? sent.choices : accountableChoices(host, p!.members);
     const roles = new Map((this.room ? [] : p!.members).map((m) => [m.id, m.role ?? "collaborator"]));
@@ -1044,7 +1045,7 @@ class Board {
   private shared(id: string): BeadDetail | UiError | null {
     if (!this.beads) return null;
     const bead = this.beads.find((b) => b.id === id);
-    return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the project owner has shared." };
+    return bead ? { bead, comments: [] } : { kind: "failed", message: callOwner("This task isn't in what the project owner has shared.") };
   }
 
   private readonly newTask: NewTask = { draft: "", adding: false };
@@ -1102,6 +1103,7 @@ class Board {
         const data = this.snapshot ? this.shared(id) : this.detail?.id === id ? this.detail.data : null;
         const head = this.taskHeader(id, data, true);
         const panel = new CanvasPanel(id, this.project.id, this.call, head, {
+          words: callOwner,
           canvas: name,
           attached: canvas !== undefined,
           kind,
@@ -1210,8 +1212,8 @@ class Board {
           }
         });
     }
-    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, "Asking the project owner for this task's canvases…");
-    if (ids === null) return h("p", { class: "muted" }, "The project owner didn't say which canvases this task has. Open it again to ask again.");
+    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, callOwner("Asking the project owner for this task's canvases…"));
+    if (ids === null) return h("p", { class: "muted" }, callOwner("The project owner didn't say which canvases this task has. Open it again to ask again."));
     if (!ids.length) return null;
     const buttons = ids.map((canvas, i) => {
       const b = h("button", { type: "button", class: "canvas-thumb", "data-canvas": canvas }, `Canvas ${i + 1}`);
@@ -2471,7 +2473,7 @@ class Board {
   /** Start now moves a task to In progress. A task can't go In progress until someone is
    *  Responsible for it, so until then the button is greyed and says why. */
   private startRow(b: Bead): Node {
-    const why = this.room ? "Only the project owner can start this task." : b.assignee?.trim() ? "" : "Pick who is Responsible to start it.";
+    const why = this.room ? callOwner("Only the project owner can start this task.") : b.assignee?.trim() ? "" : "Pick who is Responsible to start it.";
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
     start.disabled = !!why || this.starting.has(b.id);
     if (why) start.title = why;
@@ -2570,7 +2572,7 @@ class Board {
         // The host's own card only: a guest's snapshot and the project server carry no epic comments.
         this.server || this.room ? null : this.inheritedSection(parent, byId),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.server ? null : this.room ? h("p", { class: "muted" }, "Comments stay on the project owner's Mac.") : fromList ?? this.auditSection(b, splitComments(this.withPosted(b.id, data.comments)).notes),
+        this.server ? null : this.room ? h("p", { class: "muted" }, callOwner("Comments stay on the project owner's Mac.")) : fromList ?? this.auditSection(b, splitComments(this.withPosted(b.id, data.comments)).notes),
       ].filter((n): n is HTMLElement => n !== null);
     }
     const head = this.taskHeader(id, data);
@@ -2672,6 +2674,8 @@ class Board {
     const reading = held && thread ? { card: readingsIn(thread, { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }, this.project.id).has(b.id) } : undefined;
     const plan = unblockPlan(b, byId, comments, !this.room, reading);
     if (!plan) return null;
+    // In a joined project no comments are read, so these are Yoke's own words.
+    if (this.room) plan.how = callOwner(plan.how);
     // Blockers come from the list; instructions and approval come from comments not read yet.
     if (unread && !held) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];

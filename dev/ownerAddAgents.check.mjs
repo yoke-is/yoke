@@ -32,7 +32,7 @@ try {
   await said.waitFor({ timeout: 10000 });
   const text = await said.innerText();
   console.log("owner add:", text);
-  if (!text.startsWith("Added helper on the host's Mac")) throw new Error(`not added: ${text}`);
+  if (!text.startsWith("Added helper on DROdio's Mac")) throw new Error(`not added: ${text}`);
   await owner.screenshot({ path: `${out}/${tag}-2-owner-added.png` });
   await owner.close();
 
