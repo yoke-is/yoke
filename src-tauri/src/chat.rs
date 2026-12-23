@@ -4267,12 +4267,13 @@ mod tests {
             };
             crate::risk::save(&dir, &d).unwrap();
         };
-        // Who the file on the agents' Macs says may have a PR merged now.
-        let may_merge = || {
+        // Who the file on the agents' Macs says may have a PR merged now; `go` is asked before the
+        // write starts, and again once that Mac's clock is read.
+        let may_merge_when = |go: &dyn Fn() -> bool| {
             let presence = crate::presence::Presence::new(dir.clone());
             let copies = crate::presence::AgentCopies::default();
             let (_, wrote) = (rig.bridge)
-                .publish_for_agents(&presence, &copies, || true)
+                .publish_for_agents(&presence, &copies, go)
                 .unwrap();
             assert!(wrote.len() == 1 && wrote[0].1.is_ok(), "{wrote:?}");
             let file = std::fs::read(rig.dir.path().join(".yoke/presence.json")).unwrap();
@@ -4281,6 +4282,7 @@ mod tests {
             assert_eq!(file["owner_merges_at"].is_u64(), !names.is_null(), "{file}");
             names
         };
+        let may_merge = || may_merge_when(&|| true);
         let owner = serde_json::json!([crate::presence::merge_key(&p.id, "owner")]);
         save(Some(Autonomy::Yolo), None);
         assert!(told("owner"));
@@ -4299,12 +4301,21 @@ mod tests {
         save(Some(Autonomy::Senior), Some(true));
         assert!(!told("owner"));
         assert!(may_merge().is_null());
-        // Told they may, then no longer an Owner by the time of the merge.
+        // Told they may, then no longer an Owner while the file that names them is on its way.
         save(Some(Autonomy::Yolo), None);
         assert_eq!(may_merge(), owner);
-        let mut listed = room.room.members.clone();
-        listed[0].role = RoomRole::Collaborator;
-        room.merge(listed);
+        let (room, asked) = (std::cell::RefCell::new(room), std::cell::Cell::new(0));
+        let late = may_merge_when(&|| {
+            asked.set(asked.get() + 1);
+            if asked.get() == 2 {
+                let mut room = room.borrow_mut();
+                let mut listed = room.room.members.clone();
+                listed[0].role = RoomRole::Collaborator;
+                room.merge(listed);
+            }
+            true
+        });
+        assert_eq!((late.is_null(), asked.get()), (true, 2));
         assert!(may_merge().is_null());
     }
 
