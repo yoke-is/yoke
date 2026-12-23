@@ -534,7 +534,31 @@ it("keeps offering the invite link when making it fails, and shows a link the cl
   made = { id: "i2", link: "https://example.test/join/r#i=once" };
   copyInvite()!.click();
   await vi.waitFor(() => expect(note()?.textContent).toContain("Couldn't copy the invite link. Select it here instead: https://example.test/join/r#i=once"));
-  expect(invited()).toEqual([["bo@example.com", "Collaborator", "Link copied", ""]]);
+  expect(invited()).toEqual([["bo@example.com", "Collaborator", "Link made", ""]]);
+});
+
+it("makes one invite link however often Copy invite link is pressed while it is made", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  let made: (v: unknown) => void = () => {};
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_invite_email") throw notEmailed;
+    if (cmd === "room_invite") return new Promise((r) => (made = r));
+    return null;
+  });
+  mount(project("sharing-copy-twice"));
+  await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  const button = copyInvite()!;
+  button.click();
+  button.click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Making an invite link…"));
+  expect(copyInvite()).toBeUndefined();
+  made({ id: "i2", link: "https://example.test/join/r#i=once" });
+  await vi.waitFor(() => expect(invited()).toEqual([["bo@example.com", "Collaborator", "Link copied", ""]]));
+  expect(answers.mock.calls.filter(([cmd]) => cmd === "room_invite")).toHaveLength(1);
 });
 
 it("says an Admit's invite couldn't be emailed, keeps the request, and copies a Viewer link to send", async () => {

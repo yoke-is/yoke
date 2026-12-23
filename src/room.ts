@@ -586,11 +586,11 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
 
 /** What the host has typed in each address box (per project and card), so a redraw keeps it. */
 const emailDrafts = new Map<string, string>();
-/** Invites made for an address this session, per project, newest last: emailed by Yoke, or copied
- *  for the host to send, each with its invite's id. The addresses are kept only here, not on the
+/** Invites made for an address this session, per project, newest last: emailed by Yoke, or made
+ *  for the host to send (`copied` once its link is on the clipboard), each with its invite's id. The addresses are kept only here, not on the
  *  Mac or the relay. */
-type Emailed = { email: string; role: RoomRole; how: "emailed" | "copied"; invite: string };
-const sentLabel = (x: Emailed) => (x.how === "emailed" ? "Emailed" : "Link copied");
+type Emailed = { email: string; role: RoomRole; how: "emailed" | "copied" | "made"; invite: string };
+const sentLabel = (x: Emailed) => ({ emailed: "Emailed", copied: "Link copied", made: "Link made" })[x.how];
 const emailed = new Map<string, Emailed[]>();
 /** The invite whose Emailed line shows, per project, until the next one or until it is withdrawn. */
 const lastEmailed = new Map<string, Emailed>();
@@ -622,10 +622,14 @@ const orCopyLink = (p: Project, x: Unsent) => (e: UiError): never => {
 };
 
 /** Make a new invite like the one that couldn't be emailed, and copy its link for the host to send. */
-function copyUnsent(p: Project, x: Unsent) {
+function copyUnsent(p: Project, x: Unsent & { note: string }) {
+  // A second press while the first makes its invite would make another.
+  if (unsent.get(p.id) !== x) return;
   const slot = clipboardSlot();
   signedIn(sharing(p), () =>
     void runSignedIn(p, async () => {
+      notes.set(p.id, "Making an invite link…");
+      render();
       const { bead, canvas } = x;
       let made: { id: string; link: string };
       try {
@@ -638,9 +642,10 @@ function copyUnsent(p: Project, x: Unsent) {
       }
       edited(p.id);
       void loadInvites(p);
-      emailed.set(p.id, [...(emailed.get(p.id) ?? []), { email: x.email, role: x.role, how: "copied", invite: made.id }]);
+      const copied = await slot.give(made.link);
+      emailed.set(p.id, [...(emailed.get(p.id) ?? []), { email: x.email, role: x.role, how: copied ? "copied" : "made", invite: made.id }]);
       // The invite works once, so a refused copy shows it rather than losing it.
-      notes.set(p.id, (await slot.give(made.link)) ? `Invite link copied. Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
+      notes.set(p.id, copied ? `Invite link copied. Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
     }),
   );
 }

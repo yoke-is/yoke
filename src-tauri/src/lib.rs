@@ -1001,6 +1001,15 @@ fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
     })
 }
 
+/// Why `cmd` sent no invite: that everything is stopped, if it is, or else `e`. An error that says
+/// the invite may still work stays as it is, since the host has to act on it.
+fn unsent_refusal(stopped: bool, cmd: &str, e: UiError) -> UiError {
+    if [rooms::INVITE_NOT_WITHDRAWN, rooms::REQUESTER_NOT_REOPENED].contains(&e.message.as_str()) {
+        return e;
+    }
+    stopped_refusal(stopped, cmd).unwrap_or(e)
+}
+
 /// The global stop's state, for the window's bar.
 #[tauri::command]
 fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
@@ -7625,7 +7634,7 @@ async fn room_invite_email(
         )
     })
     .await
-    .map_err(|e| stopped_refusal(s.is_stopped(), "room_invite_email").unwrap_or(e))
+    .map_err(|e| unsent_refusal(s.is_stopped(), "room_invite_email", e))
 }
 
 /// Answer someone's request to join project `id` from a shared item: `admit` has the relay email
@@ -7649,7 +7658,7 @@ async fn room_join_request(
         r.admit_request(&id, &member, &name, || stop.is_stopped())
     })
     .await
-    .map_err(|e| stopped_refusal(s.is_stopped(), "room_join_request").unwrap_or(e))
+    .map_err(|e| unsent_refusal(s.is_stopped(), "room_join_request", e))
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
@@ -11816,6 +11825,28 @@ mod tests {
         );
         assert!(super::stopped_refusal(true, "tts_stop").is_none());
         assert!(super::stopped_refusal(true, "tts_voices").is_none());
+    }
+
+    #[test]
+    fn while_stopped_an_invite_that_couldnt_be_withdrawn_is_still_told() {
+        let told = |stopped, message: &str| {
+            let e = super::UiError {
+                kind: "failed".into(),
+                message: message.into(),
+            };
+            super::unsent_refusal(stopped, "room_invite_email", e).message
+        };
+        for left in [
+            super::rooms::INVITE_NOT_WITHDRAWN,
+            super::rooms::REQUESTER_NOT_REOPENED,
+        ] {
+            assert_eq!(told(true, left), left);
+        }
+        assert_eq!(
+            told(true, super::rooms::INVITE_NOT_EMAILED),
+            "Everything is stopped. Resume to invite someone."
+        );
+        assert_eq!(told(false, "other"), "other");
     }
 
     #[test]
