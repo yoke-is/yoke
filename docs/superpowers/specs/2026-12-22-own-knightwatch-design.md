@@ -46,7 +46,9 @@ GitHub App ──▶ review Worker ──▶ one instance per person or team ─
   App. It holds that account's repositories, who pays, the queue and past results. None can read
   another's. It costs nothing while idle, unlike a machine per team.
 - **One sandbox per review**: a Cloudflare Container with a new random name, no snapshot, and one hour
-  at most. It is destroyed when the review ends, whatever the result.
+  at most. The clone, prompts and working files exist only there, and it is destroyed when the review
+  ends, whatever the result. The instance keeps the sandbox's name and an alarm from before it starts,
+  so one left by a crash is destroyed too, and it checks that none is left.
 
 ### Keeping a review's code harmless
 A pull request's code and text are untrusted, a teammate's included. KnightWatch runs Codex with its own
@@ -79,8 +81,21 @@ so its own refusal of forks (yoke-f8m9o.2, #2705) is still needed.
    every push comes later, and stays off until the payer turns it on.
 2. The instance reads the pull request's head, `H`, and its base branch, and holds the credits.
 3. The sandbox checks out `H` and runs the pipeline.
-4. The Worker reads the pull request again. If the head and base branch are unchanged, it posts one
-   comment naming `H`. If not, it posts nothing, and the result shows in Yoke as out of date.
+4. The Worker checks that the review is complete (below).
+5. It reads the pull request again. If the head and base branch are unchanged, it posts one comment naming
+   `H`. If not, it posts nothing, and the result shows in Yoke as out of date.
+
+**An unfinished review is never posted.** KnightWatch can give a verdict, for the right commit, with part
+of the review missing. The pipeline exits 0 with a `VERDICT` line after a reviewer timed out or was
+refused by the model; it names that one in `_wave_b_timeouts.txt`, but a failed dead-code search or
+re-review step only in its log. The CLI prints NOT APPROVED with `review_infra_failed` or
+`review_incomplete`. So our image records how every planned step ended, and the Worker posts only if:
+- the pipeline exited 0 with one `VERDICT` line, and
+- every planned step finished with accepted output. A step KnightWatch leaves out because the change is
+  small, or a critic with nothing to check, wasn't planned.
+
+Anything else, a missing record included, is "didn't finish": Yoke names the step, shows no verdict and
+posts nothing. If we ever run the CLI instead, either of those two reasons means the same.
 
 A verdict counts for `H` and no other commit. A push needs a new review; main moving on doesn't.
 
@@ -146,7 +161,8 @@ the rest (`relay/src/credits.ts`). A review does the same:
 
 **Who pays when there is no verdict:** the payer pays for what was used if someone stopped it, or if it
 reached its maximum, its time limit or an unusable answer, since a hostile pull request could cause those
-again and again. Yoke pays when our service or the provider failed, with one free retry for a commit.
+again and again. Yoke pays when a step didn't finish because our
+service or the model provider failed, with one free retry for a commit.
 
 **The payer's own limits.** When turning it on, the payer approves a maximum for one review, a limit for
 the month, and who may ask. A request in Yoke shows the maximum again first. One made by a comment, or
@@ -180,7 +196,8 @@ Each one stops if the one before doesn't earn it.
    pull requests, posting nothing: three small, one of middle size and one large, smallest first. All five
    run on `gpt-6.2-sol`, and all but the large one on KnightWatch's models too. By the estimates that is
    under $90; it stops at $100 whatever is left. Record tokens, cost, time and which findings were
-   right, beside a vendor's own review of the same five. Test that the refusals above hold.
+   right, beside a vendor's own review of the same five. Test that the refusals above
+   hold, that a review with one step made to fail posts nothing, and that a crash leaves no sandbox.
 2. **Our repository.** After yes 3: on request on yoke-is/yoke, posted by the App. Yoke pays.
 3. **Credits.** After yes 4: the hold, count and settle above, charged to our own accounts first.
 4. **Other people.** After yes 5: the public App, turning it on from the Deploy tab, automatic review.
