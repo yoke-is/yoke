@@ -66,6 +66,9 @@ export interface KitchenStatus {
 export interface UiError {
   kind: string;
   message: string;
+  /** With `agents_closed`, an invited person's status while the project's agents aren't running:
+   *  Owners' own agents, which run on their Macs and so still show. */
+  owner_agents?: SharedOwnerAgent[];
 }
 
 /** Whether `call` refused `e` because its project's swarm is still being prepared. A view that

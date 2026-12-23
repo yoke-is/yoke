@@ -342,10 +342,12 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
       // A first look records the boundary; later alerts wait until the person is at this tab.
       case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? [...((room.record.beads as any).changes ?? []), ...((room.record.beads as any).added ?? [])] : null; break;
-      case 'kitchen_status':
-        // An error, not an empty list: views read an empty list as every agent having left.
-        if ((requested?.agents as { closed?: boolean } | undefined)?.closed) throw { kind: 'agents_closed', message: "This project's agents aren't running right now." };
-        result = need(requested?.agents, 'agent activity'); break;
+      case 'kitchen_status': {
+        const sent = need(requested?.agents, 'agent activity') as { closed?: boolean; owner_agents?: unknown };
+        // Views read an empty list as every agent having left, so none running is said by its kind.
+        result = sent.closed ? { kind: 'agents_closed', message: "This project's agents aren't running right now.", owner_agents: sent.owner_agents ?? [] } : sent;
+        break;
+      }
       case 'guest_dismiss': {
         const destination = commandRoom(args.id);
         if (destination) await destination.dismiss(args.msg);

@@ -34,7 +34,7 @@ const check = async (name, engine) => {
       window.__TAURI_INTERNALS__.invoke = (cmd, args) => bridge.invoke(cmd, args);
       state.projects = await bridge.invoke('list_projects'); state.selected = room; state.view = 'chat';
       becomeGuest(await bridge.invoke('guest_view')); replaceThread(room, await bridge.invoke('chat_history'));
-      state.status.set(room, await bridge.invoke('kitchen_status', { id: room }).catch((e) => e));
+      state.status.set(room, await bridge.invoke('kitchen_status', { id: room }));
       render();
     });
     const panel = page.locator('aside.panel').filter({ has: page.locator('.panel-head') }).first();

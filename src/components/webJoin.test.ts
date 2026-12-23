@@ -25,6 +25,9 @@ it("says a joined project's agents aren't running, not that its Mac needs checki
   expect([...panel.querySelectorAll(".note")].map((n) => n.textContent)).toContain("This project's agents aren't running right now.");
   expect(panel.querySelector(".remote-problem")).toBeNull();
   expect(panel.textContent).not.toMatch(/unavailable|No agents in swarm|Check /);
+  // Owners' own agents run on their Macs, so they stay listed.
+  app.state.status.set("r1", { ...CLOSED, owner_agents: [{ member: "m2", owner: "Mary", name: "fern", runtime: "codex" }] });
+  expect(agentsPanel(p as never).querySelector(".owner-agents-group")?.textContent).toContain("fern");
 });
 
 it("says where the chat of someone who joined begins, above its messages, and only there", async () => {

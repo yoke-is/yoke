@@ -86,6 +86,22 @@ describe("the Jobs dialog", () => {
     expect([...job.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Undo");
   });
 
+  it("doesn't say agents left the project while none are running", async () => {
+    isGuestIn.mockReturnValue(true);
+    admittedOwner.mockReturnValue({} as never);
+    call.mockImplementation(async (cmd: string) => (cmd === "jobs_list" ? structuredClone(saved) : null));
+    const before = state.status.get("p");
+    state.status.set("p", { kind: "agents_closed", message: "" } as never);
+    try {
+      const el = jobsForm(project);
+      await settle();
+      expect(el.querySelector<HTMLSelectElement>('[aria-label="Marketing lead"]')!.value).toBe("vale");
+      expect(el.textContent).not.toContain("not in this project now");
+    } finally {
+      state.status.set("p", before!);
+    }
+  });
+
   it("still shows a lead or worker who is no longer in the project, as Save keeps them", async () => {
     isGuestIn.mockReturnValue(false);
     admittedOwner.mockReturnValue(null);

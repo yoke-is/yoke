@@ -17,7 +17,7 @@ import { kindIcon } from "./kindIcon";
 function listed(p: Project): SharedOwnerAgent[] {
   if (!isGuestIn(p.id)) return hostOwnerAgents(p);
   const st = state.status.get(p.id);
-  return st && typeof st === "object" && "agents" in st ? (st.owner_agents ?? []) : [];
+  return st && typeof st === "object" && st.owner_agents ? st.owner_agents : [];
 }
 
 /** Null when no Owner has an agent here. */

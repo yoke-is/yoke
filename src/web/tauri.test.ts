@@ -122,7 +122,7 @@ it('reads inactive rooms from storage and distinguishes unavailable activity fro
   await store.write(sub, inactive);
   await store.write(sub, { ...base, room: 'empty', beads: { beads: [] }, agents: { agents: [] } });
   await store.write(sub, { ...base, room: 'unread' });
-  await store.write(sub, { ...base, room: 'closed', agents: { agents: [], closed: true } });
+  await store.write(sub, { ...base, room: 'closed', agents: { agents: [], closed: true, owner_agents: [{ name: 'fern' }] } });
   const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, relay, [relay]);
   try {
     await bridge.invoke('guest_open', { room: 'empty' });
@@ -131,7 +131,7 @@ it('reads inactive rooms from storage and distinguishes unavailable activity fro
     expect(await bridge.invoke('kitchen_status', { id: inactive.room })).toEqual(inactive.agents);
     expect(await bridge.invoke('beads_list', { id: 'empty' })).toEqual([]);
     expect(await bridge.invoke('kitchen_status', { id: 'empty' })).toEqual({ agents: [] });
-    await expect(bridge.invoke('kitchen_status', { id: 'closed' })).rejects.toEqual({ kind: 'agents_closed', message: "This project's agents aren't running right now." });
+    await expect(bridge.invoke('kitchen_status', { id: 'closed' })).resolves.toEqual({ kind: 'agents_closed', message: "This project's agents aren't running right now.", owner_agents: [{ name: 'fern' }] });
     for (const command of ['beads_list', 'has_beads', 'kitchen_status']) {
       await expect(bridge.invoke(command, { id: 'unread' })).rejects.toMatchObject({ kind: 'not_ready' });
     }

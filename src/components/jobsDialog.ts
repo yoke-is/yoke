@@ -20,10 +20,12 @@ export function jobsForm(p: Project): HTMLElement {
   const notes = new Map<JobKey, string>();
   const undoable = new Set<JobKey>();
 
-  const agents = () => {
+  /** The project's agents, or undefined while they aren't known (not read yet, or not running). */
+  const known = () => {
     const st = state.status.get(p.id);
-    return st && typeof st === "object" && "agents" in st ? st.agents.map((a) => ({ name: a.name, role: a.role })) : [];
+    return st && typeof st === "object" && "agents" in st ? st.agents.map((a) => ({ name: a.name, role: a.role })) : undefined;
   };
+  const agents = () => known() ?? [];
 
   const load = async () => {
     try {
@@ -138,7 +140,7 @@ export function jobsForm(p: Project): HTMLElement {
     const listed = choices(agents(), { ...view, jobs: { ...view.jobs, ...Object.fromEntries(drafts) } }, k);
     const kept = [d.lead, ...(d.workers ?? [])].filter((n): n is string => !!n && !listed.includes(n));
     const pick = [...listed, ...kept];
-    const shown = (n: string) => (kept.includes(n) ? `${n} (not in this project now)` : n);
+    const shown = (n: string) => (known() && kept.includes(n) ? `${n} (not in this project now)` : n);
     if (d.on) {
       const lead = h("select", { "aria-label": `${JOB_NAMES[k]} lead` }, h("option", { value: "" }, "No lead yet"), ...pick.map((n) => h("option", { value: n }, shown(n))));
       lead.value = d.lead ?? "";
