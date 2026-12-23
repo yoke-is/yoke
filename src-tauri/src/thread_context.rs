@@ -128,7 +128,7 @@ pub(crate) fn conversation(
         }
     };
     let mut messages = Vec::new();
-    for e in events {
+    for e in events.iter().filter(|e| !crate::chat::stays_on_this_mac(e)) {
         let (id, at, text, by, label, context, group, posted) = match e {
             Event::Sent {
                 id,
@@ -241,13 +241,12 @@ pub(crate) fn conversation(
     for m in &messages {
         let first = m
             .group
-            .map(|g| *groups.entry(g).or_insert(m.id))
+            .map(|g| *groups.entry((g, m.channel)).or_insert(m.id))
             .unwrap_or(m.id);
         aliases.insert(m.id, first);
     }
     let by_id: HashMap<_, _> = messages.iter().map(|m| (m.id, m)).collect();
     let mut roots = HashMap::new();
-    let mut private = HashSet::new();
     for m in &messages {
         if aliases[m.id] != m.id {
             continue;
@@ -262,9 +261,6 @@ pub(crate) fn conversation(
             .and_then(|p| roots.get(p.id))
             .copied()
             .unwrap_or(m.id);
-        if m.text.contains("<!-- yoke:imessage") || parent.is_some_and(|p| private.contains(p.id)) {
-            private.insert(m.id);
-        }
         roots.insert(m.id, root);
     }
     let selected = *aliases.get(selected).ok_or_else(unavailable)?;
@@ -274,20 +270,17 @@ pub(crate) fn conversation(
         return Err(unavailable());
     }
     if author.role == Role::Guest
-        && (private.contains(selected)
-            || private.contains(root)
-            || !view
-                .channels
-                .iter()
-                .any(|c| c.id == in_channel && c.open_to(&author.id)))
+        && !view
+            .channels
+            .iter()
+            .any(|c| c.id == in_channel && c.open_to(&author.id))
     {
         return Err(unavailable());
     }
     let allowed = |id: &str| {
-        aliases.get(id).is_some_and(|first| {
-            roots.get(first) == Some(&root)
-                && (author.role != Role::Guest || !private.contains(first))
-        })
+        aliases
+            .get(id)
+            .is_some_and(|first| roots.get(first) == Some(&root))
     };
     let withdrawn: HashSet<_> = events
         .iter()
@@ -319,7 +312,7 @@ pub(crate) fn conversation(
         });
     }
     let mut files = HashSet::new();
-    for e in events {
+    for e in events.iter().filter(|e| !crate::chat::stays_on_this_mac(e)) {
         let (id, at, text, from, kind) = match e {
             Event::Reply {
                 id,
@@ -477,31 +470,40 @@ mod tests {
     }
 
     #[test]
-    fn host_only_branches_and_their_descendants_stay_out_of_a_guests_copy() {
+    fn grouped_deliveries_do_not_bridge_channels_after_one_is_moved() {
+        let mut view = view();
+        view.placed.insert("b".into(), "private".into());
+        let reply: Event = serde_json::from_value(serde_json::json!({
+            "type":"reply","id":"b","at":3,"text":"Private answer",
+            "file":"b.md","is_final":true
+        }))
+        .unwrap();
         let events = [
-            sent("a", 1, "Public", None, None),
-            sent(
-                "b",
-                2,
-                "<!-- yoke:imessage --> Private words",
-                Some("a"),
-                None,
-            ),
-            sent("c", 3, "Later private words", Some("b"), None),
+            sent("a", 1, "Public", None, Some("delivery")),
+            sent("b", 2, "Public", None, Some("delivery")),
+            reply,
         ];
+        for author in [Author::default(), Author::guest("sam", "Sam")] {
+            let (_, data) = conversation(&events, &view, "a", "next", &author).unwrap();
+            assert_eq!(texts(&data), ["Public"]);
+            assert!(conversation(&events, &view, "b", "next", &author).is_err());
+        }
+    }
+
+    #[test]
+    fn events_the_room_keeps_on_this_mac_never_enter_the_conversation() {
+        let local: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent","id":"b","at":2,"text":"Local coordination",
+            "to":"p","label":"Desk","author":{"role":"notice","name":"Yoke"},
+            "context":quote("a")
+        }))
+        .unwrap();
+        assert!(crate::chat::stays_on_this_mac(&local));
+        let events = [sent("a", 1, "Public", None, None), local];
         let guest = Author::guest("sam", "Sam");
         let (_, data) = conversation(&events, &view(), "a", "next", &guest).unwrap();
         assert_eq!(texts(&data), ["Public"]);
-        assert!(conversation(&events, &view(), "c", "next", &guest).is_err());
-        assert_eq!(
-            conversation(&events, &view(), "c", "next", &Author::default())
-                .unwrap()
-                .1["messages"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
+        assert!(conversation(&events, &view(), "b", "next", &guest).is_err());
     }
 
     #[test]

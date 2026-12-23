@@ -119,6 +119,27 @@ async function run(engine) {
     await list.evaluate((el) => { el.scrollTop = 100; });
     await page.evaluate(async () => (await import('/src/app.ts')).render());
     assert.ok(Math.abs(await list.evaluate((el) => el.scrollTop) - 100) < 2, 'redraw does not pull a reader back to the newest message');
+    const moving = await list.evaluate(async (el) => {
+      const { render } = await import('/src/app.ts');
+      const start = el.scrollTop, target = start + 400;
+      const frames = [];
+      el.scrollBy({ top: 400, behavior: 'smooth' });
+      let redrawn = false;
+      const until = performance.now() + 3000;
+      while (performance.now() < until) {
+        await new Promise(requestAnimationFrame);
+        frames.push(el.scrollTop);
+        if (!redrawn && el.scrollTop > start + 1 && el.scrollTop < target - 1) {
+          render();
+          redrawn = true;
+        }
+        if (redrawn && Math.abs(el.scrollTop - target) < 2) break;
+      }
+      return { start, target, frames, redrawn, last: el.scrollTop };
+    });
+    assert.ok(moving.redrawn, 'the redraw happened while smooth scrolling');
+    assert.ok(Math.abs(moving.last - moving.target) < 2, 'the scroll finishes after a redraw');
+    assert.ok(moving.frames.every(y => y >= moving.start - 2 && y <= moving.target + 2), 'no frame jumps to the newest message');
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {
