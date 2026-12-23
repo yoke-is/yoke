@@ -1061,9 +1061,10 @@ function build(): Built {
         throw failed.error;
       }
       if (at !== handedOff) {
-        keep(toVoiceError(failed?.error, SEND_FAILED).message);
-        // Noted before the redraw, which would take the words for the channel on screen.
+        // First, so a box that can't take the words back doesn't leave this send on its way for good,
+        // and the redraw doesn't take them for the channel on screen.
         back();
+        keep(toVoiceError(failed?.error, SEND_FAILED).message);
         redraw();
         return;
       }
