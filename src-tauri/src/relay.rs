@@ -969,6 +969,42 @@ fn link_answer(
     Ok((id, secret, created, lasts.and(expires)))
 }
 
+/// The relay's answer to a reusable link for `role` asked to stop at `end`. One that stops at any
+/// other time, or never, is refused: a relay from before `until` ignores it.
+fn link_until_answer(
+    r: &serde_json::Value,
+    role: crate::room::RoomRole,
+    end: u64,
+) -> Result<crate::room::NewLink, String> {
+    let (id, secret, created, _) = link_answer(r, role, None)?;
+    if r["expires"].as_u64() != Some(end) {
+        return Err(NO_LASTS.into());
+    }
+    Ok((id, secret, created, Some(end)))
+}
+
+/// What the relay sent back for a link asked to stop at a set time. None when it refused because
+/// that time has passed.
+fn until_reply(
+    r: Result<ureq::Response, ureq::Error>,
+) -> Result<Option<serde_json::Value>, String> {
+    match r {
+        Err(ureq::Error::Status(409, resp)) => {
+            let v: serde_json::Value = resp.into_json().unwrap_or_default();
+            if v["error"] == "ended" {
+                Ok(None)
+            } else {
+                Err(SHARING_FAILED.into())
+            }
+        }
+        r => r
+            .map_err(identity)?
+            .into_json()
+            .map(Some)
+            .map_err(|e| e.to_string()),
+    }
+}
+
 /// The relay's answer to changing a secret link's length: its new expiry.
 fn lasts_answer(r: Result<ureq::Response, ureq::Error>) -> Result<Option<u64>, String> {
     let code = |resp: ureq::Response| {
@@ -1020,6 +1056,26 @@ impl crate::room::Links for Api {
             .into_json()
             .map_err(|e| e.to_string())?;
         link_answer(&r, role, lasts).inspect_err(|_| {
+            // Nobody will hold this one's link: withdraw it, best effort.
+            if let Some(id) = r["id"].as_str() {
+                let _ = self.drop_invite(id);
+            }
+        })
+    }
+
+    fn create_link_until(
+        &self,
+        role: crate::room::RoomRole,
+        end: u64,
+    ) -> Result<Option<crate::room::NewLink>, String> {
+        let sent = agent()
+            .post(&format!("{}/invites", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "role": role, "reusable": true, "until": end }));
+        let Some(r) = until_reply(sent)? else {
+            return Ok(None);
+        };
+        link_until_answer(&r, role, end).map(Some).inspect_err(|_| {
             // Nobody will hold this one's link: withdraw it, best effort.
             if let Some(id) = r["id"].as_str() {
                 let _ = self.drop_invite(id);
@@ -1388,7 +1444,8 @@ fn keep_connected(
             eprintln!("yoke: room connection: {e}");
         }
         let ended = {
-            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
+            h.lost_track();
             h.is_closed() || h.is_cut_off()
         };
         if online.swap(false, Ordering::Relaxed) || ended {
@@ -2215,6 +2272,112 @@ mod tests {
         assert_eq!(link_answer(&far, Viewer, Some(day)), Err(NO_LASTS.into()));
         // Asked for no length, that far-off expiry still reads as never.
         assert_eq!(link_answer(&far, Viewer, None).unwrap().3, None);
+    }
+
+    #[test]
+    fn a_secret_link_asked_to_stop_at_a_time_is_kept_only_when_it_stops_exactly_then() {
+        use crate::room::RoomRole::*;
+        let end = 1_000_000;
+        let made = |expires: serde_json::Value| serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "reusable": true, "created": 7, "expires": expires});
+        assert_eq!(
+            link_until_answer(&made(end.into()), Viewer, end),
+            Ok(("i1".into(), "s1".into(), 7, Some(end)))
+        );
+        // A relay from before `until` makes one that never runs out. One a moment off is no better.
+        for other in [serde_json::Value::Null, (end + 1).into(), (end - 1).into()] {
+            assert_eq!(
+                link_until_answer(&made(other.clone()), Viewer, end),
+                Err(NO_LASTS.into()),
+                "{other}"
+            );
+        }
+        assert!(link_until_answer(&made(end.into()), Owner, end).is_err());
+    }
+
+    #[test]
+    fn a_link_made_until_a_time_asks_the_relay_for_that_time_and_withdraws_any_other() {
+        use crate::room::{Links, RoomRole};
+        let end = 4_000_000_000_000u64;
+        let made = |expires: serde_json::Value| {
+            let link = serde_json::json!({"id": "0123456789abcdef", "secret": "s1", "role": "viewer", "reusable": true, "created": 7, "expires": expires});
+            json_reply("201 Created", &link.to_string())
+        };
+        let replies = vec![
+            made(end.into()),
+            json_reply("409 Conflict", r#"{"error":"ended"}"#),
+            // A relay from before `until`: a link that never runs out.
+            made(serde_json::Value::Null),
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".into(),
+        ];
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        // one-shot: a test's stand-in relay, for one request per reply
+        std::thread::spawn(move || {
+            for reply in replies {
+                let (mut tcp, _) = l.accept().unwrap();
+                let _ = tx.send(read_whole(&mut tcp));
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let api = Api::at(&base, "r1", token);
+        let next = || {
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("a request")
+        };
+        assert_eq!(
+            api.create_link_until(RoomRole::Viewer, end),
+            Ok(Some(("0123456789abcdef".into(), "s1".into(), 7, Some(end))))
+        );
+        let asked = next();
+        let (head, body) = asked.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.starts_with("POST /api/rooms/r1/invites HTTP"),
+            "{head}"
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"role": "viewer", "reusable": true, "until": end})
+        );
+        assert_eq!(api.create_link_until(RoomRole::Viewer, end), Ok(None));
+        next();
+        assert_eq!(
+            api.create_link_until(RoomRole::Viewer, end),
+            Err(NO_LASTS.into())
+        );
+        next();
+        let withdrawn = next();
+        assert!(
+            withdrawn.starts_with("DELETE /api/rooms/r1/invites/0123456789abcdef HTTP"),
+            "{withdrawn}"
+        );
+    }
+
+    #[test]
+    fn only_a_relay_that_says_the_time_has_passed_means_there_is_no_link_to_make() {
+        let refused = |status, body: &str| {
+            until_reply(Err(ureq::Error::Status(
+                status,
+                ureq::Response::new(status, "Refused", body).unwrap(),
+            )))
+        };
+        assert_eq!(refused(409, r#"{"error":"ended"}"#), Ok(None));
+        // Any other refusal is an error, so the link is tried again, not dropped.
+        for (status, body) in [
+            (409, r#"{"error":"control_room"}"#),
+            (409, "not json"),
+            (400, r#"{"error":"ended"}"#),
+            (400, r#"{"error":"bad_until"}"#),
+            (503, "{}"),
+        ] {
+            assert!(refused(status, body).is_err(), "{status} {body}");
+        }
+        let made = ureq::Response::new(201, "Created", r#"{"id":"i1"}"#).unwrap();
+        assert_eq!(
+            until_reply(Ok(made)),
+            Ok(Some(serde_json::json!({"id": "i1"})))
+        );
     }
 
     #[test]

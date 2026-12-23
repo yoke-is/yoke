@@ -104,6 +104,10 @@ pub struct Server {
     /// The projects the node follows, each with the last event number it saved. Read and
     /// written only under this lock, by `node.follow` and the connection.
     pub follow: super::uplink::Follow,
+    /// Set once the app has said what to follow since the node started, and cleared by any
+    /// `node.follow` that fails. Until then no output goes: the list the node has may name a project
+    /// the app removed meanwhile.
+    follow_told: bool,
     /// While the connection is up: its pairing, and the followed projects the server said it has.
     pub live: Option<(super::pairing::Paired, std::collections::BTreeSet<String>)>,
     /// The server and account the person last confirmed pairing for, until `node.paired`.
@@ -200,6 +204,7 @@ impl Server {
             node_key: KeyState::Waiting,
             uplink: json!({"state": "unpaired"}),
             live: None,
+            follow_told: false,
             refollow: false,
             follow,
             pending_pair: None,
@@ -321,14 +326,15 @@ impl Server {
     }
 
     /// The room `agent`'s output goes to in the pairing `to`, and from where in it: only while the
-    /// server has said, on this pairing's connection, that it has that project, and never while
-    /// everything is stopped.
+    /// server has said, on this pairing's connection, that it has that project, never while
+    /// everything is stopped, and never before the app has said what to follow since the node
+    /// started.
     pub fn sends(
         &self,
         to: &super::pairing::Paired,
         agent: &super::agents::Agent,
     ) -> Option<(String, u64)> {
-        if self.stopped {
+        if self.stopped || !self.follow_told {
             return None;
         }
         let (room, from) = self.follow.output(to, agent)?;
@@ -527,6 +533,7 @@ impl Server {
                     .get("projects")
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
                 let Some(projects) = projects else {
+                    self.follow_told = false;
                     return reply(Message::error(id, "node.follow sends projects: [room ids]"));
                 };
                 let ids = match params.get("project_ids") {
@@ -536,6 +543,7 @@ impl Server {
                         Err(_) => {
                             let e =
                                 "node.follow sends project_ids: {room id: the app's project id}";
+                            self.follow_told = false;
                             return reply(Message::error(id, e));
                         }
                     },
@@ -552,9 +560,14 @@ impl Server {
                 match self.follow.set(&self.dir, &projects, &ids, to, &agents) {
                     Ok(()) => {
                         self.refollow = true;
+                        self.follow_told = true;
                         reply(Message::ok(id, json!({"projects": self.follow.projects})))
                     }
-                    Err(e) => reply(Message::error(id, &e)),
+                    Err(e) => {
+                        // What it follows may have changed: no output goes until a follow saves.
+                        self.follow_told = false;
+                        reply(Message::error(id, &e))
+                    }
                 }
             }
             "stop" | "resume" | "agent.start" | "agent.stop" | "agent.autonomy" | "node.pair"

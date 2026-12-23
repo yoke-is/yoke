@@ -336,7 +336,11 @@ impl Agents {
         for a in by_id.values_mut() {
             if a.life == Life::Starting {
                 a.life = Life::Unconfirmed;
-            } else if a.life == Life::Running && procs.as_ref().is_some_and(|p| !a.runs(p)) {
+            } else if a.life == Life::Running
+                && procs.as_ref().is_some_and(|p| !a.runs(p))
+                // A listing skips a process it can't read: its own pid still running keeps it.
+                && !a.leader_may_run()
+            {
                 a.life = Life::Exited;
             }
         }
