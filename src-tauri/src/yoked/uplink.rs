@@ -2,7 +2,8 @@
 //! (`/api/nodes/connect`). Nothing connects in to the Mac. The node signs the server's fresh
 //! challenge with its key, pings at the interval the server's `hello` names, and follows each of
 //! its projects from the last event number it saved ("attach, since N"), so a dropped connection
-//! loses nothing. It reconnects with backoff; a revoked key doesn't, until it is paired again.
+//! loses nothing. It carries what the node says of the tasks its agents took, and each ping names
+//! them to keep them ([`super::work`]). It reconnects with backoff; a revoked key doesn't, until it is paired again.
 //! Stop closes it, and only Resume opens it again.
 
 use super::agents::Agent;
@@ -144,7 +145,7 @@ impl Follow {
     }
 }
 
-fn valid_project(p: &str) -> bool {
+pub(super) fn valid_project(p: &str) -> bool {
     p.len() == 32
         && p.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -321,6 +322,9 @@ pub fn uplink_with(shared: &Shared, quit: &AtomicBool, waits: Waits) {
             (Some(p), Ok(_)) if revoked.as_ref() == Some(p) => Some("revoked"),
             _ => None,
         };
+        if matches!(state, Some("unpaired" | "revoked")) {
+            shared.lock().work.end_all(None);
+        }
         if let Some(state) = state {
             set_state(shared, state, None);
             nap(IDLE, quit);
@@ -462,7 +466,11 @@ fn session(
         let ping = ms("ping_ms", 15_000).clamp(Duration::from_millis(50), Duration::from_secs(60));
         let dead = ms("offline_ms", 45_000).max(ping * 2);
         set_state(shared, "online", None);
-        shared.lock().live = Some((p.clone(), BTreeSet::new()));
+        {
+            let mut s = shared.lock();
+            s.work.connected(hello["lease_ms"].as_u64());
+            s.live = Some((p.clone(), BTreeSet::new()));
+        }
         follow_loop(shared, dir, &mut ws, (ping, dead), &over, unread)
     };
     let end = run().unwrap_or_else(|e| e);
@@ -562,8 +570,26 @@ fn follow_loop(
             }
             publish(shared, &attached);
         }
-        if pinged.elapsed() >= ping {
-            send(ws, json!({"type": "ping"}))?;
+        let asks = {
+            let mut s = shared.lock();
+            let s = &mut *s;
+            let followed = &s.follow.projects;
+            // One no longer followed has no Stops to wait for: the server says with its answer to a
+            // finish whether one came first, and gives no lease there.
+            let heard = |p: &str| (attached.get(p).copied()).unwrap_or(!followed.contains_key(p));
+            s.work.to_send(&heard)
+        }
+        .map_err(|e| End::Dropped(format!("couldn't save the node's work: {e}")))?;
+        for ask in asks {
+            send(ws, ask)?;
+        }
+        if pinged.elapsed() >= ping || shared.lock().work.wants_ping() {
+            let next = {
+                let mut s = shared.lock();
+                let running = s.agents.working();
+                s.work.ping(&|a| running.iter().any(|r| r.id == a))
+            };
+            send(ws, next)?;
             pinged = Instant::now();
         }
         if heard.elapsed() >= dead {
@@ -622,11 +648,16 @@ fn follow_loop(
                 let mut s = shared.lock();
                 s.follow.projects.remove(&project);
                 let _ = s.follow.save(dir);
+                s.work.end_all(Some(&project));
                 let reason = v["reason"].as_str().unwrap_or_default();
                 let _ = s.record(
                     json!({"kind": "server.detached", "project": project, "reason": reason}),
                 );
             }
+            "leases" => (shared.lock().work.leases(&project, &v))
+                .map_err(|e| End::Dropped(format!("couldn't save a Stop: {e}")))?,
+            "answer" | "refused" => (shared.lock().work.answered(&v))
+                .map_err(|e| End::Dropped(format!("couldn't save an answer: {e}")))?,
             _ => {}
         }
         publish(shared, &attached);

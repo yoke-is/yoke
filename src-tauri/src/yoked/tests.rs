@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod work;
+
 #[derive(Default)]
 struct StandInKitchen {
     suspended: Mutex<Vec<String>>,
@@ -3023,6 +3025,16 @@ fn accept(l: &std::net::TcpListener) -> ServerSide {
 
 /// Accept the node's connection, check its signature over a fresh challenge, and say hello.
 fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) -> ServerSide {
+    sign_in_leasing(l, key, nonce, 600_000)
+}
+
+/// [`sign_in`] to a server whose leases last `lease_ms`.
+fn sign_in_leasing(
+    l: &std::net::TcpListener,
+    key: &super::key::NodeKey,
+    nonce: &str,
+    lease_ms: u64,
+) -> ServerSide {
     let mut ws = accept(l);
     post(&mut ws, json!({"type": "challenge", "nonce": nonce}));
     let auth = frame(&mut ws);
@@ -3049,7 +3061,7 @@ fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) ->
     );
     post(
         &mut ws,
-        json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 1000}),
+        json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 1000, "lease_ms": lease_ms}),
     );
     ws
 }
@@ -3660,7 +3672,9 @@ fn the_node_works_with_the_real_relay() {
     let (not_theirs, text) = (env("YOKE_NODE_OTHER_ROOM"), env("YOKE_NODE_OUTPUT"));
     assert!(base.starts_with("http://127.0.0.1:"), "only a local relay");
     let home = tempfile::tempdir().unwrap();
-    let n = node(home.path(), Arc::default(), Timing::default());
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    fs::write(home.path().join("bin/claude"), work::ASKER).unwrap();
     let key = Arc::new(super::key::for_test());
     n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
     let ends = RelayAndNode {
@@ -3723,10 +3737,51 @@ fn the_node_works_with_the_real_relay() {
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
     let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let ends_work = std::thread::spawn(move || super::work::work_loop(&s, &q));
     wait_for("the relay to list the node online", &online);
     say("before Stop");
     wait_for("the message", &|| kept() == ["before Stop"]);
     wait_for("the relay to take the output", &|| sent() == Some(4));
+
+    let api = |method: &str, path: &str, send: Option<Value>| -> Value {
+        let r = ureq::request(method, &format!("{base}/api/projects/{room}{path}"))
+            .set("Authorization", &format!("Bearer {token}"));
+        let r = match send {
+            Some(mut v) => {
+                v["id"] = ulid::Ulid::new().to_string().into();
+                r.send_json(v)
+            }
+            None => r.call(),
+        };
+        r.unwrap().into_json().unwrap()
+    };
+    let task = |title: &str| -> String {
+        let made = api("POST", "/tasks", Some(json!({"title": title})));
+        made["id"].as_str().unwrap().to_string()
+    };
+    let shown = |id: &str| api("GET", &format!("/tasks/{id}"), None)["task"].clone();
+    let agent = |id: &str| work::asker(&mut ends.node.lock().unwrap(), home.path(), &room, id);
+    let (done, stopped) = (task("Finish me"), task("Stop me"));
+    // Not "a1": that agent's output is what the data connection is checked with below.
+    let (mut a, mut b) = (agent("w1"), agent("w2"));
+    for (who, id) in [(&mut a, &done), (&mut b, &stopped)] {
+        who.ask("take_task", json!({"task": id}));
+        assert_eq!(who.answer()["ok"], true, "{}", who.answer());
+    }
+    a.ask("finish_task", json!({"task": done}));
+    assert_eq!(a.answer()["ok"], true, "{}", a.answer());
+    assert_eq!(shown(&done)["status"], "closed");
+    api("POST", &format!("/tasks/{stopped}/stop"), Some(json!({})));
+    b.ends();
+    // Only work whose Stop has ended can be allowed again.
+    wait_for("the relay to hear how the Stop ended", &|| {
+        ureq::post(&format!("{base}/api/projects/{room}/tasks/{stopped}/allow"))
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(json!({"id": ulid::Ulid::new().to_string()}))
+            .is_ok()
+    });
 
     ask("x1", "stop", json!({}));
     wait_for("the relay to list the node offline", &|| !online());
@@ -3779,6 +3834,7 @@ fn the_node_works_with_the_real_relay() {
     quit.store(true, Ordering::SeqCst);
     data.join().unwrap();
     up.join().unwrap();
+    ends_work.join().unwrap();
 }
 
 #[test]
@@ -5477,6 +5533,14 @@ impl super::agents::Tools for CountReports {
     fn start(&self, _: &Agent, _: &str, _: &str, _: &str) -> Result<String, String> {
         Err("no".into())
     }
+
+    fn take(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
+    }
+
+    fn finish(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
+    }
 }
 
 fn an_agent(id: &str) -> Agent {
@@ -5667,6 +5731,15 @@ impl super::agents::Tools for SlowStarts {
         let _ = self.go.lock().unwrap().recv();
         Ok(format!("started-{id}"))
     }
+
+    fn take(&self, _: &Agent, _: &str) -> Result<(), String> {
+        let _ = self.go.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        Ok(())
+    }
+
+    fn finish(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
+    }
 }
 
 fn a_concierge(id: &str) -> Agent {
@@ -5790,6 +5863,14 @@ impl super::agents::Tools for Starts {
             true => Err("not signed in".into()),
             false => Ok(id.into()),
         }
+    }
+
+    fn take(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
+    }
+
+    fn finish(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
     }
 }
 
@@ -5964,6 +6045,47 @@ fn a_start_over_stdio_that_failed_can_be_tried_again() {
     tools.fails.store(false, Ordering::SeqCst);
     // The node answers a used id as it did before, so it takes the next one.
     assert_eq!(call_start(&served, "docs", "write"), started("docs-2"));
+}
+
+#[test]
+fn a_call_waiting_for_the_project_server_holds_up_nothing_else_the_agent_asks() {
+    let (go, wait) = std::sync::mpsc::channel();
+    let served = super::agents::Served::new(
+        an_agent("a1"),
+        Arc::new(SlowStarts {
+            go: Mutex::new(wait),
+            panics: false,
+        }),
+    );
+    let (tx, answers) = std::sync::mpsc::channel();
+    let ask = |id: &str, method: &str| {
+        let tx = tx.clone();
+        let params = json!({"task": "t-1"}).as_object().unwrap().clone();
+        served.handle(id.into(), method.into(), params, move |m| {
+            tx.send(m).unwrap()
+        })
+    };
+    assert_eq!(ask("t1", "take_task"), None);
+    let me = ask("w1", "whoami").expect("answered at once");
+    assert_eq!(body(&me)["agent"], "a1", "{me:?}");
+    assert_eq!(ask("t2", "take_task"), None);
+    assert_eq!(
+        ask("t3", "take_task"),
+        Some(Message::error(
+            "t3",
+            "The project server is already being asked; ask again once it has answered."
+        ))
+    );
+    for _ in 0..2 {
+        go.send(()).unwrap();
+        let said = answers.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(body(&said)["ok"], true, "{said:?}");
+    }
+    // Both ended: there is room again.
+    assert_eq!(ask("t4", "take_task"), None);
+    go.send(()).unwrap();
+    let said = answers.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(said, Message::ok("t4", json!({"task": "t-1"})));
 }
 
 #[test]
