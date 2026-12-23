@@ -1911,6 +1911,7 @@ mod tests {
         let t = Threads::new(r.bridge.store().dir());
         assert!(r.bridge.set_front_desk(&p, Some("sous")).is_err());
         r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        r.bridge.publish_keep_busy(&p.kitchen.host).unwrap();
         let guest = Author::guest("member-a", "Fran");
         let started = Instant::now();
         let Event::Sent { id, .. } = t
@@ -1972,6 +1973,10 @@ mod tests {
         );
         assert!(body.contains(&format!("msg-{id}")));
         assert!(!body.contains(&format!("~/.yoke/replies/{id}.md")));
+        assert!(
+            body.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
+            "the helper's Mac has the next-task script, so its ticket names it"
+        );
     }
 
     #[test]

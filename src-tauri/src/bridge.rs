@@ -2395,7 +2395,6 @@ impl KitchenBridge {
             }
         };
         let mut scope = scope_of(project, &projects);
-        scope.next_task_script = self.next_task_script(&project.kitchen.host);
         scope.share = share_of(&scope.id, &self.store.allocation(), &self.idle_projects());
         // The concierge's sous on this Mac can message the Plow-chat agents itself.
         let concierge = projects.first().is_some_and(|c| c.id == scope.id);
@@ -2408,6 +2407,7 @@ impl KitchenBridge {
                 .ok()
                 .and_then(|l| l.agents_brief());
         }
+        scope.next_task_script = self.next_task_script(&project.kitchen.host);
         scope
     }
 
