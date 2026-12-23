@@ -1668,15 +1668,11 @@ impl Threads {
         }
         if confirmed && author.role == Role::Host {
             let store = bridge.store();
+            // One the Library took when it was attached isn't added again.
             for path in crate::sketch::sent_pictures(store.dir(), sketches) {
-                use crate::library::{Artifact, Library};
-                let picture = Artifact::Picture {
-                    path: &path,
-                    source: "sketch",
-                    title: "Sketch",
-                    limit: crate::capture::MAX_DRAWING as u64,
-                };
-                if let Err(err) = Library::keep_artifact(store, thread, picture, &author.name, at) {
+                if let Err(err) =
+                    crate::sketch::keep_in_library(store, thread, &path, "", &author.name, at)
+                {
                     eprintln!("yoke: couldn't keep a sent sketch in the Library: {err}");
                 }
             }
@@ -3494,6 +3490,56 @@ mod tests {
             .list()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn a_sketch_the_library_took_when_attached_is_not_added_again_when_sent() {
+        use crate::library::Library;
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let threads = Threads::new(store.dir());
+        let library = Library::of(store.dir(), &p.id).unwrap();
+        let send = |path: &Path| {
+            let id = path.file_stem().unwrap().to_str().unwrap()["Sketch-".len()..].to_string();
+            let text = format!("Look\n\nAttached:\n- {}", path.display());
+            threads
+                .send_from_host(
+                    &rig.bridge,
+                    &p.id,
+                    &p,
+                    None,
+                    &text,
+                    None,
+                    None,
+                    &[id],
+                    true,
+                    None,
+                )
+                .unwrap();
+        };
+        let save = || {
+            let scene = r#"{"type":"excalidraw","elements":[]}"#;
+            crate::sketch::save(store.dir(), b"\x89PNG\r\n\x1a\nsketch", scene).unwrap()
+        };
+        let attach = |path: &Path, title| {
+            crate::sketch::keep_in_library(store, &p.id, path, title, "Ada", 1).unwrap()
+        };
+
+        let first = save();
+        let kept = attach(&first, " Move the logo ").unwrap();
+        assert_eq!(kept.title, "Move the logo");
+        assert!(attach(&first, "Again").is_none());
+        send(&first);
+        assert_eq!(library.list().unwrap().len(), 1);
+
+        // Removed before the message goes: sending doesn't bring it back.
+        let second = save();
+        let kept = attach(&second, "").unwrap();
+        assert_eq!(kept.title, "Sketch");
+        library.remove(&kept.id, "Ada", 2).unwrap();
+        send(&second);
+        assert_eq!(library.list().unwrap().len(), 1);
     }
 
     #[test]

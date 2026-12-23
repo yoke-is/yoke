@@ -15,7 +15,7 @@ import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
 import { currentChannel, wroteIn } from "./channelsPanel";
-import { keepSketchSnapshot } from "./keepInLibrary";
+import { keepAttachedSketch, keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 
@@ -292,6 +292,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         files.set(p.id, adding(adding(attached(p.id), image), editable));
         notes.delete(p.id);
         render();
+        if (image.sketch) keepAttachedSketch(p.id, image.sketch, image.name);
       },
     });
     return !!seed;

@@ -99,7 +99,7 @@ const shown = (i: LibraryItem, guest: Opts["guest"]): LibraryItem => ({
 /** `guest`: the page is a guest's, whose asks the host's app answers as their role allows. */
 export function libraryMock(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const out = answer(cmd, a, opts);
-  if (!["library_list", "library_add", "library_add_attachment", "library_edit", "library_remove", "library_restore"].includes(cmd)) return out;
+  if (!["library_list", "library_add", "library_add_attachment", "library_add_sketch", "library_edit", "library_remove", "library_restore"].includes(cmd)) return out;
   return Array.isArray(out) ? out.map((i: LibraryItem) => shown(i, opts.guest)) : shown(out as LibraryItem, opts.guest);
 }
 
@@ -143,10 +143,11 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
       return s.item;
     }
     // The real one reads the file the message attached on the host's Mac; here, a 1x1 picture.
-    case "library_add_attachment": {
-      const name = String(a.path).split("/").pop() || "file";
+    case "library_add_attachment":
+    case "library_add_sketch": {
+      const name = cmd === "library_add_sketch" ? String(a.title) : String(a.path).split("/").pop() || "file";
       const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
-      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now(), host_added: true }, data };
+      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: cmd === "library_add_sketch" || /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now(), host_added: true }, data };
       shelf.push(s);
       return s.item;
     }

@@ -135,6 +135,27 @@ pub(crate) fn sent_pictures(root: &Path, ids: &[String]) -> Vec<PathBuf> {
     pictures
 }
 
+/// Keep the saved picture at `path` in project `project`'s Library, named `title`, once: None when
+/// the Library already took it, even if it was removed there since.
+pub(crate) fn keep_in_library(
+    store: &crate::store::Store,
+    project: &str,
+    path: &Path,
+    title: &str,
+    by: &str,
+    now: u64,
+) -> std::io::Result<Option<crate::library::Item>> {
+    let picture = crate::library::Artifact::Picture {
+        path,
+        source: "sketch",
+        title: Some(title.trim())
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Sketch"),
+        limit: MAX_DRAWING as u64,
+    };
+    crate::library::Library::keep_artifact(store, project, picture, by, now)
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)

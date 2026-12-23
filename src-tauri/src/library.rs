@@ -557,12 +557,12 @@ impl Library {
         artifact: Artifact<'_>,
         by: &str,
         now: u64,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Item>> {
         let library = Self::of(store.dir(), project)?;
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         match store.get_project(project) {
             Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         }
         let mut index = library.read()?;
@@ -587,7 +587,7 @@ impl Library {
                         now.saturating_sub(removed.at) < KEEP_REMOVED_MS && same(&removed.item)
                     })
                 {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let mut item = Item::new(Kind::Url, title, by, now, false);
                 item.set_url(url);
@@ -604,7 +604,7 @@ impl Library {
                     .and_then(|name| name.to_str())
                     .ok_or_else(|| invalid("That picture has no name."))?;
                 if !index.kept_pictures.insert(format!("{source}/{name}")) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let limit = limit.min(MAX_BYTES as u64);
                 let file = fs::OpenOptions::new()
@@ -625,8 +625,7 @@ impl Library {
             }
         };
         library.write_item_file(&mut item, &bytes)?;
-        library.write_added(index, item, true)?;
-        Ok(())
+        library.write_added(index, item, true).map(Some)
     }
 
     fn write_item_file(&self, item: &mut Item, bytes: &[u8]) -> io::Result<()> {

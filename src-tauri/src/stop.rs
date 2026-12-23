@@ -1264,6 +1264,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_add",
     "library_add_attachment",
+    "library_add_sketch",
     "library_content",
     "library_download",
     "library_edit",
