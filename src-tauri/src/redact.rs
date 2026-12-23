@@ -598,20 +598,22 @@ const NAMES_LIMIT: usize = 10 * (1 << 20);
 /// words, so `first.last` is one form and also finds that full name.
 const JOINT: char = '\u{1}';
 
-/// `name`'s words, in lowercase, with `JOINT` between them.
+/// Whether `c` can stand between a handle's words.
+fn joins(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '.' | '_' | '-')
+}
+
+/// `name`'s words with `JOINT` between them.
 fn joined(name: &str) -> String {
     name.trim_start_matches('@')
-        .to_lowercase()
-        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-'))
+        .split(joins)
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(JOINT.encode_utf8(&mut [0; 4]))
 }
 
 /// The forms of the known people's names to hide: each full name and first
-/// name, and each of `whole` with its words joined any way, longest first,
-/// without the host's or an agent's, without most case duplicates and without
-/// any that hold no letter or digit.
+/// name.
 fn name_forms(people: &People) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
     for name in &people.names {
@@ -626,27 +628,52 @@ fn name_forms(people: &People) -> Vec<String> {
         // How the thread writes them as an @mention: "Zoë Smith" is `zoe-smith` and `zoe`.
         forms.extend(crate::mention::handles(name));
     }
-    // A handle that is the host's or an agent's name, however joined, is theirs.
+    distinct(forms, people)
+}
+
+/// The forms of `whole` to hide: each with its words joined any way.
+fn whole_forms(people: &People) -> Vec<String> {
+    let mut forms: Vec<String> = Vec::new();
+    // A handle of several words that are the host's or an agent's name is theirs.
     let kept: HashSet<String> = people
         .host
         .iter()
         .chain(&people.agents)
-        .map(|n| joined(n))
+        .flat_map(|n| {
+            [
+                joined(n).to_lowercase(),
+                joined(&crate::mention::mention_key(n)),
+            ]
+        })
         .collect();
     for name in &people.whole {
         let name = name.trim();
-        // As written, and as an @mention, without accents. Text with accents the handle leaves out
-        // isn't matched.
-        let mention = crate::mention::handles(name).into_iter().next();
-        for form in [Some(joined(name)), mention.map(|m| joined(&m))]
+        // Also as an @mention, without accents. Text with accents the handle leaves out isn't
+        // matched.
+        let mention = crate::mention::handles(name)
             .into_iter()
-            .flatten()
+            .next()
+            .unwrap_or_default();
+        let words = [joined(name), joined(&mention)];
+        let several = |f: &String| f.contains(JOINT);
+        if words
+            .iter()
+            .any(|f| several(f) && kept.contains(&f.to_lowercase()))
         {
-            if !kept.contains(&form) {
-                forms.push(form);
-            }
+            continue;
         }
+        // One word stays as written, and so does a separator at an edge: `yoke_` isn't `yoke`.
+        if !several(&words[0]) || name.starts_with(joins) || name.ends_with(joins) {
+            forms.extend([name.to_string(), mention]);
+        }
+        forms.extend(words.into_iter().filter(several));
     }
+    distinct(forms, people)
+}
+
+/// `forms`, longest first, without the host's or an agent's, without most case
+/// duplicates and without any that hold no letter or digit.
+fn distinct(mut forms: Vec<String>, people: &People) -> Vec<String> {
     forms.retain(|f| {
         f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
     });
@@ -672,7 +699,7 @@ fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> 
             };
             format!(
                 "{start}{}{end}",
-                regex::escape(f).replace(JOINT, r"[ \t\r\n._-]+")
+                regex::escape(f).replace(JOINT, r"[\s\x01._-]+")
             )
         })
         .collect();
@@ -717,23 +744,28 @@ enum Names {
     Unmatchable,
 }
 
-/// Builds the patterns for `people`'s names: one for every name, or one per
-/// 64 names if that is too big to build within `limit`.
+/// Builds the patterns for `people`'s names: one for every name and one for
+/// every handle, or one per 64 of them if that is too big to build within
+/// `limit`. Apart, so a handle found across the start of a name doesn't leave
+/// the rest of the name in view.
 fn names(people: &People, limit: usize) -> Names {
     #[cfg(test)]
     tests::BUILT.with(|n| n.set(n.get() + 1));
-    let forms = name_forms(people);
-    if forms.is_empty() {
-        return Names::Patterns(Vec::new());
-    }
     let pattern = |forms: &[String]| names_pattern(forms, limit);
-    match pattern(&forms) {
-        Ok(regex) => Names::Patterns(vec![regex]),
-        Err(_) => match forms.chunks(64).map(pattern).collect() {
-            Ok(each) => Names::Patterns(each),
-            Err(_) => Names::Unmatchable,
-        },
+    let mut patterns = Vec::new();
+    for forms in [name_forms(people), whole_forms(people)] {
+        if forms.is_empty() {
+            continue;
+        }
+        match pattern(&forms) {
+            Ok(regex) => patterns.push(regex),
+            Err(_) => match forms.chunks(64).map(pattern).collect::<Result<Vec<_>, _>>() {
+                Ok(each) => patterns.extend(each),
+                Err(_) => return Names::Unmatchable,
+            },
+        }
     }
+    Names::Patterns(patterns)
 }
 
 /// How many sets of people are kept compiled, and about how many bytes of
@@ -1336,6 +1368,56 @@ mod tests {
         };
         let said = "@hollis-quent and Hollis Quent asked code-review, a code review";
         assert_eq!(redact(said, Level::Full, &people), said);
+        // Nor with the accents on either side left out.
+        for handle in ["zoë.smith", "zoe.smith"] {
+            let people = People {
+                host: Some("Zoë Smith".into()),
+                whole: vec![handle.into()],
+                ..Default::default()
+            };
+            let said = "@zoe-smith, Zoe Smith and Zoë Smith";
+            assert_eq!(redact(said, Level::Full, &people), said, "{handle}");
+        }
+    }
+
+    #[test]
+    fn a_handle_with_a_separator_at_its_edge_is_hidden_as_written() {
+        let people = People {
+            whole: vec!["_maple_".into(), "yoke_".into(), "priya.natarajan_".into()],
+            ..Default::default()
+        };
+        for said in ["_maple_", "yoke_", "priya.natarajan_", "Priya Natarajan"] {
+            let out = redact(&format!("{said} said so"), Level::Full, &people);
+            let hidden = placeholder(Kind::Person, said.chars().count());
+            assert_eq!(out, format!("{hidden} said so"), "{said}");
+        }
+        let said = "yoke and yoke-26fvy, by the maple";
+        assert_eq!(redact(said, Level::Full, &people), said);
+    }
+
+    #[test]
+    fn a_handle_that_runs_into_a_name_leaves_none_of_the_name_in_view() {
+        let people = People {
+            names: vec!["Martin Reyes".into()],
+            whole: vec!["chris.martin".into()],
+            ..Default::default()
+        };
+        for said in ["- Chris\n- Martin Reyes", "Chris Martin Reyes"] {
+            let out = redact(said, Level::Full, &people);
+            assert!(!out.contains("Reyes") && !out.contains("Chris"), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_handle_is_hidden_as_written_whatever_its_letters_and_spaces() {
+        for name in ["İpek.kaya", "İpek", "priya\u{85}n", "priya\u{1}n"] {
+            let people = People {
+                whole: vec![name.into()],
+                ..Default::default()
+            };
+            let hidden = placeholder(Kind::Person, name.chars().count());
+            assert_eq!(redact(name, Level::Full, &people), hidden, "{name:?}");
+        }
     }
 
     #[test]
@@ -1344,7 +1426,7 @@ mod tests {
             whole: (0..200).map(|i| format!("first{i}.last{i}")).collect(),
             ..Default::default()
         };
-        assert_eq!(name_forms(&people).len(), 200);
+        assert_eq!(whole_forms(&people).len(), 200);
     }
 
     #[test]
