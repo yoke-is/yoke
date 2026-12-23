@@ -35,6 +35,10 @@ const RETRY_MS = 30_000;
 const again = new Set<string>();
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
+/** The channel last removed from its settings in each project, which Undo adds back. */
+const removed = new Map<string, Channel>();
+/** The channels being removed from their settings now, by id. */
+const goingOut = new Set<string>();
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
 interface Pick {
   every: boolean;
@@ -397,6 +401,62 @@ async function undo(project: string, channel: string) {
   render();
 }
 
+/** Remove `channel` from its settings: the backend refuses once anything was sent in it. */
+async function removeChannel(project: string, channel: Channel) {
+  if (goingOut.has(channel.id)) return;
+  goingOut.add(channel.id);
+  problems.delete(project);
+  if (settings) delete settings.error;
+  render();
+  try {
+    take(project, readChannels(await call<unknown>("channel_remove", { id: project, channel: channel.id })));
+    removed.set(project, channel);
+    if (added.get(project) === channel.id) added.delete(project);
+    if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
+  } catch (e) {
+    const why = (e as UiError | null)?.message ?? "Couldn't remove the channel.";
+    if (settings?.project === project && settings.channel === channel.id) settings.error = why;
+    else problems.set(project, `${channel.name}: ${why}`);
+  } finally {
+    goingOut.delete(channel.id);
+  }
+  render();
+}
+
+/** Undo of `removeChannel`: add it again as it was. It gets a new id, which what the message box
+ *  holds for it follows. */
+async function putBack(project: string, was: Channel) {
+  problems.delete(project);
+  removed.delete(project);
+  render();
+  try {
+    const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}) });
+    take(project, readChannels(r.view));
+    const words = written.get(project);
+    if (words) written.set(project, words.map((c) => (c === was.id ? r.channel.id : c)));
+    moveTo(project, r.channel.id);
+  } catch (e) {
+    if (!removed.has(project)) removed.set(project, was);
+    problems.set(project, (e as UiError | null)?.message ?? "Couldn't add the channel back.");
+  }
+  render();
+}
+
+/** Under the Channels list after a channel was removed from its settings. */
+function removedLine(project: string): HTMLElement | null {
+  const was = removed.get(project);
+  return was && !isGuestIn(project) ? h("p", { class: "channel-removed", role: "status" }, `Removed ${was.name}. `, button("Undo", () => void putBack(project, was), "link")) : null;
+}
+
+/** The end of a channel's settings: Remove while nothing was sent in it, else why it stays. */
+function removePart(project: string, channel: Channel, saving: boolean): HTMLElement {
+  if (Object.values(channelsOf(project).placed).includes(channel.id)) return h("p", { class: "channel-note channel-stays" }, `Messages were sent in ${channel.name}, so it stays.`);
+  const going = goingOut.has(channel.id);
+  const b = button(going ? "Removing…" : "Remove channel", () => void removeChannel(project, channel), "btn channel-remove");
+  b.disabled = going || saving;
+  return h("div", { class: "channel-remove-part" }, b, h("p", { class: "channel-note" }, "Nothing was sent in it yet, so it can be removed."));
+}
+
 /** The same choice: both every one, or the same ids in any order. */
 const same = (a: readonly string[] | null, b: readonly string[] | null) => (a === null || b === null ? a === b : a.length === b.length && a.every((x) => b.includes(x)));
 
@@ -523,6 +583,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     form,
     editing?.project === p.id ? editForm(p, cooks, people) : null,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
+    removedLine(p.id),
   );
 }
 
@@ -700,7 +761,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   const agentItems: Item[] = [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
   const agents = agentItems.length || channel.agents ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", agentItems, now.agents) : null;
   const save = async () => {
-    if (now.saving) return;
+    if (now.saving || goingOut.has(now.channel)) return;
     now.saving = true;
     saving.add(now);
     delete now.error;
@@ -742,6 +803,8 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     e.preventDefault();
     void save();
   });
+  form.append(removePart(p.id, channel, now.saving === true));
+  if (goingOut.has(channel.id)) for (const b of form.querySelectorAll<HTMLButtonElement>(".channel-settings-actions button")) b.disabled = true;
   const panel = sidePanel({ name: "channel-settings", label: `${channel.name} settings`, kicker: "Channel settings", icon: channel.people ? Lock : Hash, title: channel.name, onClose: closeChannelSettings }, form);
   panel.classList.add("channel-settings-panel");
   return panel;

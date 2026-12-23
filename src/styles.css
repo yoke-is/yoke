@@ -539,6 +539,8 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .channel-settings-form .channel-note { font-size: 12px; }
 .channel-settings-form .channel-agents-choice, .channel-settings-form .channel-people-choice { font-size: 13px; gap: 4px; }
 .channel-settings-actions { display: flex; gap: 8px; }
+.channel-remove-part { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); }
+.channel-removed { margin: 6px 4px 0; color: var(--muted); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
 /* The chat keeps the reader's place itself (chatView.ts): a browser's own anchoring picks a new anchor when a redraw replaces the turns, and WebKit's then moves the view down. */
 .thread { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 28px calc(var(--chat-right) + var(--chat-inset) - var(--rail-w) - var(--rail-gap)) 8px var(--chat-inset); position: relative; scrollbar-width: none; }

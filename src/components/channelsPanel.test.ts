@@ -12,6 +12,11 @@ const app = {
       saved = { ...saved, channels: [...saved.channels, channel] };
       return { channel, view: saved };
     }
+    if (cmd === "channel_remove") {
+      if (Object.values(saved.placed).includes(String(a!.channel))) throw { kind: "invalid", message: "Messages were sent in it, so it stays." };
+      saved = { ...saved, channels: saved.channels.filter((c) => c.id !== a!.channel) };
+      return saved;
+    }
     if (cmd === "channel_people") {
       let before: string[] | null = null;
       saved = { ...saved, channels: saved.channels.map((c) => {
@@ -1116,6 +1121,167 @@ describe("a channel's settings panel, when things go wrong", () => {
     drawCooks();
     expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe("Saved who can see it, but not its agents: Choose at least one agent.");
     expect(document.querySelector<HTMLButtonElement>(".channel-settings-cancel")!.disabled).toBe(false);
+  });
+});
+
+describe("removing a channel from its settings", () => {
+  const ideas = { id: "c-ideas", name: "ideas", at: 4, agents: ["ana"], people: ["m1"] };
+  const people = [{ id: "m1", label: "Bo" }];
+  const drawBoth = () => {
+    const list = panel.channelsPanel(p, turns, new Set(), [{ name: "ana", label: "Ana" }], people);
+    const side = panel.channelSettingsPanel(p);
+    document.body.replaceChildren(list, ...(side ? [side] : []));
+  };
+  const find = (sel: string) => document.querySelector<HTMLButtonElement>(sel);
+  const remove = () => find(".channel-settings-panel .channel-remove");
+  const undo = () => find(".channel-removed button");
+  const shown = () => [...document.querySelectorAll(".channel-name")].map((n) => n.textContent);
+  const ran = (cmd: string) => app.call.mock.calls.filter(([c]) => c === cmd).map(([, a]) => a);
+  // Read from the backend, as after a reload: this window added none of them.
+  const start = async (placed: Record<string, string> = {}) => {
+    saved = { channels: [general, launch, ideas], placed };
+    told({ payload: "p" });
+    await flush();
+    panel.choose("p", "general");
+    panel.boxEmptied("p");
+    panel.openChannelSettings("p", ideas.id);
+    app.call.mockClear();
+    drawBoth();
+  };
+  const press = async (b: HTMLButtonElement | null) => {
+    b!.click();
+    await flush();
+    drawBoth();
+  };
+
+  it("removes one nothing was sent in, and Undo adds it back for the same agents and people", async () => {
+    await start();
+    // Its first Undo is long gone.
+    expect(find(".channel-undo")).toBeNull();
+    await press(remove());
+    expect(ran("channel_remove")).toEqual([{ id: "p", channel: ideas.id }]);
+    expect(shown()).toEqual(["General", "launch"]);
+    expect(find(".channel-settings-panel")).toBeNull();
+    expect(panel.currentChannel("p")).toBe("general");
+    expect(document.querySelector(".channel-removed")?.textContent).toContain("Removed ideas");
+    await press(undo());
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m1"] }]);
+    expect(shown()).toEqual(["General", "launch", "ideas"]);
+    expect(panel.currentChannel("p")).toBe("c-ideas");
+    expect(document.querySelector(".channel-removed")).toBeNull();
+  });
+
+  it("says why one with messages stays, and offers no Remove", async () => {
+    await start({ m1: ideas.id });
+    expect(remove()).toBeNull();
+    expect(document.querySelector(".channel-settings-panel .channel-stays")?.textContent).toBe("Messages were sent in ideas, so it stays.");
+  });
+
+  it("keeps the channel and says why when the backend refuses, and once in the panel", async () => {
+    await start();
+    // Someone sent in it since the channels were read.
+    saved = { ...saved, placed: { m1: ideas.id } };
+    await press(remove());
+    expect(shown()).toContain("ideas");
+    expect([...document.querySelectorAll(".channel-error")].map((e) => [e.textContent, !!e.closest(".channel-settings-panel")])).toEqual([["Messages were sent in it, so it stays.", true]]);
+    expect(document.querySelector(".channel-removed")).toBeNull();
+    expect(find(".channel-settings-save")!.disabled).toBe(false);
+  });
+
+  it("asks once however often it is pressed, and nothing else in the panel goes meanwhile", async () => {
+    await start();
+    let answer = () => {};
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd, a) => {
+      if (cmd === "channel_remove") await new Promise<void>((go) => { answer = go; });
+      return real(cmd, a);
+    });
+    try {
+      // A change not saved yet, which submitting would send.
+      find(".channel-access-public")!.click();
+      drawBoth();
+      const b = remove()!;
+      b.click();
+      b.click();
+      drawBoth();
+      expect(remove()!.disabled).toBe(true);
+      expect(find(".channel-settings-save")!.disabled).toBe(true);
+      find(".channel-settings-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      await flush();
+      expect(ran("channel_people")).toEqual([]);
+      // The person goes elsewhere meanwhile, and is left there.
+      panel.choose("p", launch.id);
+      answer();
+      await flush();
+      drawBoth();
+      expect(ran("channel_remove")).toHaveLength(1);
+      expect(panel.currentChannel("p")).toBe(launch.id);
+      expect(shown()).toEqual(["General", "launch"]);
+    } finally {
+      app.call.mockImplementation(real);
+    }
+  });
+
+  it("can't be pressed while the settings are being saved", async () => {
+    await start();
+    let answer = () => {};
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd, a) => {
+      if (cmd === "channel_people") await new Promise<void>((go) => { answer = go; });
+      return real(cmd, a);
+    });
+    try {
+      find(".channel-access-public")!.click();
+      find(".channel-settings-save")!.click();
+      drawBoth();
+      expect(remove()!.disabled).toBe(true);
+      answer();
+      await flush();
+    } finally {
+      app.call.mockImplementation(real);
+    }
+  });
+
+  it("keeps Undo, with the reason, when the channel can't be added back", async () => {
+    await start();
+    await press(remove());
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd, a) => {
+      if (cmd === "channel_add") throw { kind: "invalid", message: "There's already a channel named ideas." };
+      return real(cmd, a);
+    });
+    try {
+      await press(undo());
+    } finally {
+      app.call.mockImplementation(real);
+    }
+    expect(document.querySelector(".channel-error")?.textContent).toBe("There's already a channel named ideas.");
+    expect(undo()).not.toBeNull();
+    await press(undo());
+    expect(shown()).toContain("ideas");
+    expect(document.querySelector(".channel-error")).toBeNull();
+  });
+
+  it("gives back to the channel the words written in it, once it is added again", async () => {
+    await start();
+    panel.wroteIn("p", ideas.id);
+    await press(remove());
+    expect(panel.waitingWords("p")).toEqual({ channel: ideas.id, gone: true });
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd, a) => {
+      if (cmd !== "channel_add") return real(cmd, a);
+      const channel = { ...ideas, id: "c-again" };
+      saved = { ...saved, channels: [...saved.channels, channel] };
+      return { channel, view: saved };
+    });
+    try {
+      await press(undo());
+    } finally {
+      app.call.mockImplementation(real);
+    }
+    expect(panel.channelsWritten("p")).toEqual(["c-again"]);
+    expect(panel.waitingWords("p")).toBeNull();
+    panel.boxEmptied("p");
   });
 });
 
