@@ -43,8 +43,8 @@ fn speaks_of_one(text: &str) -> bool {
         }
     }
     let start = &text[..lines.max(comments)];
-    let squeezed: String = start.split_whitespace().collect();
-    squeezed.to_lowercase().contains("yoke:channel")
+    let letters: String = start.chars().filter(|c| c.is_alphanumeric()).collect();
+    letters.to_lowercase().contains("yokechannel")
 }
 
 /// Where a post goes, and the post without the marker that says so. Only the marker as written

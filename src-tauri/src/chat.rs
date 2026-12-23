@@ -5086,6 +5086,7 @@ exit 5
             "<!-- yoke:channel -->",
             "<!-- yoke:channel: plans -->",
             "<!-- yoke: channel plans -->",
+            "<!-- yoke-channel plans -->",
             "<!--yoke:channel plans-->",
             "<!-- Yoke:Channel plans -->",
             "<!-- yoke:channel plans",
