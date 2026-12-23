@@ -113,6 +113,15 @@ def under(path, parent):
     return path == parent or path.startswith(parent + os.sep)
 
 
+def there(path):
+    """What has this name, or None. Raises when that can't be told, where os.path and some versions of
+    pathlib answer that nothing does."""
+    try:
+        return os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
 class Reader:
     def __init__(self, root, repo, github_repo, retired=()):
         self.root, self.repo, self.github_repo = root, repo, github_repo
@@ -228,8 +237,8 @@ def listed(folder, cwd):
     checkout. One git can't list raises: what it holds isn't known."""
     # Git follows links, so the search for its checkout does too.
     real = Path(os.path.realpath(folder))
-    near = next(place for place in (real, *real.parents) if place.is_dir())
-    if not any(os.path.lexists(place / ".git") for place in (near, *near.parents)):
+    near = next(place for place in (real, *real.parents) if (info := there(place)) and stat.S_ISDIR(info.st_mode))
+    if not any(there(place / ".git") for place in (near, *near.parents)):
         return []
     return worktrees(run(["git", "-C", str(near), "worktree", "list", "--porcelain", "-z"], cwd))
 
@@ -247,7 +256,7 @@ class ProjectReader(Reader):
         # that can't be read stops the run: what it would say is open can't be told from other words.
         rows = {}
         for folder in [self.root] + sorted(self.root.parent.iterdir()):
-            if folder == self.root and rows or folder != self.root and not (folder / ".beads").is_dir():
+            if folder == self.root and rows or folder != self.root and not there(folder / ".beads"):
                 continue
             for row in tracked(folder):
                 if row["id"] not in rows or rows[row["id"]].get("status") == "closed":
@@ -310,6 +319,7 @@ def used_elsewhere(snapshot, artifact):
     for folder in snapshot.get("sharing") or [tree["path"] for tree in snapshot["worktrees"]]:
         for name in ARTIFACTS:
             path = os.path.join(folder, name)
+            there(path)  # raises for a folder that can't be looked in, which realpath doesn't
             real = os.path.realpath(path)
             if path != str(artifact) and (under(real, str(artifact)) or under(str(artifact), real)):
                 return True
@@ -440,7 +450,11 @@ def remove_artifact(path, expected, still_retired, marker):
         placeholder = os.lstat(quarantine).st_ino
         removing = False
         try:
-            os.rename(path.name, quarantine)
+            try:
+                os.rename(path.name, quarantine)
+            except OSError as error:
+                os.rmdir(quarantine)  # still the empty one made above
+                raise ValueError(f"it couldn't be set aside: {error}") from None
             info = os.lstat(quarantine)
             if (info.st_dev, info.st_ino) != tuple(expected) or stat.S_ISLNK(info.st_mode):
                 raise ValueError("artifact replaced during claim")
@@ -535,11 +549,11 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                                 if row != tree or reason(reader, latest, row, time.time(), inactivity) or used_elsewhere(latest, artifact):
                                     return False
                                 # Last, and under its new name: whoever still held it open may have written to it.
-                                try:
-                                    moved = artifact_info(quarantine)
-                                except FileNotFoundError:
-                                    return False  # something in it went while it was looked through
+                                moved = artifact_info(quarantine)
                                 return all(moved[key] == again[key] for key in ("inode", "content")) and reproducible(quarantine, name)
+                            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                                # Nothing is removed yet, so this keeps the folder like any other doubt.
+                                raise ValueError(str(error)) from None
                             finally:
                                 reader._quarantine = None
                         claim = {**item, "action": "removing", "head": tree["head"], "identity": identity(artifact), "at": int(time.time())}

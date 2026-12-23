@@ -838,10 +838,84 @@ class ProjectTest(unittest.TestCase):
             if args[0] == "gh" and "acme/second" in args or args[0] == "git" and "get-url" in args and str(self.home / "second") in args:
                 raise subprocess.CalledProcessError(1, args)
             return self.fake_run(args, cwd)
-        with patch.object(cleanup, "run", side_effect=refuse):
-            self.assertEqual(self.look()["failed"], ["second: git can't read this checkout"])
+        target = path / "src-tauri" / "target"
+        def refuse_prs(args, cwd):
+            if args[0] == "gh" and "acme/second" in args:
+                raise subprocess.CalledProcessError(1, args)
+            return self.fake_run(args, cwd)
+        for trouble, said in ((refuse, "second: git can't read this checkout"), (refuse_prs, "acme/second: ")):
+            with patch.object(cleanup, "run", side_effect=trouble):
+                failed = self.look()["failed"]
+                self.assertEqual((len(failed), failed[0][:len(said)]), (1, said))
+                report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+            self.assertEqual(([row["action"] for row in report["items"]], report["failed"]), (["removed"], []))
+            target.mkdir()
+            (target / "CACHEDIR.TAG").touch()
+
+    def test_a_folder_that_cannot_be_looked_in_is_not_taken_to_be_empty(self):
+        path = self.worktree("done", "app-a1b")
+        beside = self.folder.parent / "lib"
+        plain = self.home / "plain"
+        for folder in (beside, plain):
+            folder.mkdir()
+        self.agents.append({"agent": {"name": "c", "cwd": str(plain)}})
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        lstat = os.lstat
+        for place in (beside / ".beads", plain / ".git", self.repo / "node_modules", plain):
+            def hidden(one, **more):
+                if str(one) == str(place):
+                    raise PermissionError(13, "no", str(one))
+                return lstat(one, **more)
+            with patch.object(cleanup.os, "lstat", side_effect=hidden):
+                self.assertNotEqual(self.reasons().get("done"), "would-remove", place)
+        self.assertTrue(path.exists())
+
+    def test_a_check_that_fails_after_the_claim_brings_the_folder_back_as_a_skip(self):
+        path = self.worktree("done", "app-a1b")
+        asked = [0]
+        def slow(args, cwd):
+            if args[0] == "gh":
+                asked[0] += 1
+                if asked[0] == 3:
+                    raise subprocess.TimeoutExpired(args, 30)
+            return self.fake_run(args, cwd)
+        with patch.object(cleanup, "run", side_effect=slow):
             report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
-        self.assertEqual(([row["action"] for row in report["items"]], report["failed"]), (["removed"], []))
+        self.assertEqual((asked[0], [row["action"] for row in report["items"]]), (3, ["skip"]))
+        self.assertIn("timed out", report["items"][0]["reason"])
+        self.assertTrue((path / "src-tauri" / "target" / "big").exists())
+
+    def test_a_folder_gone_as_it_is_claimed_leaves_nothing_behind(self):
+        path = self.worktree("done", "app-a1b")
+        target = path / "src-tauri" / "target"
+        rename = os.rename
+        def gone(old, new):
+            shutil.rmtree(old)
+            rename(old, new)
+        with patch.object(cleanup.os, "rename", side_effect=gone):
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual([row["action"] for row in report["items"]], ["skip"])
+        self.assertEqual(list(target.parent.iterdir()), [])
+
+    def test_the_command_line_takes_only_the_folder_it_names_and_waits_for_no_other_run(self):
+        path = self.worktree("done", "app-a1b")
+        modules = path / "node_modules"
+        modules.mkdir()
+        (modules / ".package-lock.json").touch()
+        for one in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, one, signal.getsignal(one))
+        manifest = ["--apply", "--manifest", str(self.home / "m.jsonl")]
+        def ask(*args):
+            with patch.object(sys, "argv", ["x", *args, *manifest]), contextlib.redirect_stdout(io.StringIO()) as said:
+                cleanup.main()
+            return json.loads(said.getvalue())
+        with patch.object(cleanup.time, "time", return_value=time.time() + 3 * cleanup.DAY):
+            report = ask("--project", str(self.folder), "--only", str(path), "--artifact", "src-tauri/target")
+        self.assertEqual([(row["artifact"], row["action"]) for row in report["items"]], [("src-tauri/target", "removed")])
+        self.assertTrue(modules.exists())
+        with cleanup.alone(), patch.object(cleanup, "clean") as clean:
+            self.assertEqual(ask("--root", str(self.folder))["mode"], "refused")
+        clean.assert_not_called()
 
     def test_a_worktree_whose_repo_cannot_be_read_is_not_said_to_be_cleared(self):
         path = self.worktree("done", "app-a1b")
@@ -996,7 +1070,7 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain", at=path), "")
 
     def test_project_flags_need_a_project(self):
-        for flags in (["--swarm", "x"], ["--only", "/x"]):
+        for flags in (["--swarm", "x"], ["--only", "/x"], ["--artifact", "node_modules"]):
             with contextlib.redirect_stderr(io.StringIO()), patch.object(sys, "argv", ["x", "--root", "/r", *flags]), self.assertRaises(SystemExit):
                 cleanup.main()
 
