@@ -17,10 +17,14 @@ try {
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
   const card = page.locator('.card[data-bead="yoke-7k2.6"]');
   await card.waitFor();
-  const look = (sel) => page.locator(sel).first().evaluate((el) => {
+  // Found and read in one step in the page: a redraw between the two leaves a replaced element, whose
+  // computed style is empty.
+  const look = async (sel) => (await page.waitForFunction((s) => {
+    const el = document.querySelector(s);
+    if (!el) return null;
     const c = getComputedStyle(el);
     return { text: el.textContent, border: c.borderTopColor, background: c.backgroundColor };
-  });
+  }, sel)).jsonValue();
   const onCard = await look('.card[data-bead="yoke-7k2.6"] .risk-pill');
   console.log({ onCard });
   assert.equal(onCard.text, 'Medium');

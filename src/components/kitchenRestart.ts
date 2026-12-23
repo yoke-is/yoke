@@ -1,30 +1,60 @@
-import { call, refreshProject, showNotice } from "../app";
+import { call, refreshProject, showNotice, state } from "../app";
 import { controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project } from "../logic";
-import { RESTART_FAILED, RESTART_STARTING, type Restart } from "../kitchenRestartLogic";
+import { RESTART_FAILED, RESTART_STARTING, restartOf, type Restart } from "../kitchenRestartLogic";
+
+/** The failures whose Details the person opened. */
+const detailsOpen = new Set<string>();
+
+// The panel is drawn again on every poll, and a new alert node is read out each time, so screen
+// readers hear a failure from one region outside the redrawn window, a line each.
+const live = document.body.appendChild(h("div", { class: "visually-hidden restart-live", "aria-live": "assertive" }));
+const said = new Map<string, HTMLElement>();
+
+/** One project's failure, by its error: the same one until its status is anything else. */
+const failureKey = (project: string, details: string) => `${project}:${details}`;
+
+/** Says each failed restart drawn in `root` that wasn't said yet, and forgets those that are over. */
+export function announceRestarts(root: ParentNode) {
+  const failures = new Set([...state.status].map(([id, st]) => {
+    const r = restartOf(st);
+    return r?.state === "failed" ? failureKey(id, r.details) : null;
+  }));
+  for (const [failure, line] of said) if (!failures.has(failure)) {
+    line.remove();
+    said.delete(failure);
+  }
+  for (const note of root.querySelectorAll<HTMLElement>(".restart-failed")) {
+    const failure = note.dataset.failure!;
+    if (!said.has(failure)) said.set(failure, live.appendChild(h("p", {}, note.firstElementChild!.textContent!)));
+  }
+}
 
 /** The agents panel's note while Yoke starts a project's agents again, or after it couldn't: plain
- *  words, a Try again, and kitchen's own error only under Details. */
-export function restartNote(p: Project, r: Restart): HTMLElement {
-  if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, RESTART_STARTING);
+ *  words, a Try again, and kitchen's own error only under Details. `says` words it for agents that
+ *  aren't the panel's own project's. */
+export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : RESTART_FAILED): HTMLElement {
+  if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, says);
+  const failure = failureKey(p.id, r.details);
   const retry = withContext(
     button("Try again", () => void tryAgain(p), "btn restart-retry"),
     controlContext(`Start ${p.name}'s agents again`, p),
   );
-  return h(
-    "div",
-    { class: "note restart-failed", role: "alert" },
-    h("p", {}, RESTART_FAILED),
-    retry,
-    h("details", { class: "restart-details" }, h("summary", {}, "Details"), h("p", {}, r.details)),
-  );
+  const details = h("details", { class: "restart-details" }, focusKeyed(h("summary", {}, "Details"), `restart-details:${p.id}`), h("p", {}, r.details));
+  details.open = detailsOpen.has(failure);
+  details.addEventListener("toggle", () => {
+    if (details.isConnected) detailsOpen[details.open ? "add" : "delete"](failure);
+  });
+  return h("div", { class: "note restart-failed", "data-failure": failure }, h("p", {}, says), retry, details);
 }
 
 async function tryAgain(p: Project) {
   try {
     const why = await call<string | null>("retry_kitchen_restart", { id: p.id });
     if (why) showNotice(why);
+    // It has started, and can fail again before the next read: that failure is a new one.
+    else state.status.set(p.id, { kind: "restarting", message: RESTART_STARTING });
   } catch (e) {
     showNotice(plainWords(call, e));
   }
