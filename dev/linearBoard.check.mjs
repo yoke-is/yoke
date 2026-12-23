@@ -30,9 +30,10 @@ try {
 
   // The state a project connected by an earlier version is in.
   await page.evaluate(async () => {
-    const { call, state, refreshProject, render } = await import('/src/app.ts');
+    const { state, refreshProject, render } = await import('/src/app.ts');
     const p = state.projects.find((q) => q.id === state.selected);
-    p.task_tracker = await call('change_task_tracker', { id: p.id, selection: { key: 'k', destination: {} } });
+    p.task_tracker = 'linear';
+    localStorage.setItem('yoke-mock-projects', JSON.stringify(state.projects));
     render();
     await refreshProject(p.id);
   });

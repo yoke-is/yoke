@@ -33,7 +33,7 @@ vi.mock("./inboxCard", () => ({ openInboxCard: vi.fn() }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
 vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: (p: { id: string }) => (world.red && p.id === "q" ? { color: "red", why: "Can't reach imac" } : null) }));
 vi.mock("../room", () => ({ heldRequests: () => world.held, answerHeld: vi.fn(), roomMembers: () => [] }));
-vi.mock("../agentPrompts", () => ({ realPrompts: (p: string) => (p === "p" ? world.prompts : []) }));
+vi.mock("../agentPrompts", () => ({ realPrompts: (p: string) => (p === "p" ? world.prompts : []), listsPrompts: (p: string) => p === "p" && world.prompts.length > 0 }));
 vi.mock("./promptCard", () => ({ promptCards: () => world.prompts.map((t) => { const d = document.createElement("div"); d.className = "prompt"; d.textContent = t; return d; }) }));
 
 const bead = (id: string, title: string): Bead => ({ id, title, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
@@ -130,16 +130,16 @@ it("the Inbox says what its count is made of, and each part goes to its section,
   const el = view.inboxView();
   document.body.replaceChildren(el);
   expect(text(el.querySelector(".inbox-sum > span"))).toBe("12 waiting:");
-  expect(jumps(el)).toEqual(["Merge approvals 1", "Needs you 1", "Only you can do 3", "Tasks that need you 2", "Requests to your agents 1", "Projects that need you 1", "Direct messages 1", "Mentions 1", "New in your threads 1"]);
+  expect(jumps(el)).toEqual(["Merge approvals 1", "Requests to your agents 1", "Needs you 1", "Only you can do 3", "Tasks that need you 2", "Projects that need you 1", "Direct messages 1", "Mentions 1", "New in your threads 1"]);
   const section = el.querySelector<HTMLElement>("section[aria-label='Only you can do']")!;
   const scrolled = vi.fn();
   section.scrollIntoView = scrolled;
   expect(section.classList.contains("collapsed")).toBe(true);
-  [...el.querySelectorAll<HTMLButtonElement>(".inbox-sum button")][2].click();
+  [...el.querySelectorAll<HTMLButtonElement>(".inbox-sum button")][3].click();
   expect(section.classList.contains("collapsed")).toBe(false);
   expect(scrolled).toHaveBeenCalledOnce();
   // Pressed again, it stays open.
-  [...el.querySelectorAll<HTMLButtonElement>(".inbox-sum button")][2].click();
+  [...el.querySelectorAll<HTMLButtonElement>(".inbox-sum button")][3].click();
   expect(section.classList.contains("collapsed")).toBe(false);
 });
 

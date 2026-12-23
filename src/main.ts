@@ -30,14 +30,18 @@ import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { readsSame, shows } from "./arrivalRedraw";
-import { chat, dropReviewStatus, loadBots, noteDraw, startPolling, threadTurns } from "./chat";
+import { chat, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
+import { leaveThread, threadPanel } from "./components/threadPanel";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
+import { ticketPanel } from "./components/ticketPanel";
+import { roomForTicket } from "./components/ticketRoom";
+import { provideTicket } from "./supportTicket";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { personPanel } from "./components/personPanel";
@@ -59,11 +63,13 @@ import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { shortClipModal } from "./components/shortClip";
+import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
+import { showWindowTitle } from "./windowTitle";
 import { stopBar, watchStop } from "./stop";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
@@ -155,6 +161,7 @@ function render(came?: ReadonlySet<string>) {
       dialog.dataset.scrollScope = `dialog:${project}:${dialog.getAttribute("aria-label") ?? dialog.className}`;
     }
   });
+  announceRestarts(root);
   noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0);
 }
 
@@ -177,7 +184,9 @@ function renderWindow(came?: ReadonlySet<string>) {
     void loadBots();
   }
   inSettings = state.mode.kind === "settings";
-  if (state.role === "fresh" && state.mode.kind !== "settings") {
+  const starting = state.role === "fresh" && state.mode.kind !== "settings";
+  showWindowTitle(starting || inSetup() ? undefined : selectedProject());
+  if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
     return;
@@ -245,6 +254,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) {
     chatHidden();
+    leaveThread();
     dropChannelSettings();
     // So are the mentions being read there.
     watchMentionsRead(null, [], () => false);
@@ -252,14 +262,16 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // The log and the task take turns when both are requested. The task is laid over the normal view.
   // Settings and other modes leave it as it was: it shows again on the way back.
   if (p) keepAgentPanelFor(p.id);
-  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p) : null;
   const parts = new Map<string, HTMLElement>();
   const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
+  const thread = p && main.classList.contains("chat") ? threadPanel(p, side ? `${side.dataset.panel}|${side.getAttribute("aria-label")}` : "") : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;
     if (panel) panel.dataset.askProject = p.id;
     if (taskPanel) taskPanel.dataset.askProject = p.id;
+    if (thread) thread.dataset.askProject = p.id;
   }
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board") && !taskPanel) stopBoard();
@@ -267,7 +279,6 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
-  dropReviewStatus(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
@@ -291,7 +302,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     const panelOpen = !projectsOpen && !taskPanel && !!(side || (agents && guestPane === "agents"));
     const taskOpen = !projectsOpen && !!taskPanel;
     // Keep the thread laid out so opening a pane preserves its scroll position and draft.
-    main.inert = projectsOpen || panelOpen || taskOpen;
+    const threadOpen = !projectsOpen && !panelOpen && !taskOpen && !!thread;
+    if (thread) thread.inert = !threadOpen;
+    main.inert = projectsOpen || panelOpen || taskOpen || threadOpen;
     nav.inert = !projectsOpen;
     if (panel) panel.inert = !panelOpen;
     if (taskPanel) taskPanel.inert = !taskOpen;
@@ -304,10 +317,11 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     main.inert = false;
     if (panel) panel.inert = false;
     if (taskPanel) taskPanel.inert = false;
+    if (thread) thread.inert = false;
   }
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
-    compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
+    compact ? bar : nav, compact ? nav : bar, main, panel, thread, taskPanel,
     settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side ? paneHandle("panel") : null), liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
@@ -368,6 +382,7 @@ function start() {
   startLights();
   startPolling();
   startDmPolling();
+  provideTicket(roomForTicket);
   startHandsPolling();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
@@ -440,6 +455,7 @@ async function boot() {
   void startUpdates(updateSafety);
   watchStop();
   watchChannels();
+  watchThreads();
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();
