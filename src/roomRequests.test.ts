@@ -11,6 +11,8 @@ const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => events);
 const chat = vi.hoisted(() => ({ replaceThread: vi.fn() }));
 vi.mock("./chat", () => chat);
+const signin = vi.hoisted(() => ({ person: null as { user_id: string } | null }));
+vi.mock("./signin", async (real) => ({ ...(await real<typeof import("./signin")>()), signedInPerson: () => signin.person }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("./components/toast", () => ({ toast }));
 
@@ -139,21 +141,142 @@ it("an open Share drops the error of a failed read once the next read works, tho
   }
 });
 
-it("doesn't read again by itself after a read that failed with no change since", async () => {
-  const p = await openProject();
-  answers((cmd) => {
-    if (cmd === "room_view") throw new Error("Sharing store is locked");
-    return cmd === "chat_history" ? [] : null;
-  });
-  app.call.mockClear();
-  app.render.mockImplementation(() => void roomFacts(p as never));
+it("after a read that failed with no change since, reads again by itself later, not at once", async () => {
+  vi.useFakeTimers();
   try {
+    const p = await openProject();
+    let held: object[] | null = null;
+    answers((cmd) => {
+      if (cmd === "room_view") {
+        if (!held) throw new Error("Sharing store is locked");
+        return room(...held);
+      }
+      return cmd === "chat_history" ? [] : null;
+    });
+    app.call.mockClear();
+    app.render.mockImplementation(() => void roomFacts(p as never));
+    const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length;
     await changed(p.id);
-    await new Promise((r) => setTimeout(r, 20));
+    // No fast loop: an open Share that draws the error doesn't read again.
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(reads()).toBe(1);
+    expect(roomFacts(p as never).textContent).toContain("Could not read this project's sharing state. Try again.");
+    // A request held meanwhile, with no room change to say so.
+    held = [hire("h1", "builder-andi", Date.now() + 1000)];
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads()).toBe(2);
+    expect(listed(p)).toEqual(["h1"]);
+    expect(banners().length).toBe(1);
+    expect(roomFacts(p as never).textContent).not.toContain("Could not read");
+    // Read, it isn't read again, or told of again.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(reads()).toBe(2);
+    expect(banners().length).toBe(1);
   } finally {
     app.render.mockReset();
+    vi.useRealTimers();
   }
-  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length).toBe(1);
+});
+
+it("a read that keeps failing is tried less and less often, and one timer at a time", async () => {
+  vi.useFakeTimers();
+  try {
+    const p = await openProject();
+    answers((cmd) => {
+      if (cmd === "room_view") throw new Error("Sharing store is locked");
+      return cmd === "chat_history" ? [] : null;
+    });
+    app.call.mockClear();
+    let draws = 0;
+    app.render.mockImplementation(() => void (++draws, roomFacts(p as never)));
+    const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length;
+    // Two changes that both fail leave one retry, not two.
+    await changed(p.id);
+    await changed(p.id);
+    expect(reads()).toBe(2);
+    // 30 s, then 1 min, then 2 min after that.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads()).toBe(3);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(reads()).toBe(3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads()).toBe(4);
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(reads()).toBe(4);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads()).toBe(5);
+    // Never more than one every 15 minutes, however long it fails.
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    // At 4, 8, 15, 15 and 15 minutes after each.
+    expect(reads()).toBe(10);
+    expect(draws).toBeLessThan(20);
+    expect(roomFacts(p as never).textContent).toContain("Could not read this project's sharing state. Try again.");
+  } finally {
+    app.render.mockReset();
+    vi.useRealTimers();
+  }
+});
+
+it("stops reading a failing room again once its project is removed or its person signs out, even mid-read", async () => {
+  vi.useFakeTimers();
+  try {
+    const failing = (cmd: string) => {
+      if (cmd === "room_view") throw new Error("Sharing store is locked");
+      return cmd === "chat_history" ? [] : null;
+    };
+    const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length;
+    // Removed while its retry waits.
+    const removed = await openProject();
+    answers(failing);
+    await changed(removed.id);
+    app.state.projects = [];
+    // Signed out while a read is out: it fails after, and sets no retry.
+    signin.person = { user_id: "u-host" };
+    const left = await openProject();
+    let fail!: (e: Error) => void;
+    answers((cmd) => (cmd === "room_view" ? new Promise((_, no) => (fail = no)) : failing(cmd)));
+    const out = changed(left.id);
+    await vi.waitFor(() => expect(fail).toBeDefined());
+    signin.person = null;
+    fail(new Error("Sharing store is locked"));
+    await out;
+    app.call.mockClear();
+    answers(failing);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(reads()).toBe(0);
+  } finally {
+    signin.person = null;
+    vi.useRealTimers();
+  }
+});
+
+it("stops reading a room again once its saved sharing is forgotten, though a read out then fails after", async () => {
+  vi.useFakeTimers();
+  try {
+    const p = project();
+    const unreadable = { kind: "unreadable_room", message: "This project's saved sharing can't be read." };
+    answers((cmd) => {
+      if (cmd === "room_view") throw unreadable;
+      return cmd === "chat_history" ? [] : null;
+    });
+    await changed(p.id);
+    let fail!: (e: unknown) => void;
+    answers((cmd) => (cmd === "room_view" ? new Promise((_, no) => (fail = no)) : cmd === "chat_history" ? [] : null));
+    const out = changed(p.id);
+    await vi.waitFor(() => expect(fail).toBeDefined());
+    const press = (words: string) => [...roomFacts(p as never).querySelectorAll("button")].find((b) => b.textContent === words)!.click();
+    press("Forget saved sharing…");
+    press("Forget");
+    await vi.waitFor(() => expect(app.call.mock.calls.some(([cmd, args]) => cmd === "room_act" && (args as { act: string }).act === "close")).toBe(true));
+    await vi.advanceTimersByTimeAsync(0);
+    fail(unreadable);
+    await out;
+    app.call.mockClear();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("lists a request kept from before Yoke opened, once a swarm that was being prepared is ready", async () => {

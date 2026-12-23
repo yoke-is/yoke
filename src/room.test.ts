@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 
-const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), awaitsSignIn: () => false }));
+const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), awaitsSignIn: () => false, signedInPerson: () => null }));
 vi.mock("./signin", () => auth);
 
 const { watchRelay, prepareInvite, roomFacts, memberAvatars, waitingCards, liveServerMove, liveServerMoveKey, PEEK_RETRY_MS } = await import("./room");
