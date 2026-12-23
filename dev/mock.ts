@@ -101,6 +101,8 @@
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
+//   idsshown            a host message in the chat has a link for anyone, hidden before Hide hid task,
+//                       epic and PR numbers
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
@@ -254,7 +256,7 @@ import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, 
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
-import { itemShareMock, madeBeforeMock } from "./mockItemShare";
+import { IDS_SHOWN_MESSAGE, itemShareMock, madeBeforeMock } from "./mockItemShare";
 import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
@@ -1144,6 +1146,9 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
   said("01MSGDESIGN1", "Let's settle the icon before anyone else sees it.", "c-design", 12);
   said("01MSGHIRING1", "Bo, two candidates for the support role are in.", "c-hiring", 8);
 }
+if (params.has("idsshown") && !thread(seed[0].id).some((e) => e.id === IDS_SHOWN_MESSAGE))
+  // Not record(): that announces the line, and nothing answers an event until mockIPC below.
+  localStorage.setItem(threadKey(seed[0].id), JSON.stringify([...thread(seed[0].id), { type: "sent", id: IDS_SHOWN_MESSAGE, at: Date.now() - 10 * 60_000, text: "Ship task-mb2 once PR 41 is merged.", to: seed[0].id, label: "AD" }]));
 if (params.has("dms") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGDMPRIYA"))
   record("01SEEDLOCAL", { type: "sent", id: "01MSGDMPRIYA", at: Date.now() - 30 * 60_000, text: "I'll take the onboarding copy pass this afternoon.", to: "AP", label: "AP", author: { id: "m0", name: "Priya Nair", role: "guest" } } as ChatEvent);
 if (params.has("personpanel") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGPANEL1")) {
@@ -1621,7 +1626,7 @@ mockIPC(async (cmd, args) => {
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost");
-  if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null);
+  if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null, params.has("idsshown") ? load()[0].id : null);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
     // `?worker-slow`: sign-in answers take 3 s, so a code typed meanwhile can be watched surviving

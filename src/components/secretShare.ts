@@ -17,6 +17,8 @@ export type SecretShareLink = Readonly<{
   pending?: "visibility" | "revoke";
   /** Made for anyone before Hide sensitive data: its page still shows the original text. */
   made_before?: boolean;
+  /** A message's link sealed with Hide sensitive data before it hid task, epic and PR numbers. */
+  ids_shown?: boolean;
   /** Its address works once the Mac has sent the item, which it hasn't yet. */
   sending?: boolean;
   /** A live stream's end, when its server ends it by itself, in ms since the epoch. */
@@ -74,12 +76,14 @@ function rememberVisibility(visibility: SecretLinkVisibility, version: number, s
   try { localStorage.setItem(choice.key, visibility); } catch { /* storage may be unavailable */ }
 }
 
-/** How the dialog opens. With `create`, it makes the item's link at once when there is none. `made`
- *  hears the address of the link it opened with or made, or null when there is none; `copied` settles
- *  true once that address is on the clipboard. */
-export type SecretShareOpening = { create?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
+/** How the dialog opens. With `create`, it makes the item's link at once when there is none; with
+ *  `again`, it makes a link that still shows ids again at once. `made` hears the address of the link
+ *  it opened with or made, or null when there is none; `copied` settles true once that address is on
+ *  the clipboard. */
+export type SecretShareOpening = { create?: boolean; again?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
 export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
+export const IDS_SHOWN = "Made before Hide sensitive data hid task, epic and PR numbers, so this link still shows them. Make it again to hide them: the old link stops opening.";
 
 /** An action that ended well and has already said so in the status line. */
 class Settled extends Error {}
@@ -119,6 +123,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const status = h("p", { role: "status", "aria-atomic": "true", class: "secret-share-status" });
   const hiding = hideSensitiveControl((next) => change(visibility, next));
   const madeBefore = h("p", { class: "made-before-hide" }, MADE_BEFORE_HIDE);
+  const makeAgain = button("Make link again", () => remake(), "btn make-link-again");
+  const idsShown = h("div", { class: "ids-shown" }, h("p", {}, IDS_SHOWN), makeAgain);
   const address = h("input", { "aria-label": "Secret link", readonly: "", type: "url" });
   const noLink = h("span", { class: "secret-share-muted" }, "No link yet");
   const linkLabel = document.createTextNode("Create link");
@@ -300,6 +306,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     else if (!hiding.element.isConnected) description.after(hiding.element);
     if (!before) madeBefore.remove();
     else if (!madeBefore.isConnected) description.after(madeBefore);
+    const ids = !!link?.ids_shown && !link.pending && visibility === "anyone";
+    if (!ids) idsShown.remove();
+    else if (!idsShown.isConnected) hiding.element.after(idsShown);
+    makeAgain.disabled = busy;
     hiding.input.checked = hide;
     hiding.input.disabled = busy || !!link?.pending || !!link?.sending || hideLocked() || (!!item.stream && !!link);
     const pending = link?.pending;
@@ -422,6 +432,27 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       }
     }, true);
   }
+  /** Makes a message link that still shows ids again for the audience it has, ids hidden. */
+  function remake() {
+    const current = link;
+    if (!current?.ids_shown || current.pending) return Promise.resolve();
+    return run("making the link again", "", "Couldn't make the link again.", async () => {
+      making = "Making the link again…";
+      refresh();
+      try {
+        link = await actions.setVisibility(current, current.visibility, current.hide ?? true, lifetime.signal);
+      } catch (error) {
+        link = { ...current, url: "", pending: "visibility" };
+        throw error;
+      }
+      visibility = link.visibility;
+      hide = link.hide ?? hide;
+      if (dialog.open) {
+        status.textContent = "Made a new link with task, epic and PR numbers hidden. The old one no longer opens.";
+        throw new Settled();
+      }
+    }, true);
+  }
   select.addEventListener("change", () => {
     const next = select.value === "members" ? "members" : "anyone";
     if (next === visibility && !streamUnsure()) return;
@@ -457,7 +488,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     handed = true;
     opening.made?.(link && !link.pending ? link.url : null);
   };
-  if (opening.create && !link) {
+  if (opening.again && link?.ids_shown) void remake().finally(hand);
+  else if (opening.create && !link) {
     void run("creating a link", "", "Couldn't create the link.", () => make(hand), true).finally(hand);
   } else {
     hand();
