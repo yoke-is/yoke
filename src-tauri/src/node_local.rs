@@ -666,7 +666,11 @@ pub fn stop_agent(home: &Path, agent: &str) -> Result<String, String> {
     let body = ask(&contract::dir(home), "agent.stop", json!({"agent": agent})).map_err(|e| {
         // Processes that outlived the stop are the agent's state, not a fault of the node.
         match e.strip_prefix(REFUSED) {
-            Some(why) if why == contract::STILL_RUNNING => why.to_string(),
+            Some(why)
+                if [contract::STILL_RUNNING, contract::STILL_RUNNING_BEFORE].contains(&why) =>
+            {
+                why.to_string()
+            }
             _ => e,
         }
     })?;
@@ -690,6 +694,33 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
         Err(e) if e == NOT_RUNNING => Ok(Vec::new()),
         Err(e) => Err(e),
     }
+}
+
+/// This Mac's own agents that may still run, across its projects: each one's name and kind,
+/// once per name. A Concierge stays with its own project. A node that isn't running, or doesn't
+/// answer, runs none that can be offered.
+pub fn own_agents(home: &Path) -> Vec<(String, String)> {
+    match ask(&contract::dir(home), "agent.list", json!({})) {
+        Ok(body) => own_of(&body["agents"]),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn own_of(agents: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for a in agents.as_array().into_iter().flatten() {
+        let ended = matches!(a["life"].as_str(), Some("exited" | "stopped"));
+        if ended || a["role"] == "concierge" {
+            continue;
+        }
+        let (Some(name), Some(runtime)) = (a["name"].as_str(), a["runtime"].as_str()) else {
+            continue;
+        };
+        if !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            out.push((name.into(), runtime.into()));
+        }
+    }
+    out
 }
 
 fn shown(agents: &Value, project: &str) -> Vec<Value> {
@@ -1000,14 +1031,22 @@ mod tests {
 
     #[test]
     fn a_stop_that_leaves_processes_running_says_so_in_a_plain_sentence() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(contract::dir(d.path())).unwrap();
-        stand_in(&contract::dir(d.path()), |id| {
-            Message::error(id, contract::STILL_RUNNING)
-        });
-        let e = stop_agent(d.path(), "a1").unwrap_err();
+        let said = |answer: fn(&str) -> Message| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(contract::dir(d.path())).unwrap();
+            stand_in(&contract::dir(d.path()), answer);
+            format!(
+                "Atlas didn't stop: {}",
+                stop_agent(d.path(), "a1").unwrap_err()
+            )
+        };
         assert_eq!(
-            format!("Atlas didn't stop: {e}"),
+            said(|id| Message::error(id, contract::STILL_RUNNING)),
+            "Atlas didn't stop: some of its processes may still be running."
+        );
+        // A node from an older Yoke stays while agents run on it.
+        assert_eq!(
+            said(|id| Message::error(id, "some of its processes are still running.")),
             "Atlas didn't stop: some of its processes are still running."
         );
 
@@ -1454,6 +1493,27 @@ mod tests {
         assert!(e.starts_with("couldn't copy the node"), "{e}");
         assert_eq!(mac.asked(), "replace\ncancel\n");
         assert_eq!(mac.did(), (String::new(), false));
+    }
+
+    #[test]
+    fn own_agents_are_those_that_may_run_once_per_name_without_a_concierge() {
+        let agents = json!([
+            {"name": "scout", "runtime": "claude", "life": "running", "project": "a"},
+            {"name": "Scout", "runtime": "claude", "life": "running", "project": "b"},
+            {"name": "probe", "runtime": "codex", "life": "starting", "project": "a"},
+            {"name": "old", "runtime": "claude", "life": "exited", "project": "a"},
+            {"name": "gone", "runtime": "claude", "life": "stopped", "project": "a"},
+            {"name": "AD", "runtime": "claude", "life": "running", "role": "concierge", "project": "a"},
+            {"name": "odd", "life": "running", "project": "a"}
+        ]);
+        assert_eq!(
+            own_of(&agents),
+            [
+                ("scout".to_string(), "claude".to_string()),
+                ("probe".to_string(), "codex".to_string())
+            ]
+        );
+        assert!(own_of(&json!(null)).is_empty());
     }
 
     #[test]
