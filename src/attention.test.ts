@@ -278,6 +278,39 @@ describe("a mention in a channel that isn't on screen", () => {
     expect(toast).toHaveBeenCalledTimes(1);
   });
 
+  it("reads them once more for a mention that came during a read, which may not have it", async () => {
+    const { note } = await open("host");
+    const reads: (() => void)[] = [];
+    channels.refresh.mockImplementation(() => new Promise<void>((done) => { reads.push(done); }));
+    note([said("a", "@Mark one")]);
+    note([said("a", "@Mark one"), said("b", "@Mark two")]);
+    reads[0]();
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    expect(toast).not.toHaveBeenCalled();
+    placed.b = "design";
+    reads[1]();
+    await vi.waitFor(() => expect(toast.mock.calls).toEqual([["Sam mentioned you in #Design review: @Mark two", { plain: true }]]));
+    await new Promise((done) => setTimeout(done));
+    expect(reads).toHaveLength(2);
+  });
+
+  it("keeps one from while away on the badge until its channel is known, whichever the banner names", async () => {
+    const { note, see } = await open("host");
+    let read = () => {};
+    channels.refresh.mockImplementation(() => new Promise<void>((done) => { read = done; }));
+    front = false;
+    placed.b = "general";
+    note([said("a", "@Mark one"), said("b", "@Mark two")]);
+    expect(banners()).toHaveLength(1);
+    expect(channels.refresh).toHaveBeenCalledTimes(1);
+    front = true;
+    see();
+    expect(badge()).toEqual({ count: 1 });
+    // Known to be in General, on screen, it is read.
+    read();
+    await vi.waitFor(() => expect(badge()).toEqual({ count: null }));
+  });
+
   it("is in General when the channels still record none, or can't be read", async () => {
     const { note } = await open("host");
     note([said("a", "@Mark one")]);
