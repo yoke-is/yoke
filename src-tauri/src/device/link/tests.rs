@@ -92,18 +92,22 @@ impl World {
 /// The code exchange between `new` and `old`, the person confirming on both Macs: what each
 /// side's screen covered.
 fn paired(new: &DeviceKey, old: &DeviceKey) -> (Compared, Compared) {
-    let ctx = context(ANN);
+    paired_as(ANN, new, old)
+}
+
+fn paired_as(user: &str, new: &DeviceKey, old: &DeviceKey) -> (Compared, Compared) {
+    let ctx = context(user);
     let (n, commit) = Newcomer::start(&ctx, new.public());
     let (a, answer) = Answerer::answer(
         &ctx,
-        ANN,
+        user,
         &commit,
         old.public(),
         &Mismatches::default(),
         NOW,
     )
     .unwrap();
-    let (reveal, mine) = n.answered(&answer, ANN).unwrap();
+    let (reveal, mine) = n.answered(&answer, user).unwrap();
     let theirs = a.revealed(&reveal).unwrap();
     assert_eq!(mine.code(), theirs.code());
     let ok = Mismatches::default();
@@ -571,6 +575,13 @@ fn the_new_mac_refuses_a_statement_that_isnt_its_own_addition() {
     let new = DeviceKey::random();
     let (mine, theirs) = paired(&new, &w.old);
     let good = HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW).unwrap();
+    let elsewhere = |edit: fn(&mut Body)| {
+        resigned(&w, &good, |b| {
+            let mut body = b.statement.body.clone();
+            edit(&mut body);
+            b.statement = Statement::sign(&w.old, body);
+        })
+    };
     let restated = |claim: Option<Claim>, chain: Option<&str>| {
         resigned(&w, &good, |b| {
             let mut body = b.statement.body.clone();
@@ -598,6 +609,8 @@ fn the_new_mac_refuses_a_statement_that_isnt_its_own_addition() {
         restated(Some(someone_else), None),
         restated(Some(revoke), None),
         restated(None, Some("another-chain")),
+        elsewhere(|b| b.room = "room-2".into()),
+        elsewhere(|b| b.member = "user_bob".into()),
     ] {
         assert_eq!(bad.open(&new, &mine).err(), Some(LinkRefusal::BadStatement));
     }
@@ -672,4 +685,120 @@ fn a_statement_held_for_the_old_macs_revocation_gets_no_row_and_raises_no_number
     }
     // Held once; delivered again, it changes nothing.
     assert_eq!(writes, 2);
+}
+
+#[test]
+fn a_room_another_account_joined_on_the_old_mac_is_not_handed_over() {
+    let w = world();
+    let new = DeviceKey::random();
+    // Bob signs in on the Mac where Ann joined the room, and links a new Mac of his own.
+    let (_, bobs) = paired_as("user_bob", &new, &w.old);
+    assert_eq!(
+        HandOver::make(&w.old, &bobs, w.held(), "Bob's iMac", NOW).err(),
+        Some(LinkRefusal::OtherPerson)
+    );
+    assert!(HandOver::all(&w.old, &bobs, [w.held()], "Bob's iMac", NOW).is_empty());
+    // Nor does his new Mac take one from an old Mac that made it anyway.
+    let (mine, theirs) = paired(&new, &w.old);
+    let anns = HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW).unwrap();
+    let as_bob = Compared {
+        context: context("user_bob"),
+        ..mine.clone()
+    };
+    assert_eq!(
+        anns.open(&new, &as_bob).err(),
+        Some(LinkRefusal::OtherPerson)
+    );
+    assert!(anns.open(&new, &mine).is_ok());
+}
+
+#[test]
+fn a_mac_the_host_revoked_is_not_handed_the_keys_again() {
+    let mut w = world();
+    let new = DeviceKey::random();
+    let id = new.id();
+    let n = RoomNumbers::new(&w.kc);
+    let added =
+        w.h.change(
+            &w.host,
+            &n,
+            |_| Ok(()),
+            NOW,
+            |h, host| h.admit_device(host, ANN, new.public(), "Ann's iMac", NOW),
+        )
+        .unwrap()
+        .released;
+    for c in added {
+        w.view.apply(&c).unwrap();
+        w.chain.push(c);
+    }
+    let (mine, theirs) = paired(&new, &w.old);
+    // Still in the chain, a Mac that lost its files is handed them again.
+    let before = HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW).unwrap();
+    assert!(before.open(&new, &mine).is_ok());
+
+    let revoked =
+        w.h.change(
+            &w.host,
+            &n,
+            |_| Ok(()),
+            NOW,
+            |h, host| h.host_revoke(host, ANN, &id, Vec::new(), NOW).unwrap(),
+        )
+        .unwrap()
+        .released;
+    for c in revoked {
+        w.view.apply(&c).unwrap();
+        w.chain.push(c);
+    }
+    assert_eq!(
+        HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW).err(),
+        Some(LinkRefusal::Revoked)
+    );
+    // Nor does the new Mac take one whose chain says so.
+    let told = resigned(&w, &before, |b| b.countersigns = w.chain.clone());
+    assert_eq!(told.open(&new, &mine).err(), Some(LinkRefusal::Revoked));
+}
+
+#[test]
+fn a_mac_whose_revocation_waits_for_the_host_is_handed_nothing() {
+    let mut w = world();
+    let new = DeviceKey::random();
+    let revoke = Statement::sign(
+        &w.old,
+        Body {
+            room: ROOM.into(),
+            member: ANN.into(),
+            chain: w.view.chain.clone(),
+            claim: Claim::Revoke {
+                target: new.id(),
+                keep: Vec::new(),
+                listed: Vec::new(),
+                at: NOW,
+            },
+        },
+    );
+    assert!(w.view.note_revocation(&revoke));
+    let (_, theirs) = paired(&new, &w.old);
+    assert_eq!(
+        HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW).err(),
+        Some(LinkRefusal::Revoked)
+    );
+}
+
+#[test]
+fn keys_of_another_room_are_not_handed_over_under_this_ones_chain() {
+    let w = world();
+    let new = DeviceKey::random();
+    let (_, theirs) = paired(&new, &w.old);
+    let mut keys = w.keys.clone();
+    keys.room = "room-2".into();
+    let held = Held {
+        keys: &keys,
+        ..w.held()
+    };
+    assert_eq!(
+        HandOver::make(&w.old, &theirs, held, "Ann's iMac", NOW).err(),
+        Some(LinkRefusal::BadChain)
+    );
 }
