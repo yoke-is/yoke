@@ -55,11 +55,6 @@ export function inChannel<T extends { id: string; posted?: boolean }>(turns: rea
   return turns.filter((t) => channelOf(t, view) === channel);
 }
 
-/** The channel to show: the one chosen, while the project still has it; else General. */
-export function shownChannel(view: ChannelsView, chosen: string | undefined): string {
-  return chosen && view.channels.some((c) => c.id === chosen) ? chosen : GENERAL;
-}
-
 /** How a message names a channel: `#` and its name as one word, "#Design-review". */
 export function channelTag(name: string): string {
   return `#${name.trim().replace(/\s+/g, "-")}`;

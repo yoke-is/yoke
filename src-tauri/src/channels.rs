@@ -809,6 +809,7 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Interrupted { id, .. }
         | Event::Cancelled { id, .. }
         | Event::Reaction { id, .. }
+        | Event::AskedAgain { id, .. }
         | Event::AgentChat { id, .. } => Some(id),
         Event::Posted { .. } => None,
     }

@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnPlaces, eventKey, goneFrom, isQuiet, isRoomConversation, waitingAsksAt, type Author, type ChatEvent } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
 
 export interface InboxItem {
@@ -138,13 +138,14 @@ export function inboxOf(
   };
   for (const p of projects) {
     const events = (threads.get(p.id) ?? []) as ChatEvent[];
+    const { talk, at: places } = talkIn(events);
     // Each of the viewer's own messages, by id: who answers it is the agent or bot it went to.
     const mine = new Map<string, string>();
     const sentTo = new Map<string, string>();
     const cookOf = new Map<string, string>();
     // Asked about a selection: read in its Ask window, which the chat leaves out (a question waiting on the viewer aside).
     const askWindow = new Set<string>();
-    for (const e of events) {
+    for (const e of talk) {
       if (e.type === "sent" && isSelectionBlock(e.context)) askWindow.add(e.id);
       if (e.type === "sent" && e.cook) {
         sentTo.set(e.id, e.label);
@@ -175,12 +176,12 @@ export function inboxOf(
     const from = p.id in read ? firstNew(events, read[p.id]) : events.length;
     // By the reply the chat draws: a reviewer's edit after the cursor makes it new, even one that
     // keeps the question's words, while a second copy of a file doesn't.
-    const places = drawnPlaces(events);
-    const unseen = new Set(places.flatMap((d, i) => (i >= from && (d.place === i || d.edit) ? [d.key] : [])));
-    for (const { ask: e, at } of waitingAsksAt(events, viewer, p.reachable)) {
+    const drawn = drawnPlaces(talk);
+    const unseen = new Set(drawn.flatMap((d, i) => (places[i] >= from && (d.place === i || d.edit) ? [d.key] : [])));
+    for (const { ask: e, at } of waitingAsksAt(talk, viewer, p.reachable)) {
       if (!("text" in e)) continue;
       const by = asker(e);
-      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(places[at].key) ? { fresh: true as const } : {}) });
+      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }
     if (!(p.id in read)) continue;
     const gone = goneFrom(events);

@@ -93,6 +93,10 @@ struct Saved {
     plow_home: Option<String>,
     began: u64,
     human_at: u64,
+    /// When it last turned Away (milliseconds since the epoch): the host's message sent in Yoke
+    /// after this brings it back Here.
+    #[serde(default)]
+    away_since: u64,
     cursors: BTreeMap<String, Cursor>,
     jobs: Vec<Job>,
     problem: Option<String>,
@@ -107,6 +111,7 @@ impl Saved {
             plow_home: None,
             began: now,
             human_at: now,
+            away_since: 0,
             cursors: BTreeMap::new(),
             jobs: Vec::new(),
             problem: None,
@@ -193,6 +198,11 @@ impl Presence {
         let fresh = loaded.is_none();
         let mut state = loaded.unwrap_or_else(|| Saved::new(now));
         let old = state.clone();
+        // Saved Away before it said since when: Away from now on, so old messages don't end it.
+        // After `old`, so the stamp is saved and holds still from then on.
+        if state.mode == Mode::Away && state.away_since == 0 {
+            state.away_since = now;
+        }
         let value = change(&mut state)?;
         if fresh || state != old {
             self.audit(&old, &state, now)?;
@@ -263,6 +273,10 @@ impl Presence {
             }
             if mode == Mode::Here {
                 s.acknowledge(now);
+            } else {
+                // Each press of Away counts, even when already Away: a message read after it but
+                // sent before it doesn't undo the press.
+                s.away_since = now;
             }
             s.mode = mode;
             s.automatic = false;
@@ -374,10 +388,16 @@ impl Presence {
                 let cursor = s.cursors.get(&p.id).map_or(0, |c| c.rows);
                 if cursor <= events.len() {
                     for (index, event) in events.iter().enumerate().skip(cursor) {
-                        if let Some(at) =
-                            host_response(event).filter(|at| *at >= s.began && *at > s.human_at)
-                        {
-                            s.acknowledge(at.min(now));
+                        if let Some(at) = host_response(event) {
+                            if at >= s.began && at > s.human_at {
+                                s.acknowledge(at.min(now));
+                            }
+                            // The host wrote in Yoke after going Away, whoever set it: they're
+                            // here. Setting Away again undoes it.
+                            if s.mode == Mode::Away && at > s.away_since {
+                                s.mode = Mode::Here;
+                                s.automatic = false;
+                            }
                         }
                         if let Some(feedback) = feedback(&p.id, &events, event) {
                             if feedback.at >= s.began
@@ -429,6 +449,7 @@ impl Presence {
                     {
                         s.mode = Mode::Away;
                         s.automatic = true;
+                        s.away_since = now;
                     }
                 }
             }
@@ -1840,11 +1861,12 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     #[test]
     fn a_single_away_copy_leaves_out_protocol_markers_even_after_a_review_notice() {
         let s = setup();
+        // Asked before going Away: a message sent in Yoke after it would bring it back Here.
+        host_says(&s, "m1", 1_500);
         post(&s, "u1", 2_000, "<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nThe release needs an immediate decision.");
         s.presence.set(Mode::Away, 3_000, false).unwrap();
         tick(&s, 4_000, true);
         // An ask the agent also marked as room conversation still needs the person, as in Chat.
-        host_says(&s, "m1", 5_000);
         let reply: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"m1","at":6_000,"file":"m1.md","seq":null,"is_final":true,
             "text":"_Unreviewed: reply review is paused._\n\n<!-- yoke:room-conversation -->\n<!-- yoke:needs-answer -->\nCan I ship it?"})).unwrap();
         add(&s, &reply);
@@ -2037,6 +2059,79 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post(&s, "o2", 2_000 + 13 * 60_000, "Another");
         tick(&s, 2_000 + 14 * 60_000, true);
         assert_eq!(sends(&s.plow).len(), 1, "back Here: nothing more goes out");
+    }
+
+    #[test]
+    fn a_message_the_host_sends_in_yoke_brings_a_chosen_away_back_here() {
+        let s = setup();
+        s.presence.set(Mode::Away, 5_000, false).unwrap();
+        // Sent before they went Away, though read after: still Away.
+        host_says(&s, "m0", 4_000);
+        let snap = tick(&s, 6_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, false));
+
+        host_says(&s, "m1", 7_000);
+        let snap = tick(&s, 8_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Here, false));
+        // Recorded as a routing change, so the log shows it; Away again undoes it.
+        let log =
+            fs::read_to_string(s.rig.bridge.store().dir().join("presence-actions.jsonl")).unwrap();
+        let last = log
+            .lines()
+            .rfind(|l| l.contains("routing_change_requested"))
+            .unwrap();
+        assert!(last.contains(r#""mode":"here""#), "{last}");
+        let snap = s.presence.set(Mode::Away, 9_000, false).unwrap();
+        assert_eq!(snap.mode, Mode::Away);
+        assert_eq!(
+            tick(&s, 10_000, true).mode,
+            Mode::Away,
+            "an older message doesn't undo it"
+        );
+    }
+
+    #[test]
+    fn pressing_away_again_after_an_unread_message_stays_away() {
+        let s = setup();
+        s.presence.set(Mode::Away, 2_000, false).unwrap();
+        host_says(&s, "m1", 3_000);
+        // Pressed again before a tick read that message.
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, false));
+    }
+
+    #[test]
+    fn an_away_saved_before_it_said_since_when_isnt_ended_by_old_messages() {
+        let s = setup();
+        host_says(&s, "m1", 3_000);
+        // As an earlier version saved it: Away, with no record of since when.
+        let path = s.rig.bridge.store().dir().join("presence.json");
+        let mut saved: serde_json::Value = serde_json::to_value(Saved::new(1_000)).unwrap();
+        saved["mode"] = "away".into();
+        saved["recipient"] = serde_json::json!({"id": "cht_me", "name": "Me"});
+        saved.as_object_mut().unwrap().remove("away_since");
+        fs::write(&path, saved.to_string()).unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert_eq!(snap.mode, Mode::Away, "an old message doesn't end it");
+        host_says(&s, "m2", 6_000);
+        assert_eq!(tick(&s, 7_000, true).mode, Mode::Here, "a new one does");
+    }
+
+    #[test]
+    fn an_old_away_stamped_on_a_read_holds_that_stamp_for_the_next_message() {
+        let s = setup();
+        let path = s.rig.bridge.store().dir().join("presence.json");
+        let mut saved: serde_json::Value = serde_json::to_value(Saved::new(1_000)).unwrap();
+        saved["mode"] = "away".into();
+        saved["recipient"] = serde_json::json!({"id": "cht_me", "name": "Me"});
+        saved.as_object_mut().unwrap().remove("away_since");
+        fs::write(&path, saved.to_string()).unwrap();
+        // The window reads it, with nothing new in the thread.
+        assert_eq!(s.presence.state(2_000, false).unwrap().mode, Mode::Away);
+        host_says(&s, "m1", 3_000);
+        // Read later than the message: the stamp from the first read still holds.
+        assert_eq!(tick(&s, 9_000, true).mode, Mode::Here);
     }
 
     #[test]

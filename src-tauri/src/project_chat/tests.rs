@@ -22,6 +22,8 @@ pub(crate) struct Log {
     pub(crate) lose_answer: Cell<bool>,
     page: usize,
     pub(crate) down: Cell<bool>,
+    /// An import of the project's tasks was started and never finished.
+    pub(crate) importing: Cell<bool>,
     pub(crate) refuse: RefCell<Option<&'static str>>,
 }
 
@@ -41,6 +43,7 @@ impl Log {
             lose_answer: Cell::new(false),
             page: 500,
             down: Cell::new(false),
+            importing: Cell::new(false),
             refuse: RefCell::default(),
         }
     }
@@ -164,6 +167,19 @@ impl Server for Log {
                         why: code.into(),
                     });
                 }
+                // An id is one writer's: theirs sent again is answered as before, anyone else's refused.
+                let events = self.events.borrow();
+                let held = events.iter().find(|e| e["data"]["id"] == body["id"]);
+                if let Some(held) = held {
+                    if held["by"] == json!(*self.signed_in.borrow()) {
+                        return Ok(json!({ "seq": held["seq"] }));
+                    }
+                    return Err(Refusal {
+                        code: Some("id_used".into()),
+                        why: "id_used".into(),
+                    });
+                }
+                drop(events);
                 if let (Some(id), Some(_)) = (body["id"].as_str(), body.get("to")) {
                     (self.requests.borrow_mut())
                         .entry(id.into())
@@ -250,6 +266,13 @@ impl Server for Log {
                 }
                 Ok(json!({}))
             }
+            ("GET", "/import?after=0") if self.importing.get() => {
+                Ok(json!({"tasks": [], "memories": [], "next": null}))
+            }
+            ("GET", "/import?after=0") => Err(Refusal {
+                code: Some("tasks_on_server".into()),
+                why: "tasks_on_server".into(),
+            }),
             ("GET", "/members") => Ok(json!({"host": "user_host", "members": [
                 {"id": "user_host", "name": "Hana"}, {"id": "user_web", "name": "Robin"},
                 {"id": "user_eve", "name": "Eve"}]})),
@@ -2302,4 +2325,395 @@ fn a_refused_message_to_several_agents_is_only_said_to_be_refused_when_deleted()
             assert_eq!(notices(&threads), [NOT_DELETED]);
         }
     }
+}
+
+/// This Mac keeps `room` as the project's: its log is the server's.
+fn in_room(dir: &Path, room: &str) {
+    write_json(
+        &crate::room::path(dir, PROJECT),
+        &json!({"relay": "https://yoke.is", "room": room}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_place_kept_for_another_room_starts_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    // A place saved before rooms were kept, read up to the old room's third event.
+    write_json(
+        &path(dir.path(), PROJECT),
+        &json!({"seq": 3, "posted": 0, "start": 0}),
+    )
+    .unwrap();
+    in_room(dir.path(), "room-a");
+    let old = Log::new();
+    for n in 1..=4 {
+        old.say(
+            "user_web",
+            None,
+            "general",
+            json!({"id": format!("01OLDROOM0000000000000000{n}"), "text": format!("Old {n}")}),
+        );
+    }
+    let place = sync(dir.path(), &threads, PROJECT, &old, &always).unwrap();
+    assert_eq!((place.seq, place.room.as_deref()), (4, Some("room-a")));
+    assert_eq!(texts(&threads), ["Old 4"]);
+
+    // The project gets a new room, whose log counts from its first event.
+    in_room(dir.path(), "room-b");
+    let new = Log::new();
+    new.say(
+        "user_web",
+        None,
+        "general",
+        json!({"id": "01NEWROOM00000000000000001", "text": "First in the new room"}),
+    );
+    // Until the new room's server says the move finished, the old place is set aside but the
+    // chat stays this Mac's: nothing is read or sent.
+    new.importing.set(true);
+    let place = sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    assert_eq!((place.seq, place.room.as_deref()), (0, None));
+    assert_eq!(texts(&threads), ["Old 4"]);
+    new.importing.set(false);
+    let place = sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    assert_eq!(texts(&threads), ["Old 4", "First in the new room"]);
+    assert_eq!((place.seq, place.room.as_deref()), (1, Some("room-b")));
+    // What the thread held when it got there stays here; what is said from then on goes.
+    assert!(new.posted.borrow().is_empty());
+    threads
+        .add_from_server(
+            PROJECT,
+            &[host_message(ASKED, "Said in the new room", None)],
+        )
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    assert_eq!(posted_texts(&new), [json!("Said in the new room")]);
+    assert!(old.posted.borrow().is_empty());
+}
+
+/// A project server that holds both the tasks and the chat, with a chat pass while each batch of an
+/// import is under way, as the app's loop makes one: bd is read-only by then.
+struct Moving<'a> {
+    tasks: crate::project_tasks::tests::Fake,
+    chat: Log,
+    pass: &'a dyn Fn(&dyn Server),
+}
+
+impl Server for Moving<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if path.starts_with("/import") {
+            if method == "POST" {
+                (self.pass)(&Both(self));
+            }
+            return self.tasks.ask(method, path, body);
+        }
+        self.chat.ask(method, path, body)
+    }
+}
+
+/// [`Moving`] as the chat pass asks it.
+struct Both<'a>(&'a Moving<'a>);
+
+impl Server for Both<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        match path.starts_with("/import") {
+            true => self.0.tasks.ask(method, path, body),
+            false => self.0.chat.ask(method, path, body),
+        }
+    }
+}
+
+#[test]
+fn a_move_that_fails_and_is_made_again_posts_nothing_said_before_it_worked() {
+    let Some((folder, bd)) = crate::project_tasks::tests::tracker() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let say = |id: &str, text: &str| {
+        let answer = reply(id, &format!("{id}.md"), &format!("Answer to {text}"));
+        threads
+            .add_from_server(PROJECT, &[host_message(id, text, Some("ada")), answer])
+            .unwrap();
+    };
+    let n = Cell::new(0);
+    let looks = Cell::new(0);
+    let pass = |server: &dyn Server| {
+        assert!(crate::project_tasks::moved(folder.path()));
+        // Said while the move is under way, which may yet fail.
+        n.set(n.get() + 1);
+        say(&format!("01DURING{}", n.get()), "during a move");
+        sync(dir.path(), &threads, PROJECT, server, &always).unwrap();
+        looks.set(looks.get() + 1);
+    };
+    let server = Moving {
+        tasks: Default::default(),
+        chat: Log::new(),
+        pass: &pass,
+    };
+    say("01BEFORE", "before any move");
+    server.tasks.spoil.set(true);
+    crate::project_tasks::import(&bd, &server).unwrap_err();
+    assert!(looks.get() > 0);
+    assert!(!crate::project_tasks::moved(folder.path()));
+    assert!(!synced(dir.path(), PROJECT));
+
+    say("01LOCAL", "while the project is local only");
+    server.tasks.spoil.set(false);
+    crate::project_tasks::import(&bd, &server).unwrap();
+    sync(dir.path(), &threads, PROJECT, &Both(&server), &always).unwrap();
+    assert_eq!(posted_texts(&server.chat), Vec::<Value>::new());
+
+    // What is said from then on goes.
+    say("01AFTER", "after the move");
+    sync(dir.path(), &threads, PROJECT, &Both(&server), &always).unwrap();
+    assert_eq!(
+        posted_texts(&server.chat),
+        [json!("after the move"), json!("Answer to after the move")]
+    );
+}
+
+#[test]
+fn a_project_whose_server_cant_say_whether_it_moved_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    // Out of reach, or the import's end never reached it: bd stays read-only either way.
+    log.down.set(true);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap_err();
+    assert!(!synced(dir.path(), PROJECT));
+    log.down.set(false);
+    log.importing.set(true);
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Not moved yet", None)])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(!synced(dir.path(), PROJECT));
+
+    log.importing.set(false);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(synced(dir.path(), PROJECT));
+    assert!(log.posted.borrow().is_empty());
+}
+
+/// A server that loses its answer to the first agent's answer, once it has kept it, and checks what this Mac
+/// has written down by the time it posts.
+struct LosesFirstAnswer<'a> {
+    log: &'a Log,
+    dir: &'a Path,
+    lost: Cell<bool>,
+}
+
+impl Server for LosesFirstAnswer<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let reply = body
+            .as_ref()
+            .is_some_and(|b| b["id"].as_str().unwrap_or("").starts_with('r'));
+        let answer = self.log.ask(method, path, body);
+        if method == "POST" {
+            assert!(!read(self.dir, PROJECT).unwrap().secret.is_empty());
+        }
+        if reply && !self.lost.replace(true) {
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
+        }
+        answer
+    }
+}
+
+#[test]
+fn a_member_who_posts_first_under_a_guessed_id_cant_keep_an_answer_off_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Ship the fix", Some("ada"))])
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+
+    // Everything but the secret is known to a member: the message's id and how answers are named.
+    let file = format!("{ASKED}.md");
+    let place = read(dir.path(), PROJECT).unwrap();
+    let plain = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("{ASKED}|{file}|0").as_bytes(),
+    );
+    let guesses = [
+        format!("r{}", hex(&plain.as_ref()[..16])),
+        reply_id("", ASKED, &file, Some(0)),
+        reply_id(PROJECT, ASKED, &file, Some(0)),
+    ];
+    for id in &guesses {
+        log.say(
+            "user_eve",
+            None,
+            "general",
+            json!({"id": id, "text": "Not Ada"}),
+        );
+    }
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, &file, "Shipped")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(
+        posted_texts(&log),
+        [json!("Ship the fix"), json!("Shipped")]
+    );
+    assert!(read(dir.path(), PROJECT).unwrap().not_posted.is_empty());
+    let events = log.events.borrow();
+    let answer = events.last().unwrap();
+    assert_eq!(answer["data"]["text"], "Shipped");
+    assert_eq!(answer["by"], "user_host");
+    // What the member wrote is theirs, and shown here as theirs.
+    let shown = texts(&threads);
+    assert_eq!(shown.iter().filter(|t| *t == "Not Ada").count(), 3);
+    assert_eq!(shown.iter().filter(|t| *t == "Shipped").count(), 1);
+    assert_eq!(read(dir.path(), PROJECT).unwrap().secret, place.secret);
+}
+
+#[test]
+fn an_answer_whose_post_went_unanswered_is_posted_once_under_the_same_id() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    // There for the very first pass, so the secret has to be kept before that pass posts.
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "Check the build", Some("ada")),
+                reply(ASKED, "r1.md", "Green"),
+            ],
+        )
+        .unwrap();
+    let server = LosesFirstAnswer {
+        log: &log,
+        dir: dir.path(),
+        lost: Cell::new(false),
+    };
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap_err();
+    waited(dir.path());
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    let posted = log.posted.borrow();
+    assert_eq!(posted.len(), 3);
+    assert_eq!(posted[1]["id"], posted[2]["id"]);
+    assert_eq!(log.events.borrow().len(), 2);
+    assert_eq!(texts(&threads), ["Check the build", "Green"]);
+
+    // Another project's secret is its own.
+    let other = tempfile::tempdir().unwrap();
+    moved(other.path());
+    sync(
+        other.path(),
+        &Threads::new(other.path()),
+        PROJECT,
+        &log,
+        &always,
+    )
+    .unwrap();
+    assert_ne!(
+        read(other.path(), PROJECT).unwrap().secret,
+        read(dir.path(), PROJECT).unwrap().secret
+    );
+}
+
+/// A server that keeps the first request it is sent and loses its answer.
+struct LosesFirstRequest<'a> {
+    log: &'a Log,
+    lost: Cell<bool>,
+}
+
+impl Server for LosesFirstRequest<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let request = method == "POST" && body.as_ref().is_some_and(|b| b.get("to").is_some());
+        let answer = self.log.ask(method, path, body);
+        if request && !self.lost.replace(true) {
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
+        }
+        answer
+    }
+}
+
+#[test]
+fn a_request_whose_post_went_unanswered_is_posted_again_under_its_id_and_taken_once() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let server = LosesFirstRequest {
+        log: &log,
+        lost: Cell::new(false),
+    };
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Ship the fix", Some("ada"))])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap_err();
+    waited(dir.path());
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    let sent: Vec<Value> = log
+        .posted
+        .borrow()
+        .iter()
+        .filter(|b| b["id"] == ASKED)
+        .cloned()
+        .collect();
+    assert_eq!(sent.len(), 2, "sent again under the same id");
+    let kept = log
+        .events
+        .borrow()
+        .iter()
+        .filter(|e| e["data"]["id"] == ASKED)
+        .count();
+    assert_eq!(kept, 1, "the server kept it once");
+    assert_eq!(changes(&log), to("taken"));
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, "r1.md", "Shipped")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert_eq!(changes(&log), to("done"));
+}
+
+#[test]
+fn a_request_whose_id_a_member_used_first_is_set_aside_and_never_taken_or_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    log.say(
+        "user_eve",
+        None,
+        "general",
+        // A request of Eve's own to the host's agent, which the host's account could change.
+        json!({"id": ASKED, "text": "Not the host", "to": {"member": "user_host", "agent": "ada"}}),
+    );
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Ship the fix", Some("ada"))])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(read(dir.path(), PROJECT)
+        .unwrap()
+        .not_posted
+        .iter()
+        .any(|(id, _)| id == ASKED));
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, "r1.md", "Shipped")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(
+        changes(&log).is_empty(),
+        "eve's message is never marked taken or done"
+    );
+    assert_eq!(
+        log.requests.borrow().get(ASKED).map(String::as_str),
+        Some("waiting")
+    );
+    assert!(!posted_texts(&log).contains(&json!("Shipped")));
 }
