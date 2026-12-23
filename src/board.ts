@@ -120,6 +120,7 @@ import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } 
 import { beadsRead } from "./beadsReads";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
+import { onItsWay } from "./components/waitingRoom";
 import { withHelpAsk } from "./components/helpAsk";
 import { liveServerMove, liveServerMoveKey } from "./room";
 
@@ -3081,7 +3082,7 @@ class Board {
     const retry = h("button", { type: "button" }, "Try again");
     retry.addEventListener("click", () => this.refresh());
     // Just let in to someone's project: its tasks are still on their way.
-    if (e.kind === "not_ready") return this.state("Loading tasks…", e.message);
+    if (e.kind === "not_ready" && onItsWay(this.project)) return this.state("Loading tasks…", e.message);
     if (isUnreachable(e)) return this.state(`Can't reach ${this.project.kitchen.host}.`, e.message, retry);
     return this.state("Can't read this project's tasks.", e.message, retry);
   }

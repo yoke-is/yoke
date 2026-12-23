@@ -266,7 +266,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     if (taskPanel) taskPanel.dataset.askProject = p.id;
   }
   // The board polls bd only while it's on screen.
-  if (!main.classList.contains("board") && !taskPanel) stopBoard();
+  if ((waiting || !main.classList.contains("board")) && !taskPanel) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));

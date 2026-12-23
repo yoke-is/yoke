@@ -2,6 +2,7 @@
 // bd can take well over 30 s on a loaded Mac. A slow or failed read keeps what the Board and the
 // task panel last showed, with a small notice, instead of replacing them with an error page.
 import { afterEach, expect, it, vi } from "vitest";
+import { state } from "./app";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { beads } from "./boardTestFixtures";
 import type { Bead } from "./boardLogic";
@@ -15,6 +16,8 @@ afterEach(() => {
   stopBoard();
   vi.useRealTimers();
   document.body.replaceChildren();
+  state.joined = null;
+  state.projects = [];
 });
 
 /** A project of its own per test, so no test starts from another's remembered list. */
@@ -108,11 +111,20 @@ it("with nothing shown yet, a failed read still says so in full", async () => {
   expect(el.querySelector("button")?.textContent).toBe("Try again");
 });
 
-it("someone just let in to a project sees its tasks are on their way, not an error", async () => {
+it.each([
+  ["on their way", {}, "Loading tasks…"],
+  ["not coming while the person who shared it is offline", { host_online: false }, "Can't read this project's tasks."],
+  ["not coming while this browser is disconnected", { connected: false }, "Can't read this project's tasks."],
+  ["not coming before this person is let in", { admitted: false }, "Can't read this project's tasks."],
+])("a joined project's first tasks: %s", async (_, over, says) => {
+  const p = project();
+  state.projects = [p];
+  state.joined = { room: p.id, member: "m", name: "Sam", connected: true, host_online: true, admitted: true, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [], ...over };
   const b = backend([first]);
   b.next("beads_list", { fail: { kind: "not_ready", message: "This project hasn't sent its task list to this browser yet." } });
-  const el = boardView(project(), b.call as never, false);
-  await vi.waitFor(() => expect(el.querySelector(".board-state")?.textContent).toBe("Loading tasks…This project hasn't sent its task list to this browser yet."));
+  const el = boardView(p, b.call as never, false);
+  await vi.waitFor(() => expect(el.querySelector(".board-state")?.textContent).toContain(says));
+  expect(el.querySelector(".board-state button")?.textContent).toBe(says === "Loading tasks…" ? undefined : "Try again");
 });
 
 it("a task opened again shows its last copy while a 45 s read runs, and keeps it if the read fails", async () => {

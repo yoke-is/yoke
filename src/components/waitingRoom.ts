@@ -11,6 +11,12 @@ function waitsForAdmit(v: GuestView): boolean {
   return !v.admitted && !shutOut(v) && !v.other_account && !v.not_let_in && !v.problem;
 }
 
+/** Whether a joined project's first data can still arrive: this guest is let in, and both ends are connected. */
+export function onItsWay(p: Project): boolean {
+  const v = state.joined;
+  return !!v && isGuestIn(p.id) && v.room === p.id && v.admitted && !shutOut(v) && !v.problem && v.connected && v.host_online;
+}
+
 /** In place of a joined project's empty view: that this guest waits to be let in, or, in the chat of
  *  one let in, that nothing has come from the project yet. Null once there is anything to show. */
 export function waitingRoom(p: Project, where: "chat" | "board" | "library"): HTMLElement | null {
@@ -27,7 +33,7 @@ export function waitingRoom(p: Project, where: "chat" | "board" | "library"): HT
   // The agents come with the project's first word, even when nobody has written in its chat.
   const status = state.status.get(p.id);
   const heard = !!status && typeof status === "object" && "agents" in status;
-  return where === "chat" && v.admitted && !shutOut(v) && !v.problem && v.connected && v.host_online && !heard
+  return where === "chat" && onItsWay(p) && !heard
     ? h("p", { class: "muted", role: "status" }, "Loading the chat…")
     : null;
 }

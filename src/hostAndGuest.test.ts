@@ -452,6 +452,40 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
   });
 });
 
+describe("a Mac that hosts a project, waiting to be let in to someone else's", TESTS, () => {
+  const said = threads[ROOM];
+  beforeAll(async () => {
+    Object.assign(room, { admitted: false });
+    threads[ROOM] = [];
+    joined = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => {
+    Object.assign(room, { admitted: true });
+    threads[ROOM] = said;
+  });
+
+  it("stops its own Board when the notice takes its place", async () => {
+    const app = await import("./app");
+    const ownReads = () => asked.filter((a) => a.cmd === "beads_list" && a.args.id === "own").length;
+    await open("Harbor");
+    app.setView("board");
+    await waitFor(() => expect(root().querySelector("main.board .board-top, main.board .board-state, main.board .lanes")).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    const before = ownReads();
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(ownReads()).toBeGreaterThan(before));
+    row("Rocket").querySelector<HTMLButtonElement>(".proj")!.click();
+    await waitFor(() => expect(root().querySelector("main.waiting-room")?.textContent).toContain("Waiting to be let in"));
+    await new Promise((r) => setTimeout(r, 50));
+    const after = ownReads();
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(ownReads()).toBe(after);
+    app.setView("chat");
+  });
+});
+
 describe("a Mac that hosts a project, removed from someone else's", TESTS, () => {
   beforeAll(async () => {
     Object.assign(room, { removed: true });
