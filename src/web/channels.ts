@@ -110,6 +110,9 @@ export function channelRefusal(record: RoomRecord, channel?: string, cook?: stri
   return `Only ${c.agents.map(a => `@${a}`).join(', ')} can be asked in ${c.name}. Write to one of them, or send this in General.`;
 }
 
+/** Whether `channel` is private, by the last list the host's app gave. */
+export const isPrivate = (record: RoomRecord, channel?: string) => !!record.shared?.channels.find(c => c.id === channel)?.people;
+
 /** Whether it is time to tell the host's app again that this one reads private channels: the relay
  *  keeps the word a day, so one said to a host away longer is lost. A clock set back counts too. */
 export const readsDue = (record: RoomRecord, now: number) =>

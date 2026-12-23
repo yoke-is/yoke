@@ -3,7 +3,7 @@ import { parseInvitePath } from '../invitePath';
 import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
 import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './library';
-import { channelRefusal, channelsView, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
+import { channelRefusal, channelsView, isPrivate, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
@@ -25,8 +25,9 @@ const canvasSealId = (part: Part) => part.id + '-' + part.part;
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const decode = (value: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(value));
 
-function encodeSend({ text, context, cook, channel }: Pending) {
-  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, channel }));
+function encodeSend({ text, context, cook, channel }: Pending, toPeople: boolean) {
+  // `TO_CHANNEL_PEOPLE` in room.rs.
+  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, channel, to: toPeople ? 'channel_people' : undefined }));
 }
 
 export function parseLink(link: string, defaultRelay: string, trusted: string[], strictRelay = false) {
@@ -462,7 +463,7 @@ export class GuestRoom {
     if (!text.trim()) throw new Error('Say something first.');
     if (this.removed) throw new Error('The host removed you from this project.');
     const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(channel && channel !== GENERAL ? { channel } : {}) };
-    const bytes = encodeSend(pending).length;
+    const bytes = encodeSend(pending, !!pending.channel).length;
     if (pending.id.length + 4 + Math.ceil((bytes + 40) * 4 / 3) > 256 * 1024) throw new Error("That's too long to send in one message.");
     let refusal: string | undefined;
     if (!await this.save(record => {
@@ -470,7 +471,7 @@ export class GuestRoom {
       else if (record.access === 'viewer') refusal = 'Viewers can read this project but cannot send messages.';
       else if (!record.admitted && (record.outbox?.length ?? 0) >= 20) refusal = 'Wait for the host to let you in before sending more.';
       else if ((refusal = channelRefusal(record, channel, cook))) return;
-      else (record.outbox ??= []).push(pending);
+      else (record.outbox ??= []).push(isPrivate(record, channel) ? { ...pending, private: true } : pending);
     })) throw new RoomChangedError();
     if (refusal) throw new Error(refusal);
     await this.flush(); this.env.changed(); return pending.id;
@@ -484,7 +485,8 @@ export class GuestRoom {
     if (!this.connected || !await this.save() || this.waiting() || this.record.access === 'viewer') return;
     for (const p of this.record.outbox ?? []) {
       if (p.ack || this.sent.has(p.id)) continue;
-      const body = seal(parseKey(this.record.key)!, 'guest', 'send', this.record.room, p.id, encodeSend(p));
+      // The list too: an app that didn't note it may have left `p` in the outbox.
+      const body = seal(parseKey(this.record.key)!, 'guest', 'send', this.record.room, p.id, encodeSend(p, p.private || isPrivate(this.record, p.channel)));
       this.socket?.send(JSON.stringify({ v: 1, type: 'send', body })); this.sent.add(p.id);
     }
   }

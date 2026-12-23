@@ -298,10 +298,11 @@ pub struct Held {
     /// The channel they sent it in; none for General.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
-    /// That channel was private when the host's app took this in: so it stays its people's,
-    /// though the channel is opened before this goes.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub in_private: bool,
+    /// Whether that channel was private when they wrote this or when the host's app took it in: so
+    /// it stays its people's, though the channel is opened before this goes. None when that isn't
+    /// known, as for one held by a version of Yoke that didn't note it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_private: Option<bool>,
     /// Its request is in the project's audit log. Not yet for one waiting for Admit, or one held
     /// by a version of Yoke that didn't enter it: the host's answer enters it first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1189,8 +1190,12 @@ pub trait Members {
     }
 }
 
-/// What a guest may put in a `send` body. `to`, `role` and `author` are read
-/// and ignored: a room is bound to its project, and who sent it is the relay's
+/// In a `send` body's `to`: its channel was private when it was written. There because a host's
+/// Yoke that doesn't know this ignores `to`, where it would refuse a message with a new field.
+pub const TO_CHANNEL_PEOPLE: &str = "channel_people";
+
+/// What a guest may put in a `send` body. `to`, unless it is `TO_CHANNEL_PEOPLE`, `role` and
+/// `author` are read and ignored: a room is bound to its project, and who sent it is the relay's
 /// to say (D14). `cook` names one of the project's agents, which the host checks;
 /// without it the message goes to the Concierge. Anything else refuses the message.
 #[derive(Deserialize)]
@@ -1208,8 +1213,8 @@ struct GuestSend {
     channel: Option<String>,
     #[serde(default, rename = "id")]
     _id: Option<IgnoredAny>,
-    #[serde(default, rename = "to")]
-    _to: Option<IgnoredAny>,
+    #[serde(default)]
+    to: Option<serde_json::Value>,
     #[serde(default, rename = "role")]
     _role: Option<IgnoredAny>,
     #[serde(default, rename = "author")]
@@ -1559,6 +1564,8 @@ pub const STEER_HELD: &str =
 pub const CHANNEL_GONE: &str = "That channel is gone. Choose another one.";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
+pub const WRITTEN_PRIVATE: &str =
+    "This may have been written while its channel was private. The channel is open to everyone now, so the message didn't go. Send it again if everyone may read it.";
 const CHANNELS_UNREAD: &str =
     "The host's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
 /// An Owner's new agent under a name another one waiting for the host's Approve holds.
@@ -2339,7 +2346,7 @@ impl HostRoom {
                 canvas: None,
                 cook: None,
                 channel: None,
-                in_private: false,
+                in_private: None,
                 logged: false,
                 hire: None,
                 offer: None,
@@ -2365,7 +2372,7 @@ impl HostRoom {
             cook: None,
             channel: None,
             _id: None,
-            _to: None,
+            to: None,
             _role: None,
             _author: None,
         };
@@ -2563,7 +2570,7 @@ impl HostRoom {
             canvas: msg.canvas,
             cook: msg.cook,
             channel: msg.channel,
-            in_private: false,
+            in_private: None,
             logged: false,
             hire: None,
             offer: None,
@@ -2571,7 +2578,10 @@ impl HostRoom {
             capped: None,
             approved: None,
         };
-        held.in_private = self.in_private(&held);
+        held.in_private = match msg.to.is_some_and(|to| to == TO_CHANNEL_PEOPLE) {
+            true => Some(true),
+            false => self.in_private(&held),
+        };
         let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
         if self.member(member).is_none() || unchecked {
             if let Err(e) = self.refresh(members) {
@@ -2646,8 +2656,9 @@ impl HostRoom {
     }
 
     /// Why `member`'s message `h` can't go in the channel it names, if it can't: they can't read
-    /// that channel, or it doesn't hold the agent asked. An ack reaches everyone let in, so this
-    /// never names the channel or its agents.
+    /// that channel, it doesn't hold the agent asked, or it was private when they wrote `h` and is
+    /// open now, without them among those it was for. An ack reaches everyone let in, so this never
+    /// names the channel or its agents.
     fn channel_refusal(&self, member: &str, h: &Held) -> Option<String> {
         let id = h.channel.as_deref()?;
         if id == crate::channels::GENERAL {
@@ -2664,7 +2675,24 @@ impl HostRoom {
         let Some(channel) = open else {
             return Some(CHANNEL_GONE.into());
         };
-        (channel.refusal(h.cook.as_deref())).map(|_| CHANNEL_AGENTS.into())
+        if channel.refusal(h.cook.as_deref()).is_some() {
+            return Some(CHANNEL_AGENTS.into());
+        }
+        if channel.people.is_some() || h.in_private == Some(false) {
+            return None;
+        }
+        let written = match crate::channels::written(&self.store_dir, &self.room.project) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("yoke: a room message waits on what was private in its channel: {e}");
+                return Some(CHANNELS_UNREAD.into());
+            }
+        };
+        let theirs = match crate::channels::private_people(&written, channel) {
+            Some(people) => people.iter().any(|p| p == member),
+            None => h.in_private.is_none(),
+        };
+        (!theirs).then(|| WRITTEN_PRIVATE.into())
     }
 
     /// Record that a member's message `h` is sent in the channel it names, before it is: the id
@@ -2672,20 +2700,20 @@ impl HostRoom {
     fn place(&self, h: &Held) -> Result<Option<String>, String> {
         let (dir, project) = (&self.store_dir, &self.room.project);
         let channel = h.channel.as_deref();
-        crate::channels::place_held(dir, project, channel, h.in_private).map_err(|e| {
+        let private = h.in_private != Some(false);
+        crate::channels::place_held(dir, project, channel, private).map_err(|e| {
             eprintln!("yoke: a room message couldn't be recorded in its channel: {e}");
             CHANNELS_UNREAD.into()
         })
     }
 
-    /// Whether the channel `h` names is private now; so when the channels can't be read.
-    fn in_private(&self, h: &Held) -> bool {
+    /// Whether the channel `h` names is private now; None when the channels can't be read.
+    fn in_private(&self, h: &Held) -> Option<bool> {
         let Some(id) = h.channel.as_deref() else {
-            return false;
+            return Some(false);
         };
-        crate::channels::view(&self.store_dir, &self.room.project).map_or(true, |v| {
-            v.channels.iter().any(|c| c.id == id && c.people.is_some())
-        })
+        let view = crate::channels::view(&self.store_dir, &self.room.project).ok()?;
+        Some((view.channels.iter()).any(|c| c.id == id && c.people.is_some()))
     }
 
     /// An Owner's ask: done here with the host's own sign-in, for an admitted Owner only, and
@@ -2874,7 +2902,7 @@ impl HostRoom {
                         canvas: None,
                         cook: Some(cook.clone()),
                         channel: channel.clone(),
-                        in_private: false,
+                        in_private: None,
                         logged: false,
                         hire: None,
                         offer: None,
@@ -3161,7 +3189,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
-            in_private: false,
+            in_private: None,
             channel: None,
             logged: true,
             hire: Some(HeldHire {
@@ -3254,7 +3282,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
-            in_private: false,
+            in_private: None,
             channel: None,
             logged: true,
             hire: None,
