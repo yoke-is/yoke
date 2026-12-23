@@ -181,6 +181,16 @@ it("draws a line's Markdown, not its markers, with the board's ids as pills", as
   expect(text.textContent).not.toContain("**");
 });
 
+it("draws a task alone in backticks as its pill in the Discussion and in comments, and keeps commands as code", async () => {
+  const text = "Did `demo-2` and `task-2`. Run `bd show demo-2`, not `demo-404`.";
+  const line: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at: Date.parse("2026-12-17T10:00:00Z"), text, reply: false };
+  const { el, ready } = open({ discussion: () => [line], discuss: async () => null }, "demo-2");
+  await ready;
+  const said = el.querySelector(".drawer .discussion-line .text")!;
+  expect([...said.querySelectorAll(".pill-id")].map((p) => p.textContent)).toEqual(["task-2", "task-2"]);
+  expect([...said.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["bd show demo-2", "demo-404"]);
+});
+
 it("drops a card's unsent post when the card closes, and keeps it while the card stays open", async () => {
   const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
   await ready;

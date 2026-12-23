@@ -24,7 +24,7 @@ An ask that names a new shape for a mark that already exists (a red dot where a 
 
 ## References are controls
 
-Write IDs by kind: `task-xxxx`, `epic-xxxx`, `msg-<id>` and `mem-<key>`. Use the same clickable pill wherever a known reference appears, including message prose, bold text, lists, Filed as, agent rows, Board cards and task details. Resolve display aliases to the real record; do not invent links for unknown references. Raw storage prefixes such as `yoke-` belong in code and commands, not the displayed label.
+Write IDs by kind: `task-xxxx`, `epic-xxxx`, `msg-<id>` and `mem-<key>`. Use the same clickable pill wherever a known reference appears, including message prose, bold text, lists, Filed as, agent rows, Board cards and task details. A known task or epic reference alone in backticks is a mention of it and gets the pill too; code with anything more in it stays code. Resolve display aliases to the real record; do not invent links for unknown references. Raw storage prefixes such as `yoke-` belong in code and commands, not the displayed label.
 
 Task and epic pills show priority and known size together, such as `P1 · S`, with room above and below the badge. Do not invent a size. Their status marks are rounded squares; epics retain their layered icon. Do not wrap pills in parentheses.
 

@@ -137,6 +137,7 @@
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
+//   taskrefs            a reply that names tasks in backticks, alone and inside commands
 //   people              the People page as a host sees it, with two guests in the first room; the first
 //                       project's agents become ranker, tests and crawler (no sous, app or mock)
 //   personpanel         with people and dms: AP asks Priya a question that waits on her answer, and
@@ -1329,6 +1330,13 @@ if (params.has("media") && !thread(seed[0].id).some((e) => e.id === "01MEDIA")) 
   record(seed[0].id, { type: "reply", id, at: Date.now(), file: `${id}.md`, seq: null, is_final: true, text });
   record(seed[0].id, { type: "reply", id, at: Date.now() + 1, file: `${id}.1.md`, seq: 1, is_final: false, text: `Another option, from the same chat.\n\n![Option B](${mockThumb(480)})` });
   record(seed[0].id, { type: "posted", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: Date.now() + 2, file: "evidence.md", text: `Evidence from the task's cited chat.\n\n![Evidence](${mockThumb(320)})` });
+}
+
+// `?taskrefs`: a reply naming tasks in backticks alone (pills), in commands and ones it doesn't have (code).
+if (params.has("taskrefs") && !thread(seed[0].id).some((e) => e.id === "01TASKREFS")) {
+  const id = "01TASKREFS", at = Date.now() - 60_000, p = seed[0].id;
+  record(p, { type: "sent", id, at, text: "Where are the voice tasks?", to: p, label: "AD" });
+  record(p, { type: "reply", id, at: at + 30_000, file: `${id}.md`, seq: null, is_final: true, text: "I claimed `task-7k2.4` under `yoke-7k2`.\n\n- **`yoke-7k2.6`** is next\n- `task-7k2.5` waits on it\n\nTo read one, run `bd show yoke-7k2.4`. I found no `task-nope`.\n\n```\nbd show yoke-7k2.4\n```" });
 }
 
 // `?reactions`: cheap acks: an agent's ✅ on your message, and 👍 from it and you on its reply.

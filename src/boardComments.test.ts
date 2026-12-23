@@ -17,6 +17,18 @@ it("shows the task's comments in its discussion, oldest first, without mutating 
   expect(comments[0].text).toBe("Newest comment");
 });
 
+it("draws a task alone in backticks as its pill in a comment, and keeps a command as code", async () => {
+  const comments = [{ author: "AD", text: "Waits on `demo-1`, then task-1. Run `bd show demo-1`.", created_at: "2026-12-13T09:00:00Z" }];
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? beads : { bead: beads[0], comments });
+  const el = boardView({ ...room, folder: "/work" }, call as never, false);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  await openBead(beads[0].id);
+  await vi.waitFor(() => expect(el.querySelector(".drawer .card-comment .text")).not.toBeNull());
+  const text = el.querySelector(".drawer .card-comment .text")!;
+  expect([...text.querySelectorAll(".pill-id")].map((p) => p.textContent)).toEqual(["task-1", "task-1"]);
+  expect([...text.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["bd show demo-1"]);
+});
+
 /** The board with a blocked `beads[0]` that needs the person open, `bead_show` answering from
  *  `show` and `bead_write` from `write`; `approve` posts its one-click comment. */
 async function openWith(write: () => Promise<string>, show: (n: number) => Promise<unknown>, tell = vi.fn(async () => true)) {

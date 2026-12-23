@@ -15,8 +15,11 @@ import { messageImage, type ImageTools } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 import { PASTED } from "../pasteLogic";
 import { sentPaste } from "./pastedPill";
+import { unwrapPills } from "./pillParens";
+import { isTaskPill, taskAlone } from "./taskAlone";
 
-/** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
+/** Turns a run of plain text into nodes (e.g. bead chips). Links are left alone, and so is code,
+ *  but for a task or epic reference alone in backticks, which is a mention of it, not a command. */
 export type Decorate = (text: string) => Child[];
 
 /** A button to show after a code block's copy button, or null for none. */
@@ -30,7 +33,7 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   const inl = (xs: Inline[]): Child[] => {
     const context = saysPr(literal(prose(xs)));
     const pr = agent ? (t: string) => prText(t, project, decorate, call, context, true) : (t: string) => prText(t, project, decorate, call, context);
-    return xs.flatMap(x => inline(x, pr, project, literal));
+    return unwrapPills(xs.flatMap(x => inline(x, pr, project, literal)), isTaskPill);
   };
   let images = 0;
   let pastes = 0;
@@ -67,10 +70,10 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
       return decorate(x.text);
     case "code":
       // A button inside a link would also open it.
-      return [inLink ? codeText(literal(x.text)) : codeChip(literal(x.text))];
+      return [inLink ? codeText(literal(x.text)) : taskAlone(x.text, decorate) ?? codeChip(literal(x.text))];
     case "strong":
     case "em":
-      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, inLink)))];
+      return [h(x.kind, {}, ...unwrapPills(x.children.flatMap((c) => inline(c, decorate, project, literal, inLink)), isTaskPill))];
     case "link":
       return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, true)), project)];
   }

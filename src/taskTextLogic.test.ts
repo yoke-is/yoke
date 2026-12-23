@@ -26,3 +26,18 @@ it("does not mistake source paths for PRs and preserves punctuation after real P
 it("recognizes explicit GitHub URLs even when the repository name looks like a filename", () => {
   expect(taskTextRuns("https://github.com/vercel/next.js/pull/5", new Set())).toEqual([{ kind: "pr", text: "vercel/next.js#5", url: "https://github.com/vercel/next.js/pull/5" }]);
 });
+
+it("resolves a typed reference to its task's id, and leaves paths, unknown and shared ones as text", () => {
+  const known = new Set(["yoke-7k2", "yoke-7k2.4", "yoke-dup", "site-dup"]);
+  expect(taskTextRuns("task-7k2.4, under epic-7k2. docs/task-7k2.4 task-nope task-dup", known)).toEqual([
+    { kind: "bead", text: "yoke-7k2.4" },
+    { kind: "text", text: ", under " },
+    { kind: "bead", text: "yoke-7k2" },
+    { kind: "text", text: ". docs/" },
+    { kind: "text", text: "task-7k2.4" },
+    { kind: "text", text: " " },
+    { kind: "text", text: "task-nope" },
+    { kind: "text", text: " " },
+    { kind: "text", text: "task-dup" },
+  ]);
+});
