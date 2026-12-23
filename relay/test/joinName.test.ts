@@ -180,6 +180,20 @@ describe("someone already in with no name", () => {
     expect((await people(p))[nora.user]).not.toHaveProperty("joined");
   });
 
+  it("is still said to have come in the same way when only their photo changes", async () => {
+    const p = await project();
+    const nora = await nameless();
+    await p.join(nora, "collaborator");
+    const { joined } = (await people(p))[nora.user];
+    expect(joined).toMatchObject({ at: expect.any(Number) });
+    const host = await socket(p.room, p.host, 0, false);
+    await host.until((m) => m.type === "hello");
+    const photo = "https://img.clerk.com/nora.png";
+    named.set(nora.user, { first_name: null, has_image: true, image_url: photo } as Msg);
+    expect((await call(nora, "POST", `/api/rooms/${p.room}/profile-changed`)).status).toBe(204);
+    expect(await host.until((m) => m.type === "member" && m.photo === photo)).toMatchObject({ joined });
+  });
+
   it.each(Object.entries(ways))("is still said to have come in by %s after opening an older secret link", async (way, make) => {
     const p = await project();
     const nora = await nameless();
