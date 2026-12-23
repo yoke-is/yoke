@@ -25,12 +25,15 @@ const AGENT_LEFT: &str = "cut-short-left-";
 /// What every note that a message's agent is gone says.
 const LEFT: &str = "has left the swarm";
 
-/// Whether the person was told that the agent of `message` is gone, and hasn't asked again since.
+/// Whether the person was told that the agent of `message` is gone, with
+/// nothing since to say otherwise: a pickup, or the person asking again.
 pub(super) fn told_left(events: &[Event], message: &str) -> bool {
     // A note quotes the message after saying what became of it, and the message may say anything.
     let says = |note: &str| note.split('“').next().is_some_and(|s| s.contains(LEFT));
     let last = events.iter().rev().find_map(|e| match e {
         Event::AskedAgain { id, .. } if id == message => Some(false),
+        // Yoke took the note back.
+        Event::AgentChat { id, .. } if id.strip_prefix(PICKED_UP) == Some(message) => Some(false),
         Event::AgentChat {
             from,
             reply_to: Some(about),
@@ -699,7 +702,12 @@ impl Threads {
                             if crate::bridge::unknown_cook(&err) {
                                 let since = *looks.gone.entry(e.id.clone()).or_insert(now);
                                 if now.saturating_sub(since.max(looks.stopped)) >= PICKUP_MS {
-                                    if let Err(err) = self.say_agent_left(thread, &e.id, now) {
+                                    if let Err(err) = self.say_agent_left(
+                                        thread,
+                                        &e.id,
+                                        again.moved.then_some(&*again.agent),
+                                        now,
+                                    ) {
                                         note(e, &format!("its person wasn't told: {err}"));
                                     }
                                 }
@@ -727,13 +735,20 @@ impl Threads {
         }
     }
 
-    /// Tells the person that the agent kept message `id` is for has left. The ticket it joined may
+    /// Tells the person that the agent kept message `id` is for, `replacement` when it was
+    /// replaced, has left. The ticket it joined may
     /// have ended well, so the pickup check has nothing to say about it.
-    pub(super) fn say_agent_left(&self, thread: &str, id: &str, now: u64) -> Result<()> {
+    pub(super) fn say_agent_left(
+        &self,
+        thread: &str,
+        id: &str,
+        replacement: Option<&str>,
+        now: u64,
+    ) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         // Asked again, it can lose another agent: each note is its own line.
         let line = format!("{AGENT_LEFT}{now}-");
-        self.line_about(thread, id, None, now, &line, |agent, message| {
+        self.line_about(thread, id, replacement, now, &line, |agent, message| {
             format!("{NEEDS_ANSWER}\n{agent} {LEFT}, so it isn't working on {message}. Send it to another agent.")
         })
     }
@@ -3158,5 +3173,28 @@ pub(crate) mod tests {
         let left = "eng has left the swarm, so it isn't working on your message “Hi”.";
         assert!(told_left(&[note(left)], "m2"));
         assert!(!told_left(&[note(left)], "m3"));
+        let mut taken = note("eng has now picked up your message “Hi”.");
+        if let Event::AgentChat { id, .. } = &mut taken {
+            *id = "picked-up-m2".into();
+        }
+        assert!(!told_left(&[note(left), taken], "m2"));
+    }
+
+    #[test]
+    fn the_note_that_a_replacement_left_too_names_the_replacement() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        s.rig.kitchen_cases(
+            r#"  ticket) echo "ERR_KITCHEN unknown cook eng-2; available: sous" >&2; exit 1 ;;"#,
+        );
+        let at = now_ms();
+        refused_since(&s, at);
+        settle(&s, at + 5 * MINUTE);
+        let notes = s.notes();
+        assert!(
+            notes.len() == 1 && notes[0].contains("eng-2 has left the swarm"),
+            "{notes:?}"
+        );
     }
 }

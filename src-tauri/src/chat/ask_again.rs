@@ -615,12 +615,12 @@ mod tests {
         assert_eq!(retries(&s, 0, 1), vec![1.0]);
         let minute = |n: u64| s.sent + n * MINUTE;
         s.threads
-            .say_agent_left(&s.project.id, "m1", minute(2))
+            .say_agent_left(&s.project.id, "m1", None, minute(2))
             .unwrap();
         assert_eq!(retries(&s, 2, 120), Vec::<f64>::new());
         // One that loses its agent again after that has a line of its own.
         s.threads
-            .say_agent_left(&s.project.id, "m1", minute(3))
+            .say_agent_left(&s.project.id, "m1", None, minute(3))
             .unwrap();
         let events = s.threads.load(&s.project.id).unwrap();
         let ids: HashSet<_> = (events.iter())
