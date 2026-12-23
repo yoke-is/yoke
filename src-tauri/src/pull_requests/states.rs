@@ -55,6 +55,8 @@ struct Reads {
 
 pub(super) struct States {
     reads: Mutex<Reads>,
+    /// Waits for others to join the first read.
+    gather: fn(&Mutex<BTreeSet<Pr>>),
 }
 
 // Nothing here is left half-written by a panic.
@@ -64,7 +66,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl States {
     pub(super) const fn new() -> States {
+        States::gathering(|_| std::thread::sleep(GATHER))
+    }
+
+    const fn gathering(gather: fn(&Mutex<BTreeSet<Pr>>)) -> States {
         States {
+            gather,
             reads: Mutex::new(Reads {
                 gathering: None,
                 quiet_until: None,
@@ -86,9 +93,6 @@ impl States {
         let pr = (repo.to_string(), number);
         let (batch, first) = {
             let mut reads = lock(&self.reads);
-            if reads.quiet(SystemTime::now()) {
-                return None;
-            }
             match &reads.gathering {
                 Some(batch) if lock(&batch.asked).len() < MOST => {
                     lock(&batch.asked).insert(pr.clone());
@@ -103,7 +107,7 @@ impl States {
             }
         };
         if first {
-            std::thread::sleep(GATHER);
+            (self.gather)(&batch.asked);
             let answers = self.send(&batch, gh);
             *lock(&batch.answers) = Some(answers);
             batch.done.notify_all();
@@ -122,7 +126,6 @@ impl States {
             if (reads.gathering.as_ref()).is_some_and(|g| Arc::ptr_eq(g, batch)) {
                 reads.gathering = None;
             }
-            // A call sent while this one gathered may have been refused.
             if reads.quiet(SystemTime::now()) {
                 return Answers::new();
             }
@@ -200,6 +203,7 @@ fn reply(out: &str, asked: &BTreeSet<Pr>, now: SystemTime) -> Reply {
             .map(|(_, v)| v.trim())
     };
     let status = head.split_whitespace().nth(1).unwrap_or("");
+    let retry_after = header("retry-after").is_some();
     let limited = body["errors"].as_array().is_some_and(|errors| {
         errors.iter().any(|e| {
             e["type"]
@@ -207,7 +211,8 @@ fn reply(out: &str, asked: &BTreeSet<Pr>, now: SystemTime) -> Reply {
                 .is_some_and(|t| t.starts_with("RATE_LIMIT"))
         })
     });
-    if limited || matches!(status, "403" | "429") {
+    // The secondary limit can answer 200 with an error of no type and only the wait to go by.
+    if limited || retry_after || matches!(status, "403" | "429") {
         let seconds = |name| header(name).and_then(|v| v.parse::<u64>().ok());
         let used_up = limited || header("x-ratelimit-remaining") == Some("0");
         let reset = seconds("x-ratelimit-reset").filter(|_| used_up);

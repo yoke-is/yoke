@@ -289,12 +289,12 @@ fn stage_with(
 }
 
 fn gh(args: &[String]) -> Option<String> {
-    run_gh(args).filter(|o| o.success()).map(|o| o.stdout)
+    run_gh("gh", args).filter(|o| o.success()).map(|o| o.stdout)
 }
 
-fn run_gh(args: &[String]) -> Option<Output> {
+fn run_gh(program: &str, args: &[String]) -> Option<Output> {
     exec::run(Spec {
-        program: "gh",
+        program,
         args,
         cwd: Path::new("/"),
         path: &exec::path_for(&[]),
@@ -306,7 +306,13 @@ fn run_gh(args: &[String]) -> Option<Output> {
 
 /// What GitHub says of a pull request now, read with the others asked for at the same time.
 fn github_state(repo: &str, number: u64) -> Option<Found> {
-    STATES.read(repo, number, &|args| run_gh(args).map(|o| o.stdout))
+    state_from("gh", &STATES, repo, number)
+}
+
+/// `gh` fails when one pull request of many is missing, and when GitHub refuses, so what it
+/// printed counts whatever its exit code.
+fn state_from(gh: &str, states: &States, repo: &str, number: u64) -> Option<Found> {
+    states.read(repo, number, &|args| run_gh(gh, args).map(|o| o.stdout))
 }
 
 fn lookup(
@@ -490,39 +496,34 @@ mod tests {
         }
     }
 
-    fn staged(answers: &[(&str, &str)]) -> Stage {
+    fn staged(found: Option<Found>, answers: &[(&str, &str)]) -> Stage {
         let gh = github(answers);
-        let view = gh(&["pr view 7".into()])
-            .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
-        let found = view.map(|v| Found {
-            state: match v["state"].as_str() {
-                Some("OPEN") => "open",
-                Some("MERGED") => "merged",
-                _ => "closed",
-            },
-            merge: v["mergeCommit"]["oid"].as_str().map(String::from),
-        });
         stage_with("team/app".into(), 7, found, &gh, &shipped_point)
     }
 
-    const MERGED: (&str, &str) = (
-        "pr view 7",
-        r#"{"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"}}"#,
-    );
+    fn merged() -> Option<Found> {
+        Some(Found {
+            state: "merged",
+            merge: Some("1111111111111111111111111111111111111111".into()),
+        })
+    }
+
     const NO_DEPLOYS: (&str, &str) = ("deployments?per_page", "null");
 
     #[test]
     fn a_merged_pr_inside_the_latest_release_is_live_there() {
         for status in ["behind", "identical"] {
-            let s = staged(&[
-                MERGED,
-                NO_DEPLOYS,
-                ("releases/latest", "v0.1.12\n"),
-                (
-                    "compare/v0.1.12...1111111111111111111111111111111111111111",
-                    status,
-                ),
-            ]);
+            let s = staged(
+                merged(),
+                &[
+                    NO_DEPLOYS,
+                    ("releases/latest", "v0.1.12\n"),
+                    (
+                        "compare/v0.1.12...1111111111111111111111111111111111111111",
+                        status,
+                    ),
+                ],
+            );
             assert_eq!(s.state.as_deref(), Some("merged"));
             assert_eq!(s.live.as_deref(), Some("release v0.1.12"), "{status}");
         }
@@ -531,12 +532,14 @@ mod tests {
     #[test]
     fn a_merged_pr_after_the_latest_release_is_only_merged() {
         for status in ["ahead", "diverged"] {
-            let s = staged(&[
-                MERGED,
-                NO_DEPLOYS,
-                ("releases/latest", "v0.1.12"),
-                ("compare/", status),
-            ]);
+            let s = staged(
+                merged(),
+                &[
+                    NO_DEPLOYS,
+                    ("releases/latest", "v0.1.12"),
+                    ("compare/", status),
+                ],
+            );
             assert_eq!(s.state.as_deref(), Some("merged"));
             assert_eq!(s.live, None);
         }
@@ -545,7 +548,7 @@ mod tests {
     #[test]
     fn without_a_release_or_deployment_nothing_is_live() {
         // No release answers: GitHub's 404 for a repository that never published one.
-        let s = staged(&[MERGED, NO_DEPLOYS, ("compare/", "behind")]);
+        let s = staged(merged(), &[NO_DEPLOYS, ("compare/", "behind")]);
         assert_eq!(s.state.as_deref(), Some("merged"));
         assert_eq!(s.live, None);
     }
@@ -562,51 +565,62 @@ mod tests {
             "behind",
         );
         // Deployments, none of them to production: neither they nor the release say it is live.
-        let elsewhere = staged(&[
-            MERGED,
-            ("deployments?per_page", "{}"),
-            release,
-            ("compare/", "behind"),
-        ]);
+        let elsewhere = staged(
+            merged(),
+            &[
+                ("deployments?per_page", "{}"),
+                release,
+                ("compare/", "behind"),
+            ],
+        );
         assert_eq!(elsewhere.live, None);
-        let ok = staged(&[
-            MERGED,
-            deployment,
-            ("deployments/5/statuses", "success"),
-            release,
-            compare,
-        ]);
+        let ok = staged(
+            merged(),
+            &[
+                deployment,
+                ("deployments/5/statuses", "success"),
+                release,
+                compare,
+            ],
+        );
         assert_eq!(ok.live.as_deref(), Some("the latest production deployment"));
         // Production is somewhere GitHub can't say; the release says nothing about it.
         for state in ["failure", "in_progress", ""] {
-            let s = staged(&[
-                MERGED,
-                deployment,
-                ("deployments/5/statuses", state),
-                release,
-                ("compare/", "behind"),
-            ]);
+            let s = staged(
+                merged(),
+                &[
+                    deployment,
+                    ("deployments/5/statuses", state),
+                    release,
+                    ("compare/", "behind"),
+                ],
+            );
             assert_eq!(s.live, None, "{state}");
         }
     }
 
     #[test]
     fn only_a_merged_pr_is_asked_where_it_shipped() {
-        for (raw, state) in [("OPEN", "open"), ("CLOSED", "closed")] {
-            let view = format!(r#"{{"state":"{raw}","mergeCommit":null}}"#);
-            let s = staged(&[
-                ("pr view 7", &view),
+        for state in ["open", "closed"] {
+            let found = Some(Found { state, merge: None });
+            let s = staged(
+                found,
+                &[
+                    NO_DEPLOYS,
+                    ("releases/latest", "v1"),
+                    ("compare/", "behind"),
+                ],
+            );
+            assert_eq!((s.state.as_deref(), s.live), (Some(state), None));
+        }
+        let unread = staged(
+            None,
+            &[
                 NO_DEPLOYS,
                 ("releases/latest", "v1"),
                 ("compare/", "behind"),
-            ]);
-            assert_eq!((s.state.as_deref(), s.live), (Some(state), None));
-        }
-        let unread = staged(&[
-            NO_DEPLOYS,
-            ("releases/latest", "v1"),
-            ("compare/", "behind"),
-        ]);
+            ],
+        );
         assert_eq!((unread.state, unread.live), (None, None));
         assert_eq!(unread.url, "https://github.com/team/app/pull/7");
     }
@@ -614,13 +628,40 @@ mod tests {
     #[test]
     fn a_tag_that_could_bend_the_api_path_is_not_used() {
         for tag in ["../x", "a/b", "-x", "v1?x=1", "v1..2", ""] {
-            let s = staged(&[
-                MERGED,
-                NO_DEPLOYS,
-                ("releases/latest", tag),
-                ("compare/", "behind"),
-            ]);
+            let s = staged(
+                merged(),
+                &[NO_DEPLOYS, ("releases/latest", tag), ("compare/", "behind")],
+            );
             assert_eq!(s.live, None, "{tag:?}");
         }
+    }
+
+    #[test]
+    fn a_gh_that_fails_still_says_what_it_printed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        let prints = |said: &str| {
+            std::fs::write(dir.path().join("said"), said).unwrap();
+            let said = dir.path().join("said");
+            let script = format!("#!/bin/sh\ncat '{}'\nexit 1\n", said.display());
+            std::fs::write(&gh, script).unwrap();
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let states = States::new();
+        let read = |number| state_from(gh.to_str().unwrap(), &states, "team/app", number);
+        let open = r#"{"data":{"r0":{"p7":{"state":"OPEN","mergeCommit":null}}}}"#;
+        // Another pull request in the same call was missing.
+        prints(&format!("HTTP/2.0 200 OK\r\n\r\n{open}"));
+        assert_eq!(read(7).map(|f| f.state), Some("open"));
+        prints(
+            r#"HTTP/2.0 200 OK
+
+{"errors":[{"type":"RATE_LIMITED"}]}"#,
+        );
+        assert_eq!(read(7), None);
+        // Refused, so nothing is asked now, though it would answer.
+        prints(&format!("HTTP/2.0 200 OK\r\n\r\n{open}"));
+        assert_eq!(read(7), None);
     }
 }

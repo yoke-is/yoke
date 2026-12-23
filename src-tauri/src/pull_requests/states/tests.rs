@@ -3,6 +3,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const OK: &str = "HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 3786\r\n\r\n";
 
+/// Nothing else comes, so the first read goes at once.
+fn alone() -> States {
+    States::gathering(|_| ())
+}
+
 fn asked(prs: &[(&str, u64)]) -> BTreeSet<Pr> {
     prs.iter().map(|(r, n)| (r.to_string(), *n)).collect()
 }
@@ -103,6 +108,12 @@ fn a_refusal_holds_until_the_time_its_own_headers_name() {
         "{}",
         10_120,
     );
+    // It can also come as a 200 whose error has no type.
+    refused(
+        "200 OK\r\nRetry-After: 90\r\nX-Ratelimit-Remaining: 900",
+        r#"{"errors":[{"message":"You have exceeded a secondary rate limit"}]}"#,
+        10_090,
+    );
     // No time given, one already past, or one no refusal lasts to.
     refused("429 Too Many Requests", "", 10_060);
     refused(
@@ -121,22 +132,27 @@ fn a_refusal_holds_until_the_time_its_own_headers_name() {
 
 #[test]
 fn reads_made_together_share_one_call_and_each_gets_its_own_answer() {
-    let states = States::new();
+    // However slowly the threads start, the first waits for all nine, or for no longer than this.
+    let states = States::gathering(|asked| {
+        for _ in 0..10_000 {
+            if lock(asked).len() == 9 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
     let calls = AtomicUsize::new(0);
     let gh = |args: &[String]| {
         calls.fetch_add(1, Ordering::SeqCst);
         let out = all_open(args)?;
         Some(out.replace(r#""p3":{"state":"OPEN""#, r#""p3":{"state":"CLOSED""#))
     };
-    let start = std::sync::Barrier::new(9);
+    // one-shot: nine reads, joined below
     let got: Vec<_> = std::thread::scope(|s| {
         let reads: Vec<_> = (1..=9)
             .map(|n| {
-                let (states, gh, start) = (&states, &gh, &start);
-                s.spawn(move || {
-                    start.wait();
-                    states.read("team/app", n, gh).map(|f| f.state)
-                })
+                let (states, gh) = (&states, &gh);
+                s.spawn(move || states.read("team/app", n, gh).map(|f| f.state))
             })
             .collect();
         reads.into_iter().map(|r| r.join().unwrap()).collect()
@@ -145,14 +161,22 @@ fn reads_made_together_share_one_call_and_each_gets_its_own_answer() {
     each[2] = Some("closed");
     assert_eq!(got, each);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    // A later read asks again: an approval must not rest on an old state.
-    assert!(states.read("team/app", 1, &gh).is_some());
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_later_read_asks_again() {
+    // An approval must not rest on an old state.
+    let states = alone();
+    let first = states.read("team/app", 1, &all_open);
+    assert_eq!(first.map(|f| f.state), Some("open"));
+    let merged = |args: &[String]| Some(all_open(args)?.replace("OPEN", "MERGED"));
+    let then = states.read("team/app", 1, &merged);
+    assert_eq!(then.map(|f| f.state), Some("merged"));
 }
 
 #[test]
 fn a_full_batch_starts_another() {
-    let states = States::new();
+    let states = alone();
     let full = Arc::new(Batch::default());
     lock(&full.asked).extend((1..=MOST as u64).map(|n| ("team/app".to_string(), n)));
     lock(&states.reads).gathering = Some(Arc::clone(&full));
@@ -166,7 +190,7 @@ fn a_full_batch_starts_another() {
 
 #[test]
 fn a_refusal_stops_every_read_until_it_ends() {
-    let states = States::new();
+    let states = alone();
     let reset = SystemTime::now() + Duration::from_secs(600);
     let secs = reset.duration_since(UNIX_EPOCH).unwrap().as_secs();
     let refusal = format!(
@@ -177,10 +201,6 @@ fn a_refusal_stops_every_read_until_it_ends() {
     let never = |_: &[String]| -> Option<String> { panic!("asked while GitHub refuses") };
     assert_eq!(states.read("team/app", 1, &never), None);
     assert_eq!(states.read("team/site", 2, &never), None);
-    // A batch that was gathering when the refusal came isn't sent either.
-    let batch = Arc::new(Batch::default());
-    lock(&batch.asked).insert(("team/app".into(), 3));
-    assert!(states.send(&batch, &never).is_empty());
 
     let held = lock(&states.reads).quiet_until.unwrap();
     assert_eq!(held.duration_since(UNIX_EPOCH).unwrap().as_secs(), secs);
@@ -194,7 +214,7 @@ fn a_refusal_stops_every_read_until_it_ends() {
 
 #[test]
 fn a_failed_call_says_nothing_and_a_number_github_cant_hold_is_not_sent() {
-    let states = States::new();
+    let states = alone();
     assert_eq!(states.read("team/app", 1, &|_| None), None);
     assert!(states.read("team/app", 1, &all_open).is_some());
     let never = |_: &[String]| -> Option<String> { panic!("it would fail the others' reads") };
