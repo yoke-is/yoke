@@ -180,7 +180,7 @@ impl Host {
         }
         let p = store.get_project(id)?;
         match cmd {
-            "tasks" => Ok(json!(beads::list(b, &p)?)),
+            "tasks" => Ok(json!(beads::recent(b, &p, beads::READ_TIMEOUT)?)),
             "memory" => Ok(json!(beads::memories(b, &p)?)),
             "chat" => {
                 let mut chat: Vec<_> = undeleted(self.threads.history(id)?)
@@ -568,6 +568,7 @@ mod tests {
             at: 1,
             file: "c1.md".into(),
             text: "Concierge note".into(),
+            by_concierge: true,
         };
         let theirs = format!("{}abc", crate::project_chat::FROM_SERVER);
         let thread = vec![
