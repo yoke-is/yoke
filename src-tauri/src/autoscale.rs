@@ -795,6 +795,22 @@ impl Runner {
             inflight: AtomicBool::new(false),
         }
     }
+    /// The runner of the app as it opens. An install with projects but no file is one an update
+    /// switched on: some versions saved none while staffing was off or paused. It is told apart
+    /// from a new install now, before anyone can add a project, and saved for later launches.
+    pub(crate) fn launch(dir: &Path) -> Self {
+        let r = Self::new(dir);
+        if !dir.join(FILE).exists() {
+            let saved = r.state().and_then(|mut s| {
+                s.announce = s.enabled && dir.join("projects.json").exists();
+                r.save(&s)
+            });
+            if let Err(e) = saved {
+                crate::applog::write(&format!("Automatic staffing: {e}"));
+            }
+        }
+        r
+    }
     pub(crate) fn state(&self) -> Result<State> {
         let saved: Option<State> =
             store::read_json(&self.dir.join(FILE)).map_err(|e| e.to_string())?;
@@ -3684,10 +3700,34 @@ mod tests {
         assert!(Runner::new(d.path()).undo(&w, 100).is_err());
         assert!(!owed(&d), "Undo turned it off");
 
+        // Projects but no file, as v0.1.29 left it: owed from its first launch, closed for good.
+        let projects = |d: &tempfile::TempDir| {
+            std::fs::write(d.path().join("projects.json"), "[]").unwrap();
+        };
+        let d = from(None);
+        projects(&d);
+        Runner::launch(d.path());
+        assert!(owed(&d), "an older install with no file");
+        Runner::launch(d.path()).announced().unwrap();
+        Runner::launch(d.path());
+        assert!(!owed(&d));
+        // The same, with a log that says it had been on.
+        let d = from(None);
+        projects(&d);
+        std::fs::write(d.path().join(LOG), "{").unwrap();
+        Runner::launch(d.path());
+        assert!(!owed(&d), "left off with no file");
+        // A file that is there is left to `state`.
+        let d = from(Some(OFF));
+        Runner::launch(d.path());
+        assert!(owed(&d));
+
         // Nothing changed for these.
         let d = from(None);
-        Runner::new(d.path()).keep(BTreeSet::new()).unwrap();
-        assert!(!owed(&d), "a new install");
+        Runner::launch(d.path());
+        projects(&d);
+        Runner::launch(d.path());
+        assert!(!owed(&d), "a new install, its first project added since");
         let on = OFF.replace("false", "true");
         assert!(!owed(&from(Some(&on))), "already on");
         let chosen = OFF.replace("{", r#"{"chosen":true,"#);

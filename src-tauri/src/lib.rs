@@ -9015,7 +9015,7 @@ pub fn run() {
     // Away copies and automatic Away tick here rather than on the window's timer, which a
     // hidden or napping window throttles. A failing tick is logged once until its error changes.
     // Moves one agent paused on a usage limit per tick to another account of the same person.
-    let autoscaler = Arc::new(autoscale::Runner::new(bridge.store().dir()));
+    let autoscaler = Arc::new(autoscale::Runner::launch(bridge.store().dir()));
     let autoscale_watch = {
         let (b, s, g, r) = (
             Arc::clone(&bridge),
