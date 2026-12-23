@@ -8,7 +8,7 @@ const { loadProjects, onRender, state } = await import("./app");
 const { ensureLights } = await import("./statusLights");
 const { chat } = await import("./chat");
 
-it("reads the task list of a project not on screen as soon as its swarm is ready", async () => {
+it("reads each project's task list once at launch, as soon as its swarm is ready", async () => {
   const project = (id: string, host: string) => ({ id, name: id, folder: `/work/${id}`, kitchen: { host, name: id } });
   const projects = [project("site", "studio"), project("yoke", "imac")];
   const ready = new Map<string, () => void>();
@@ -22,6 +22,8 @@ it("reads the task list of a project not on screen as soon as its swarm is ready
     if (cmd === "kitchen_status") return { kitchen_id: "k", agents: [] };
     if (cmd === "beads_list") {
       lists.push(args.id);
+      // Slow enough that the project on screen is asked for again while its read is out.
+      await new Promise((done) => setTimeout(done, 100));
       return { version: "1", beads: [{ id: `${args.id}-1`, title: "Fix it", status: "open", labels: ["blocked"] }] };
     }
     return null;
@@ -37,8 +39,9 @@ it("reads the task list of a project not on screen as soon as its swarm is ready
   await vi.waitFor(() => expect(chat.blocked.get("yoke")).toBe(1));
   expect(lists).toEqual(["yoke"]);
   ready.get("studio")!();
-  await vi.waitFor(() => expect(lists).toContain("site"));
-  // Later draws don't ask again.
+  await vi.waitFor(() => expect(chat.blocked.get("site")).toBe(1));
+  // Neither later draws nor a read queued behind the first ask again.
   ensureLights();
-  expect(lists.filter((id) => id === "yoke")).toEqual(["yoke"]);
+  await new Promise((done) => setTimeout(done, 150));
+  expect(lists).toEqual(["yoke", "site"]);
 });
