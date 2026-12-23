@@ -4,7 +4,6 @@ import { newSecret } from './keywrap';
 import { itemContent, listedItems } from './library';
 import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
 import { notAtDomain } from '../serverProjectLogic';
-import { ownerWords } from '../ownerWords';
 
 /** sessionStorage: the server project this tab last had open, for a reload. */
 const LAST = 'yoke.web.project';
@@ -56,12 +55,16 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   };
   const seen = (r: GuestRoom) => {
     const view = r.view(), name = ownerOf(r.record);
-    return { ...view, host: view.host ?? (name ? { name, photo: null } : null), problem: view.problem && ownerWords(view.problem, name) };
+    return { ...view, host: view.host ?? (name ? { name, photo: null } : null) };
   };
   /** Reads the list again for the owner of a project just opened, and draws it once it is in. */
   const learnOwner = (r: GuestRoom) => {
     if (ownerOf(r.record)) return;
-    void listMine(r.sub).then(() => { if (room === r && ownerOf(r.record)) emit('guest-changed'); }).catch(() => {});
+    void listMine(r.sub).then(async () => {
+      // A slow answer still names the owner when it comes.
+      if (!ownerOf(r.record)) await asking?.done;
+      if (room === r && ownerOf(r.record)) emit('guest-changed');
+    });
   };
   let opening = 0;
   async function openServer(listed: Listed, person: string) {
@@ -201,18 +204,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   };
   const lifecycle = () => void check();
   if (typeof window !== 'undefined') { window.addEventListener('pageshow', lifecycle); document.addEventListener('visibilitychange', lifecycle); }
-  /** What Yoke says when a command can't go names the open project's owner, as the window does. */
   async function invoke<T = unknown>(cmd: string, args: Record<string, any> = {}): Promise<T> {
-    try { return await answer<T>(cmd, args); } catch (e) {
-      const asked = room, said = e as { message?: unknown } | null;
-      if (asked && matchesRoom(args.id) && !['guest_join', 'guest_open'].includes(cmd) && typeof said?.message === 'string') {
-        const message = ownerWords(said.message, ownerOf(asked.record));
-        if (message !== said.message) throw e instanceof Error ? Object.assign(e, { message }) : { ...said, message };
-      }
-      throw e;
-    }
-  }
-  async function answer<T = unknown>(cmd: string, args: Record<string, any>): Promise<T> {
     let result: unknown;
     const person = sub();
     if ((room && room.sub !== person) || (server && server.sub !== person)) drop();
@@ -292,8 +284,6 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         await joined.redeem();
         if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
         drop(); room = joined;
-        // Any list read before this join doesn't have the project yet.
-        asking = null; if (mine) mine.at = -Infinity;
         await room.connect(); learnOwner(joined); result = seen(joined); break;
       }
       case 'guest_open': {

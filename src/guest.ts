@@ -548,7 +548,7 @@ export function addOrJoin(own: HTMLElement): HTMLElement[] {
     // The same check as Leave in the project's own chat.
     const off = (b: HTMLButtonElement) => ((b.disabled = leavePending), b);
     const leave = leavingFor
-      ? h("p", { class: "note" }, `Leave? ${callOwner(COME_BACK)} `,
+      ? h("p", { class: "note" }, `Leave? ${callOwner(COME_BACK, room)} `,
         off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn danger")), " ",
         off(button("Stay", () => ((leavingFor = false), render()), "link")))
       : off(button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary"));

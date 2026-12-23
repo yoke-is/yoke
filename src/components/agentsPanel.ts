@@ -329,7 +329,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   };
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson(), guest);
-  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: callOwner(ownerTitle(a.owner, guest)) }, owned) : null;
+  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: callOwner(ownerTitle(a.owner, guest), p.id) }, callOwner(owned, p.id)) : null;
   // Yoke holds the agents' thread until the host writes. While stopped, writing wouldn't resume it.
   const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
     ? h("span", { class: "now thread-paused" }, `Agents' thread paused. Write in ${remote ? `${p.name}'s` : "this"} chat to resume it.`)

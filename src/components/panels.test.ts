@@ -741,7 +741,11 @@ describe("agents panel", () => {
       const owner = row(await panel(), "app").querySelector(".owner")!;
       expect(owner.textContent).toBe("Dan Rodio's agent · the host's Mac");
       expect(owner.getAttribute("title")).toContain("the host's Mac account");
-    } finally { app.state.role = "host"; }
+      Object.assign(app.state, { joined: { room: "p", host: { name: "Lena Ortiz" } } });
+      const named = row(await panel(), "app").querySelector(".owner")!;
+      expect(named.textContent).toBe("Dan Rodio's agent · Lena Ortiz's Mac");
+      expect(named.getAttribute("title")).toContain("Lena Ortiz's Mac account");
+    } finally { Object.assign(app.state, { role: "host", joined: null }); }
   });
 
   it("shows a guest the task each agent works on, by the room's bead and the Board's title, never the ticket id", async () => {

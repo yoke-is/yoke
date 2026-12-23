@@ -13,7 +13,7 @@ const app = vi.hoisted(() => ({
   },
   call: vi.fn(async (cmd: string, args?: { photo?: string; id?: string }) => {
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "guest_members" && membersFail.on) throw { message: "The project owner's Yoke didn't answer." };
+    if (cmd === "guest_members" && membersFail.on) throw { message: "DROdio's Yoke didn't answer." };
     if (cmd === "guest_members") return [
       { id: "u1", name: "Sam", admitted: true, role: "owner" },
       { id: "kim", name: "Kim", admitted: true, role: "collaborator" },
@@ -181,7 +181,7 @@ it("says when the host's app couldn't list the people, and asks again on Try aga
     expect(directoryView().textContent).not.toContain("Reading who's in this project");
     app.state.mode = { kind: "people" };
     const note = directoryView().querySelector<HTMLElement>(".dir-failed")!;
-    expect(note.textContent).toBe("Couldn't ask DROdio's Yoke who's here: The project owner's Yoke didn't answer. Try again");
+    expect(note.textContent).toBe("Couldn't ask DROdio's Yoke who's here: DROdio's Yoke didn't answer. Try again");
     membersFail.on = false;
     note.querySelector("button")!.click();
     await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
