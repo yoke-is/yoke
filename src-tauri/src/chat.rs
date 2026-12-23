@@ -139,6 +139,17 @@ pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> boo
         }
 }
 
+/// Whether message `key` of the thread `events` stays with the host (`host_only`): a message's id,
+/// with "#" and the reply's place for an answer to it, as the window names a row.
+pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
+    let id = key.split('#').next().unwrap_or_default();
+    let ids = private_ids(events);
+    ids.contains(id)
+        || events.iter().any(|e| {
+            matches!(e, Event::AgentChat { id: note, .. } if note == id) && host_only(e, &ids)
+        })
+}
+
 /// Whether the host's message `text` with `context` names one of their iMessages in `events`, or
 /// Yoke's note about one, by its id, as the window's quotes of a message, of an answer to it and of
 /// a note do.
@@ -1042,16 +1053,9 @@ impl Threads {
         }
     }
 
-    /// Whether message `key` of the thread stays with the host (`host_only`): a message's id, with
-    /// "#" and the reply's place for an answer to it, as the window names a row.
+    /// `stays_with_host`, for message `key` of `thread`.
     pub(crate) fn stays_with_host(&self, thread: &str, key: &str) -> io::Result<bool> {
-        let id = key.split('#').next().unwrap_or_default();
-        let events = self.load(thread)?;
-        let ids = private_ids(&events);
-        Ok(ids.contains(id)
-            || events.iter().any(|e| {
-                matches!(e, Event::AgentChat { id: note, .. } if note == id) && host_only(e, &ids)
-            }))
+        Ok(stays_with_host(&self.load(thread)?, key))
     }
 
     /// The thread's whole lines after byte `since` of its file, the cursor just past the last of

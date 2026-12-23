@@ -49,6 +49,6 @@ export function keepMessageAction(project: string, message: string, text: () => 
   return () => {
     const words = text();
     const title = replyTitle(words, fallbackTitle);
-    void keep(`${project}\n${message}`, project, title, () => call<LibraryItem>("library_add", { id: project, item: { kind: "text", title, text: words } }));
+    void keep(`${project}\n${message}`, project, title, () => call<LibraryItem>("library_add", { id: project, item: { kind: "text", title, text: words }, message }));
   };
 }

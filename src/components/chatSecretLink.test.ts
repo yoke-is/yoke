@@ -19,9 +19,18 @@ const app = vi.hoisted(() => ({
 }));
 vi.mock("../app", () => app);
 
+/** What a row offers to keep in the Library: its opened menu's items and its files' buttons. */
+function keeps(row: Element): string[] {
+  const menu = row.querySelector<HTMLDetailsElement>("details.msg-menu")!;
+  menu.open = true;
+  menu.dispatchEvent(new Event("toggle"));
+  const named = [...row.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent ?? "");
+  return named.filter((name) => name.includes("Library")).sort();
+}
+
 it("shares the selected chat row in toolbar order without including neighboring text or attachment data", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { agentMessage, chatView } = await import("./chatView");
   const { registerSecretItemPublisher } = await import("./secretLinkButton");
   const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } } as Project;
   app.state.projects = [project];
@@ -48,7 +57,7 @@ it("shares the selected chat row in toolbar order without including neighboring 
     { type: "reply", id: "group-second", at: 9, file: "cedar.md", seq: null, is_final: true, text: "Tests passed" },
     { type: "sent", id: "own", at: 10, to: project.id, label: "Concierge", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic' },
     { type: "reply", id: "own", at: 11, file: "own.md", seq: null, is_final: true, text: "Booked" },
-    { type: "sent", id: "quoting", at: 12, to: project.id, label: "Concierge", text: "<!-- yoke:imessage quoted Private. -->\nThanks" },
+    { type: "sent", id: "quoting", at: 12, to: project.id, label: "Concierge", text: "<!-- yoke:imessage quoted Private. -->\nThanks\n\nAttached:\n- /private/clinic.pdf" },
   ];
   chat.threads.set(project.id, events);
 
@@ -90,7 +99,16 @@ it("shares the selected chat row in toolbar order without including neighboring 
     const row = view.querySelector(`[data-msg="${id}"]`)!;
     expect(row.querySelector("button[aria-label='Copy message']")).not.toBeNull();
     expect(row.querySelector(shareSelector)).toBeNull();
+    expect(keeps(row), id).toEqual([]);
   }
+  expect(keeps(view.querySelector('[data-msg="file"]')!)).toEqual(["Add to Library", "Keep notes.pdf in the Library"]);
+  expect(keeps(view.querySelector('[data-msg="ask#1"]')!)).toEqual(["Add to Library"]);
+  for (const [about, offered] of [["own", []], ["ask", ["Add to Library"]]] as const) {
+    const note = { type: "agent_chat" as const, id: `note-${about}`, at: 13, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: about, text: "It waits." };
+    chat.threads.set(project.id, [...events, note]);
+    expect(keeps(agentMessage(project, note, true)), about).toEqual(offered);
+  }
+  chat.threads.set(project.id, events);
 
   const keptShare = view.querySelector<HTMLButtonElement>(shareSelector)!;
   app.state.joined.room = project.id;

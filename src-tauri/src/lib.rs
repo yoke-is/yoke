@@ -5321,12 +5321,15 @@ fn shown(items: Vec<library::Item>, host: bool) -> Vec<library::Shown> {
 }
 
 /// Keep a file, pasted text, link or recording in the project's Library, under the host's name.
+/// `message` names the chat row its words came from, if they did.
 #[tauri::command]
 async fn library_add(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
+    t: State<'_, Arc<Threads>>,
     id: String,
     item: library::NewItem,
+    message: Option<String>,
 ) -> R<library::Shown> {
     // A guest's goes to the host's app, which adds it under the guest's name if their role may.
     if g.mode_in(&id) != guest::Mode::Host {
@@ -5342,10 +5345,13 @@ async fn library_add(
         })
         .await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let by = b.host_author().name;
         let p = b.store().get_project(&id)?;
-        Ok(library::Library::add_for(b.store(), &p.id, item, &by, chat::now_ms())?.shown(true))
+        let message = message.as_deref();
+        let now = chat::now_ms();
+        Ok(library::Library::add_here(b.store(), &t, &p.id, message, item, &by, now)?.shown(true))
     })
     .await
 }
