@@ -27,7 +27,7 @@ ANSWERS = {
     "its commits cite a task no tracker here has", "its commits cite no task", "a waiting ticket names it",
     "an agent's folder is in it", "its path can't be matched to processes", "artifact root is not a real directory",
     "a checkout is inside it", "indirect artifact path", "artifact parent changed", "artifact changed since inspection",
-    "artifact replaced during claim", "worktree became active; artifact restored", "ownership or live activity changed",
+    "another disk is mounted inside it", "artifact replaced during claim", "worktree became active; artifact restored", "ownership or live activity changed",
 }
 
 
@@ -486,6 +486,13 @@ class ReaderTest(unittest.TestCase):
                     reader.snapshot()
             result.stdout = "p424242\nfcwd\ntDIR\nn/work\nf3\ntIPv4\nn127.0.0.1:80\nf4\ntPIPE\nn\nf5\nn(revoked)\nf6\nnFD unavailable\nf7\nnprocess unavailable\n"
             self.assertEqual(reader.snapshot()["paths"], ["/work"])
+            whole = "p424242\nfcwd\ntDIR\nn/work\nf3\ntREG\nn/work/old/source.ts\n"
+            for cut in ("p424242\nfcwd\ntDIR\nn/work\nf3\ntREG\n", "p424242\nfcwd\ntDIR\nn/work\nf3\n",
+                        "p424242\nfcwd\ntDIR\nn/work\nf3\ntREG\nf4\ntDIR\nn/x\n", "p424242\nfcwd\ntDIR\nn/work\nf3\ntREG\np424243\nfcwd\nn/x\n",
+                        whole[:-1], whole[:-5]):
+                result.stdout = cut
+                with self.subTest(cut=cut), self.assertRaisesRegex(ValueError, "cut off"):
+                    reader.snapshot()
             result.stdout = "p424242\nfcwd\nn/work/a\u2028b\n"
             self.assertEqual(reader.snapshot()["paths"], ["/work/a\u2028b"])
             result.stderr = "permission denied"
@@ -773,6 +780,34 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.reasons(report)["done"], "a checkout is inside it")
         self.assertTrue((inner / "unsaved.txt").exists())
 
+    def test_a_disk_mounted_inside_a_build_folder_keeps_it(self):
+        target = self.worktree("done", "app-a1b") / "src-tauri" / "target"
+        (target / "disk").mkdir()
+        (target / "disk" / "precious").write_text("on another disk")
+        scandir = os.scandir
+        class Entry:
+            """One that is on another disk, as a folder something is mounted on says it is."""
+            def __init__(self, real):
+                self.name, self.path, self.real = real.name, real.path, real
+            def stat(self, **more):
+                info = self.real.stat(**more)
+                return SimpleNamespace(st_mode=info.st_mode, st_mtime=info.st_mtime, st_ctime=info.st_ctime, st_size=info.st_size, st_dev=info.st_dev + 1)
+        @contextlib.contextmanager
+        def mounted(place):
+            with scandir(place) as rows:
+                yield [Entry(row) if row.name == "disk" else row for row in rows]
+        with patch.object(cleanup.os, "scandir", mounted):
+            report = self.look()
+        self.assertEqual((self.reasons(report)["done"], self.unchecked(report)), ("another disk is mounted inside it", []))
+        # The folder itself, seen from the one it is in.
+        lstat = os.lstat
+        def on_another(name, **more):
+            info = lstat(name, **more)
+            return SimpleNamespace(st_mode=info.st_mode, st_dev=info.st_dev + 1) if str(name) == str(target.parent) else info
+        with patch.object(cleanup.os, "lstat", side_effect=on_another):
+            self.assertEqual(self.reasons()["done"], "another disk is mounted inside it")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+
     def test_a_folder_another_worktree_links_to_is_kept_even_when_the_link_comes_late(self):
         path = self.worktree("done", "app-a1b")
         other = self.worktree("other", "app-open", merged=False)
@@ -829,18 +864,89 @@ class ProjectTest(unittest.TestCase):
                 (target / "CACHEDIR.TAG").touch()
         self.assertTrue((target / "notes.txt").exists())
 
+    def ended(self, path, report):
+        """The one folder of a removal that was told to end, and what is said of it."""
+        self.assertTrue(report["ended"])
+        self.assertTrue((path / "src-tauri" / "target" / "big").exists())
+        self.assertFalse(list(path.glob("src-tauri/.yoke-cleanup-*")))
+        self.assertEqual(self.git("status", "--porcelain", at=path), "")
+        return [(row["action"], row["reason"]) for row in report["items"]]
+
     def test_a_run_told_to_end_just_as_it_set_a_folder_aside_puts_it_back(self):
         path = self.worktree("done", "app-a1b")
-        target = path / "src-tauri" / "target"
         rename = os.rename
         def told(old, new):
             rename(old, new)
             if str(new).startswith(".yoke-cleanup-"):
                 raise SystemExit(1)
-        with patch.object(cleanup.os, "rename", side_effect=told), self.assertRaises(SystemExit):
-            cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
-        self.assertTrue((target / "big").exists())
-        self.assertFalse(list(target.parent.glob(".yoke-cleanup-*")))
+        with patch.object(cleanup.os, "rename", side_effect=told):
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(self.ended(path, report), [("skip", "stopped before anything in it was removed")])
+
+    def test_a_stop_while_it_checks_again_removes_nothing(self):
+        path = self.worktree("done", "app-a1b")
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        self.addCleanup(signal.signal, signal.SIGHUP, signal.getsignal(signal.SIGHUP))
+        stop = self.home / ".yoke" / "build-cleanup.stop-1"
+        # Asked at the first look of the removal, at the look right before the claim, and at the one after it.
+        for turn in (1, 2, 3):
+            with self.subTest(turn=turn):
+                looks = []
+                def activity(_cwd):
+                    looks.append(1)
+                    if len(looks) == turn:
+                        stop.touch()
+                        time.sleep(5)  # cut short by the Stop
+                        self.fail("the check went on after Stop")
+                    return []
+                cleanup.end_cleanly()
+                with patch.object(cleanup, "activity", side_effect=activity), cleanup.stoppable(stop):
+                    report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl", stop=stop)
+                self.assertEqual(self.ended(path, report), [("skip", "stopped before anything in it was removed")] if turn > 1 else [])
+                self.assertFalse(stop.exists())
+
+    def test_a_stop_that_comes_with_the_last_check_is_seen_before_the_first_file_goes(self):
+        path = self.worktree("done", "app-a1b")
+        stop = self.home / ".yoke" / "build-cleanup.stop-1"
+        real = cleanup.reproducible
+        seen = []
+        def last(folder, name):
+            seen.append(1)
+            if len(seen) == 2:
+                stop.touch()
+            return real(folder, name)
+        with patch.object(cleanup, "reproducible", side_effect=last), patch.object(cleanup.shutil, "rmtree") as rmtree:
+            rmtree.avoids_symlink_attacks = True
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl", stop=stop)
+        rmtree.assert_not_called()
+        self.assertEqual(self.ended(path, report), [("skip", "stopped before anything in it was removed")])
+
+    def test_what_went_before_a_stop_is_still_reported(self):
+        path = self.worktree("done", "app-a1b")
+        modules = path / "node_modules"
+        modules.mkdir()
+        (modules / ".package-lock.json").touch()
+        stop = self.home / ".yoke" / "build-cleanup.stop-1"
+        real = cleanup.record
+        def noted(manifest, row):
+            real(manifest, row)
+            if row["action"] == "removed":
+                stop.touch()
+        with patch.object(cleanup.time, "time", return_value=time.time() + 3 * cleanup.DAY), patch.object(cleanup, "record", side_effect=noted):
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl", stop=stop)
+        self.assertTrue(report["ended"])
+        self.assertEqual([(row["artifact"], row["action"]) for row in report["items"]], [("src-tauri/target", "removed"), ("node_modules", "skip")])
+        self.assertTrue(modules.exists())
+
+    def test_a_stop_file_an_earlier_run_left_is_cleared_away_and_ends_nothing(self):
+        path = self.worktree("done", "app-a1b")
+        (self.home / ".yoke").mkdir()
+        left = self.home / ".yoke" / "build-cleanup.stop-0"
+        left.touch()
+        stop = self.home / ".yoke" / "build-cleanup.stop-1"
+        report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl", stop=stop)
+        self.assertEqual([row["action"] for row in report["items"]], ["removed"])
+        self.assertFalse(left.exists())
 
     def test_a_waiting_ticket_or_an_agents_folder_that_names_it_keeps_it(self):
         path = self.worktree("finished-one", "app-a1b")
@@ -1178,13 +1284,17 @@ class ProjectTest(unittest.TestCase):
         self.addCleanup(signal.signal, signal.SIGTERM, old)
         cleanup.end_cleanly()
         told.avoids_symlink_attacks = True
-        with patch.object(cleanup.shutil, "rmtree", told), self.assertRaises(SystemExit):
-            cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
-        self.assertTrue((path / "src-tauri" / "target" / "big").exists())
-        self.assertEqual(self.git("status", "--porcelain", at=path), "")
+        with patch.object(cleanup.shutil, "rmtree", told):
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(self.ended(path, report), [("error", "stopped partway: part of it may be gone")])
+
+    def test_a_look_told_to_end_reports_nothing(self):
+        self.worktree("done", "app-a1b")
+        with patch.object(cleanup, "activity", side_effect=SystemExit(1)), self.assertRaises(SystemExit):
+            self.look()
 
     def test_project_flags_need_a_project(self):
-        for flags in (["--swarm", "x"], ["--only", "/x"], ["--artifact", "node_modules"]):
+        for flags in (["--swarm", "x"], ["--only", "/x"], ["--artifact", "node_modules"], ["--stop-file", "/x"]):
             with contextlib.redirect_stderr(io.StringIO()), patch.object(sys, "argv", ["x", "--root", "/r", *flags]), self.assertRaises(SystemExit):
                 cleanup.main()
 
@@ -1234,9 +1344,73 @@ class ProjectTest(unittest.TestCase):
 
     def test_the_swarm_named_is_the_one_asked(self):
         self.worktree("done", "app-a1b")
-        cleanup.project(self.folder, swarm="blue")
+        cleanup.project(self.folder, swarms=["blue"])
         asked = [args for args in self.asked if args[0] == "kitchen"]
         self.assertTrue(asked and all(args[2:4] == ["--kitchen", "blue"] for args in asked), asked)
+
+    def test_a_second_stop_does_not_cut_short_what_puts_the_folder_back(self):
+        path = self.worktree("done", "app-a1b")
+        for one in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, one, signal.getsignal(one))
+        cleanup.end_cleanly()
+        rename = os.rename
+        def told(old, new, *rest, **more):
+            # Once as the folder is set aside, and again as it is about to go back.
+            if not str(new).startswith(".yoke-cleanup-"):
+                os.kill(os.getpid(), signal.SIGTERM)
+            rename(old, new, *rest, **more)
+            if str(new).startswith(".yoke-cleanup-"):
+                os.kill(os.getpid(), signal.SIGTERM)
+        with patch.object(cleanup.os, "rename", side_effect=told) as renamed:
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(renamed.call_count, 2)
+        self.assertEqual(self.ended(path, report), [("skip", "stopped before anything in it was removed")])
+
+    def test_a_stop_that_came_before_the_run_began_still_ends_it(self):
+        path = self.worktree("done", "app-a1b")
+        (self.home / ".yoke").mkdir()
+        stop = self.home / ".yoke" / "build-cleanup.stop-1"
+        stop.touch()
+        report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl", stop=stop)
+        self.assertEqual(self.ended(path, report), [("skip", "stopped before anything in it was removed")])
+
+    def test_the_command_line_passes_every_swarm_and_an_ended_run_exits_non_zero(self):
+        for one in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, one, signal.getsignal(one))
+        stop = self.home / "stop"
+        for flags, swarms in (([], [""]), (["--swarm", "", "--swarm", "blue"], ["", "blue"])):
+            for more, code in (({}, 0), ({"ended": True}, 1)):
+                argv = ["cleanup", "--project", str(self.folder), "--stop-file", str(stop), *flags]
+                with self.subTest(flags=flags, code=code), patch.object(cleanup.sys, "argv", argv), \
+                        patch.object(cleanup, "project", return_value={"items": [], **more}) as asked, contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(cleanup.main(), code)
+                self.assertEqual((asked.call_args.args[1], asked.call_args.args[-1]), (swarms, stop))
+
+    def test_every_swarm_that_shares_the_folder_is_asked(self):
+        path = self.worktree("done", "app-a1b")
+        self.assertEqual(self.reasons(cleanup.project(self.folder, swarms=["", "blue"]))["done"], "would-remove")
+        said = {"agents": {"agents": [{"agent": {"name": "b", "cwd": str(path)}}], "tickets": []},
+                "waiting": {"agents": [], "tickets": [{"status": "queued", "text": "carry on with app-a1b"}]}}
+        for what, reason in (("agents", "an agent's folder is in it"), ("waiting", "a waiting ticket names it")):
+            def second(args, cwd):
+                if args[0] == "kitchen" and "blue" in args and "--full" in args:
+                    return json.dumps(said[what])
+                return self.fake_run(args, cwd)
+            with self.subTest(what=what), patch.object(cleanup, "run", side_effect=second):
+                self.assertEqual(self.reasons(cleanup.project(self.folder, swarms=["", "blue"]))["done"], reason)
+        def ticket(args, cwd):
+            if args[0] == "kitchen" and "blue" in args and "--metadata" in args:
+                return json.dumps({"tickets": [{"id": "abcdef1234", "state": "queued"}]})
+            return self.fake_run(args, cwd)
+        named = self.worktree("done-abcdef12", "app-a1b")
+        with patch.object(cleanup, "run", side_effect=ticket):
+            self.assertEqual(self.reasons(cleanup.project(self.folder, swarms=["", "blue"]))[named.name], "active or queued ticket")
+        def gone(args, cwd):
+            if args[0] == "kitchen" and "blue" in args:
+                raise subprocess.CalledProcessError(1, args)
+            return self.fake_run(args, cwd)
+        with patch.object(cleanup, "run", side_effect=gone), self.assertRaises(subprocess.CalledProcessError):
+            cleanup.project(self.folder, swarms=["", "blue"])
 
     def test_it_runs_from_standard_input_as_the_app_sends_it(self):
         script = Path(cleanup.__file__).read_text()

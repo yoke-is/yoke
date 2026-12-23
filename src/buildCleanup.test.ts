@@ -24,16 +24,23 @@ describe("what a cleanup did", () => {
       .toBe("App on this Mac, 3 h ago: cleared 1 folder, but couldn't check everything. Yoke tries again later. Free disk went from 15.2 GB to 23.1 GB. Yoke couldn't confirm the removal in two.");
   });
   it("says why nothing is cleared", () => {
-    expect(cleanupStatus({ pause: "autonomy", runs: [run()] })).toBe("Off: Autonomy asks before high-risk actions.");
-    expect(cleanupStatus({ pause: "stopped", runs: [] })).toContain("everything is stopped");
-    expect(cleanupStatus({ pause: "unreadable_autonomy", runs: [] })).toContain("can't be read");
-    expect(cleanupStatus({ pause: null, runs: [] })).toBe("On, once a day. It hasn't run yet.");
+    expect(cleanupStatus({ pause: "autonomy", running: false, runs: [run()] })).toBe("Off: Autonomy asks before high-risk actions.");
+    expect(cleanupStatus({ pause: "stopped", running: true, runs: [] })).toContain("everything is stopped");
+    expect(cleanupStatus({ pause: "unreadable_autonomy", running: false, runs: [] })).toContain("can't be read");
+    expect(cleanupStatus({ pause: null, running: false, runs: [] })).toBe("On, once a day. It hasn't run yet.");
+    expect(cleanupStatus({ pause: null, running: false, runs: [run()] })).toBe("On, once a day.");
+  });
+  it("says a run is under way, the first one too", () => {
+    for (const runs of [[], [run()]]) expect(cleanupStatus({ pause: null, running: true, runs })).toBe("On, once a day. It is running now.");
+  });
+  it("doesn't count what a Stop left alone", () => {
+    expect(runLine(run({ cleared: [], outcome: "stopped" }), NOW)).toBe("App on this Mac, 3 h ago: stopped before it cleared a folder.");
   });
 });
 
 describe("Settings → Disk space", () => {
   it("shows every run, and earlier ones while it is off", async () => {
-    const box = buildCleanupSection(vi.fn(async () => ({ pause: "autonomy", runs: [run(), run({ host: "studio.local" })] })) as never);
+    const box = buildCleanupSection(vi.fn(async () => ({ pause: "autonomy", running: false, runs: [run(), run({ host: "studio.local" })] })) as never);
     await vi.waitFor(() => expect(box.querySelectorAll(".cleanup-runs li")).toHaveLength(2));
     expect(box.querySelector("[role=status]")!.textContent).toContain("Off");
   });

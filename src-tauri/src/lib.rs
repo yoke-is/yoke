@@ -169,7 +169,7 @@ use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use store::{Project, Store};
 use tauri::State;
@@ -4759,8 +4759,13 @@ async fn build_cleanup_state(
         let targets = build_cleanup::Live(b)
             .targets()
             .map_err(BridgeError::Failed)?;
-        build_cleanup::shown(s.is_stopped(), b.store().dir(), &targets)
-            .map_err(|e| BridgeError::Failed(e).into())
+        build_cleanup::shown(
+            &build_cleanup::BUSY,
+            s.is_stopped(),
+            b.store().dir(),
+            &targets,
+        )
+        .map_err(|e| BridgeError::Failed(e).into())
     })
     .await
 }
@@ -9364,13 +9369,12 @@ pub fn run() {
     };
     let build_cleanup_watch = {
         let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
-        let busy = Mutex::new(());
         presence::PresenceLoop::new(build_cleanup::EVERY, move || {
             let dir = b.store().dir();
             let paused =
                 || host_work_paused(&s, &g) || build_cleanup::pause(s.is_stopped(), dir).is_some();
             if let Err(e) = build_cleanup::tick(
-                &busy,
+                &build_cleanup::BUSY,
                 &build_cleanup::Live(&b),
                 dir,
                 limit_move::now_secs(),

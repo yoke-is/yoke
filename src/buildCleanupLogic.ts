@@ -17,6 +17,8 @@ export interface CleanupRun {
 }
 export interface CleanupState {
   pause: "stopped" | "autonomy" | "unreadable_autonomy" | null;
+  /** A run is under way. */
+  running: boolean;
   runs: CleanupRun[];
 }
 
@@ -27,7 +29,7 @@ const PAUSED = {
 };
 
 export const cleanupStatus = (s: CleanupState): string =>
-  s.pause ? PAUSED[s.pause] : s.runs.length ? "On, once a day." : "On, once a day. It hasn't run yet.";
+  s.pause ? PAUSED[s.pause] : `On, once a day.${s.running ? " It is running now." : s.runs.length ? "" : " It hasn't run yet."}`;
 
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
@@ -36,7 +38,7 @@ export function runLine(r: CleanupRun, nowMs: number): string {
   const cleared = `cleared ${n} folder${n === 1 ? "" : "s"}`;
   const what = r.outcome === "failed"
     ? `${n ? `${cleared}, but ` : ""}couldn't check everything. Yoke tries again later.`
-    : r.outcome === "stopped" ? `${cleared}, then stopped.`
+    : r.outcome === "stopped" ? (n ? `${cleared}, then stopped.` : "stopped before it cleared a folder.")
     : n ? `${cleared}.` : "nothing to clear.";
   // What the disk itself reports, so it can be less than the folders' size.
   const disk = n && r.free_before !== null && r.free_after !== null

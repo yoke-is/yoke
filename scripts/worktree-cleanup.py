@@ -14,6 +14,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import tempfile
 
@@ -28,6 +29,10 @@ MOST = 20
 
 class Kept(ValueError):
     """An answer: this must stay. Any other error means it couldn't be told, which a report says."""
+
+
+class Partway(SystemExit):
+    """Told to end once files were already going."""
 
 
 def run(args, cwd):
@@ -67,9 +72,17 @@ def process_rows(text):
 def process_paths(text):
     rows = {}
     pid = descriptor = kind = None
+    named = True
     cwd = set()
+    # Every file has a line with its name, an empty one too, so one without it was cut off there.
+    cut = ValueError("the list of open files was cut off")
+    if text and not text.endswith("\n"):
+        raise cut
     # Not splitlines: a path may hold one of the other characters that ends a line there.
     for line in text.removesuffix("\n").split("\n") if text else ():
+        if line[:1] in ("p", "f") and not named:
+            raise cut
+        named = line[:1] != "f" and (named or line[:1] == "n")
         if line.startswith("p"):
             pid = int(line[1:])
             rows.setdefault(pid, [])
@@ -89,6 +102,8 @@ def process_paths(text):
         elif kind in (None, "", "REG", "DIR", "LINK") and line != "n(revoked)":
             # A socket or a pipe has no path. A file always has: one not given can't be placed.
             raise ValueError("a process has a file open whose path is unknown")
+    if not named:
+        raise cut
     return rows, cwd
 
 
@@ -133,7 +148,8 @@ class Reader:
         self.managed = (root,)
         # The disk whose free space a run reports.
         self.disk = root
-        self.swarm = None
+        # Each swarm whose agents and tickets count; an empty name is the folder's own.
+        self.swarms = ("",)
         self.retired = {}
         for binding in retired:
             name, separator, issue = str(binding).rpartition("=")
@@ -154,17 +170,18 @@ class Reader:
 
     def snapshot(self):
         issues = self.issues()
-        kitchen = json.loads(run(swarm_status(self.swarm, "--metadata"), self.root))
+        said = [json.loads(run(swarm_status(name, "--metadata"), self.root)) for name in self.swarms]
         prs = json.loads(run(["gh", "pr", "list", "--repo", self.github_repo, "--state", "merged",
                              "--limit", "1000", "--json", "number,headRefName,headRefOid,mergedAt,baseRefName"], self.root))
-        if not isinstance(issues, list) or not isinstance(kitchen, dict) or not isinstance(kitchen.get("tickets"), list) or not isinstance(prs, list):
+        if not isinstance(issues, list) or any(not isinstance(one, dict) or not isinstance(one.get("tickets"), list) for one in said) or not isinstance(prs, list):
             raise ValueError("ownership metadata is unavailable")
         if any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in issues):
             raise ValueError("issue identities are unavailable")
-        if any(not isinstance(row, dict) for row in kitchen["tickets"] + prs):
+        listed_tickets = [ticket for one in said for ticket in one["tickets"]]
+        if any(not isinstance(row, dict) for row in listed_tickets + prs):
             raise ValueError("ticket or PR metadata is unreadable")
         tickets = set()
-        for ticket in kitchen["tickets"]:
+        for ticket in listed_tickets:
             if ticket.get("state") not in ("completed", "interrupted"):
                 token = ticket.get("id")
                 if not isinstance(token, str) or not token:
@@ -214,8 +231,13 @@ def tracked(folder):
     return rows
 
 
-def swarm(folder, name):
-    """The folders a project's agents run in, and the words of the tickets that aren't over."""
+def swarm(folder, names):
+    """The folders the agents of these swarms run in, and the words of the tickets that aren't over."""
+    each = [one_swarm(folder, name) for name in names]
+    return [path for folders, _ in each for path in folders], [text for _, waiting in each for text in waiting]
+
+
+def one_swarm(folder, name):
     said = json.loads(run(swarm_status(name, "--full"), folder))
     agents, tickets = (said.get("agents"), said.get("tickets")) if isinstance(said, dict) else (None, None)
     if not isinstance(agents, list) or not isinstance(tickets, list):
@@ -253,9 +275,9 @@ class ProjectReader(Reader):
     """Worktrees of a checkout a project's agents work in. Agents name those as they like, so the
     tasks one belongs to are the ones the commits it adds to its base branch cite."""
 
-    def __init__(self, folder, repo, github_repo, swarm=None):
+    def __init__(self, folder, repo, github_repo, swarms=("",)):
         super().__init__(folder, repo, github_repo)
-        self.managed, self.disk, self.swarm = (repo, folder), repo, swarm
+        self.managed, self.disk, self.swarms = (repo, folder), repo, swarms
 
     def issues(self):
         # A Mac's agents can work on tasks whose tracker sits beside their own project's folder. One
@@ -270,7 +292,7 @@ class ProjectReader(Reader):
         return list(rows.values())
 
     def snapshot(self):
-        folders, waiting = swarm(self.root, self.swarm)
+        folders, waiting = swarm(self.root, self.swarms)
         seen = super().snapshot()
         # A build folder can be a link into another repo's worktree, so every repo's are looked at.
         sharing = [tree["path"] for tree in seen["worktrees"]]
@@ -391,6 +413,10 @@ def artifact_info(path):
     root = path.lstat()
     if not stat.S_ISDIR(root.st_mode) or path.is_symlink():
         raise Kept("artifact root is not a real directory")
+    # What is mounted there isn't build output, and deleting the folder would empty it too.
+    mounted = Kept("another disk is mounted inside it")
+    if root.st_dev != os.lstat(path.parent).st_dev:
+        raise mounted
     latest, size, count = root.st_mtime, 0, 0
     def walk(folder):
         nonlocal latest, size, count
@@ -399,6 +425,8 @@ def artifact_info(path):
                 if entry.name == ".git":
                     raise Kept("a checkout is inside it")
                 info = entry.stat(follow_symlinks=False)
+                if info.st_dev != root.st_dev:
+                    raise mounted
                 latest, count = max(latest, info.st_mtime, info.st_ctime), count + 1
                 if stat.S_ISDIR(info.st_mode):
                     walk(entry.path)
@@ -473,7 +501,10 @@ def remove_artifact(path, expected, still_retired, marker):
             if not still_retired(path.parent / quarantine):
                 raise Kept("worktree became active; artifact restored")
             removing = True
-            shutil.rmtree(quarantine)
+            try:
+                shutil.rmtree(quarantine)
+            except SystemExit as told:
+                raise Partway(told.code) from None
         finally:
             if os.path.lexists(quarantine):
                 # Asked of the disk: a run told to end right after the rename has noted nothing yet.
@@ -491,7 +522,8 @@ def remove_artifact(path, expected, still_retired, marker):
                     os.rename(quarantine, path.name)
 
 
-def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manifest=None, only=None, artifacts=ARTIFACTS):
+def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manifest=None, only=None, artifacts=ARTIFACTS, stop=None, items=None):
+    """`items`: the list the report's rows go in, for a caller that needs them when this is told to end."""
     now = time.time() if now is None else now
     if idle_seconds < 2 * DAY:
         raise ValueError("the inactivity window must be at least two days")
@@ -511,7 +543,7 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
             report["free_bytes"] = {"before": free_before, "after": shutil.disk_usage(reader.disk).free}
         return report
 
-    report = {"mode": "apply" if apply else "dry-run", "inactivity_days": {"src-tauri/target": 0, "node_modules": idle_seconds / DAY}, "items": []}
+    report = {"mode": "apply" if apply else "dry-run", "inactivity_days": {"src-tauri/target": 0, "node_modules": idle_seconds / DAY}, "items": [] if items is None else items}
     for tree in snapshot["worktrees"]:
         if only is not None and tree["path"] != only:
             continue
@@ -562,7 +594,9 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                                     return False
                                 # Last, and under its new name: whoever still held it open may have written to it.
                                 moved = artifact_info(quarantine)
-                                return all(moved[key] == again[key] for key in ("inode", "content")) and reproducible(quarantine, name)
+                                same = all(moved[key] == again[key] for key in ("inode", "content")) and reproducible(quarantine, name)
+                                end_if_told(stop)
+                                return same
                             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                                 # Nothing is removed yet, so this keeps the folder like any other doubt.
                                 raise ValueError(str(error)) from None
@@ -580,6 +614,15 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                         deleting = True
                         remove_artifact(artifact, info["inode"], retired, MADE_BY[name])
                         item.update(action="removed", logical_bytes=again["logical_bytes"])
+                except SystemExit as told:
+                    if not isinstance(told, Partway):
+                        item["reason"] = "stopped before anything in it was removed"
+                    elif os.path.lexists(artifact):
+                        item.update(action="error", reason="stopped partway: part of it may be gone")
+                    else:
+                        item.update(action="removed", logical_bytes=again["logical_bytes"])
+                    report["items"].append(item)
+                    raise
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     item["reason"] = str(error)
                     if deleting and not isinstance(error, ValueError):
@@ -599,12 +642,12 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
     return measured(report)
 
 
-def checkouts(folder, name):
+def checkouts(folder, swarms):
     """(main checkout, GitHub repo, its worktrees) of each repo with worktrees that the project's
     folder or one of its agents' folders is in, and what is wrong with those that can't be read. A
     repo hosted elsewhere is left out: its merged PRs can't be read."""
     found, unread = {}, []
-    for one in dict.fromkeys([str(folder), *swarm(folder, name)[0]]):
+    for one in dict.fromkeys([str(folder), *swarm(folder, swarms)[0]]):
         try:
             rows = listed(one, folder)
             if len(rows) < 2 or rows[0]["path"] in found:
@@ -634,10 +677,59 @@ def alone():
         yield
 
 
+# Set once this run is ending: being told again must not cut short what puts a claimed folder back.
+ENDING = threading.Event()
+
+
 def end_cleanly():
     """Told to end, unwind as after any error, which puts a claimed folder back under its name."""
+    ENDING.clear()
+    def told(*_):
+        if not ENDING.is_set():
+            ENDING.set()
+            sys.exit(1)
     for one in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(one, lambda *_: sys.exit(1))
+        signal.signal(one, told)
+
+
+def end_if_told(stop):
+    if stop is not None and os.path.lexists(stop):
+        ENDING.set()
+        raise SystemExit(1)
+
+
+@contextlib.contextmanager
+def stoppable(stop):
+    """Ends this run soon after a file by this name appears, whatever it is doing. The app on another
+    Mac has no other way: closing its connection leaves the run going. Needs end_cleanly() first."""
+    if stop is None:
+        yield
+        return
+    over = threading.Event()
+    def watch():
+        while not over.wait(0.2):
+            if os.path.lexists(stop):
+                # To the main thread itself, so that it wakes from whatever command it waits for.
+                signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+                return
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        ENDING.set()
+        over.set()
+        watcher.join()
+        with contextlib.suppress(OSError):
+            os.unlink(stop)
+
+
+def clear_stops(mine):
+    """Files that told an earlier run to end, and came once it had. Only call this inside alone()."""
+    for left in (Path.home() / ".yoke").glob("build-cleanup.stop-*"):
+        if left != mine:
+            with contextlib.suppress(OSError):
+                left.unlink()
 
 
 def identity(folder):
@@ -687,32 +779,43 @@ def put_back(repo, manifest):
                 record(manifest, {"worktree": tree["path"], "artifact": name, "action": "put-back", "at": int(time.time())})
 
 
-def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None, artifacts=ARTIFACTS):
+def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=None, artifacts=ARTIFACTS, stop=None):
     """One report for every checkout a project's agents work in. Removing takes one worktree at a
-    time, so whoever asked can stop between two."""
+    time, and one told to end still reports what it had removed, with "ended"."""
     if apply and (only is None or manifest is None):
         raise ValueError("removing needs one worktree and a manifest")
     report = {"mode": "apply" if apply else "dry-run", "items": [], "failed": []}
-    with alone():
-        repos, unread = checkouts(folder, swarm)
-        if only is not None:
-            # Another repo's trouble is the look's to tell, and no reason to end the removals.
-            repos = [row for row in repos if only in row[2]]
-        if not repos or only is None:
-            report["failed"] += unread
-        for repo, name, _ in repos:
-            try:
-                put_back(repo, manifest)
-                part = clean(ProjectReader(folder, repo, name, swarm), apply, most=most, manifest=manifest, only=only, artifacts=artifacts)
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                report["failed"].append(f"{name}: {error}")
-                continue
-            most -= sum(row["action"] in ("would-remove", "removed") for row in part["items"])
-            report["items"] += part["items"]
-            if part["items"] or "stopped" in part:
-                report.update({key: part[key] for key in ("free_bytes", "stopped") if key in part})
-            if "stopped" in part or most < 1:
-                break
+    try:
+        with alone():
+            clear_stops(stop)
+            repos, unread = checkouts(folder, swarms)
+            if only is not None:
+                # Another repo's trouble is the look's to tell, and no reason to end the removals.
+                repos = [row for row in repos if only in row[2]]
+            if not repos or only is None:
+                report["failed"] += unread
+            for repo, name, _ in repos:
+                items = []
+                try:
+                    put_back(repo, manifest)
+                    part = clean(ProjectReader(folder, repo, name, swarms), apply, most=most, manifest=manifest, only=only, artifacts=artifacts, stop=stop, items=items)
+                except SystemExit:
+                    report["items"] += items
+                    raise
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    report["failed"].append(f"{name}: {error}")
+                    continue
+                most -= sum(row["action"] in ("would-remove", "removed") for row in part["items"])
+                report["items"] += part["items"]
+                if part["items"] or "stopped" in part:
+                    report.update({key: part[key] for key in ("free_bytes", "stopped") if key in part})
+                if "stopped" in part or most < 1:
+                    break
+    except SystemExit:
+        if not apply:
+            raise  # half a look says nothing
+        report["ended"] = True
+        return report
     if apply and not report["items"] and not report["failed"] and "stopped" not in report:
         # Said, so an answer that names nothing can only be a broken one.
         remains = any(os.path.lexists(os.path.join(only, name)) for name in artifacts)
@@ -725,9 +828,10 @@ def main():
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--project", type=Path, help="a project's folder: looks in every checkout its agents work in, and maps worktrees to the tasks their commits cite")
     where.add_argument("--root", type=Path, help="managed worktree parent; also the Beads/Kitchen context")
-    parser.add_argument("--swarm", help="with --project: the swarm's name, when it isn't the folder's own")
+    parser.add_argument("--swarm", action="append", help="with --project: the name of a swarm that works in the folder (repeatable; '' or none: the folder's own)")
     parser.add_argument("--only", help="with --project: the one worktree to look at, which --apply needs")
     parser.add_argument("--artifact", choices=ARTIFACTS, action="append", help="with --only: a folder in it to look at (repeatable; default: each)")
+    parser.add_argument("--stop-file", type=Path, help="with --project: a file whose appearing ends this run: a folder not yet being deleted is put back whole")
     parser.add_argument("--repo", type=Path, help="the checkout whose worktrees to look at (default: this script's own)")
     parser.add_argument("--github-repo", default="yoke-is/yoke")
     parser.add_argument("--retired-worktree", metavar="PATH=ISSUE", action="append", default=[],
@@ -740,8 +844,8 @@ def main():
         parser.error("--apply needs --manifest")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.github_repo):
         parser.error("invalid GitHub repository")
-    if args.root is not None and (args.swarm or args.only):
-        parser.error("--swarm and --only go with --project")
+    if args.root is not None and (args.swarm or args.only or args.stop_file):
+        parser.error("--swarm, --only and --stop-file go with --project")
     if args.artifact and not args.only:
         parser.error("--artifact goes with --only")
     if args.project is not None and (args.repo or args.retired_worktree):
@@ -749,7 +853,8 @@ def main():
     try:
         if args.project is not None:
             end_cleanly()
-            report = project(args.project.resolve(), args.swarm, args.apply, args.only, args.most, args.manifest, args.artifact or ARTIFACTS)
+            with stoppable(args.stop_file):
+                report = project(args.project.resolve(), args.swarm or [""], args.apply, args.only, args.most, args.manifest, args.artifact or ARTIFACTS, args.stop_file)
         else:
             repo = args.repo or Path(__file__).resolve().parent.parent
             with alone() if args.apply else contextlib.nullcontext():
@@ -758,7 +863,7 @@ def main():
         print(json.dumps({"mode": "refused", "reason": str(error)}))
         return 1
     print(json.dumps(report, indent=2))
-    return 1 if "stopped" in report or any(row["action"] == "error" for row in report["items"]) else 0
+    return 1 if "stopped" in report or "ended" in report or any(row["action"] == "error" for row in report["items"]) else 0
 
 
 if __name__ == "__main__":

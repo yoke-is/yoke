@@ -5,8 +5,9 @@
 //! sends: only `src-tauri/target` and `node_modules` that their own tools made, only in a clean
 //! worktree with a merged PR and closed tasks that no process or ticket uses. Anything it can't
 //! check is kept. It looks first and removes nothing; then each worktree it named is removed by a
-//! run of its own that checks everything again, and Stop and Autonomy are read before each one. A
-//! removal under way when Stop is pressed finishes, since half a folder is worth less than either.
+//! run of its own that checks everything again, and Stop and Autonomy are read before and during
+//! each one. The call itself is never cut off, which would leave a folder set aside and, on another
+//! Mac, the run going: the script there is told to end, puts the folder back and says what had gone.
 //!
 //! It deletes, so it runs only while Autonomy lets high-risk work go without asking. A folder
 //! goes whole; what its tool made can be built again, and the log says how. `build-cleanups.jsonl` has a line before each
@@ -17,11 +18,13 @@ use crate::bridge::KitchenBridge;
 use crate::exec::Output;
 use crate::quote::sh_quote;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often the app asks whether a Mac is due.
 pub const EVERY: Duration = Duration::from_secs(600);
@@ -32,6 +35,8 @@ const RETRY: i64 = 6 * 60 * 60;
 const LOOK: Duration = Duration::from_secs(20 * 60);
 /// Long, because giving up kills the run and leaves a folder half removed.
 const REMOVE: Duration = Duration::from_secs(60 * 60);
+/// How soon a Mac that couldn't be told to end is told again.
+const TELL_AGAIN: Duration = Duration::from_secs(5);
 const LOG: &str = "build-cleanups.jsonl";
 /// The only folders the script takes, as it names them.
 const FOLDERS: [&str; 2] = ["src-tauri/target", "node_modules"];
@@ -48,8 +53,9 @@ pub struct Target {
     pub project: String,
     pub host: String,
     pub folder: String,
-    /// The swarm's name, or empty for the folder's own.
-    pub swarm: String,
+    /// The swarm of each project in the folder, all of whose agents and tickets count. Empty is the
+    /// folder's own.
+    pub swarms: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,15 +131,18 @@ pub fn pause(stopped: bool, dir: &Path) -> Option<Pause> {
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Shown {
     pub pause: Option<Pause>,
+    /// Whether a run is under way.
+    pub running: bool,
     /// The latest run of each folder that still has a project.
     pub runs: Vec<Run>,
 }
 
 /// What Settings shows.
-pub fn shown(stopped: bool, dir: &Path, targets: &[Target]) -> Result<Shown> {
+pub fn shown(busy: &Busy, stopped: bool, dir: &Path, targets: &[Target]) -> Result<Shown> {
     let mut runs = latest(dir)?;
     Ok(Shown {
         pause: pause(stopped, dir),
+        running: busy.running.load(Ordering::SeqCst),
         runs: targets
             .iter()
             .filter_map(|t| runs.remove(&(t.host.clone(), t.folder.clone())))
@@ -151,6 +160,8 @@ pub trait World {
         timeout: Duration,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<Output>>;
+    /// Runs a short `script` on `host` beside a run under way there, whatever is stopped.
+    fn tell(&self, host: &str, script: &str) -> Result<()>;
 }
 
 /// The latest run of each folder, by its Mac and path. A line cut off by a crash is passed over.
@@ -195,20 +206,35 @@ fn due(last: Option<&Run>, now: i64) -> bool {
     })
 }
 
-/// A look, or with `only` the removal of those folders of one worktree.
-fn script(t: &Target, only: Option<(&str, &[Cleared])>) -> String {
+/// The file that tells one removal to end, on the Mac it runs on.
+fn stop_file(id: &str) -> String {
+    format!("\"$HOME/.yoke/build-cleanup.stop-{id}\"")
+}
+
+/// The removal `script` runs: those folders of one worktree, and the id of its stop file.
+struct Removal<'a> {
+    worktree: &'a str,
+    folders: &'a [Cleared],
+    id: &'a str,
+}
+
+/// A look, or with `only` a removal.
+fn script(t: &Target, only: Option<Removal>) -> String {
     let mut args = format!(
         "--project {} --manifest \"$HOME/.yoke/build-cleanup.jsonl\"",
         sh_quote(&t.folder)
     );
-    if !t.swarm.is_empty() {
-        args.push_str(&format!(" --swarm {}", sh_quote(&t.swarm)));
+    if t.swarms.iter().any(|s| !s.is_empty()) {
+        for s in &t.swarms {
+            args.push_str(&format!(" --swarm {}", sh_quote(s)));
+        }
     }
-    if let Some((worktree, folders)) = only {
-        args.push_str(&format!(" --apply --only {}", sh_quote(worktree)));
-        for f in folders {
+    if let Some(r) = only {
+        args.push_str(&format!(" --apply --only {}", sh_quote(r.worktree)));
+        for f in r.folders {
             args.push_str(&format!(" --artifact {}", sh_quote(&f.folder)));
         }
+        args.push_str(&format!(" --stop-file {}", stop_file(r.id)));
     }
     // `exec`, so ending the call ends the look itself and not only the shell around it.
     format!(
@@ -230,6 +256,9 @@ struct Report {
     free_bytes: Option<Free>,
     #[serde(default)]
     stopped: Option<String>,
+    /// Told to end. What it had removed by then is in `items`.
+    #[serde(default)]
+    ended: bool,
     #[serde(default)]
     reason: Option<String>,
     /// Checkouts that couldn't be checked, and why. The others were.
@@ -382,7 +411,15 @@ fn clean(
             return Ok((n > 0).then_some(run));
         }
         // Only what the log names below, whatever else there has become ready to go since.
-        let remove = script(t, Some((&worktree, &folders)));
+        let id = crate::store::new_id();
+        let remove = script(
+            t,
+            Some(Removal {
+                worktree: &worktree,
+                folders: &folders,
+                id: &id,
+            }),
+        );
         let named: Vec<_> = folders.iter().map(|f| f.folder.clone()).collect();
         append(
             dir,
@@ -393,14 +430,26 @@ fn clean(
                 folders,
             },
         )?;
+        let told = Cell::new(false);
+        let tried: Cell<Option<Instant>> = Cell::new(None);
+        // Never cancels the call, which waits for the script to put things back and say so.
+        let tell_to_end = || {
+            if !told.get() && tried.get().is_none_or(|at| at.elapsed() >= TELL_AGAIN) && paused() {
+                let sent = world.tell(&t.host, &format!(": > {}\n", stop_file(&id)));
+                told.set(sent.is_ok());
+                tried.set(Some(Instant::now()));
+            }
+            false
+        };
         let removed = world
-            .run(&t.host, &remove, REMOVE, &|| false)
+            .run(&t.host, &remove, REMOVE, &tell_to_end)
             .and_then(|out| out.ok_or_else(|| "the removal was cut off".into()))
             .map_err(NoReport::Lost)
             .and_then(|out| report(&out, "apply"))
             .and_then(|r| {
                 let mut items = r.items.iter().flatten().peekable();
-                if items.peek().is_none() && r.stopped.is_none() && r.failed.is_empty() {
+                if items.peek().is_none() && r.stopped.is_none() && r.failed.is_empty() && !r.ended
+                {
                     Err(NoReport::Lost("the report names no folder".into()))
                 } else if !items.all(|i| {
                     i.worktree == worktree
@@ -431,6 +480,10 @@ fn clean(
                 Action::Skip | Action::WouldRemove => {}
             }
         }
+        if removed.ended {
+            run.outcome = Outcome::Stopped;
+            return Ok(Some(run));
+        }
         let error = removed
             .items
             .into_iter()
@@ -450,16 +503,42 @@ fn clean(
     Ok(Some(run))
 }
 
-/// Cleans up every folder that is due, one after another. `busy` keeps it to one at a time: a
-/// removal can outlast a Stop and the Resume after it, which starts another loop.
+/// Keeps runs to one at a time: a removal can outlast a Stop and the Resume after it, which starts
+/// another loop.
+#[derive(Default)]
+pub struct Busy {
+    one: Mutex<()>,
+    running: AtomicBool,
+}
+/// The app's own.
+pub static BUSY: Busy = Busy {
+    one: Mutex::new(()),
+    running: AtomicBool::new(false),
+};
+
+/// Says a run is under way for as long as it is held.
+struct Running<'a>(&'a AtomicBool);
+impl<'a> Running<'a> {
+    fn new(running: &'a AtomicBool) -> Self {
+        running.store(true, Ordering::SeqCst);
+        Self(running)
+    }
+}
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Cleans up every folder that is due, one after another.
 pub fn tick(
-    busy: &Mutex<()>,
+    busy: &Busy,
     world: &dyn World,
     dir: &Path,
     now: i64,
     paused: &dyn Fn() -> bool,
 ) -> Result<()> {
-    let _one = match busy.try_lock() {
+    let _one = match busy.one.try_lock() {
         Ok(one) => one,
         Err(TryLockError::Poisoned(one)) => one.into_inner(),
         Err(TryLockError::WouldBlock) => return Ok(()),
@@ -475,6 +554,7 @@ pub fn tick(
         if !due(last.get(&(t.host.clone(), t.folder.clone())), now) {
             continue;
         }
+        let _running = Running::new(&busy.running);
         if let Some(run) = clean(world, dir, &t, now, paused)? {
             append(dir, &Line::Run(run))?;
         }
@@ -485,31 +565,38 @@ pub fn tick(
 pub struct Live<'a>(pub &'a KitchenBridge);
 
 impl World for Live<'_> {
-    /// Each folder once, whichever projects share it. A project whose tasks are kept elsewhere
-    /// than bd is left out: nothing on its Mac says which work is finished.
+    /// Each folder once, with the swarm of every project that shares it. One that holds a project
+    /// whose tasks are kept elsewhere than bd is left out: nothing on its Mac says which work is
+    /// finished.
     fn targets(&self) -> Result<Vec<Target>> {
         let store = self.0.store();
-        let mut seen = BTreeSet::new();
-        let mut found = Vec::new();
+        let mut elsewhere = BTreeSet::new();
+        let mut found: Vec<Target> = Vec::new();
         for p in store
             .load_projects()
             .map_err(|e| e.to_string())?
             .unwrap_or_default()
         {
-            if p.folder.is_empty()
-                || store.storage(&p.id).map_err(|e| e.to_string())?.tasks
-                    != crate::storage::Tasks::Beads
-                || !seen.insert((p.kitchen.host.clone(), p.folder.clone()))
-            {
+            if p.folder.is_empty() {
                 continue;
             }
-            found.push(Target {
-                project: p.name,
-                host: p.kitchen.host,
-                folder: p.folder,
-                swarm: p.kitchen.name,
-            });
+            let tasks = store.storage(&p.id).map_err(|e| e.to_string())?.tasks;
+            if tasks != crate::storage::Tasks::Beads {
+                elsewhere.insert((p.kitchen.host.clone(), p.folder.clone()));
+            }
+            let same = |t: &&mut Target| t.host == p.kitchen.host && t.folder == p.folder;
+            match found.iter_mut().find(same) {
+                Some(t) if t.swarms.contains(&p.kitchen.name) => {}
+                Some(t) => t.swarms.push(p.kitchen.name),
+                None => found.push(Target {
+                    project: p.name,
+                    host: p.kitchen.host,
+                    folder: p.folder,
+                    swarms: vec![p.kitchen.name],
+                }),
+            }
         }
+        found.retain(|t| !elsewhere.contains(&(t.host.clone(), t.folder.clone())));
         Ok(found)
     }
 
@@ -524,13 +611,22 @@ impl World for Live<'_> {
             .run_script_until(host, script, timeout, cancelled)
             .map_err(|e| e.to_string())
     }
+
+    fn tell(&self, host: &str, script: &str) -> Result<()> {
+        let out = self.0.run_script(host, script).map_err(|e| e.to_string())?;
+        if out.success() {
+            Ok(())
+        } else {
+            Err(out.stderr.trim().to_string())
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::fs;
 
     struct Fake {
@@ -545,6 +641,12 @@ mod tests {
         calls: RefCell<Vec<String>>,
         /// Paused once this many calls were made.
         pause_after: Cell<usize>,
+        /// Whether Stop comes while a removal is under way.
+        stop_during: bool,
+        /// What was told to a Mac with a removal under way.
+        told: RefCell<Vec<String>>,
+        /// How many times telling one fails first.
+        deaf: Cell<usize>,
     }
 
     fn target(host: &str, folder: &str) -> Target {
@@ -552,7 +654,7 @@ mod tests {
             project: "App".into(),
             host: host.into(),
             folder: folder.into(),
-            swarm: String::new(),
+            swarms: vec![String::new()],
         }
     }
 
@@ -565,6 +667,9 @@ mod tests {
             look: None,
             calls: RefCell::default(),
             pause_after: Cell::new(usize::MAX),
+            stop_during: false,
+            told: RefCell::default(),
+            deaf: Cell::new(0),
         }
     }
 
@@ -573,7 +678,7 @@ mod tests {
             self.calls.borrow().len() >= self.pause_after.get()
         }
         fn tick(&self, dir: &Path, now: i64) -> Result<()> {
-            tick(&Mutex::new(()), self, dir, now, &|| self.paused())
+            tick(&Busy::default(), self, dir, now, &|| self.paused())
         }
         fn calls(&self) -> Vec<String> {
             self.calls.borrow().clone()
@@ -629,8 +734,27 @@ mod tests {
                     serde_json::json!({"mode":"dry-run","items":items}).to_string()
                 ));
             };
-            // A removal is never cut off, whatever is pressed meanwhile.
-            assert!(!cancelled());
+            // A removal's call is never cut off: the script is told to end instead. A pause due after
+            // this call hasn't come yet while it runs.
+            if !self.paused() {
+                assert!(!cancelled());
+            }
+            assert!(self.told.borrow().is_empty());
+            if self.stop_during {
+                self.pause_after.set(0);
+                let began = Instant::now();
+                while self.told.borrow().is_empty() && began.elapsed() < TELL_AGAIN * 3 {
+                    assert!(!cancelled());
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                // Told once is enough.
+                assert!(!cancelled());
+                let (_, id) = script.split_once("--stop-file ").unwrap();
+                assert_eq!(
+                    self.told.borrow().as_slice(),
+                    [format!("{host} : > {}\n", id.trim())]
+                );
+            }
             let mine = self.answer_for.is_none_or(|one| one == *w);
             if let Some(answer) = self.answer.as_ref().filter(|_| mine) {
                 return answer.clone().map(out);
@@ -642,6 +766,14 @@ mod tests {
                 "free_bytes":{"before":n*100,"after":n*100+50},
             })
             .to_string()))
+        }
+        fn tell(&self, host: &str, script: &str) -> Result<()> {
+            if self.deaf.get() > 0 {
+                self.deaf.set(self.deaf.get() - 1);
+                return Err("no answer".into());
+            }
+            self.told.borrow_mut().push(format!("{host} {script}"));
+            Ok(())
         }
     }
 
@@ -723,6 +855,50 @@ mod tests {
     }
 
     #[test]
+    fn stop_during_a_removal_tells_the_script_to_end_and_believes_what_it_says_had_gone() {
+        for (deaf, items, cleared, unconfirmed) in [
+            (0, "[]", 0, None),
+            (1, "[]", 0, None),
+            (
+                0,
+                r#"[{"worktree":"/a","artifact":"node_modules","action":"skip","reason":"stopped"}]"#,
+                0,
+                None,
+            ),
+            (
+                0,
+                r#"[{"worktree":"/a","artifact":"node_modules","action":"removed"}]"#,
+                1,
+                None,
+            ),
+            (
+                0,
+                r#"[{"worktree":"/a","artifact":"node_modules","action":"error","reason":"partway"}]"#,
+                0,
+                Some("/a"),
+            ),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let mut w = fake(&["/a", "/b"]);
+            w.stop_during = true;
+            w.deaf.set(deaf);
+            w.answer = Some(Ok(format!(
+                r#"{{"mode":"apply","items":{items},"failed":[],"ended":true}}"#
+            )));
+            w.tick(d.path(), 1000).unwrap();
+            assert_eq!(w.calls(), ["local look", "local /a"]);
+            let run = run_of(d.path());
+            assert_eq!(
+                (run.outcome, run.cleared.len()),
+                (Outcome::Stopped, cleared)
+            );
+            assert_eq!(run.unconfirmed.as_deref(), unconfirmed);
+            // Taken up again at Resume, not a day later.
+            assert!(due(Some(&run), 1001));
+        }
+    }
+
+    #[test]
     fn a_run_stopped_after_a_removal_was_refused_is_logged_too() {
         let d = tempfile::tempdir().unwrap();
         let mut w = fake(&["/a", "/b"]);
@@ -739,8 +915,8 @@ mod tests {
     fn a_loop_started_beside_a_run_under_way_leaves_it_alone() {
         let d = tempfile::tempdir().unwrap();
         let w = fake(&["/a"]);
-        let busy = Mutex::new(());
-        let one = busy.lock().unwrap();
+        let busy = Busy::default();
+        let one = busy.one.lock().unwrap();
         tick(&busy, &w, d.path(), 1000, &|| false).unwrap();
         assert!(w.calls().is_empty());
         drop(one);
@@ -972,7 +1148,7 @@ mod tests {
             let targets = live.targets().unwrap();
             assert_eq!(targets.len(), 1);
             let dir = rig.dir.path().join("log");
-            tick(&Mutex::new(()), &live, &dir, 1000, &|| false).unwrap();
+            tick(&Busy::default(), &live, &dir, 1000, &|| false).unwrap();
             let run = run_of(&dir);
             assert_eq!((run.outcome, run.problem), (Outcome::Done, None), "{host}");
             assert_eq!(
@@ -989,6 +1165,82 @@ mod tests {
                 SCRIPT.trim_end()
             );
         }
+    }
+
+    /// A stand-in python3 whose look finds one folder and whose removal waits to be told to end.
+    fn waiting_python(rig: &Rig) {
+        python(rig);
+        fs::write(
+            rig.dir.path().join(".local/bin/python3"),
+            r#"#!/bin/sh
+cat > /dev/null
+case "$*" in *--apply*) ;; *)
+  echo '{"mode":"dry-run","items":[{"worktree":"/w","artifact":"node_modules","action":"would-remove"}]}'; exit ;;
+esac
+for a; do [ "$before" != --stop-file ] || file=$a; before=$a; done
+: > "$HOME/removing"
+n=0
+while [ ! -e "$file" ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n + 1)); done
+[ -e "$file" ] || { echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","action":"removed"}]}'; exit; }
+echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","action":"skip"}],"ended":true}'
+"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn stop_reaches_a_removal_on_this_mac_and_on_another() {
+        for host in ["local", "box"] {
+            let rig = Rig::new();
+            waiting_python(&rig);
+            fs::create_dir_all(rig.dir.path().join(".yoke")).unwrap();
+            rig.project(host, "", "/p");
+            let dir = rig.dir.path().join("log");
+            let removing = rig.dir.path().join("removing");
+            tick(&Busy::default(), &Live(&rig.bridge), &dir, 1000, &|| {
+                removing.exists()
+            })
+            .unwrap();
+            let run = run_of(&dir);
+            assert_eq!(
+                (run.outcome, run.problem),
+                (Outcome::Stopped, None),
+                "{host}"
+            );
+            assert!(run.cleared.is_empty() && run.unconfirmed.is_none());
+        }
+    }
+
+    #[test]
+    fn a_first_run_under_way_is_said_to_be() {
+        struct Asks<'a>(Fake, &'a Busy, &'a Path, RefCell<Vec<bool>>);
+        impl World for Asks<'_> {
+            fn targets(&self) -> Result<Vec<Target>> {
+                self.0.targets()
+            }
+            fn run(
+                &self,
+                host: &str,
+                script: &str,
+                timeout: Duration,
+                cancelled: &dyn Fn() -> bool,
+            ) -> Result<Option<Output>> {
+                let now = shown(self.1, false, self.2, &self.0.targets).unwrap();
+                self.3.borrow_mut().push(now.running && now.runs.is_empty());
+                self.0.run(host, script, timeout, cancelled)
+            }
+            fn tell(&self, host: &str, script: &str) -> Result<()> {
+                self.0.tell(host, script)
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let busy = Busy::default();
+        let w = Asks(fake(&["/a"]), &busy, d.path(), RefCell::default());
+        let running = || shown(&busy, false, d.path(), &w.0.targets).unwrap().running;
+        assert!(!running());
+        tick(&busy, &w, d.path(), 1000, &|| false).unwrap();
+        assert_eq!(w.3.borrow().as_slice(), [true, true]);
+        assert!(!running());
     }
 
     #[test]
@@ -1015,6 +1267,8 @@ mod tests {
         let rig = Rig::new();
         rig.project("local", "blue", "/one");
         rig.project("local", "blue", "/one");
+        rig.project("local", "", "/one");
+        rig.project("local", "it's red", "/one");
         rig.project("box", "", "/one");
         rig.project("box", "", "");
         let targets = Live(&rig.bridge).targets().unwrap();
@@ -1023,11 +1277,21 @@ mod tests {
             .map(|t| (t.host.as_str(), t.folder.as_str()))
             .collect();
         assert_eq!(at, [("local", "/one"), ("box", "/one")]);
+        // Every swarm there is asked, since any one's agents may be at work in it.
+        assert_eq!(targets[0].swarms, ["blue", "", "it's red"]);
+        assert!(
+            script(&targets[0], None).contains(r" --swarm blue --swarm '' --swarm 'it'\''s red' ")
+        );
+        assert!(!script(&targets[1], None)
+            .split("<<")
+            .next()
+            .unwrap()
+            .contains("--swarm"));
         let d = tempfile::tempdir().unwrap();
         let mut w = fake(&[]);
         w.targets = vec![target("local", "/one"), target("local", "/gone")];
         w.tick(d.path(), 1000).unwrap();
-        let shown = shown(true, d.path(), &targets).unwrap();
+        let shown = shown(&Busy::default(), true, d.path(), &targets).unwrap();
         assert_eq!(shown.pause, Some(Pause::Stopped));
         assert_eq!(shown.runs.len(), 1);
     }

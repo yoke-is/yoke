@@ -8,16 +8,19 @@ whether it is on and what the last run on each Mac did.
 
 Deleting counts as a high-risk action, so it runs only while Autonomy lets those go without asking:
 at Senior and YOLO, unless **Ask before other actions at** is set to High or lower. It never runs on
-a Mac that has joined someone else's project as a guest, or for a project whose tasks aren't in bd.
+a Mac that has joined someone else's project as a guest, or in a folder that holds a project whose tasks aren't in bd.
 The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
 that was asleep, or where something couldn't be checked, is tried again after six hours, and Settings
 says it couldn't check everything. One folder or checkout that can't be checked doesn't hold up the
 project's others, unless git can't list the worktrees of one an agent is
 in: a link from there would go unseen, so nothing of that project's goes until it can.
 
-Stop ends it. A look under way ends at once on this Mac; on another Mac it may finish. A look
-removes nothing; the only thing it can change is to undo a cut-off removal, as below. A removal under way finishes the one worktree it is on, and nothing more is removed until
-Resume.
+Stop ends it, and so does an Autonomy level that asks. A look under way ends at once on this Mac; on
+another Mac it may finish. A look removes nothing; the only thing it can change is to undo a cut-off
+removal, as below. A removal under way is told to end, on another Mac too. If it is still checking, the
+folder is put back whole. If files were already going, it stops there: what is left is put back, and
+Settings names the worktree. The next run after Resume checks that folder again like any other. A Mac
+that can't be reached can't be told: Yoke keeps trying while the removal goes on.
 
 ## What goes
 
@@ -32,9 +35,10 @@ only when all of this holds:
   isn't recognised);
 - it has no uncommitted or untracked files and isn't locked;
 - no process of yours works in it or has a file in it open, the swarm lists no agent of the project with
-  its folder in it, and none of that swarm's waiting tickets names it, its branch or its tasks;
+  its folder in it, and none of that swarm's waiting tickets names it, its branch or its tasks (when
+  several projects share a folder, that goes for each one's swarm);
 - no build folder in another worktree, of any repo the project's agents work in, is a link to it, into it
-  or to a folder around it, and no checkout is inside it;
+  or to a folder around it, and no checkout or mounted disk is inside it;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
