@@ -38,6 +38,7 @@ pub mod desktop;
 pub mod device;
 pub mod devserver;
 pub mod dm;
+pub mod document;
 pub mod domains;
 pub mod envbackup;
 pub mod envfiles;
@@ -48,6 +49,7 @@ pub mod fleet;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;
+pub mod ideas;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
@@ -201,6 +203,11 @@ const HOST_ONLY: &[&str] = &[
     "hands_list",
     "hands_refresh",
     "hands_set_done",
+    "idea_create",
+    "idea_reopen",
+    "idea_set_aside",
+    "idea_undo",
+    "ideas_list",
     "install_knightwatch",
     "knightwatch_pulls",
     "knightwatch_review",
@@ -271,6 +278,7 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_take",
     // Reads the host's files.
     "chat_record",
+    "document_read",
     "pdf_pages",
     "reveal_file",
     "short_clip_record",
@@ -360,7 +368,6 @@ const HOST_ONLY: &[&str] = &[
     "jobs_start_over",
     "kitchens_overview",
     "last_project_action",
-    "linear_destinations",
     "list_kitchens",
     "list_plow_chats",
     "machine_pair",
@@ -609,6 +616,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_move_paused",
     "set_replacements",
     "set_switch_at",
+    "set_title",
     "update_check",
     "update_restart",
     "update_schedule",
@@ -817,27 +825,10 @@ async fn sync_project_tasks(
 }
 
 #[tauri::command]
-async fn linear_destinations(
-    b: State<'_, Bridge>,
-    id: String,
-    key: String,
-) -> R<Vec<storage::Destination>> {
+async fn change_task_tracker(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| {
-        Ok(storage::linear_destinations(b.store(), &id, &key)?)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn change_task_tracker(
-    b: State<'_, Bridge>,
-    id: String,
-    selection: Option<storage::Selection>,
-) -> R<storage::Tasks> {
-    blocking(&b, move |b| {
-        let checked = storage::verify_selection(b.store(), &id, selection)?;
         let _guard = b.swarm_lock();
-        Ok(storage::switch(b.store(), &id, checked)?)
+        Ok(storage::switch_to_beads(b.store(), &id)?)
     })
     .await
 }
@@ -1163,17 +1154,21 @@ fn auth_cancel_sign_in() {
 }
 
 #[tauri::command]
-async fn auth_sign_out() -> R<()> {
-    on_auth(auth::sign_out).await
+async fn auth_sign_out(r: RoomsState<'_>) -> R<()> {
+    let r = Arc::clone(r.inner());
+    on_auth(move || r.signing_out(auth::sign_out)).await
 }
 
 /// Remove this Mac from `expected_user`'s account: their Memory cache here goes, and they are
 /// signed out here. Refused when someone else signed in after the confirmation opened.
 #[tauri::command]
-async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+async fn auth_remove_mac(b: State<'_, Bridge>, r: RoomsState<'_>, expected_user: String) -> R<()> {
     let store = b.store().dir().to_path_buf();
-    on_auth(move || auth::remove_mac(&expected_user, |user| memory_store::clear(&store, user)))
-        .await
+    let r = Arc::clone(r.inner());
+    on_auth(move || {
+        r.signing_out(|| auth::remove_mac(&expected_user, |user| memory_store::clear(&store, user)))
+    })
+    .await
 }
 
 /// Delete `expected_user`'s Yoke account for good, through the relay, then clear their Memory
@@ -1181,16 +1176,20 @@ async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
 #[tauri::command]
 async fn auth_delete_account(
     b: State<'_, Bridge>,
+    r: RoomsState<'_>,
     expected_user: String,
     erases: Vec<String>,
 ) -> R<()> {
     let store = b.store().dir().to_path_buf();
+    let r = Arc::clone(r.inner());
     on_auth(move || {
-        auth::delete_account(
-            &expected_user,
-            |token| yoke_account::delete(&relay::base(), token, &erases),
-            |user| memory_store::clear_deleted(&store, user),
-        )
+        r.signing_out(|| {
+            auth::delete_account(
+                &expected_user,
+                |token| yoke_account::delete(&relay::base(), token, &erases),
+                |user| memory_store::clear_deleted(&store, user),
+            )
+        })
     })
     .await
 }
@@ -1749,32 +1748,11 @@ async fn remove_project(
                 };
                 format!("Its Library couldn't be deleted; you can delete its files in {shown}.")
             });
+        // Only here, where the person was asked: a past sketch can be the only copy.
         if let Err(e) = sketch_history::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't delete the removed project's sketch history: {e}");
         }
-        // The project is gone either way; stale names only take a little space.
-        let _ = agents::forget_project(b.store(), &id);
-        if let Err(e) = channels::forget(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's channels: {e}");
-        }
-        if let Err(e) = session_members::forget_project(b.store(), &id, &b.host_author().name) {
-            eprintln!("yoke: couldn't disconnect the removed project's sessions: {e}");
-        }
-        if let Err(e) = owners::forget_project(b.store(), &id) {
-            eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
-        }
-        if let Err(e) = hired_on::forget_project(b.store(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
-        }
-        if let Err(e) = agent_autonomy::forget_project(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't clear the removed project's agents' autonomy: {e}");
-        }
-        if let Err(e) = limit_move::forget_ticket_routes(b.store(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's ticket routes: {e}");
-        }
-        if let Err(e) = agent_models::forget_project(b.store(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's model choices: {e}");
-        }
+        project_forget::forget_records(b, &id);
         close_removed_project(r, shares, live_streams, stop_streams, id);
         Ok(library)
     })
@@ -3081,7 +3059,7 @@ async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
 }
 
 /// `chat_history`'s answer: the events alone, or with `cursor` asked for, with the cursor the
-/// first poll reads on from (a joined room's thread has none, and comes as the events alone).
+/// next read goes on from (a joined room's thread has none, and comes as the events alone).
 #[derive(Serialize)]
 #[serde(untagged)]
 enum History {
@@ -3089,7 +3067,8 @@ enum History {
     From(Polled),
 }
 
-/// The project's thread as recorded, without polling.
+/// The project's thread as recorded, without polling; with `cursor` and `since`, only what was
+/// recorded after cursor `since`.
 #[tauri::command]
 async fn chat_history(
     b: State<'_, Bridge>,
@@ -3097,13 +3076,14 @@ async fn chat_history(
     g: GuestState<'_>,
     id: String,
     cursor: Option<bool>,
+    since: Option<u64>,
 ) -> R<History> {
     if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.thread())).map(History::Events);
     }
     let t = Arc::clone(t.inner());
     if cursor == Some(true) {
-        return blocking(&b, move |_| Ok(t.history_from(&id)?))
+        return blocking(&b, move |_| Ok(t.history_from(&id, since)?))
             .await
             .map(History::From);
     }
@@ -3809,17 +3789,7 @@ async fn beads_list(
     }
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        // Without `known` the answer is the list itself, as it always was.
-        let Some(known) = known else {
-            let beads = beads::recent(b, &project, beads::READ_TIMEOUT)?;
-            return Ok(serde_json::to_value(beads).map_err(std::io::Error::other)?);
-        };
-        let (version, beads) = beads::list_since(b, &project, Some(&known))?;
-        let mut answer = serde_json::json!({ "version": version });
-        if let Some(beads) = beads {
-            answer["beads"] = serde_json::to_value(beads).map_err(std::io::Error::other)?;
-        }
-        Ok(answer)
+        Ok(ideas::board_list(b, &project, known.as_deref())?)
     })
     .await
 }
@@ -3986,6 +3956,66 @@ async fn bead_activity(
             &b.store().get_project(&id)?,
             &beads,
         )?)
+    })
+    .await
+}
+
+/// The project's ideas, which the Board's list leaves out.
+#[tauri::command]
+async fn ideas_list(b: State<'_, Bridge>, id: String) -> R<Vec<ideas::Idea>> {
+    blocking(&b, move |b| {
+        Ok(ideas::list(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Add an idea as the host; returns its id.
+#[tauri::command]
+async fn idea_create(b: State<'_, Bridge>, id: String, title: String, words: String) -> R<String> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        let project = b.store().get_project(&id)?;
+        Ok(ideas::create(b, &project, &title, &words, &actor)?)
+    })
+    .await
+}
+
+/// Set an idea aside as the host. It keeps its words and discussion.
+#[tauri::command]
+async fn idea_set_aside(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(ideas::set_aside(
+            b,
+            &b.store().get_project(&id)?,
+            &idea,
+            &actor,
+        )?)
+    })
+    .await
+}
+
+/// Open an idea that was set aside again, as the host.
+#[tauri::command]
+async fn idea_reopen(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(ideas::reopen(
+            b,
+            &b.store().get_project(&id)?,
+            &idea,
+            &actor,
+        )?)
+    })
+    .await
+}
+
+/// Take back the latest change to an idea, as the host.
+#[tauri::command]
+async fn idea_undo(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(ideas::undo(b, &b.store().get_project(&id)?, &idea, &actor)?)
     })
     .await
 }
@@ -8493,6 +8523,23 @@ async fn pdf_pages(
     .await
 }
 
+/// A document in project `id`'s folder that a message links to, by the path the message gives.
+#[tauri::command]
+async fn document_read(b: State<'_, Bridge>, id: String, path: String) -> R<document::Document> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        if !p.is_local() {
+            return Err(BridgeError::Refused(
+                "This document is on the Mac that runs the project, so it can't be opened here."
+                    .into(),
+            )
+            .into());
+        }
+        Ok(document::read(std::path::Path::new(&p.folder), &path)?)
+    })
+    .await
+}
+
 /// Show an attachment's file at `path` selected in Finder.
 #[tauri::command]
 async fn reveal_file(b: State<'_, Bridge>, path: String) -> R<()> {
@@ -9539,6 +9586,9 @@ pub fn run() {
             let told = app.clone();
             stop.watch(move || drop(told.emit("stop-changed", "")));
             let told = app.clone();
+            app.state::<Arc<Threads>>()
+                .on_change(move |thread| drop(told.emit("thread-changed", thread)));
+            let told = app.clone();
             readings::start(
                 Arc::clone(app.state::<Bridge>().inner()),
                 Arc::clone(app.state::<Arc<Threads>>().inner()),
@@ -9638,6 +9688,7 @@ pub fn run() {
             person_photo,
             auth_cancel_sign_in,
             attention::set_badge,
+            attention::set_title,
             attention::notify,
             list_projects,
             add_project,
@@ -9646,7 +9697,6 @@ pub fn run() {
             open_local_web,
             sync_project_tasks,
             change_task_tracker,
-            linear_destinations,
             ensure_project_swarms,
             project_registry,
             rename_project,
@@ -9702,6 +9752,11 @@ pub fn run() {
             chat_agent_action,
             agent_thread_post,
             beads_list,
+            ideas_list,
+            idea_create,
+            idea_set_aside,
+            idea_reopen,
+            idea_undo,
             bead_show,
             bead_activity,
             bead_blocked_comments,
@@ -9951,6 +10006,7 @@ pub fn run() {
             terminal::terminal_close,
             chat_attach,
             pdf_pages,
+            document_read,
             reveal_file,
             screenshot_access,
             screenshot_request_access,
@@ -11837,6 +11893,7 @@ mod tests {
         let kept = crate::sketch::Draft {
             scene: r#"{"type":"excalidraw","elements":[],"files":{}}"#.into(),
             note: "Move the heading".into(),
+            channel: None,
             entry: None,
         };
         let id = super::sketch_project(&store, &g, room).unwrap();
@@ -12215,6 +12272,21 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    #[test]
+    fn every_command_that_signs_this_mac_out_drops_the_rooms_kept_connections() {
+        let mut found = Vec::new();
+        for cmd in include_str!("lib.rs").split("#[tauri::command]\n").skip(1) {
+            let body = cmd.split("\n}\n").next().unwrap();
+            for leave in ["sign_out", "remove_mac", "delete_account"] {
+                if body.contains(&format!("auth::{leave}")) {
+                    assert!(body.contains("r.signing_out("), "{leave} skips it");
+                    found.push(leave);
+                }
+            }
+        }
+        assert_eq!(found, ["sign_out", "remove_mac", "delete_account"]);
     }
 
     #[test]

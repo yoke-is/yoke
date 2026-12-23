@@ -637,7 +637,7 @@ input, select { font: inherit; color: inherit; }
 /* Quoted words: an amber bar down their side sets them apart from the person's own (DESIGN.md, No left-edge accent bars). */
 .md-quote { margin: 0 0 6px; padding: 1px 0 1px 10px; border-left: 3px solid var(--amber); color: var(--ink-2); }
 .md-quote > :last-child { margin-bottom: 0; }
-.msg a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
+.msg a, .doc-body a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
 .msg.me { display: flex; justify-content: flex-end; }
 .msg.me .bubble, .msg.them .bubble { background: #f4f3ef; border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
@@ -812,6 +812,9 @@ input, select { font: inherit; color: inherit; }
 .person-mention .member-avatar { width: 16px; height: 16px; font-size: 8px; }
 button.person-mention, button.channel-mention { border: 0; padding: 0; font-family: inherit; font-size: inherit; line-height: inherit; color: inherit; cursor: pointer; }
 button.person-mention:hover, button.person-mention:focus-visible, button.channel-mention:hover, button.channel-mention:focus-visible { text-decoration: underline; }
+/* Pressed while the person's side panel is open, as their name pill is: a deeper tint, since the
+   name pill's --side would read lighter than a mention's own tint on a message bubble. */
+button.person-mention[aria-pressed="true"] { background: rgb(21 20 15 / 0.14); box-shadow: 0 0 0 2px rgb(21 20 15 / 0.14); }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }

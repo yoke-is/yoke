@@ -347,7 +347,7 @@ fn open_in(
     host: &str,
     folder: &str,
     name: &str,
-    mut storage: crate::storage::Setup,
+    storage: crate::storage::Setup,
     made: Option<&Path>,
 ) -> BResult<Project> {
     let _guard = b.swarm_lock();

@@ -7,11 +7,14 @@
 // It reads the commits since the last release tag (TAG, default the newest v* tag). A commit
 // is user-visible unless the changelog's own rule calls it a chore (choreReason). With any
 // user-visible commit, three things must have happened since that tag:
-//   docs       a yoke-is/yoke-site commit touching a docs page (public/docs/). A site-wide nav
+//   docs       a yoke-is/yoke-website commit touching a docs page (public/docs/). A site-wide nav
 //              edit touches every page and counts too; the report lists each commit so the
 //              person cutting the release can tell
-//   features   a yoke-site commit touching the Features page (public/features*), checked only
-//              once the page exists on yoke-site's main
+//   features   a yoke-website commit touching the Features page (public/features*), checked only
+//              once the page exists on yoke-website's main
+// yoke.is ships from yoke-website since 2026-12-21; yoke-site only deploys it. yoke-website's first
+// commit copied the whole site in, so it is no docs or Features change and never counts. With a
+// --since from before the move, docs work done on yoke-site then isn't seen, and shows as a gap.
 //   changelog  an entry on yoke.is/changelog for each user-visible commit (key changelog:SHA7)
 // and the docs page's "These docs cover the current release, vX.Y.Z" must name the release being
 // cut (key docs-release): docs can change all release long and still name an old one. Like the
@@ -40,7 +43,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { choreReason } from "../changelog/build-changelog.mjs";
 
-const SITE_REPO = "yoke-is/yoke-site";
+export const SITE_REPO = "yoke-is/yoke-website";
 const APP_REPO = "yoke-is/yoke";
 const CHANGELOG_URL = "https://yoke.is/changelog";
 const HANDLED_URL = "https://yoke.is/changelog/handled.json";
@@ -142,6 +145,11 @@ export function relayRoutes(toml) {
   return routes;
 }
 
+// The path to ask for a route: its own, with a made-up id for the `*`. A message link gets two ids of
+// the shape Yoke makes: with any other the relay answers a bare 404, just as the site does.
+const PROBE_ULID = "0".repeat(26);
+const probe = (route) => route === "/m/*" ? `/m/${PROBE_ULID}/${PROBE_ULID}` : route.replace("*", "release-gate");
+
 // The ROUTES production doesn't send to the relay. yoke.is's site answers any path the relay has no
 // route for, so a route is missing when it gets the same answer as a path no route covers. The
 // status alone can't tell: the relay answers 404 too, for an id it doesn't know. GET answers
@@ -160,7 +168,7 @@ export async function missingRelayRoutes(routes, get) {
     return answer;
   };
   const [api, page] = await Promise.all([control("/api/release-gate"), control("/release-gate")]);
-  const answers = await Promise.all(routes.map((r) => ask(r.replace("*", "release-gate"))));
+  const answers = await Promise.all(routes.map((r) => ask(probe(r))));
   return routes.filter((r, i) => answers[i] === (r.startsWith("/api/") ? api : page));
 }
 
@@ -217,7 +225,7 @@ export function evaluate({ since, release, docsRelease: covers, commits, docsCom
   lines.push(`Docs changes on ${SITE_REPO} (${docsCommits.length}):`, ...(docsCommits.length ? docsCommits.map((c) => `  ${c}`) : ["  none"]), "");
   lines.push(`Docs page: says it covers ${covers ? `v${covers}` : "no release"}; this release is v${release}`, "");
   if (featuresExists) lines.push(`Features page changes on ${SITE_REPO} (${featuresCommits.length}):`, ...(featuresCommits.length ? featuresCommits.map((c) => `  ${c}`) : ["  none"]), "");
-  else lines.push("Features page: NOT CHECKED: public/features.html is not on yoke-site's main", "");
+  else lines.push(`Features page: NOT CHECKED: public/features.html is not on ${SITE_REPO}'s main`, "");
   lines.push(`Changelog: ${changelogStrict ? "checked strictly (changelog-sync's last run on main succeeded)" : "WARNING ONLY: changelog-sync's last run on main did not succeed, so missing entries can't be expected"}`, "");
   if (skipped.length) lines.push(`Judged not user-facing by changelog-sync (${skipped.length}):`, ...skipped.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`), "");
   lines.push(`Relay routes live on yoke.is: ${missingRoutes.length ? `MISSING ${missingRoutes.join(", ")}` : "all of relay/wrangler.toml's"}`, "");
@@ -243,21 +251,25 @@ function gapLines(gaps, waivers) {
 const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
 const gh = (args) => run("gh", args);
 
-// yoke-site commits on main since DATE touching any of PATHS, as "sha7 subject", newest first.
-function siteCommits(since, paths) {
+// The site's commits on main since DATE touching any of PATHS, as "sha7 subject", newest first,
+// asked through `gh` (gh's arguments in, its output out). A commit with no parent, the copy that
+// started the repository, isn't counted.
+export function readSiteCommits(gh, since, paths) {
   const seen = new Map();
   for (const p of paths) {
     const out = gh(["api", "--paginate", `repos/${SITE_REPO}/commits?sha=main&since=${encodeURIComponent(since)}&path=${encodeURIComponent(p)}&per_page=100`,
-      "--jq", '.[] | "\\(.sha[0:7]) \\(.commit.committer.date) \\(.commit.message | split("\\n")[0])"']);
+      "--jq", '.[] | "\\(.sha[0:7]) \\(.parents | length) \\(.commit.committer.date) \\(.commit.message | split("\\n")[0])"']);
     for (const line of out.split("\n").filter(Boolean)) {
-      const [sha, date, ...subject] = line.split(" ");
+      const [sha, parents, date, ...subject] = line.split(" ");
+      if (parents === "0") continue;
       seen.set(sha, { date, text: `${sha} ${subject.join(" ")}` });
     }
   }
   return [...seen.values()].sort((a, b) => b.date.localeCompare(a.date)).map((c) => c.text);
 }
+const siteCommits = (since, paths) => readSiteCommits(gh, since, paths);
 
-// A file on yoke-site's main, or null when it isn't there.
+// A file on the site's main, or null when it isn't there.
 function siteFile(path) {
   try { return gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${SITE_REPO}/contents/${path}?ref=main`]); } catch (err) {
     if (/HTTP 404/.test(String(err.stderr))) return null;

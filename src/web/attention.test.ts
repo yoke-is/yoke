@@ -90,6 +90,14 @@ describe("the web app's bridge", () => {
       persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => "kim", "https://yoke.is", ["https://yoke.is"]);
   }
 
+  it("leaves the tab's title alone when the window names its project", async () => {
+    document.title = "(1) Yoke";
+    const b = await bridge();
+    await b.invoke("set_title", { title: "Site: Launch page" });
+    expect(document.title).toBe("(1) Yoke");
+    b.dispose();
+  });
+
   it("shows the window's banner and opens its thread on a click, as the Mac app does", async () => {
     const { Fake, shown } = notifications("granted");
     vi.stubGlobal("Notification", Fake);

@@ -96,3 +96,22 @@ it("renders a Markdown table in a description that also carries pictures", async
   expect([...el.querySelectorAll(".desc td")].map((c) => c.textContent)).toEqual(["Standup", "yes"]);
   expect(el.querySelector(".desc")?.textContent).not.toContain("|");
 });
+
+it.each([false, true])("draws a link to a document in a task's words (guest: %s)", async (guest) => {
+  const bead = { ...beads[0], description: "See [the plan](docs/plan.md)\n\n![A](data:image/png;base64,YQ==)" };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" || cmd === "room_beads" ? [bead] : cmd === "document_read" ? { name: "plan.md", text: "# Plan" } : { bead, comments: [] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, guest);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  const desc = el.querySelector(".desc")!;
+  if (guest) {
+    expect(desc.textContent).toBe("See the plan (not shared with you)");
+    expect(desc.querySelector("a")).toBeNull();
+    return;
+  }
+  expect(desc.textContent).toBe("See the plan");
+  desc.querySelector<HTMLElement>("a")!.click();
+  expect(call).toHaveBeenCalledWith("document_read", { id: "r1", path: "docs/plan.md" });
+  document.querySelector<HTMLElement>(".doc-close")!.click();
+});
