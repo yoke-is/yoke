@@ -259,9 +259,9 @@ class Board {
   };
   /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
   private lastComments = new Map<string, string>();
-  /** In-progress tasks whose comments were read, now or earlier, and those never read yet because each
-   *  try failed: the age of these isn't known. */
+  /** In-progress tasks whose comments were read at least once; one found to have none counts. */
   private agesRead = new Set<string>();
+  /** In-progress tasks whose comments were never read, because each try failed: their age isn't known. */
   private ageUnknown = new Set<string>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
   private lastCommentsVersion: string | null | undefined = undefined;

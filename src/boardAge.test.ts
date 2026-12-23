@@ -358,6 +358,8 @@ describe("reading comment times", () => {
       await vi.waitFor(() => expect(shown(el)).toEqual(["t-1", "t-2"]));
       expect(age(el, "t-1")).toBeNull();
       expect(age(el, "t-2")).toBe("Last update 9 days ago");
+      await poll();
+      expect(age(el, "t-1"), "nor after a second failed read").toBeNull();
       store.answers = { "t-1": ago(HOUR) };
       await poll();
       expect(shown(el)).toEqual(["t-2"]);
