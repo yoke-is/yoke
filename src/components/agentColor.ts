@@ -29,7 +29,7 @@ export function questionsOf(p: Project, a: Pick<AgentState, "name" | "role">): r
 }
 
 /** `borrowed`: the task a row shows from another project's board (a remote agent working the
- *  panel's tasks), whose state colours the mark as the agent's own task would; null when it shows none. */
+ *  panel's tasks) or found in its own, whose state colours the mark; null when it shows none. */
 export function markColor(p: Project, a: AgentState, borrowed?: { bead: string; project: string } | null): { color: LightColor; why: string } {
   const facts = borrowed ? beadFacts(borrowed.project, borrowed.bead) : borrowed === null ? {} : taskFacts(p.id, a);
   const task = { ...facts, asked: questionsOf(p, a).length > 0, tip: atTip(p, a.name) };

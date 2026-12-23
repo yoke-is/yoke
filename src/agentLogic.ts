@@ -211,21 +211,27 @@ export function claimNames(agent: string, mac: MacNames): string[] {
   return [...prefixes.map((x) => x + agent), ...(prefixes.some((x) => agent.startsWith(x)) ? [agent] : [])];
 }
 
+/** The other agents in a panel by Mac: `mac` null for one whose agents sign only their bare name,
+ *  `agents` null for one whose agents can't be read. */
+export type OtherAgents = readonly { mac: MacNames | null; agents: readonly string[] | null }[];
+
+/** Whether another agent may have signed a claim `name`: one in `others`, by its bare name or after its
+ *  Mac's; a Mac that can't be read may have one called `agent` too. */
+export function othersSign(name: string, agent: string, others: OtherAgents): boolean {
+  return others.some((o) => (o.agents ?? [agent]).some((x) => x === name || (!!o.mac && claimNames(x, o.mac).includes(name))));
+}
+
 /** The task another Mac's agent claimed on the panel's board, under a name only it can have signed;
  *  `unsure` when its only claims are under names another agent may have signed too, its bare name
- *  among them. `others` are the board's other agents by Mac, its own Mac's included (`mac` null for the
- *  panel's own, who sign their bare name). A Mac whose agents can't be read (null) may have one of
- *  the same name. */
+ *  among them. `others` includes the agents beside it on its own Mac. */
 export function macClaim(
   agent: string,
   mac: MacNames,
   claims: ReadonlyMap<string, string> | undefined,
-  others: readonly { mac: MacNames | null; agents: readonly string[] | null }[],
+  others: OtherAgents,
 ): { bead: string | null; unsure: boolean } {
   const signed = claimNames(agent, mac).filter((n) => claims?.has(n));
-  const shared = (name: string) =>
-    others.some((o) => (o.agents ?? [agent]).some((x) => x === name || (!!o.mac && claimNames(x, o.mac).includes(name))));
-  const name = signed.find((n) => !shared(n));
+  const name = signed.find((n) => !othersSign(n, agent, others));
   return { bead: name ? claims!.get(name)! : null, unsure: !name && (signed.length > 0 || !!claims?.has(agent)) };
 }
 

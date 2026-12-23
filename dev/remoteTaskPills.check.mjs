@@ -24,8 +24,8 @@ try {
         kitchen_status: (a) => agents[a.id] && { kitchen_id: a.id, agents: agents[a.id] },
         agent_brief: (a) => agents[a.id] && { tickets: Object.fromEntries(agents[a.id].map((x) => [x.active, '#2481 merged, so carry on with the draft'])), last_reports: {} },
         beads_list: (a) => {
-          if (a.id !== HERE || listFails) throw { kind: 'failed', message: 'no answer' };
-          return { version: 'v1', beads: board };
+          if (listFails) throw { kind: 'failed', message: 'no answer' };
+          return a.id === HERE ? { version: 'v1', beads: board } : { version: 'v0', beads: [] };
         },
       };
       let internals;
