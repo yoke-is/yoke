@@ -47,6 +47,8 @@ function ownName(): string {
 export function ringIn(p: Project, who: { id?: string | null; name: string }): string {
   if (!isGuestIn(p.id)) return ringFor(roomMembers(p)?.find((m) => !!who.id && m.id === who.id) ?? who);
   const room = state.joined;
+  // Their own as it is now, rather than as the host last sent it.
+  if (who.id && who.id === room?.member) return ownRing();
   const host = room?.host;
   if (host && (who.id ? who.id === room.host_id : who.name.trim() === host.name.trim())) return ringFor({ ...host, id: room.host_id });
   return ringFor({ ...who, ring: who.id ? room?.rings?.[who.id] : null });
