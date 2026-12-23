@@ -58,7 +58,8 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 .web-start input[name="project-name"] { padding: .45rem .6rem; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
 .web-start .web-back { align-self: flex-start; margin-top: .25rem; }
 .web-start-join { display: grid; gap: 1rem; }
-.web-start-join .web-back { justify-self: start; }
+/* The step's cards are .add-form boxes, centred at min(520px, 100% - 64px), so Back starts where they do. */
+.web-start-join .web-back { justify-self: start; margin-inline-start: max(32px, (100% - 520px) / 2); }
 @media (pointer: coarse) {
   .web-start input[name="project-name"] { min-height: 44px; font-size: 16px; }
   .web-start .web-back { min-height: 44px; }

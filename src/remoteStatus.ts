@@ -44,7 +44,7 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
       if (/host key verification failed|remote host identification has changed|no .+ host key is known|possible dns spoofing|couldn't confirm that the Mac answering/i.test(st.message)) return { label: "Mac identity unverified", action: `Verify the identity of ${where} before reconnecting.`, help: "identity", ...(HAS_CODE.test(st.message) ? { detail: problemDetail(p.kitchen.host, st.message) } : {}) };
       if (/(?:permission denied|operation not permitted)\s*\(os error (?:1|13)\)/i.test(st.message)) return { label: "Local access needs attention", action: "Check SSH setup on this Mac.", help: "local" };
       if (SSH_KEY_PROBLEM.test(st.message)) return { label: "SSH access unavailable", action: "Check SSH access on this Mac.", help: "local" };
-      if (SSH_LOGIN_REFUSED.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${where}.`, help: "login" };
+      if (SSH_LOGIN_REFUSED.test(st.message)) return { label: "Connection needs attention", action: `Check the account name, this Mac's SSH key and Remote Login access on ${where}.`, help: "login" };
     }
     if (isUnreachable(st)) {
       if (/connection refused/i.test(st.message)) return { label: "Connection unavailable", action: `Check Remote Login on ${where}.` };

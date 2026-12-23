@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -553,6 +553,14 @@ describe("queuedBehind", () => {
   it("doesn't blame a request the lead already handed off", () => {
     const receipt: ChatEvent = { type: "reply", id: "b", at: 2, file: "b.1.md", seq: 1, is_final: false, text: "<!-- yoke:front-desk-receipt -->\nHanded to Build" };
     expect(queuedBehind(turns([sent("b", 2), receipt, sent("c", 3, sam)]), mine("c", 3), sam, 10)).toBeNull();
+    // Back with the lead only after Sam's was sent, it is behind Sam's.
+    const found: ChatEvent = { type: "reply", id: "b", at: 4, file: "found.md", seq: null, is_final: false, text: "Found it", from: "researcher-1" };
+    expect(queuedBehind(turns([sent("b", 2), receipt, sent("c", 3, sam), found]), mine("c", 3), sam, 10)).toBeNull();
+    expect(queuedBehind(turns([sent("b", 2), receipt, found, sent("c", 5, sam)]), mine("c", 5), sam, 10)?.id).toBe("b");
+    // Its ten minutes count from the findings.
+    const late = [sent("b", 2), receipt, { ...found, at: 15 * MIN }, sent("c", 16 * MIN, sam)];
+    expect(queuedBehind(turns(late), mine("c", 16 * MIN), sam, 17 * MIN)?.id).toBe("b");
+    expect(queuedBehind(turns(late), mine("c", 16 * MIN), sam, 26 * MIN)).toBeNull();
   });
 
   it("doesn't blame a stale message: one past the 10 minutes the thread calls slow, or one the agent has moved past", () => {
@@ -691,12 +699,9 @@ describe("beadMentions", () => {
   it("finds the messages and replies that name the id, whole ids only, newest first", () => {
     const found = beadMentions(turns(events), "yoke-7k2");
     expect(found.map((m) => m.key)).toEqual(["m3#0", "m1#0", "m1"]);
-    expect(found[2]).toMatchObject({ who: "DROdio", at: 10, snippet: "is yoke-7k2 done? not yoke-7k2.4" });
-    expect(found[1].snippet).toBe("yoke-7k2 shipped.");
+    expect(found[2]).toEqual({ key: "m1", at: 10, text: "is yoke-7k2 done? not yoke-7k2.4" });
     expect(found[1].text).toBe("yoke-7k2 shipped.");
     expect(found[0].text).toBe(`Started yoke-7k2 follow-up. ${"word ".repeat(40)}`);
-    expect(found[0].snippet.endsWith("…")).toBe(true);
-    expect(found[0].snippet.length).toBeLessThanOrEqual(111);
     expect(beadMentions(turns(events), "yoke-7k2.4").map((m) => m.key)).toEqual(["m2", "m1"]);
     expect(beadMentions(turns(events), "yoke-zzz")).toEqual([]);
   });
@@ -709,55 +714,32 @@ describe("beadMentions", () => {
     ];
     const found = beadMentions(turns(typed), "yoke-7k2");
     expect(found.map((m) => m.key)).toEqual(["t1#0", "t1"]);
-    expect(found[0].snippet).toBe("Filed epic-7k2.4 and task-7k2 for this.");
     expect(beadMentions(turns(typed), "yoke-7k2.4").map((m) => m.key)).toEqual(["t1#0"]);
   });
 
-  it("reads the message's Markdown: no ** or backticks in the snippet, even where it cuts a bold run", () => {
-    const md = "**Done:** shipped yoke-7k2 with `npm test` green.\n\n- see [the PR](https://github.com/x/y/pull/1)\n- next: yoke-7k2.4";
-    const [m] = beadMentions(turns([ev({ type: "sent", id: "m7", at: 1, text: md, to: "p", label: "AD", author: me })]), "yoke-7k2");
-    expect(m.snippet).toBe("Done: shipped yoke-7k2 with npm test green. see the PR next: yoke-7k2.4");
-    expect(m.parts[0]).toEqual({ kind: "strong", children: [{ kind: "text", text: "Done:" }] });
-    expect(m.parts).toContainEqual({ kind: "code", text: "npm test" });
-    const long = `**${"bold words ".repeat(12)}and yoke-7k2 in bold** then plain`;
-    const [cut] = beadMentions(turns([ev({ type: "sent", id: "m6", at: 1, text: long, to: "p", label: "AD", author: me })]), "yoke-7k2");
-    expect(cut.snippet).not.toContain("*");
-    expect(cut.snippet).toMatch(/^….*and yoke-7k2 in bold then plain$/);
-    expect(cut.parts[1]).toMatchObject({ kind: "strong" });
-  });
-
   it.each([
-    ["a heading reads as its words", "## Plan for yoke-7k2\nShip it.", "Plan for yoke-7k2 Ship it."],
-    ["a fenced block reads as code", "yoke-7k2:\n```sh\nnpm   test\n```\nthen go", "yoke-7k2: npm test then go"],
-    ["a numbered list loses its numbers", "1. yoke-7k2 first\n2. then yoke-7k2.4", "yoke-7k2 first then yoke-7k2.4"],
-    ["a link reads as its words", "see [the PR for yoke-7k2](https://x.y/pull/9) now", "see the PR for yoke-7k2 now"],
-  ])("%s", (_, text, snippet) => {
-    expect(beadMentions(turns([ev({ type: "sent", id: "m5", at: 1, text, to: "p", label: "AD", author: me })]), "yoke-7k2")[0].snippet).toBe(snippet);
-  });
-
-  it("cuts inside italic or a link and keeps what's left of it formatted", () => {
-    const text = `*${"slow words ".repeat(8)}about yoke-7k2 and [a link ${"that runs on ".repeat(10)}](https://x.y) after*`;
-    const [m] = beadMentions(turns([ev({ type: "sent", id: "m4", at: 1, text, to: "p", label: "AD", author: me })]), "yoke-7k2");
-    expect(m.snippet.startsWith("…")).toBe(true);
-    expect(m.snippet.endsWith("…")).toBe(true);
-    expect(m.parts[1]).toMatchObject({ kind: "em" });
-    const em = m.parts[1] as { children: { kind: string }[] };
-    expect(em.children.at(-1)).toMatchObject({ kind: "link" });
+    ["in bold", "**Done: yoke-7k2** with `npm test` green", true],
+    ["in code", "see `yoke-7k2`", true],
+    ["in a heading", "## Plan for yoke-7k2\nShip it.", true],
+    ["in a fenced block", "Run:\n```sh\nbd show yoke-7k2\n```", true],
+    ["in a quote", "> yoke-7k2 is next", true],
+    ["in a table", "| Task |\n| --- |\n| yoke-7k2 |", true],
+    ["in a link's words", "see [the PR for yoke-7k2](https://x.y/pull/9) now", true],
+    ["at the end of a list item, whatever the next starts with", "- yoke-7k2\n- .4 of the way", true],
+    ["after a longer id that starts the same", "yoke-7k2.4 first, then yoke-7k2 itself", true],
+    ["only as the start of a longer id", "1. first\n2. then yoke-7k2.4", false],
+  ])("counts an id %s", (_, text, named) => {
+    const said = turns([ev({ type: "sent", id: "m5", at: 1, text, to: "p", label: "AD", author: me })]);
+    expect(beadMentions(said, "yoke-7k2")).toHaveLength(named ? 1 : 0);
   });
 
   it("counts an id in the words, even in _emphasis_, but not one only in a link's address", () => {
     const said = (text: string) => beadMentions(turns([ev({ type: "sent", id: "m3", at: 1, text, to: "p", label: "AD", author: me })]), "yoke-7k2");
-    expect(said("shipped _yoke-7k2_ today")[0].snippet).toBe("shipped yoke-7k2 today");
+    expect(said("shipped _yoke-7k2_ today")).toHaveLength(1);
     expect(said("merged [the PR](https://x.y/yoke-7k2)")).toEqual([]);
   });
 
-  it("keeps the id in view in a long message, and skips status lines", () => {
-    const long = `${"x ".repeat(100)}see yoke-7k2 here`;
-    const t = turns([ev({ type: "sent", id: "m9", at: 1, text: long, to: "p", label: "AD", author: me })]);
-    expect(beadMentions(t, "yoke-7k2")[0].snippet).toMatch(/^….*see yoke-7k2 here$/);
-    // The snippet is around the whole id, not an earlier longer id that starts the same.
-    const child = turns([ev({ type: "sent", id: "m8", at: 1, text: `yoke-7k2.4 first, ${"y ".repeat(100)}then yoke-7k2 itself`, to: "p", label: "AD", author: me })]);
-    expect(beadMentions(child, "yoke-7k2")[0].snippet).toMatch(/then yoke-7k2 itself$/);
+  it("skips status lines", () => {
     const noted = turns(events);
     expect(beadMentions([{ ...noted[1], replies: [{ key: "bot|m2|note|1", at: 1, text: "yoke-7k2.4 working", isFinal: false, note: true }] }], "yoke-7k2.4").map((m) => m.key)).toEqual(["m2"]);
   });
@@ -832,6 +814,35 @@ describe("messages that wait on the person's answer", () => {
     const still: ChatEvent[] = [settled, sent("g", 4, guest), { ...steer, author: guest }, { ...toBot, author: guest }, { ...toBot, role: "bot" }, { ...box, from: { name: "AD", project: "p" } }, { ...sent("u", 4), unwatched: true } as ChatEvent, { ...toBot, id: "plow-outbox-1.md" }];
     for (const e of still) expect([e.id, agentsPaused([paused, e])]).toEqual([e.id, true]);
     expect([agentsPaused([asked]), agentsPaused([paused, sent("n", 4), { ...paused, id: "y2", at: 5 }])]).toEqual([false, true]);
+  });
+
+  it("keeps the agents' pause note, and the Concierge's question, open through Yoke's own setup message and its handoff to Plow", () => {
+    const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
+    const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };
+    // Turning Keep improving on or off, sent as the host's but unwatched.
+    const setup: ChatEvent = { type: "sent", id: "u1", at: 3, text: "Keep improving is on.", to: "p", label: "sous", cook: "sous", unwatched: true };
+    // The Concierge's request to a Plow chat, which Yoke records as the host's line to that bot.
+    const handoff: ChatEvent = { type: "bot", id: "plow-outbox-1.md", at: 3, alias: "ops", role: "me", from: "Concierge", text: "@ops restart the runner", author: { name: "Concierge", role: "host" } };
+    for (const e of [setup, handoff]) {
+      expect([e.id, waitingAsks([paused, e], HOST, new Set()).map((a) => a.id), agentsPaused([paused, e])]).toEqual([e.id, ["y1"], true]);
+      expect([e.id, waitingOnYou([paused, asked, e], HOST, new Set())]).toEqual([e.id, 2]);
+    }
+    // The host's own word closes both.
+    expect(waitingOnYou([paused, asked, setup, sent("n", 4)], HOST, new Set())).toBe(0);
+  });
+
+  it("shows an invited person the agents' pause note until the host writes, not until they do", () => {
+    const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
+    const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };
+    const guest: Author = { id: "g", name: "Guest", role: "guest" };
+    const ids = (thread: ChatEvent[]) => waitingAsks(thread, guest, new Set()).map((e) => e.id);
+    expect(ids([paused, asked])).toEqual(["o1", "y1"]);
+    // The guest's own message answers the Concierge's question to them, but doesn't let the agents go on.
+    expect(ids([paused, asked, sent("g1", 3, guest)])).toEqual(["y1"]);
+    // The host's message lets them go on, and leaves the question to the guest open.
+    expect(ids([paused, asked, sent("h1", 3)])).toEqual(["o1"]);
+    // Nor does Yoke's own setup message under the host's name.
+    expect(ids([paused, { ...sent("u1", 3), unwatched: true } as ChatEvent])).toEqual(["y1"]);
   });
 
   it("reads a thread once for every agent asked about it, until the thread, viewer or roster changes", () => {
@@ -1035,6 +1046,38 @@ describe("takePolled", () => {
     expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: 5, full: true })).toEqual({ copy: [post("x")], held: { cursor: 5, events: [post("x")] } });
     // A guest's room has no cursor to give.
     expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: null, full: true }).held).toBeUndefined();
+  });
+});
+
+describe("oldestWaiting", () => {
+  const sent = (id: string, at: number, more: Partial<Extract<ChatEvent, { type: "sent" }>> = {}): ChatEvent => ({ type: "sent", id, at, text: id, to: "Y", label: "AD", ...more }) as ChatEvent;
+  const now = 50 * 60_000;
+  it("is how long the oldest unanswered message to the Concierge has waited", () => {
+    const events: ChatEvent[] = [
+      sent("answered", 0), { type: "reply", id: "answered", at: 1, file: "answered.md", text: "Done", is_final: true } as ChatEvent,
+      sent("cancelled", 1000), { type: "cancelled", id: "cancelled", at: 2000 } as ChatEvent,
+      sent("to-an-agent", 2000, { cook: "eng1" }),
+      sent("notice", 3000, { author: { name: "", role: "notice" } }),
+      sent("other-project", 4000, { to: "I" }),
+      sent("oldest", 5 * 60_000),
+      sent("newer", 40 * 60_000),
+    ];
+    expect(oldestWaiting(turns(events), "Y", now)).toBe(45 * 60_000);
+  });
+  it("doesn't count a message a researcher is on, until its findings leave the lead to answer", () => {
+    const note = (file: string, more: object) => ({ type: "reply", id: "asked", at: 1, file, seq: null, is_final: false, ...more }) as ChatEvent;
+    const passed = [sent("asked", 0), note("asked.1.md", { text: "<!-- yoke:front-desk-receipt -->@researcher-1 is on it." })];
+    expect(oldestWaiting(turns(passed), "Y", now)).toBeNull();
+    const found = [...passed, note("found.md", { text: "A test timed out.", from: "researcher-1" })];
+    expect(oldestWaiting(turns(found), "Y", now)).toBe(now);
+    // The lead's own ten minutes start with the findings.
+    const late = [...passed, note("found.md", { text: "A test timed out.", from: "researcher-1", at: now - 1 })];
+    expect(waitState(turns(late)[0]!, now)).toBe("working");
+    expect(waitState(turns(late)[0]!, now + 10 * 60_000)).toBe("slow");
+  });
+  it("is null when nothing waits, and leaves out a message left a day ago", () => {
+    expect(oldestWaiting([], "Y", now)).toBeNull();
+    expect(oldestWaiting(turns([sent("old", 0)]), "Y", 25 * 3600_000)).toBeNull();
   });
 });
 

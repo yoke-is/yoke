@@ -76,6 +76,52 @@ describe("@help in chat", () => {
     expect(m.report.reportModal()).toBeNull();
   });
 
+  it("the greeting offers the chat box and no button whose piece isn't ready", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    await m.sendMessage(p as never, "@help");
+    const offers = m.draw().querySelector(".help-offers")!;
+    expect(offers.textContent).toBe("Try:Asking me anything in the chat box below");
+    expect(offers.querySelector("button")).toBeNull();
+  });
+
+  it("each ready offer's button opens its piece in this project with the box's first words", async () => {
+    const m = await load();
+    const help = await import("../help");
+    const opened: [string, string, string][] = [];
+    for (const key of ["dm", "ticket", "logs"] as const) help.provideHelpOffer(key, (q, prefill) => opened.push([key, q.id, prefill]));
+    m.chat.threads.set("p", []);
+    await m.sendMessage(p as never, "@help");
+    const offers = m.draw().querySelector(".help-offers")!;
+    expect([...offers.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
+      "Asking me anything in the chat box below",
+      "Send a DM (bugs, feature requests, feedback, kudos) to @DROdio, the founder of Yoke Send DM",
+      "Create a support ticket Create ticket",
+      "Copy Yoke logs to clipboard (great for troubleshooting with Claude Code or Codex) Copy Logs",
+    ]);
+    expect(offers.querySelector('[data-offer="dm"] .person-mention')!.textContent).toBe("@DROdio");
+    for (const b of offers.querySelectorAll<HTMLButtonElement>("button.help-offer")) b.click();
+    expect(opened).toEqual([
+      ["dm", "p", "Hey @DROdio, I wanted to share this with you..."],
+      ["ticket", "p", "I need support for..."],
+      ["logs", "p", ""],
+    ]);
+    // Nothing went to the main chat: no message sent, nothing new recorded.
+    expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
+    expect(recorded()).toHaveLength(2);
+    help.provideHelpOffer("ticket", null);
+    expect([...m.draw().querySelectorAll(".help-offers button")].map((b) => b.textContent)).toEqual(["Send DM", "Copy Logs"]);
+  });
+
+  it("only Help's greeting carries the offers, not its other lines", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [
+      { type: "bot", id: "h1", at: 1, alias: "help", role: "me", from: "me", text: "@help" },
+      { type: "bot", id: "h1", at: 2, alias: "help", role: "bot", from: "Help", text: "Filed. Your ticket is at https://yoke.is/support/t/#abc." },
+    ] as never);
+    expect(m.draw().querySelector(".help-offers")).toBeNull();
+  });
+
   it("Help brings the chat into view from the board or a form", async () => {
     const m = await load();
     m.chat.threads.set("p", []);
