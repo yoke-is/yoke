@@ -655,12 +655,12 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .bubble > :last-child, .bubble > :has(+ .copy) { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
 /* Other people speak loudest: a 34 px face, their name in bold and their words a size up. */
-.thread .msg.them > .who { align-items: center; gap: 10px; }
-.thread .msg.them > .who .member-avatar { width: 34px; height: 34px; font-size: 13px; }
-.thread .msg.them > .who .person-pill b { font-weight: 700; }
-.thread .msg.them .bubble { font-size: 15px; }
-.thread .msg.me { flex-wrap: wrap; }
-.thread .msg.me > .who.mine { flex-basis: 100%; justify-content: flex-end; }
+:is(.thread, .thread-list) .msg.them > .who { align-items: center; gap: 10px; }
+:is(.thread, .thread-list) .msg.them > .who .member-avatar { width: 34px; height: 34px; font-size: 13px; }
+:is(.thread, .thread-list) .msg.them > .who .person-pill b { font-weight: 700; }
+:is(.thread, .thread-list) .msg.them .bubble { font-size: 15px; }
+:is(.thread, .thread-list) .msg.me { flex-wrap: wrap; }
+:is(.thread, .thread-list) .msg.me > .who.mine { flex-basis: 100%; justify-content: flex-end; }
 /* What agents do for an ask sits under it. */
 .thread .msg.under-ask, .thread .chat-fold { margin-left: 20px; }
 .thread .chat-fold .msg.under-ask { margin-left: 0; }
@@ -953,6 +953,33 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* A saved width can't squeeze the main view in a smaller window: it keeps VIEW_MIN (sidePanel.ts),
    or half the space beside the sidebar when that's too narrow for both. */
 .window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 320px)); }
+/* A thread is laid over the chat where a task's details go (board.css), at the same width. */
+.window > .side-panel.thread-panel { position: absolute; top: var(--bar-h); right: 0; bottom: 0; z-index: 20; width: var(--side-panel-w, max(420px, 50vw)); max-width: calc(100vw - var(--side-w, 232px)); box-shadow: -8px 0 24px rgba(21, 20, 15, .08); }
+.thread-panel::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: calc(100vw - var(--side-w, 232px) - 100%); background: rgba(21, 20, 15, .10); pointer-events: none; }
+.window.compact-guest > .side-panel.thread-panel { grid-area: auto; width: 100%; max-width: none; }
+.compact-guest .thread-panel::before { display: none; }
+.thread-panel .side-panel-body { display: flex; flex-direction: column; min-height: 0; overflow: visible; padding: 0; }
+.thread-panel .thread-list { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 4px 18px 16px; }
+/* A sketch in the message box gives way as in the channel, keeping a few lines of the thread. */
+.thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 64px; }
+@media (max-height: 540px) { .thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 24px; } }
+.thread-box-slot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.thread-panel .thread-list:focus-visible { outline-offset: -2px; }
+.thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
+.thread-count::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+.thread-count[hidden] { display: none; }
+/* Under a message with a thread: who is in it and how many replies. */
+.thread-bar { display: flex; width: fit-content; max-width: 100%; align-items: center; gap: 8px; margin: 0 0 16px -8px; padding: 3px 8px; border: 1px solid transparent; border-radius: var(--radius-control); font-size: 13px; color: var(--muted); cursor: pointer; }
+.thread-bar:hover, .thread-bar:focus-visible { border-color: var(--rule); background: var(--white); }
+.thread-bar b { font-weight: 500; color: var(--ink); }
+.thread-bar.unread b { font-weight: 700; }
+.thread-bar .thread-waiting { color: var(--bad, #a61b1b); font-weight: 600; }
+.msg:has(+ .thread-bar) { margin-bottom: 4px; }
+.msg.me + .thread-bar { display: flex; width: fit-content; margin-left: auto; }
+.thread-faces { display: inline-flex; gap: 3px; }
+.thread-faces :is(.member-avatar, .thread-agent) { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin: 0; font-size: 9px; }
+.thread-faces .thread-agent { border-radius: var(--radius-control); background: var(--side); }
+.thread-faces .thread-agent :is(.kind, svg) { width: 16px; height: 16px; }
 /* A line of the log needs more room than other panels do; it takes it where the window has it. */
 .side-panel[data-panel="agent-chat-log"] { width: var(--side-panel-w, clamp(420px, 44vw, 720px)); }
 .side-panel[data-panel="agent-chat-log"] .side-panel-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
@@ -1144,10 +1171,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .term-note { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 /* A message brought into view from a card's "Mentioned in chat" list. */
-.thread .msg, .thread .msg.me .bubble { transition: background-color 0.6s, box-shadow 0.6s; }
-.thread .msg.shown:not(.me) { background: rgba(255, 178, 0, 0.14); border-radius: 8px; }
+:is(.thread, .thread-list) .msg, :is(.thread, .thread-list) .msg.me .bubble { transition: background-color 0.6s, box-shadow 0.6s; }
+:is(.thread, .thread-list) .msg.shown:not(.me) { background: rgba(255, 178, 0, 0.14); border-radius: 8px; }
 /* Your own message sits right-aligned in a full-width row: ring its bubble, not the row. */
-.thread .msg.me.shown .bubble { box-shadow: 0 0 0 3px rgba(255, 178, 0, 0.55); }
+:is(.thread, .thread-list) .msg.me.shown .bubble { box-shadow: 0 0 0 3px rgba(255, 178, 0, 0.55); }
 .agent-prompt { max-width: 560px; margin: 0 0 20px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); }
 .agent-prompt h3 { margin: 0 0 6px; font-size: 13px; }
 .agent-prompt .source { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
@@ -1156,6 +1183,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-prompt .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .agent-prompt .cut-off { margin: 0; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .options .btn { text-align: left; font-weight: 500; }
+.agent-prompt.closed { background: transparent; color: var(--muted); }
+.agent-prompt.closed h3 { display: grid; }
+.agent-prompt.closed h3::before { content: attr(data-was); visibility: hidden; }
+.agent-prompt.closed h3::before, .agent-prompt.closed h3 > span { grid-area: 1 / 1; }
+.agent-prompt.closed h3 > span { font-weight: 500; }
+.agent-prompt.closed .source, .agent-prompt.closed .options { visibility: hidden; }
 .agent-offer { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: transparent; border-style: dashed; }
 .agent-offer .offer { margin: 0; flex: 1; font-size: 12.5px; color: var(--muted); }
 .agent-offer .offer-dismiss { flex: none; font-weight: 500; }

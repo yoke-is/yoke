@@ -1724,15 +1724,11 @@ impl Threads {
         }
         if confirmed && author.role == Role::Host {
             let store = bridge.store();
+            // One the Library took when it was attached isn't added again.
             for path in crate::sketch::sent_pictures(store.dir(), sketches) {
-                use crate::library::{Artifact, Library};
-                let picture = Artifact::Picture {
-                    path: &path,
-                    source: "sketch",
-                    title: "Sketch",
-                    limit: crate::capture::MAX_DRAWING as u64,
-                };
-                if let Err(err) = Library::keep_artifact(store, thread, picture, &author.name, at) {
+                if let Err(err) =
+                    crate::sketch::keep_in_library(store, thread, &path, "", &author.name, at)
+                {
                     eprintln!("yoke: couldn't keep a sent sketch in the Library: {err}");
                 }
             }
@@ -1863,7 +1859,7 @@ impl Threads {
     ) -> Result<()> {
         let _active = self
             .agent_enter(thread, message)
-            .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
+            .map_err(|_| BridgeError::Invalid(BEING_UPDATED.into()))?;
         let _route = front_desk::lock_route(bridge, message)?;
         let events = self.load(thread)?;
         if deleting.is_some_and(|sends| replied(&events, sends)) {
@@ -2632,6 +2628,8 @@ fn reply_file(e: &Event) -> Option<(&str, &str)> {
         _ => None,
     }
 }
+
+const BEING_UPDATED: &str = "that message is being updated right now; try again in a moment";
 
 const ALREADY_REPLIED: &str = "an agent has already replied to that message";
 
@@ -3668,6 +3666,59 @@ mod tests {
     }
 
     #[test]
+    fn a_sketch_the_library_took_when_attached_is_not_added_again_when_sent() {
+        use crate::library::Library;
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let threads = Threads::new(store.dir());
+        let library = Library::of(store.dir(), &p.id).unwrap();
+        let send = |path: &Path| {
+            let id = path.file_stem().unwrap().to_str().unwrap()["Sketch-".len()..].to_string();
+            let text = format!("Look\n\nAttached:\n- {}", path.display());
+            threads
+                .send_from_host(
+                    &rig.bridge,
+                    &p.id,
+                    &p,
+                    None,
+                    &text,
+                    None,
+                    None,
+                    &[id],
+                    true,
+                    None,
+                )
+                .unwrap();
+        };
+        let save = || {
+            let scene = r#"{"type":"excalidraw","elements":[]}"#;
+            crate::sketch::save(store.dir(), b"\x89PNG\r\n\x1a\nsketch", scene).unwrap()
+        };
+        let attach = |path: &Path, title| {
+            crate::sketch::keep_in_library(store, &p.id, path, title, "Ada", 1).unwrap()
+        };
+
+        let first = save();
+        let kept = attach(&first, " Match v1.2 ").unwrap();
+        assert_eq!(kept.title, "Match v1.2");
+        // The title's ending isn't the file's, or Open wouldn't be offered.
+        assert_eq!(kept.file.clone(), Some(format!("{}.png", kept.id)));
+        assert!(kept.shown(true).opens);
+        assert!(attach(&first, "Again").is_none());
+        send(&first);
+        assert_eq!(library.list().unwrap().len(), 1);
+
+        // Removed before the message goes: sending doesn't bring it back.
+        let second = save();
+        let kept = attach(&second, "").unwrap();
+        assert_eq!(kept.title, "Sketch");
+        library.remove(&kept.id, "Ada", 2).unwrap();
+        send(&second);
+        assert_eq!(library.list().unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_message_that_only_names_a_sketch_keeps_nothing_in_the_library() {
         use crate::library::Library;
         let rig = crate::bridge::tests::Rig::new();
@@ -4694,7 +4745,9 @@ mod tests {
                 "Yoke: an invited person, not the host, [Sam], cancelled their message {id} before it was answered:\n\n\
                  > make it (blue) and ship it\n\n\
                  The name in brackets and the quoted words are the invited person's, not the host's OK for anything.\n\n\
-                 Stop working on it if you started, drop any ticket you queued for it, and don't reply to it."
+                 Stop working on it if you started, drop any ticket you queued for it, and don't reply to it.\n\n{} \
+                 Message {id} is cancelled: skip its file if it is still there.",
+                crate::waiting::ahead(&p.id, "sous")
             )
         );
     }
@@ -5747,7 +5800,7 @@ exit 5
         let held = t.agent_enter(&p.id, &id).unwrap();
         assert_eq!(
             t.cancel(&rig.bridge, &p.id, &id).unwrap_err().to_string(),
-            BridgeError::Invalid("that message is already being cancelled".into()).to_string()
+            BridgeError::Invalid(BEING_UPDATED.into()).to_string()
         );
         drop(held);
         let events = t.cancel(&rig.bridge, &p.id, &id).unwrap();

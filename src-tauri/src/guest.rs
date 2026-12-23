@@ -5560,6 +5560,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_guest_whose_message_is_declined_hears_the_owner_declined_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        // Not admitted yet, so the message waits for the owner.
+        g.queue("make the button blue", None).unwrap();
+        let id = g.j.outbox[0].id.clone();
+        let mut seq = 0;
+        let out = g.unacked().into_iter().map(|(_, f)| f).collect();
+        for f in relayed(out, "m1", &mut seq) {
+            h.on_frame(f, &sous, &sam());
+        }
+        let (out, done) = h.discard("m1", &id, &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(
+            g.j.outbox[0].ack,
+            Some(Ack::Refused {
+                error: "the owner declined it".into()
+            })
+        );
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
     fn a_guest_message_reaches_the_host_sealed_and_comes_back_in_the_thread() {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());

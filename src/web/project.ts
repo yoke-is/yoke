@@ -19,7 +19,8 @@ export function relayHost(relay: string): string | undefined {
 }
 
 /** `incomplete`: a project couldn't be asked about itself just now, so one may be missing. */
-export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean }
+/** `uncounted`: their own verified addresses that can't use an invite sent to them. */
+export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean; uncounted?: string[] }
 
 type Json = Record<string, any>;
 interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }

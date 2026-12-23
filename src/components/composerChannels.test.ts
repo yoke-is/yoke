@@ -1170,6 +1170,24 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
+  it("a past sketch in a thread's box can go only where the thread is", async () => {
+    pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
+    await launch();
+    panel.choose("p", "c1");
+    app.render.mockImplementation(() => document.body.replaceChildren(composer.composer(p as never, "t1")));
+    app.render();
+    await flush();
+    await canvas();
+    document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+    await attach();
+    expect(asks()).toBe(unknown);
+    expect([...document.querySelectorAll<HTMLElement>(".words-for-channel")].map((b) => b.dataset.to)).toEqual(["c1"]);
+    pick("c1");
+    app.render();
+    expect(asks()).toBe("");
+  });
+
   it("a past sketch asks nothing in a project that only ever had one channel", async () => {
     hostChannels = [general];
     pastSketches = [{ id: "h1", name: "Logo", kind: "draft", at: 1, thumb: null }];
