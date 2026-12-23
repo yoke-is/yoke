@@ -89,10 +89,12 @@ export function afterCommand(p: Pending, c: CommandState | null): Pending {
   return { ...p, state: "failed", error: `Not sent. ${c.ack.error || "The Mac couldn't send it."}` };
 }
 
-/** The messages the thread still lacks. One that left the phone is there once a message of the person's
- *  that came after it has its words; or, once the Mac took it, any such message, since the Mac hides keys it finds in one. */
+/** The messages the thread still lacks. Only one the Mac took can be there: its answer comes before its
+ *  copy, and until then the same words may have been typed on the Mac while this one is refused. Its
+ *  copy is a message of the person's that came after it, by its words if any has them: the Mac hides
+ *  keys it finds in one. */
 export function stillPending(pending: Pending[], project: string, events: unknown[]): Pending[] {
-  const mine = pending.filter((p) => p.project === project);
+  const mine = pending.filter((p) => p.project === project && p.state === "delivered");
   if (!mine.length) return pending;
   const taken = new Set<string>();
   const sent = sentKeys(events);
@@ -103,9 +105,8 @@ export function stillPending(pending: Pending[], project: string, events: unknow
     taken.add(eventKey(e));
     gone.add(p);
   };
-  // One still on the phone can't be in the thread: the same words there came from the Mac.
-  for (const p of mine) if (p.state === "leaving" || p.state === "sent" || p.state === "delivered") claim(p, (text) => text.trim() === p.text.trim());
-  for (const p of mine) if (p.state === "delivered" && !gone.has(p)) claim(p, () => true);
+  for (const p of mine) claim(p, (text) => text.trim() === p.text.trim());
+  for (const p of mine) if (!gone.has(p)) claim(p, () => true);
   return pending.filter((p) => !gone.has(p));
 }
 

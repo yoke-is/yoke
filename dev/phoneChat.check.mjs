@@ -83,8 +83,9 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   const id = await page.evaluate(() => `c${window.core.calls.findIndex(([c]) => c === 'send_message') + 1}`);
   await page.evaluate((id) => window.core.emit('control-command', { id, state: { state: 'sent' } }), id);
   await page.getByText("Sent. studio hasn't picked it up yet").waitFor();
+  await page.evaluate((id) => window.core.emit('control-command', { id, state: { state: 'acked', ack: { status: 'done' } } }), id);
   await page.evaluate(() => window.core.say({ type: 'sent', id: 'n1', at: Date.now(), text: 'Order the seeds', to: 'p1', label: 'Garden plan', author: { name: 'Sam', role: 'host' } }));
-  await page.getByText("Sent. studio hasn't picked it up yet").waitFor({ state: 'detached' });
+  await page.getByText('Delivered').waitFor({ state: 'detached' });
   assert.equal(await page.getByText('Order the seeds').count(), 1, 'shown once');
 
   // The keyboard takes about the bottom 336 px. A browser here has none, so the page is told of one.
