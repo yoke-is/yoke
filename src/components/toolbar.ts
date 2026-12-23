@@ -1,4 +1,5 @@
 import { availabilityControl } from "./availability";
+import { roleLabel } from "../directoryLogic";
 import { boardFilters } from "../board";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
@@ -75,7 +76,7 @@ export function toolbar(): HTMLElement {
       open: (m) => togglePersonPanel(p, memberAuthor(m)),
       pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
     }),
-    guest && state.joined ? h("span", { class: "meta" }, `You're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}`) : null,
+    guest && state.joined ? h("span", { class: "meta" }, `You're ${state.joined.name}${state.joined.access ? `, ${roleLabel(state.joined.access)}` : ""}`) : null,
     inviteButton(p, [icon(Plus, 14)], "bar-invite"),
     h("span", { class: "spacer" }),
     availability(),

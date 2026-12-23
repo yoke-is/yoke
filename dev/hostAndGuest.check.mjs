@@ -57,7 +57,7 @@ try {
   await box.fill('I can write the launch page with you');
   await page.keyboard.press('Enter');
   await page.locator('.thread .msg.me', { hasText: 'I can write the launch page with you' }).waitFor();
-  await page.getByRole('button', { name: 'Invite people', exact: true }).click();
+  await page.locator('.side').getByRole('button', { name: 'Invite people', exact: true }).click();
   const sharing = page.getByRole('dialog', { name: 'Share the Launch project' });
   await sharing.getByRole('button', { name: 'Copy invite link' }).waitFor();
   await sharing.getByRole('button', { name: 'Close', exact: true }).click();

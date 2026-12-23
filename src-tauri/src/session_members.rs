@@ -129,18 +129,23 @@ pub fn forget_project(store: &Store, project: &str, by: &str) -> Result<()> {
 /// The command that starts session `name`'s helper as a stdio MCP server, run on this Mac: the
 /// helper beside Yoke (`local_helper`) for a project here, or the installed one on the project's
 /// Mac over ssh, so the session's inbox and outbox stay where Yoke reads them. Finding that Mac
-/// takes a connection to it, which waits for Resume while everything is `stopped`.
+/// takes a connection to it, which waits for Resume while everything is `stopped`. `there`: the
+/// session runs on the project's own Mac, so the line is for a terminal there and needs no ssh.
 pub fn launch(
     b: &KitchenBridge,
     project: &Project,
     name: &str,
     local_helper: &str,
     stopped: bool,
+    there: bool,
 ) -> Result<String> {
     check_name(name)?;
     let host = &project.kitchen.host;
     if host == LOCAL {
         return launch_line(None, local_helper, &project.id, name);
+    }
+    if there {
+        return launch_line(None, INSTALLED_HELPER, &project.id, name);
     }
     if stopped {
         return Err(BridgeError::Invalid(format!(
@@ -299,7 +304,15 @@ mod tests {
     fn a_short_mac_name_is_reached_where_yoke_reaches_it_and_its_key_is_checked() {
         let rig = crate::bridge::tests::mdns_rig();
         let project = rig.project("box", "site", "/work/site");
-        let line = launch(&rig.bridge, &project, "Dragon", "/here/yoke-session", false).unwrap();
+        let line = launch(
+            &rig.bridge,
+            &project,
+            "Dragon",
+            "/here/yoke-session",
+            false,
+            false,
+        )
+        .unwrap();
         let outer = words(&line);
         assert_eq!(
             outer[4..14],
@@ -323,7 +336,8 @@ mod tests {
     fn a_mac_yoke_reaches_by_its_own_address_gets_no_key_alias() {
         let rig = Rig::new();
         let project = rig.project("box", "site", "/work/site");
-        let outer = words(&launch(&rig.bridge, &project, "Dragon", "/here/h", false).unwrap());
+        let outer =
+            words(&launch(&rig.bridge, &project, "Dragon", "/here/h", false, false).unwrap());
         // Its known key is checked all the same, whatever the person's ssh config says.
         assert_eq!(
             outer[8..12],
@@ -340,22 +354,22 @@ mod tests {
     fn while_stopped_a_remote_launch_waits_for_resume_and_a_local_one_does_not() {
         let rig = Rig::new();
         let remote = rig.project("box", "site", "/work/site");
-        let err = launch(&rig.bridge, &remote, "Dragon", "/h", true).unwrap_err();
+        let err = launch(&rig.bridge, &remote, "Dragon", "/h", true, false).unwrap_err();
         assert!(
             matches!(&err, BridgeError::Invalid(m) if m.starts_with("Everything is stopped.")),
             "{err:?}"
         );
         let here = rig.project(LOCAL, "ad", "/");
-        assert!(launch(&rig.bridge, &here, "Dragon", "/h", true).is_ok());
+        assert!(launch(&rig.bridge, &here, "Dragon", "/h", true, false).is_ok());
     }
 
     #[test]
     fn a_launch_refuses_a_bad_name_or_a_line_break() {
         let rig = Rig::new();
         let project = rig.project(LOCAL, "ad", "/");
-        assert!(launch(&rig.bridge, &project, "no spaces", "/h", false).is_err());
+        assert!(launch(&rig.bridge, &project, "no spaces", "/h", false, false).is_err());
         assert_eq!(
-            words(&launch(&rig.bridge, &project, "Dragon", "/h", false).unwrap()),
+            words(&launch(&rig.bridge, &project, "Dragon", "/h", false, false).unwrap()),
             ["/h", "--project", &project.id, "--name", "Dragon"]
         );
         assert!(launch_line(Some(("imac\nrm", None)), "/h", "p", "D").is_err());
@@ -483,6 +497,24 @@ mod tests {
             [
                 line("disconnected", "Dragon"),
                 line("disconnected", "Finch")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_on_the_projects_own_mac_runs_the_helper_there_without_ssh() {
+        let rig = Rig::new();
+        let remote = rig.project("box", "site", "/work/site");
+        // Stopped too: making the line contacts no Mac.
+        let line = launch(&rig.bridge, &remote, "Dragon", "/here/h", true, true).unwrap();
+        assert_eq!(
+            words(&line),
+            [
+                "/Applications/Yoke.app/Contents/MacOS/yoke-session",
+                "--project",
+                &remote.id,
+                "--name",
+                "Dragon"
             ]
         );
     }

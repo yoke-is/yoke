@@ -14,3 +14,7 @@ export function restartOf(st: KitchenStatus | UiError | "loading" | undefined): 
 
 export const RESTART_STARTING = "This project's agents are starting again.";
 export const RESTART_FAILED = "Yoke couldn't start this project's agents again.";
+
+/** The same, for another Mac's agents as a project's panel lists them. */
+export const macRestartSays = (r: Restart, host: string): string =>
+  r.state === "starting" ? `Agents on ${host} are starting again.` : `Yoke couldn't start the agents on ${host} again.`;
