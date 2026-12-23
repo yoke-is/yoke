@@ -124,6 +124,18 @@ function tellOfRequests(id: string, view: RoomView) {
   }
 }
 const notes = new Map<string, string>();
+/** Who an invite that couldn't be emailed was for, and what it opened on. */
+type Unsent = { email: string; role: RoomRole; bead?: string; canvas?: string };
+/** An error whose note offers that invite as a link to copy. */
+type Offering = UiError & { offer?: Unsent };
+/** The invite each project's note offers as a link to copy. */
+const unsent = new Map<string, Unsent>();
+/** Set a project's note, with the invite it offers, if any: another note's offer goes with it. */
+function say(id: string, note: string, offer?: Unsent) {
+  notes.set(id, note);
+  if (offer) unsent.set(id, offer);
+  else unsent.delete(id);
+}
 type RoomAction = () => Promise<RoomView | null | void>;
 const retries = new Map<string, RoomAction>();
 const loading = new Set<string>();
@@ -139,9 +151,8 @@ function readRecovered(id: string) {
   if (failedReads.delete(id)) { notes.delete(id); unreadable.delete(id); }
 }
 function readFailed(id: string, error: unknown) {
-  unsent.delete(id);
   failedReads.add(id);
-  notes.set(id, "Could not read this project's sharing state. Try again.");
+  say(id, "Could not read this project's sharing state. Try again.");
   if ((error as UiError)?.kind === "unreadable_room") unreadable.add(id);
 }
 
@@ -152,7 +163,6 @@ const sharing = (p: Project) => `share the ${p.name} project`;
  *  once sign-in succeeds. A retried action passes none, so a second refusal shows its note. */
 async function run(p: Project, f: RoomAction, retry?: () => void) {
   notes.delete(p.id);
-  unsent.delete(p.id);
   retries.delete(p.id);
   unreadable.delete(p.id);
   try {
@@ -163,7 +173,7 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
       render();
       return;
     }
-    notes.set(p.id, (e as UiError).message);
+    say(p.id, (e as UiError).message, (e as Offering).offer);
     if ((e as UiError).kind === "sharing_throttled") retries.set(p.id, f);
     if ((e as UiError).kind === "unreadable_room") unreadable.add(p.id);
     // Part of it may have happened (an admit whose message failed): show the room as it is.
@@ -246,7 +256,7 @@ const dismissed = new Map<string, JoinRequest>();
 const answer = (p: Project, x: JoinRequest, act: "admit" | "dismiss" | "reopen" | "uninvite") =>
   runSignedIn(p, async () => {
     dismissed.delete(p.id);
-    await call("room_join_request", { id: p.id, member: x.member, act, name: p.name }).catch(orCopyLink(p, { email: x.email, role: "viewer" }));
+    await call("room_join_request", { id: p.id, member: x.member, act, name: p.name }).catch(orCopyLink({ email: x.email, role: "viewer" }));
     if (act === "dismiss") dismissed.set(p.id, x);
     return call<RoomView | null>("room_view", { id: p.id });
   });
@@ -404,7 +414,7 @@ function changeLasts(p: Project, v: InviteView, ms: number | null) {
       edited(p.id);
       void loadInvites(p);
       const length = LINK_LASTS.find((l) => l.ms === ms)?.label.toLowerCase();
-      notes.set(p.id, ms === null ? `${inviteTitle(v)} now works until it's revoked.` : `${inviteTitle(v)} now works for ${length} from now.`);
+      say(p.id, ms === null ? `${inviteTitle(v)} now works until it's revoked.` : `${inviteTitle(v)} now works for ${length} from now.`);
     }),
   );
 }
@@ -430,8 +440,7 @@ function showCopied(p: Project, role: RoomRole) {
   render();
 }
 function copyFailed(p: Project) {
-  unsent.delete(p.id);
-  notes.set(p.id, COPY_FAILED);
+  say(p.id, COPY_FAILED);
   render();
 }
 
@@ -528,7 +537,7 @@ function revokeLink(p: Project, l: LinkView) {
       edited(p.id);
       links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
       void loadInvites(p);
-      notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
+      say(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
     }),
   );
 }
@@ -543,7 +552,7 @@ function revokeAll(p: Project) {
       edited(p.id);
       links.set(p.id, []);
       void loadInvites(p);
-      notes.set(p.id, revokedAllNote(n));
+      say(p.id, revokedAllNote(n));
     }),
   );
 }
@@ -608,19 +617,14 @@ function withdrawEmailed(p: Project, x: Emailed) {
       emailed.set(p.id, (emailed.get(p.id) ?? []).filter((y) => y !== x));
       if (lastEmailed.get(p.id) === x) lastEmailed.delete(p.id);
       const invite = `The ${roleLabel(x.role)} invite to ${x.email}`;
-      notes.set(p.id, used ? `${invite} was already used. To take out whoever used it, use Remove under People.` : `${invite} no longer works.`);
+      say(p.id, used ? `${invite} was already used. To take out whoever used it, use Remove under People.` : `${invite} no longer works.`);
     }),
   );
 }
 
-/** Who an invite that couldn't be emailed was for, and what it opened on. */
-type Unsent = { email: string; role: RoomRole; bead?: string; canvas?: string };
-/** Per project, the invite its note says couldn't be emailed, which the note offers as a link to copy. */
-const unsent = new Map<string, Unsent>();
 /** Rethrows a send's error, offering `x` as a link to copy when the invite couldn't be emailed. */
-const orCopyLink = (p: Project, x: Unsent) => (e: UiError): never => {
-  if (e.kind === "invite_not_emailed") unsent.set(p.id, x);
-  throw e;
+const orCopyLink = (x: Unsent) => (e: UiError): never => {
+  throw e.kind === "invite_not_emailed" ? { ...e, offer: x } : e;
 };
 
 /** Make a new invite like the one that couldn't be emailed, and copy its link for the host to send. */
@@ -631,7 +635,7 @@ function copyUnsent(p: Project, x: Unsent) {
   const slot = clipboardSlot();
   signedIn(sharing(p), () =>
     void runSignedIn(p, async () => {
-      notes.set(p.id, "Making an invite link…");
+      say(p.id, "Making an invite link…");
       render();
       const { bead, canvas } = x;
       let made: { id: string; link: string };
@@ -641,16 +645,15 @@ function copyUnsent(p: Project, x: Unsent) {
         slot.fail(e);
         // The offer stays, under the note `run` sets for this error, or, when it opens the Sign in
         // step instead, under the one before.
-        notes.set(p.id, why);
-        unsent.set(p.id, x);
-        throw e;
+        say(p.id, why, x);
+        throw { ...(e as UiError), offer: x };
       }
       edited(p.id);
       void loadInvites(p);
       const copied = await slot.give(made.link);
       emailed.set(p.id, [...(emailed.get(p.id) ?? []), { email: x.email, role: x.role, how: copied ? "copied" : "made", invite: made.id }]);
       // The invite works once, so a refused copy shows it rather than losing it.
-      notes.set(p.id, copied ? `Invite link copied. Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
+      say(p.id, copied ? `Invite link copied. Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
     }),
   );
 }
@@ -711,7 +714,7 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
         // The relay makes the invite before the mail goes out: read the history either way.
         let invite: string;
         try {
-          invite = await call<string>("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) }).catch(orCopyLink(p, { email, role, bead, canvas }));
+          invite = await call<string>("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) }).catch(orCopyLink({ email, role, bead, canvas }));
         } finally {
           sending.delete(key);
           void loadInvites(p);

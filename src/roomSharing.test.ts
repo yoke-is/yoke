@@ -586,6 +586,30 @@ it("takes the invite link offer away once another error takes its note's place",
   expect(copyInvite()).toBeUndefined();
 });
 
+it("offers no invite link beside the note of another action that ends after the send failed", async () => {
+  let refuse: (e: unknown) => void = () => {};
+  let revoked: () => void = () => {};
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") return [link("owner")];
+    if (cmd === "room_invite_email") return new Promise((_, no) => (refuse = no));
+    if (cmd === "room_link_revoke") return new Promise((r) => (revoked = () => r(false)));
+    return null;
+  });
+  mount(project("sharing-offer-overlap"));
+  await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(sendButton().textContent).toBe("Sending…"));
+  openCard("Owner");
+  inCard("Owner", "Revoke")!.click();
+  refuse(notEmailed);
+  await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  revoked();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Owner link revoked."));
+  expect(copyInvite()).toBeUndefined();
+});
+
 it("makes one invite link however often Copy invite link is pressed while it is made", async () => {
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
   let made: (v: unknown) => void = () => {};
