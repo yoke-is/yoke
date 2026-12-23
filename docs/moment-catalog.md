@@ -1,7 +1,7 @@
 # Coding moments
 
 `src/memory/momentCatalog.json` is the catalog Memory reads for each moment
-kind's label; Sparkle synchronization, once built, will read it too. Version 1 contains 101 definitions; 12 starters are
+kind's label; the relay copies its enabled entries into Sparkle (below). Version 1 contains 101 definitions; 12 starters are
 enabled and the rest are catalogued, switched off until Memory shows demand.
 Every entry has a complete rubric, at least three positive examples and two
 negative examples. Memory shows each enabled kind under its catalog label with
@@ -11,8 +11,7 @@ enabled kinds that ask for work, which is the Board's: `approval_needed`,
 Chief brainstorm names plus the general `preference` kind.
 
 Each entry has `name`, `label`, `fires_when`, `not_when`, `examples`, `negatives`,
-`timing`, `confidence`, and `enabled`. Synchronization, once built, will create
-only the enabled entries: `memory`, `coding_rule`, `gotcha`, `lesson_learned`, `preference`,
+`timing`, `confidence`, and `enabled`. The relay creates only the enabled entries: `memory`, `coding_rule`, `gotcha`, `lesson_learned`, `preference`,
 `human_correction`, `approval_needed`, `risky_action_flagged`, `unverified_claim`,
 `blocker`, `bug_report` and `feature_request`. Turn another on by setting its
 `enabled` to true, keeping the total within Sparkle's live limit below. An explicit choice to disable an existing organization
@@ -42,6 +41,21 @@ behavior. `lesson_learned` requires a cause and reusable prevention change;
 `retro_item` captures less developed retrospective observations. Immediate semantic
 `act` timing is reserved for approval, risky-action, secret-exposure and urgent
 attention signals; other kinds settle before detection.
+
+## Copying into Sparkle
+
+When someone opens Memory on Yoke credits, the relay puts the enabled entries in
+their Sparkle organization (`relay/src/sparkleMoments.ts`): it creates the missing
+ones, updates the ones whose words, timing or confidence changed, and makes each
+live. It never deletes a moment, turns a disabled one back on, changes a color or
+touches a name the catalog doesn't have. Someone's own edit to an enabled entry is
+replaced the next time the catalog changes; to keep one off, disable it.
+
+Sparkle's timing words differ from the catalog's: the catalog's `act` is sent as
+`answer` (straight away), and `settle` as Sparkle's `act` (once the exchange settles).
+
+[relay/README.md](../relay/README.md#memory-provisioning-routed-not-configured) covers
+the key it uses, retries and the dry run.
 
 ## Activation capacity
 
@@ -85,9 +99,9 @@ Confidence must be greater than zero and at most one.
 
 `GET /public/v1/moments` lists organization moments. `POST /public/v1/moments`
 creates a draft; `PUT /public/v1/moments/{id}` updates it. POST and PUT use an
-`Idempotency-Key`. Set status to `live` to activate an initial draft. Changing a
-live rubric creates a draft version; list `/moments/{id}/versions`, then POST
-`/moments/{id}/versions/{version}/promote` to activate that version. Label and
+`Idempotency-Key`, and both answer with the newest `version`. Changing a live
+rubric creates a draft version. POST `/moments/{id}/versions/{version}/promote`
+makes a version live, a first draft included (`Promote` in `manager.go`). Label and
 color changes do not create rubric versions. Preserve person-owned colors and
 disabled status; never delete an organization's other moments. Catalog entries
 are examples to detect, not evidence that an event happened.
