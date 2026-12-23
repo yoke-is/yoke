@@ -102,6 +102,7 @@
 //   members=N           the first room is open with N admitted people and one waiting; the app
 //                       bar's member circles, room reads and the Share dialog also need relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
+//   memory=sessions     agents' terminal sessions can't be kept on this Mac
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
@@ -156,6 +157,8 @@
 //   bareprs             an agent's reply names pull requests by bare number, in bold and in list items
 //   quota=full          sharing a project fails: 50 are shared already
 //   realthread          the local thread is read from dev/thread.local.jsonl
+//   bigthread=N         the local thread is N made-up events (asks, progress notes and long
+//                       answers, about 3.5 KB each on average), held in memory
 //   relay=up            the relay answers, so Share and Invite people show
 //   release=VERSION     What's new shows the bundled release notes for VERSION
 //   revoked[=deleted]   the relay said the host removed the guest (mode=guest or joined), or the
@@ -1028,6 +1031,27 @@ if (params.has("realthread")) {
   const r = await fetch("/dev/thread.local.jsonl").catch(() => null);
   const lines = r?.ok ? (await r.text()).split("\n").filter(Boolean) : [];
   heldThreads.set(seed[0].id, lines.map((l) => JSON.parse(l) as ChatEvent));
+}
+// `?bigthread=N`: a thread as long as a busy project's after months, but all questions and answers,
+// the heaviest kind for the chat (a real one is mostly agents' tickets and reports): each turn is
+// an ask, two progress notes and a final answer of several paragraphs, all answered, and an hour
+// apart from the next turn back from now.
+if (params.has("bigthread")) {
+  const n = Math.max(4, Number(params.get("bigthread")) || 30_000);
+  const turns = Math.floor(n / 4);
+  const paragraph = (i: number, k: number) => `Paragraph ${k} of answer ${i}. ${"The change is in, the tests pass, and the next step is written down on the task. ".repeat(8)}`;
+  const events: ChatEvent[] = [];
+  for (let i = 0; i < turns; i++) {
+    const at = Date.now() - (turns - i) * 3_600_000;
+    const id = `big${i}`;
+    events.push(
+      { type: "sent", id, at, to: seed[0].id, label: "Concierge", text: `Question ${i}: ${"what changed, and what is left? ".repeat(3)}` },
+      { type: "reply", id, at: at + 1_000, file: `${id}.p1.md`, seq: 1, is_final: false, text: `Looking into question ${i}.` },
+      { type: "reply", id, at: at + 2_000, file: `${id}.p2.md`, seq: 2, is_final: false, text: `Still on question ${i}: reading the code.` },
+      { type: "reply", id, at: at + 3_000, file: `${id}.md`, seq: null, is_final: true, text: [1, 2, 3, 4, 5].map((k) => paragraph(i, k)).join("\n\n") },
+    );
+  }
+  heldThreads.set(seed[0].id, events);
 }
 const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
 const record = (id: string, e: ChatEvent) => {
@@ -2066,7 +2090,12 @@ mockIPC(async (cmd, args) => {
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
     case "worker_status": if (workerSupervisorSigned && params.has("worker-codex-waits")) return { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true };
       return !workerSupervisorSigned ? {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true} : { phase:"ready",free_gb:39.6,tools:[],detail:"Signed in. Ready to start agents on your worker Mac.",demo:true };
-    case "worker_start": return { phase:"running",free_gb:39.6,tools:[],detail:"Worker agents are running on the preview Mac.",demo:true };
+    case "worker_start": {
+      // As the core: the Mac is kept as one of the person's Macs, not a project.
+      const to = (a as unknown as { target: { host: string; folder: string; name: string } }).target;
+      if (!load().some((p) => p.id === "01WORKERMAC")) save([...load(), { ...seed[0], id: "01WORKERMAC", name: to.name, folder: to.folder, chief: "", subtitle: "", kitchen: { host: to.host, name: "worker" }, remote_agent: true }]);
+      return { project: "01WORKERMAC", phase:"running",free_gb:39.6,tools:[],detail:"Worker agents are running on the preview Mac.",demo:true };
+    }
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
@@ -2371,11 +2400,11 @@ mockIPC(async (cmd, args) => {
       return "Me";
     case "session_launch": {
       // As the core quotes it: the helper here, or the installed one over ssh for another Mac.
-      const { project, name } = args as { project: string; name: string };
+      const { project, name, there } = args as { project: string; name: string; there?: boolean };
       const q = (w: string) => (/^[\w\-./=:,@+%]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
       const helper = [YOKE_SESSION, "--project", project, "--name", name].map(q).join(" ");
       const host = load().find((p) => p.id === project)?.kitchen.host ?? "local";
-      return host === "local" ? helper : `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -- ${q(host)} ${q(helper)}`;
+      return host === "local" || there ? helper : `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -- ${q(host)} ${q(helper)}`;
     }
     case "session_members":
     case "session_connect":
@@ -3131,6 +3160,8 @@ mockIPC(async (cmd, args) => {
       // ?memory=own: credits aren't available, so Memory read with the person's own Sparkle key.
       if (params.get("memory") === "own") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, key: "own" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
+      // ?memory=sessions: the log of agents' terminal sessions can't be read, so none are kept.
+      if (params.get("memory") === "sessions") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, sessions_unkept: true };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
       if (params.get("memory") === "undefined") return { state: "ready", moments: moments.filter((m) => m.kind !== "memory"), feedback: dismissedFinds(a.id), missing: ["memory"], ask_agents: askAgents, ask_transcripts: askTranscripts };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
@@ -3464,8 +3495,8 @@ mockIPC(async (cmd, args) => {
     case "sketch_history_keep": {
       const key = `yoke-mock-sketches-${a.id}`;
       const keep = a.keep as unknown as { id: string | null; name: string; kind: string; scene: string };
-      const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string }[];
-      const id = keep.id ?? `01MOCK${String(Date.now()).padStart(20, "0")}`;
+      const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string; kind: string }[];
+      const id = keep.id && !list.some((e) => e.id === keep.id && e.kind === "attached") ? keep.id : `01MOCK${String(Date.now()).padStart(20, "0")}`;
       const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now() };
       localStorage.setItem(key, JSON.stringify([{ ...entry, scene: keep.scene, thumb: `data:image/png;base64,${a.thumb}` }, ...list.filter((e) => e.id !== id)]));
       return entry;

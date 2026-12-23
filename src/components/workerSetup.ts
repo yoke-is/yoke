@@ -33,7 +33,10 @@ let built: HTMLElement | null = null;
 let firstLook: (() => void) | null = null;
 /** Looks for the person's other Macs the first time the setup is opened, not on every page build. */
 export function workerSetupShown(): void { const run = firstLook; firstLook = null; run?.(); }
-export function workerSetup(): HTMLElement {
+/** Opens Add agents for the Mac kept as `project`, at one of its two parts. Answers why it couldn't, or null. */
+export type AddOnMac = (project: string, part: "providers" | "existing") => Promise<string | null>;
+
+export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
   if (built) return built;
   const field = (name: string, placeholder: string, required = true) => {
     const input = h("input", { placeholder, ...(required ? { required: "" } : {}), autocomplete: "off" }) as HTMLInputElement;
@@ -231,6 +234,20 @@ export function workerSetup(): HTMLElement {
     if (!code) { error.textContent = "Paste the code from the Claude sign-in page first."; authCode.focus(); return; }
     void run("worker_login_code", code);
   };
+  /** Once agents run there: more of them, from an AI provider or already on that Mac. */
+  const offer = (project: string) => {
+    const go = (part: "providers" | "existing") => async () => {
+      const mine = generation;
+      error.textContent = "";
+      const why = await addOnMac!(project, part);
+      if (why && mine === generation) error.textContent = why;
+    };
+    return h("section", { class: "worker-more", "aria-label": `Add more agents on ${mac}` },
+      h("h4", {}, `Add more agents on ${mac}`),
+      h("div", { class: "worker-more-row" },
+        button("Connect AI providers", go("providers"), "btn primary worker-more-providers"),
+        button("Connect existing agents", go("existing"), "btn worker-more-existing")));
+  };
   const paint = () => {
     paintContact();
     check.disabled = busy;
@@ -267,6 +284,7 @@ export function workerSetup(): HTMLElement {
         // A code corrected while the first one was being exchanged stays in reach.
         ...(step.stage === "paste" || (step.stage === "exchanging" && authCode.value) ? [h("label", {}, "Code from the Claude page", authCode), button("Complete Claude sign-in", submitCode, "btn primary")] : []),
         step.stage === "waiting" || step.stage === "paste" ? reopen : null) : null,
+      c.phase === "running" && c.project && addOnMac ? offer(c.project) : null,
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
       c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn danger") : null,

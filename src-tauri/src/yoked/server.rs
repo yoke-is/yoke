@@ -104,6 +104,8 @@ pub struct Server {
     /// The projects the node follows, each with the last event number it saved. Read and
     /// written only under this lock, by `node.follow` and the connection.
     pub follow: super::uplink::Follow,
+    /// While the connection is up: its pairing, and the followed projects the server said it has.
+    pub live: Option<(super::pairing::Paired, std::collections::BTreeSet<String>)>,
     /// The server and account the person last confirmed pairing for, until `node.paired`.
     pub pending_pair: Option<super::pairing::Pending>,
     /// Connections that sent a request id again while it ran: each gets its final response.
@@ -197,6 +199,7 @@ impl Server {
             key: None,
             node_key: KeyState::Waiting,
             uplink: json!({"state": "unpaired"}),
+            live: None,
             refollow: false,
             follow,
             pending_pair: None,
@@ -315,6 +318,22 @@ impl Server {
     /// The node's own folder.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The room `agent`'s output goes to in the pairing `to`, and from where in it: only while the
+    /// server has said, on this pairing's connection, that it has that project, and never while
+    /// everything is stopped.
+    pub fn sends(
+        &self,
+        to: &super::pairing::Paired,
+        agent: &super::agents::Agent,
+    ) -> Option<(String, u64)> {
+        if self.stopped {
+            return None;
+        }
+        let (room, from) = self.follow.output(to, agent)?;
+        let (paired, live) = self.live.as_ref()?;
+        (paired == to && live.contains(room)).then(|| (room.to_string(), from))
     }
 
     /// The node's key to sign with, or why there is none yet.
@@ -510,7 +529,27 @@ impl Server {
                 let Some(projects) = projects else {
                     return reply(Message::error(id, "node.follow sends projects: [room ids]"));
                 };
-                match self.follow.set(&self.dir, &projects) {
+                let ids = match params.get("project_ids") {
+                    None => Default::default(),
+                    Some(v) => match serde_json::from_value(v.clone()) {
+                        Ok(ids) => ids,
+                        Err(_) => {
+                            let e =
+                                "node.follow sends project_ids: {room id: the app's project id}";
+                            return reply(Message::error(id, e));
+                        }
+                    },
+                };
+                // Only compared: output goes only in a pairing the node's key signed.
+                let to = super::pairing::Paired::unverified(&self.dir);
+                let agents = self.agents.list();
+                let agents: Vec<_> = (agents.iter())
+                    .map(|a| {
+                        let out = fs::metadata(self.agents.output(&a.id));
+                        (a, out.map_or(0, |m| m.len()))
+                    })
+                    .collect();
+                match self.follow.set(&self.dir, &projects, &ids, to, &agents) {
                     Ok(()) => {
                         self.refollow = true;
                         reply(Message::ok(id, json!({"projects": self.follow.projects})))
