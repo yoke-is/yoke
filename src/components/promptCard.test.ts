@@ -48,7 +48,7 @@ describe("an agent waiting at a prompt", () => {
   });
 
   it("never shows a prompt the lead has, nor that it ended, and shows one the lead escalates in the lead's words", async () => {
-    const { prompts, readPrompts, realPrompts, waitingNames } = await import("../agentPrompts");
+    const { leadAgents, prompts, readPrompts, realPrompts, waitingNames } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
     const st = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "willow", role: "eng", state: "busy", active: "t1", blocked: { reason: "Claude blocked, needs approval: Bash" } }] };
     app.state.status.set("p", st);
@@ -59,9 +59,15 @@ describe("an agent waiting at a prompt", () => {
     expect(promptCards(p as never)).toEqual([]);
     expect(realPrompts("p")).toEqual([]);
     expect(waitingNames(p as never)).toEqual([]);
+    expect(leadAgents(p as never)).toEqual(["willow"]);
+    // Its agent goes on, so no screen needs reading, and the app is still asked until it is over.
     up = [];
-    await readPrompts(p as never, st as never);
-    await readPrompts(p as never, st as never);
+    const on = { ...st, agents: [st.agents[0]] };
+    app.call.mockClear();
+    await readPrompts(p as never, on as never);
+    await readPrompts(p as never, on as never);
+    await readPrompts(p as never, on as never);
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "agent_prompts")).toHaveLength(2);
     expect(prompts.open.has("p")).toBe(false);
     expect(promptCards(p as never)).toEqual([]);
 

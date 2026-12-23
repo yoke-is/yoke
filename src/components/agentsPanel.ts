@@ -35,7 +35,7 @@ import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { questionsLink } from "./agentQuestions";
-import { atTip } from "../agentPrompts";
+import { atTip, leadAgents } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
@@ -310,7 +310,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
   const tip = atTip(p, a.name);
-  const held = heldLine(a, tip);
+  const held = heldLine(a, tip, leadAgents(p).includes(a.name));
   const line = held || (previewing ? "" : doing);
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;

@@ -25,7 +25,8 @@ export interface AgentPrompt {
 }
 
 /** Whether a prompt is the person's to answer now: not an optional tip, nor one the lead has. */
-export const forPerson = (x: AgentPrompt): boolean => !x.optional && x.route?.at !== "lead";
+export const forPerson = (x: AgentPrompt): boolean => !x.optional && !withLead(x);
+export const withLead = (x: AgentPrompt): boolean => x.route?.at === "lead";
 
 /** What one read of agents' screens found (`agent_prompts`). */
 export interface PromptRead {

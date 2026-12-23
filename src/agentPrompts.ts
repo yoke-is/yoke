@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, closedOnItsOwn, forPerson, pressedTooLate, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
+import { answerFailed, closedOnItsOwn, forPerson, pressedTooLate, promptCandidates, withLead, type AgentPrompt, type PromptRead } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -41,7 +41,8 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   const mine = bump(p.id);
   let found: AgentPrompt[] = [];
   let unread: string[] = [];
-  if (cooks.length) {
+  // One a lead was sent is looked for until it is over, though its agent has gone on: the app keeps it.
+  if (cooks.length || prompts.open.get(p.id)?.some((x) => x.route)) {
     reading.add(p.id);
     try {
       ({ prompts: found, unread } = await call<PromptRead>("agent_prompts", { id: p.id, cooks }));
@@ -96,9 +97,14 @@ export function realPrompts(id: string): AgentPrompt[] {
   return (prompts.open.get(id) ?? []).filter(forPerson);
 }
 
-/** The kitchen names of the project's agents waiting at a prompt, for the person or for the lead. */
+/** The kitchen names of the project's agents waiting on the person at a prompt. */
 export function waitingAgents(p: Project): string[] {
-  return (prompts.open.get(p.id) ?? []).filter((x) => !x.optional).map((x) => x.agent);
+  return realPrompts(p.id).map((x) => x.agent);
+}
+
+/** The kitchen names of the project's agents whose prompt the project's lead has. */
+export function leadAgents(p: Project): string[] {
+  return (prompts.open.get(p.id) ?? []).filter(withLead).map((x) => x.agent);
 }
 
 /** The kitchen names of the project's agents whose only open prompt is an optional tip. */
@@ -124,11 +130,10 @@ export function shownName(p: Project, name: string): string {
   return agentName(p, { name, role: roleOf(p, name) }, agents.aliases[p.id]);
 }
 
-/** The shown names of the agents that wait on the person, the Concierge first. */
+/** The shown names of `waitingAgents`, the Concierge first. */
 export function waitingNames(p: Project): string[] {
   const role = (name: string) => roleOf(p, name);
-  return realPrompts(p.id)
-    .map((x) => x.agent)
+  return waitingAgents(p)
     .sort((a, b) => Number(role(b) === "sous") - Number(role(a) === "sous"))
     .map((name) => shownName(p, name));
 }

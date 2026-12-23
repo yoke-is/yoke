@@ -9111,6 +9111,17 @@ pub fn run() {
             }
         })
     };
+    // Sends the lead of each project its agents' permission prompts, whatever the window shows.
+    let prompt_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(prompt_route::EVERY, move || {
+            let running = || !s.is_stopped();
+            if let Err(e) = prompt_route::tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Prompts for leads: {e}"));
+            }
+        })
+    };
     // Keeps the bd copy of each moved project current from its project server.
     let bd_mirror_loop = {
         let b = Arc::clone(&bridge);
@@ -9338,6 +9349,8 @@ pub fn run() {
             informed_loop.start();
             stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
             brief_loop.start();
+            stop.govern(Arc::clone(&prompt_loop) as Arc<dyn stop::Halt>);
+            prompt_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
             stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);

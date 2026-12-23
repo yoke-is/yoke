@@ -68,12 +68,14 @@ const HELD_PLAINLY: [RegExp, (m: RegExpExecArray) => string][] = [
 ];
 
 /** The row's second line for a held agent: what is wrong, in plain words when Yoke knows the
- *  reason, else kitchen's own. `tip`: its only open prompt is an optional tip of its tool. */
-export function heldLine(a: Pick<AgentState, "blocked">, tip = false): string {
+ *  reason, else kitchen's own. `tip`: its only open prompt is an optional tip of its tool. `lead`: the
+ *  project's lead has its prompt. */
+export function heldLine(a: Pick<AgentState, "blocked">, tip = false, lead = false): string {
   if (!a.blocked) return "";
   const reason = inYokeWords(blockReason(a));
   if (notTakingTickets(a)) return `Not taking tickets: ${reason}`;
   if (tip) return "At an optional tip";
+  if (lead) return "Waits on the lead's answer to its permission prompt";
   for (const [known, say] of HELD_PLAINLY) {
     const m = known.exec(reason);
     if (m) return say(m);
@@ -393,6 +395,8 @@ export interface LightFacts {
   waitingAgents?: string[];
   /** Agents whose only prompt is an optional tip, by kitchen name: held at the tip, not blocked. */
   tipAgents?: string[];
+  /** Agents whose permission prompt the project's lead has, by kitchen name: held, but not on the person. */
+  leadAgents?: string[];
   /** Tasks in the project's board's Blocked column. */
   blockedTasks?: number;
   /** Tasks within that total that are waiting on the person. */
@@ -415,7 +419,7 @@ const tasks = (n: number, one: string, many: string) => (n === 1 ? `1 task ${one
  * them (an agent at a prompt only they can answer, said first; a bead labelled needs-you; an
  * agent's question), its kitchen can't be reached, or an agent in its kitchen is blocked.
  * Amber: its board has tasks blocked on something else, such as another task, or an agent is held
- * at an optional tip of its tool.
+ * at an optional tip of its tool or at a prompt the project's lead has.
  * Green: the project has tasks in progress. Gray: it has none. Before its beads are read (or
  * when it has none to read), green and gray follow its kitchen's agents instead. Null until
  * its kitchen has answered, unless something is already red or amber.
@@ -448,13 +452,16 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const stuck = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? ""));
   // An agent held only at an optional tip isn't blocked on the person, but it isn't working either.
   const tips = stuck.filter((a) => tipSet.has(a.name ?? "")).length;
-  const blocked = stuck.length - tips;
+  const leadSet = new Set(facts.leadAgents ?? []);
+  const withLead = stuck.filter((a) => leadSet.has(a.name ?? "") && !tipSet.has(a.name ?? "")).length;
+  const blocked = stuck.length - tips - withLead;
   const working = agents.filter((a) => agentTone(a) === "ok").length;
   const main = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
-  const line = tips ? `${main}; ${tips === 1 ? "1 agent is" : `${tips} agents are`} at an optional tip` : main;
+  const asides = [tips && `${tips === 1 ? "1 agent is" : `${tips} agents are`} at an optional tip`, withLead && `${withLead === 1 ? "1 agent waits" : `${withLead} agents wait`} on the lead's answer`];
+  const line = [main, ...asides.filter(Boolean)].join("; ");
   const agentColor = toneColor(blocked ? "blocked" : working ? "ok" : "idle");
   // A person's part or a blocked agent is red, an agent at a tip amber; otherwise the beads decide.
-  const color = needsYou || blocked ? "red" : tips ? "amber" : (beadColor ?? agentColor);
+  const color = needsYou || blocked ? "red" : tips || withLead ? "amber" : (beadColor ?? agentColor);
   return light(color, lead ? `${lead}; ${line[0].toLowerCase()}${line.slice(1)}` : line, !!blockedLead || blocked > 0);
 }
 

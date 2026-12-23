@@ -6,7 +6,7 @@ import { render, state } from "../app";
 import { agents } from "../agents";
 import { ago } from "../agoLogic";
 import { agentName, heldDetails, heldLine, stateWord } from "../agentLogic";
-import { atTip } from "../agentPrompts";
+import { atTip, leadAgents } from "../agentPrompts";
 import { recentActivity } from "../agentPanelLogic";
 import { firstLine } from "../attention";
 import { chat } from "../chat";
@@ -91,7 +91,7 @@ function details(p: Project, a: AgentState, shown: string, view: string): HTMLEl
   const { bead, beadProject, first, named, doing } = agentWork(p, a, p.id !== view, view);
   // An agent held only at an optional tip reads as it does in the Agents panel, not as needing you.
   const tip = atTip(p, a.name);
-  const held = heldLine(a, tip);
+  const held = heldLine(a, tip, leadAgents(p).includes(a.name));
   const why = heldDetails(a, tip);
   const facts = [stateWord(a), a.role, modelText(a.model, a.effort)].filter(Boolean).join(" · ");
   const work = h("section", { class: "agent-panel-work" },

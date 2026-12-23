@@ -7,7 +7,7 @@ import { call, render, state, statusWriter } from "./app";
 import { statusLight, type Light, type LightFacts } from "./agentLogic";
 import { chat, loadBeadIds, writableAgents } from "./chat";
 import { waitingOnYou } from "./thread";
-import { readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
+import { leadAgents, readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, waitingToJoin } from "./room";
@@ -46,6 +46,7 @@ function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "block
     waiting: [...prompted, ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
+    leadAgents: leadAgents(p),
     kitchen: p.kitchen.name,
     sharedWith: sharers(p),
   };
