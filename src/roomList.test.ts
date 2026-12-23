@@ -616,6 +616,41 @@ describe("Stop sharing that gets no clear answer", () => {
     expect(el.textContent).not.toContain("Website");
   });
 
+  it("drops why a press was refused, and a press waiting for its second one, once another account is signed in", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listedFor("user_a", [HERE, ELSEWHERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], BUSY);
+    await h.answer(h.reads[1], listedFor("user_a", [HERE, ELSEWHERE], [unread(UNREACHABLE, "Yoke's test server")]));
+    expect(el.textContent).toContain("Stop sharing didn't go through for Website");
+    buttons(el, "Stop sharing…")[0].click();
+    expect(buttons(el, "Cancel")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    // The other account is in the same project, so its row is there too.
+    await h.answer(h.reads[2], listedFor("user_b", [HERE]));
+    expect(el.textContent).not.toContain("didn't go through");
+    expect(buttons(el, "Cancel")).toHaveLength(0);
+  });
+
+  it("drops how an earlier unconfirmed stop ended once another account is signed in", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listedFor("user_a", [HERE, TEST]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await h.answer(h.reads[1], listedFor("user_a", [HERE, TEST]));
+    await stopSharing(el, 1);
+    await h.fail(h.deletes[1], UNREACHABLE);
+    // One is gone; the other is still listed, so the list is read again.
+    await h.answer(h.reads[2], listedFor("user_a", [TEST]));
+    expect(el.textContent).toContain("Website is no longer shared.");
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    await h.answer(h.reads[3], listedFor("user_b", []));
+    expect(el.textContent).not.toContain("no longer shared");
+    expect(el.textContent).not.toContain("Arcanist");
+  });
+
   it("still says how an unconfirmed stop ended when the same person signs in again", async () => {
     const h = byHand();
     const el = await mount(h.call);
