@@ -6868,7 +6868,7 @@ async fn room_move(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
 /// The signed-in person's project rooms on the relay, for Settings to list.
 #[tauri::command]
 async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
-    on_rooms(r, |r| r.owned()).await
+    on_rooms(r, |r| Ok(r.owned())).await
 }
 
 /// Delete one of the signed-in person's rooms on server `relay` for good (a moved project's
@@ -6883,14 +6883,19 @@ async fn room_delete(
 ) -> R<bool> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
-        let ended = r.delete(&room, &relay)?;
-        for room in ended.rooms {
-            // The relay deleted the room's streams with it; ending them here forgets their keys.
-            end_streams(&streams, &stop, streams.end_in_room(&room));
-        }
-        Ok(ended.still_shared)
+        Ok(r.delete(&room, &relay).map(|ended| {
+            for room in ended.rooms {
+                // The relay deleted the room's streams with it; ending them here forgets their keys.
+                end_streams(&streams, &stop, streams.end_in_room(&room));
+            }
+            ended.still_shared
+        }))
     })
-    .await
+    .await?
+    .map_err(|e| UiError {
+        kind: <&str>::from(e.kind).into(),
+        message: e.message,
+    })
 }
 
 /// A single-use invite link for someone who joins as `role`, Collaborator when not given

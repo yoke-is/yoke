@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeStop, stopped } from "./stopSignal";
 import {
@@ -8,6 +7,7 @@ import {
   roomListSection,
   RETRY_GAPS_MS,
   type OwnedRoom,
+  type Unlisted,
 } from "./roomList";
 
 const flush = async () => {
@@ -25,7 +25,7 @@ const ELSEWHERE: OwnedRoom = {
   room: "fedcba9876543210fedcba9876543210",
   relay: "https://yoke.is",
   test_server: false,
-  created: Date.UTC(2026, 8, 14),
+  created: Date.UTC(2026, 8, 14, 12),
   project: null,
   name: null,
 };
@@ -33,33 +33,38 @@ const TEST: OwnedRoom = {
   room: "00112233445566778899aabbccddeeff",
   relay: "https://relay-staging.yoke.is",
   test_server: true,
-  created: Date.UTC(2026, 7, 3),
+  created: Date.UTC(2026, 7, 3, 12),
   project: "p2",
   name: "Arcanist",
 };
 
+interface Failure { kind: string; message: string }
+const LIVE_SERVER = "https://yoke.is";
+const TEST_SERVER = "https://relay-staging.yoke.is";
+const BOTH = [LIVE_SERVER, TEST_SERVER];
+
 function fake(rooms = [HERE, ELSEWHERE]) {
   const state = {
     rooms,
-    failDelete: "",
+    failDelete: null as Failure | null,
     stillShared: false,
     failList: false,
     quota: 50 as number | null,
-    unlisted: [] as string[],
+    unlisted: [] as Unlisted[],
   };
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "room_owned") {
       if (state.failList)
         throw {
-          kind: "failed",
+          kind: "refused",
           message:
             "Yoke's server didn't accept your sign-in. Sign out and log in again.",
         };
-      return { rooms: state.rooms, quota: state.quota, unlisted: state.unlisted };
+      return { rooms: state.rooms, quota: state.quota, asked: BOTH, unlisted: state.unlisted };
     }
     if (cmd === "room_delete") {
       if (state.failDelete)
-        throw { kind: "failed", message: state.failDelete };
+        throw state.failDelete;
       state.rooms = state.rooms.filter((r) => r.room !== args?.room);
       return state.stillShared;
     }
@@ -174,7 +179,7 @@ describe("room list", () => {
     document.body.replaceChildren();
 
     state.failList = false;
-    state.failDelete = "Sharing is busy right now. Wait a minute, then try again.";
+    state.failDelete = refused("Sharing is busy right now. Wait a minute, then try again.");
     el = await mount(call);
     await stopSharing(el);
     expect(el.textContent).toContain(
@@ -185,10 +190,10 @@ describe("room list", () => {
 
   it("says why a project kept on the server can't be stopped, when the list didn't know it yet", async () => {
     const { call, state } = fake();
-    state.failDelete = "This project is kept on Yoke's server, so sharing can't be stopped here. Open it at app.yoke.is to choose who is in it.";
+    state.failDelete = refused("This project is kept on Yoke's server, so sharing can't be stopped here. Open it at app.yoke.is to choose who is in it.");
     const el = await mount(call);
     await stopSharing(el);
-    expect(el.textContent).toContain(`Stop sharing didn't go through for Website: ${state.failDelete}`);
+    expect(el.textContent).toContain(`Stop sharing didn't go through for Website: ${state.failDelete.message}`);
     expect(el.textContent).not.toContain("couldn't confirm");
   });
 
@@ -214,9 +219,7 @@ describe("room list", () => {
   it("shows the projects it could list and names the server it couldn't read", async () => {
     const { call, state } = fake([TEST]);
     state.quota = null;
-    state.unlisted = [
-      "Projects shared on Yoke's server aren't listed: couldn't reach the relay",
-    ];
+    state.unlisted = [unread({ kind: "unclear", message: "couldn't reach the relay" })];
     const el = await mount(call);
     expect(el.textContent).toContain(
       "Projects shared on Yoke's server aren't listed: couldn't reach the relay",
@@ -236,9 +239,12 @@ describe("room list", () => {
   });
 });
 
-const UNREACHABLE = "Yoke can't reach the sharing service. Check your connection, then try again.";
-const unread = (why: string, server = "Yoke's server") => `Projects shared on ${server} aren't listed: ${why}`;
-const listed = (rooms: OwnedRoom[], unlisted: string[] = []) => ({ rooms, quota: unlisted.length ? null : 50, unlisted });
+const UNREACHABLE: Failure = { kind: "passing", message: "Yoke can't reach the sharing service. Check your connection, then try again." };
+const refused = (message: string): Failure => ({ kind: "refused", message });
+const BUSY = refused("Sharing is busy right now.");
+const NOT_ACCEPTED = refused("Yoke's server didn't accept your sign-in.");
+const unread = (why: Failure, server = "Yoke's server"): Unlisted => ({ ...why, server, relay: server === "Yoke's test server" ? TEST_SERVER : LIVE_SERVER });
+const listed = (rooms: OwnedRoom[], unlisted: Unlisted[] = [], asked = BOTH) => ({ rooms, quota: unlisted.length ? null : 50, asked, unlisted });
 
 interface Waiting {
   promise: Promise<unknown>;
@@ -256,7 +262,12 @@ function byHand() {
     return p.promise;
   });
   const answer = async (p: Waiting, v: unknown) => { p.resolve(v); await flush(); };
-  const fail = async (p: Waiting, message: string) => { p.reject({ kind: "failed", message }); await flush(); };
+  /** A server that couldn't be read is an answer that says so; anything else is a refusal. */
+  const fail = async (p: Waiting, why: Failure | Unlisted) => {
+    if ("server" in why) p.resolve({ rooms: [], quota: null, asked: [why.relay], unlisted: [why] });
+    else p.reject(why);
+    await flush();
+  };
   return { call, reads, deletes, answer, fail };
 }
 async function stopSharing(el: HTMLElement, row = 0) {
@@ -329,8 +340,8 @@ describe("room list when the server can't be reached", () => {
     const el = await mount(h.call);
     await h.answer(h.reads[0], listed([HERE, TEST]));
     await stopSharing(el);
-    await h.fail(h.deletes[0], "Sharing is busy right now. Wait a minute, then try again.");
-    await h.answer(h.reads[1], { rooms: [HERE], quota: 50, unlisted: [unread(UNREACHABLE, "Yoke's test server")] });
+    await h.fail(h.deletes[0], BUSY);
+    await h.answer(h.reads[1], { rooms: [HERE], quota: 50, asked: BOTH, unlisted: [unread(UNREACHABLE, "Yoke's test server")] });
     expect([...el.querySelectorAll(".room-name")].map((n) => n.textContent)).toHaveLength(2);
     expect(el.textContent).toContain("This list may be out of date.");
     expect(el.textContent).toContain("Trying again…");
@@ -347,7 +358,7 @@ describe("room list when the server can't be reached", () => {
     await h.answer(h.reads[0], listed([own, ELSEWHERE], [unread(UNREACHABLE)]));
     await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
     // The app's own server answers, without the project someone stopped elsewhere.
-    await h.answer(h.reads[1], { rooms: [], quota: 50, unlisted: [unread(UNREACHABLE, "another of Yoke's servers")] });
+    await h.answer(h.reads[1], { rooms: [], quota: 50, asked: [own.relay, LIVE_SERVER], unlisted: [unread(UNREACHABLE, "another of Yoke's servers")] });
     const names = [...el.querySelectorAll(".room-name")].map((n) => n.textContent?.split(" · ")[0]);
     expect(names).toEqual(["Not open on this Mac"]);
   });
@@ -373,7 +384,7 @@ describe("room list when the server can't be reached", () => {
     const said = el.querySelector("[role=status]")!.firstElementChild;
     await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
     expect(el.querySelector("[role=status]")!.firstElementChild).toBe(said);
-    await h.fail(h.reads[2], unread("sign-in failed: Keychain read failed (-25300)"));
+    await h.fail(h.reads[2], unread(refused("Yoke couldn't use your saved sign-in.")));
     // Waiting doesn't unlock a Keychain.
     expect(el.textContent).not.toContain("Trying again…");
     expect(buttons(el, "Try again")[0].closest("[role=status]")).toBeNull();
@@ -410,7 +421,7 @@ describe("room list when the server can't be reached", () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "room_owned") {
         reads();
-        throw { kind: "failed", message: unread(UNREACHABLE) };
+        return { rooms: [], quota: null, asked: [LIVE_SERVER], unlisted: [unread(UNREACHABLE)] };
       }
       return cmd === "accounts_list" ? [] : null;
     });
@@ -421,6 +432,49 @@ describe("room list when the server can't be reached", () => {
     closeSettings();
     await vi.advanceTimersByTimeAsync(600_000);
     expect(reads).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the keyboard on Try again when something else redraws the section", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE], [unread(NOT_ACCEPTED, "Yoke's test server")]));
+    const again = buttons(el, "Try again")[0];
+    again.focus();
+    buttons(el, "Stop sharing…")[0].click();
+    expect(buttons(el, "Try again")[0]).toBe(again);
+    expect(document.activeElement).toBe(again);
+  });
+
+  it("knows a server by its address however it is written", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([{ ...HERE, relay: "https://Yoke.is/" }, TEST]));
+    await stopSharing(el, 1);
+    await h.answer(h.deletes[0], null);
+    // That server was asked, and no longer has it.
+    await h.answer(h.reads[1], listed([]));
+    expect(el.querySelectorAll("li")).toHaveLength(0);
+  });
+
+  it("tries again by itself when the sign-in couldn't be renewed", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.fail(h.reads[0], unread({ kind: "sign_in_unreachable", message: "Yoke can't reach its sign-in service." }));
+    expect(el.textContent).toContain("Trying again…");
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    expect(h.reads).toHaveLength(2);
+  });
+
+  it("draws nothing at a global Stop once Settings closed", async () => {
+    const h = byHand();
+    const { el, stop } = roomListSection(h.call as never);
+    document.body.append(el);
+    await flush();
+    await h.fail(h.reads[0], unread(UNREACHABLE));
+    stop();
+    const before = el.innerHTML;
+    stopped();
+    expect(el.innerHTML).toBe(before);
   });
 
   it("stops when Settings closes, also with a read under way", async () => {
@@ -487,13 +541,13 @@ describe("room list when the server can't be reached", () => {
   });
 
   it.each([
-    ["signed out; sign in again", "You're signed out. Log in to see your shared projects."],
-    ["Yoke's server didn't accept your sign-in. Sign out and log in again.", "Yoke's server didn't accept your sign-in."],
-    ["Sharing is busy right now. Wait a minute, then try again.", "Sharing is busy right now."],
-  ])("doesn't try again by itself after %s", async (why, says) => {
+    [{ kind: "signed_out", message: "signed out; sign in again" }, "You're signed out. Log in to see your shared projects."],
+    [NOT_ACCEPTED, "Yoke's server didn't accept your sign-in."],
+    [BUSY, "Sharing is busy right now."],
+  ])("doesn't try again by itself after a failure that waiting won't fix (%#)", async (why, says) => {
     const h = byHand();
     const el = await mount(h.call);
-    await h.fail(h.reads[0], `${unread(why)} ${unread(why, "Yoke's test server")}`);
+    await h.answer(h.reads[0], { rooms: [], quota: null, asked: BOTH, unlisted: [unread(why), unread(why, "Yoke's test server")] });
     expect(el.textContent).toContain(says);
     expect(el.textContent).not.toContain("Trying again…");
     // A person who has logged in since needs a way on.
@@ -510,15 +564,6 @@ describe("room list when the server can't be reached", () => {
     const sure = buttons(el, "Stop sharing")[0];
     await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
     expect(buttons(el, "Stop sharing")[0]).toBe(sure);
-  });
-
-  it("recognises the words the Mac app uses", () => {
-    const relay = readFileSync("src-tauri/src/relay.rs", "utf8");
-    for (const words of ["Yoke can't reach the sharing service.", "Sharing didn't work just now.", "sign-in service can't be reached right now", "Yoke's server didn't accept your sign-in.", "Sharing is busy right now.", "so sharing can't be stopped here."]) expect(relay).toContain(words);
-    const auth = readFileSync("src-tauri/src/auth.rs", "utf8");
-    for (const words of ["signed out; sign in again", "sign-in failed: "]) expect(auth).toContain(words);
-    const rooms = readFileSync("src-tauri/src/rooms.rs", "utf8");
-    for (const words of ["Projects shared on {} aren't listed: ", "Sharing didn't stop: ", "Yoke's test server"]) expect(rooms).toContain(words);
   });
 });
 
@@ -547,7 +592,7 @@ describe("Stop sharing that gets no clear answer", () => {
     [[HERE, ELSEWHERE], [], "Website is still listed as shared, so Stop sharing hasn't gone through. Press it again to stop. If it keeps failing, use Report a problem."],
     [[ELSEWHERE], [], "Website is no longer shared."],
     [[{ ...HERE, room: "11112222333344445555666677778888" }], [], "Website is still shared: it's in the list below."],
-    [[TEST], [unread("Yoke's server didn't accept your sign-in.")], "Yoke couldn't confirm whether Website stopped being shared."],
+    [[TEST], [unread(NOT_ACCEPTED)], "Yoke couldn't confirm whether Website stopped being shared."],
   ])("says what the list then shows (%#)", async (rooms, unlisted, says) => {
     const h = byHand();
     const el = await mount(h.call);
@@ -589,7 +634,7 @@ describe("Stop sharing that gets no clear answer", () => {
     await h.answer(h.reads[1], listed([old]));
     expect(el.textContent).toContain("The old sharing for Launch plan is still listed, so ending it hasn't gone through.");
     end();
-    await h.fail(h.deletes[1], "Sharing is busy right now");
+    await h.fail(h.deletes[1], BUSY);
     expect(el.textContent).toContain("Ending the old sharing didn't go through for Launch plan this time: Sharing is busy right now");
     expect(el.querySelector(".room-notes")!.textContent).not.toContain("Stop sharing");
   });
@@ -604,7 +649,7 @@ describe("Stop sharing that gets no clear answer", () => {
     // one while the live server says it keeps the project.
     buttons(el, "End old sharing…")[0].click();
     buttons(el, "End old sharing")[0].click();
-    await h.fail(h.deletes[0], "Sharing is busy right now");
+    await h.fail(h.deletes[0], BUSY);
     await h.answer(h.reads[1], down === "test" ? listed([kept], [unread(UNREACHABLE, "Yoke's test server")]) : listed([{ ...old, old_room: false }], [unread(UNREACHABLE)]));
     expect(el.querySelectorAll("li")).toHaveLength(2);
     expect(buttons(el, "End old sharing…")).toHaveLength(1);
@@ -614,7 +659,7 @@ describe("Stop sharing that gets no clear answer", () => {
   it("doesn't promise that a project on the test server stops being shared while the live server can't be read", async () => {
     const h = byHand();
     const el = await mount(h.call);
-    await h.answer(h.reads[0], listed([{ ...TEST, project: "p1", name: "Website" }], [unread("Yoke's server didn't accept your sign-in.")]));
+    await h.answer(h.reads[0], listed([{ ...TEST, project: "p1", name: "Website" }], [unread(NOT_ACCEPTED)]));
     buttons(el, "Stop sharing…")[0].click();
     expect(el.textContent).toContain("Everyone who joined may be disconnected, and its links stop working. If the project is kept on Yoke's server, it stays shared from there.");
     expect(el.textContent).not.toContain("Everyone who joined is disconnected");
@@ -680,15 +725,15 @@ describe("Stop sharing that gets no clear answer", () => {
     const el = await mount(h.call);
     await h.answer(h.reads[0], listed([HERE]));
     await stopSharing(el);
-    await h.fail(h.deletes[0], "Yoke's sign-in service can't be reached right now. Try again in a minute.");
+    await h.fail(h.deletes[0], { kind: "passing", message: "Yoke's sign-in service can't be reached right now. Try again in a minute." });
     expect(el.textContent).toContain("Yoke couldn't confirm whether Website stopped being shared.");
   });
 
   it.each([
-    ["signed out; sign in again", "Stop sharing didn't go through for Website: you're signed out. Log in, then try again."],
-    ["sign-in failed: couldn't reach Clerk (Dns)", "Stop sharing didn't go through for Website: sign-in failed: couldn't reach Clerk (Dns)"],
-    ["Sharing didn't stop: the project's room on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.", "Stop sharing didn't finish for Website: Yoke couldn't confirm that its share on Yoke's test server was deleted. Try again in a minute."],
-  ])("says plainly that it didn't go through after %s", async (why, says) => {
+    [{ kind: "signed_out", message: "signed out; sign in again" }, "Stop sharing didn't go through for Website: you're signed out. Log in, then try again."],
+    [{ kind: "sign_in_unreachable", message: "Yoke can't reach its sign-in service. Check your connection, then try again." }, "Stop sharing didn't go through for Website: Yoke can't reach its sign-in service. Check your connection, then try again."],
+    [{ kind: "old_room_kept", message: "Sharing didn't stop: the project's room on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute." }, "Stop sharing didn't finish for Website: Yoke couldn't confirm that its share on Yoke's test server was deleted. Try again in a minute."],
+  ])("says plainly that it didn't go through, and why (%#)", async (why, says) => {
     const h = byHand();
     const el = await mount(h.call);
     await h.answer(h.reads[0], listed([HERE]));
@@ -706,7 +751,7 @@ describe("Stop sharing that gets no clear answer", () => {
     await h.fail(h.deletes[0], UNREACHABLE);
     await giveUp(h);
     await stopSharing(el);
-    await h.fail(h.deletes[1], "sign-in failed: couldn't reach Clerk (Dns)");
+    await h.fail(h.deletes[1], { kind: "sign_in_unreachable", message: "Yoke can't reach its sign-in service. Check your connection, then try again." });
     expect(el.textContent).toContain("Yoke couldn't confirm whether Website stopped being shared.");
     expect(el.textContent).toContain("Stop sharing didn't go through for Website this time:");
     expect(el.textContent).not.toContain("still shared:");
@@ -724,9 +769,9 @@ describe("Stop sharing that gets no clear answer", () => {
     await h.fail(h.deletes[0], UNREACHABLE);
     await giveUp(h);
     await stopSharing(el);
-    await h.fail(h.deletes[1], "Sharing is busy right now.");
+    await h.fail(h.deletes[1], BUSY);
     // The test server never answers.
-    await h.answer(h.reads.at(-1)!, listed([HERE], [unread("sign-in failed: Keychain read failed (-25300)", "Yoke's test server")]));
+    await h.answer(h.reads.at(-1)!, listed([HERE], [unread(refused("Yoke couldn't use your saved sign-in."), "Yoke's test server")]));
     expect(el.textContent).toContain("Website is still listed as shared, so Stop sharing hasn't gone through.");
     expect(el.textContent).toContain("Sharing is busy right now.");
     expect(el.textContent).not.toContain("couldn't confirm");
@@ -743,15 +788,15 @@ describe("Stop sharing that gets no clear answer", () => {
     await giveUp(h);
     await stopSharing(el, 2);
     await h.answer(h.deletes[1], null);
-    await h.answer(h.reads.at(-1)!, listed([HERE]));
-    expect(el.textContent).toContain("Yoke couldn't confirm whether that project stopped being shared. Press Stop sharing again to make sure.");
+    await h.answer(h.reads.at(-1)!, listed([HERE], [], [LIVE_SERVER]));
+    expect(el.textContent).toContain("Yoke couldn't confirm whether the project you shared on Aug 3, 2026 stopped being shared. Press Stop sharing again to make sure.");
     expect(el.textContent).not.toContain("no longer shared");
     expect(el.querySelectorAll("li")).toHaveLength(2);
     // One already gone is fine to the server, so pressing again settles it.
     await stopSharing(el, 1);
     await h.answer(h.deletes[2], null);
-    await h.answer(h.reads.at(-1)!, listed([HERE]));
-    expect(el.textContent).toContain("Stopped sharing that project.");
+    await h.answer(h.reads.at(-1)!, listed([HERE], [], [LIVE_SERVER]));
+    expect(el.textContent).toContain("Stopped sharing the project you shared on Aug 3, 2026.");
     expect(el.textContent).not.toContain("couldn't confirm");
     expect(el.querySelectorAll("li")).toHaveLength(1);
   });
@@ -779,7 +824,7 @@ describe("Stop sharing that gets no clear answer", () => {
     await h.fail(h.deletes[0], UNREACHABLE);
     await giveUp(h);
     await stopSharing(el);
-    await h.fail(h.deletes[1], "Sharing is busy right now.");
+    await h.fail(h.deletes[1], BUSY);
     await h.answer(h.reads.at(-1)!, listed([HERE], [unread(UNREACHABLE, "Yoke's test server")]));
     expect(el.textContent).toContain("Sharing is busy right now.");
     await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
@@ -796,10 +841,10 @@ describe("Stop sharing that gets no clear answer", () => {
     await stopSharing(el);
     await h.fail(h.deletes[0], UNREACHABLE);
     await h.answer(h.reads[1], listed([far, TEST]));
-    expect(el.textContent).toContain("That project is still listed as shared");
+    expect(el.textContent).toContain("The project you shared on Aug 3, 2026 is still listed as shared");
     await stopSharing(el, 1);
     await h.answer(h.deletes[1], null);
-    await h.answer(h.reads[2], listed([]));
+    await h.answer(h.reads[2], listed([], [], [LIVE_SERVER]));
     expect(el.querySelectorAll("li")).toHaveLength(1);
     expect(el.textContent).toContain("Press Stop sharing again to make sure.");
   });
@@ -825,8 +870,8 @@ describe("Stop sharing that gets no clear answer", () => {
     // Then the last project here on the test server goes, so that server isn't asked again.
     await stopSharing(el, buttons(el, "Stop sharing…").length - (again ? 1 : 2));
     await h.answer(h.deletes.at(-1)!, null);
-    await h.answer(h.reads.at(-1)!, listed([]));
-    expect(el.textContent).toContain("That project is no longer shared.");
+    await h.answer(h.reads.at(-1)!, listed([], [], [LIVE_SERVER]));
+    expect(el.textContent).toContain("The project you shared on Aug 3, 2026 is no longer shared.");
     expect(el.textContent).not.toContain("Press Stop sharing again");
   });
 
@@ -847,6 +892,65 @@ describe("Stop sharing that gets no clear answer", () => {
     expect(el.textContent).toContain("Website is no longer shared.");
   });
 
+  it("tells two unconfirmed stops of projects not on this Mac apart by when they were shared", async () => {
+    const other = { ...ELSEWHERE, room: "11112222333344445555666677778888", created: Date.UTC(2026, 9, 20, 12) };
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([ELSEWHERE, other]));
+    for (const row of [0, 1]) {
+      await stopSharing(el, row);
+      await h.fail(h.deletes[row], UNREACHABLE);
+      await h.answer(h.reads.at(-1)!, listed([ELSEWHERE, other]));
+    }
+    const said = el.querySelector(".room-notes")!.textContent;
+    expect(said).toContain("The project you shared on Sep 14, 2026 is still listed");
+    expect(said).toContain("The project you shared on Oct 20, 2026 is still listed");
+  });
+
+  it("doesn't ask for another press while that press is under way", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await giveUp(h);
+    await stopSharing(el);
+    expect(el.textContent).toContain("Stopping…");
+    expect(el.textContent).not.toContain("couldn't confirm");
+    await h.fail(h.deletes[1], UNREACHABLE);
+    expect(el.textContent).toContain("Yoke couldn't confirm whether Website stopped being shared.");
+  });
+
+  it("reads the list again by itself while a project it couldn't confirm is still listed", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE, ELSEWHERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await h.answer(h.reads[1], listed([HERE, ELSEWHERE]));
+    expect(el.textContent).toContain("Website is still listed as shared");
+    expect(el.textContent).not.toContain("Loading…");
+    // The server finishes it late.
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    expect(h.reads).toHaveLength(3);
+    await h.answer(h.reads[2], listed([ELSEWHERE]));
+    expect(el.textContent).toContain("Website is no longer shared.");
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(h.reads).toHaveLength(3);
+  });
+
+  it("clears what the last stop did when another begins", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE, ELSEWHERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await h.answer(h.reads[1], listed([ELSEWHERE]));
+    expect(el.textContent).toContain("Website is no longer shared.");
+    await stopSharing(el);
+    expect(el.textContent).not.toContain("Website is no longer shared.");
+  });
+
   it("offers no Try again while Stop sharing is under way", async () => {
     const h = byHand();
     const el = await mount(h.call);
@@ -861,7 +965,7 @@ describe("Stop sharing that gets no clear answer", () => {
 
   describe.each([
     ["worked", null, "Stopped sharing Website."],
-    ["was refused", "signed out; sign in again", "Stop sharing didn't go through for Website:"],
+    ["was refused", { kind: "signed_out", message: "signed out; sign in again" }, "Stop sharing didn't go through for Website:"],
     ["got no clear answer", UNREACHABLE, "Yoke couldn't confirm whether Website stopped being shared."],
   ])("while one that %s is under way", (_, why, says) => {
     /** Two rows, with a try of the list under way and then the first row's Stop sharing. */

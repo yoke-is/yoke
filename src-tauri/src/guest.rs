@@ -7194,6 +7194,66 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_room_that_cant_be_listed_or_deleted_says_what_kind_of_failure_it_was() {
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        for (code, body, kind) in [
+            (401, "{}", "refused"),
+            (403, r#"{"error":"host_only"}"#, "refused"),
+            (403, r#"{"error":"not_member"}"#, "refused"),
+            (409, r#"{"error":"tasks_on_server"}"#, "refused"),
+            (429, "{}", "refused"),
+            (500, "{}", "passing"),
+            (503, "{}", "passing"),
+            (404, r#"{"error":"no_route"}"#, "passing"),
+        ] {
+            let (base, t) = http_once(code, body);
+            let e = crate::relay::delete_room(&base, &tok, ID).unwrap_err();
+            t.join().unwrap();
+            assert_eq!(<&str>::from(e.kind), kind, "{code} {body}");
+        }
+        let (base, t) = http_once(200, "not json");
+        let e = crate::relay::owned_rooms(&base, &tok).unwrap_err();
+        t.join().unwrap();
+        assert_eq!(<&str>::from(e.kind), "passing");
+
+        // Nothing listens there: with no sign-in, it is never asked.
+        let nowhere = "http://127.0.0.1:1";
+        for (why, kind, message) in [
+            (
+                "signed out; sign in again",
+                "signed_out",
+                "signed out; sign in again",
+            ),
+            (
+                "sign-in failed: couldn't reach Clerk (Dns)",
+                "sign_in_unreachable",
+                "Yoke can't reach its sign-in service. Check your connection, then try again.",
+            ),
+            (
+                "sign-in failed: Keychain read failed (-25300)",
+                "refused",
+                "Yoke couldn't use your saved sign-in. Try again; if it keeps failing, use Report a problem.",
+            ),
+            (
+                "sign-in refused: invalid_client",
+                "refused",
+                "Yoke couldn't use your saved sign-in. Try again; if it keeps failing, use Report a problem.",
+            ),
+        ] {
+            let tok: crate::relay::Token = Arc::new(move || Err(why.into()));
+            for e in [
+                crate::relay::delete_room(nowhere, &tok, ID).unwrap_err(),
+                crate::relay::owned_rooms(nowhere, &tok).unwrap_err(),
+            ] {
+                assert_eq!((<&str>::from(e.kind), e.message.as_str()), (kind, message));
+            }
+        }
+        let e = crate::relay::delete_room(nowhere, &tok, ID).unwrap_err();
+        assert_eq!(<&str>::from(e.kind), "passing");
+    }
+
+    #[test]
     fn the_host_lists_and_deletes_its_rooms() {
         let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
         let (base, t) = http_once(

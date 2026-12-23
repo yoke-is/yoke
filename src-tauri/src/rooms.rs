@@ -3,7 +3,7 @@
 
 use crate::bridge::KitchenBridge;
 use crate::chat::Threads;
-use crate::relay::{self, Api};
+use crate::relay::{self, Api, RoomError, RoomErrorKind};
 use crate::room::{self, AppSous, Frame, Held, HostRoom, Member};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -307,13 +307,25 @@ pub struct OwnedRoomView {
     pub old_room: bool,
 }
 
+/// A server whose rooms couldn't be read, and why.
+#[derive(Debug, Serialize)]
+pub struct Unlisted {
+    pub relay: String,
+    /// What a person calls it.
+    pub server: &'static str,
+    pub kind: relay::RoomErrorKind,
+    pub message: String,
+}
+
 /// The host's project rooms, oldest first, and how many they may have on this app's server
-/// (none when it couldn't be read). `unlisted` says which servers couldn't be read, and why.
+/// (none when it couldn't be read). `asked` is every server that was asked, `unlisted` those of
+/// them that couldn't be read.
 #[derive(Debug, Serialize)]
 pub struct OwnedRoomsView {
     pub rooms: Vec<OwnedRoomView>,
     pub quota: Option<u32>,
-    pub unlisted: Vec<String>,
+    pub asked: Vec<String>,
+    pub unlisted: Vec<Unlisted>,
 }
 
 impl Rooms {
@@ -777,7 +789,7 @@ impl Rooms {
     /// with the project here it serves. A moved project's old room is left out while its new one
     /// is listed: that row's Stop sharing ends both, unless the server keeps the project. A server that can't be read is named in
     /// `unlisted`, and the others are listed still.
-    pub fn owned(&self) -> Result<OwnedRoomsView, String> {
+    pub fn owned(&self) -> OwnedRoomsView {
         let here = self.here();
         let shared = self.shared_here();
         let mut servers = vec![self.relay.clone()];
@@ -796,14 +808,13 @@ impl Rooms {
                     let project = list.rooms.into_iter().filter(|r| r.kind == "project");
                     listed.extend(project.map(|r| (server.clone(), r)));
                 }
-                Err(e) => unlisted.push(format!(
-                    "Projects shared on {} aren't listed: {e}",
-                    self.server_name(server)
-                )),
+                Err(e) => unlisted.push(Unlisted {
+                    relay: server.clone(),
+                    server: self.server_name(server),
+                    kind: e.kind,
+                    message: e.message,
+                }),
             }
-        }
-        if listed.is_empty() && unlisted.len() == servers.len() {
-            return Err(unlisted.join(" "));
         }
         // One kept on the server has no Stop sharing, so the room it moved from keeps its own.
         let (kept, ids): (Vec<_>, Vec<_>) = (listed.iter())
@@ -847,11 +858,12 @@ impl Rooms {
                 }
             })
             .collect();
-        Ok(OwnedRoomsView {
+        OwnedRoomsView {
             rooms,
             quota,
+            asked: servers,
             unlisted,
-        })
+        }
     }
 
     /// Stop sharing through the host's room `room` on `server` for good (its guests are cut off
@@ -859,9 +871,11 @@ impl Rooms {
     /// moved project, either of its rooms ends both, the old one first, so nothing still lets
     /// people in when the new one can't be deleted. What ended: only the old one when the server
     /// keeps the project in the new one.
-    pub fn delete(&self, room: &str, server: &str) -> Result<Ended, String> {
+    pub fn delete(&self, room: &str, server: &str) -> Result<Ended, RoomError> {
         if !self.trusts(server) {
-            return Err("That project is shared on a server Yoke doesn't know.".into());
+            return Err(RoomError::refused(
+                "That project is shared on a server Yoke doesn't know.",
+            ));
         }
         let here = self
             .shared_here()
@@ -883,17 +897,23 @@ impl Rooms {
             });
         };
         if !same_relay(&on, server) || !self.trusts(&relay) {
-            return Err("That project is no longer shared on that server.".into());
+            return Err(RoomError::refused(
+                "That project is no longer shared on that server.",
+            ));
         }
         let old = from.as_ref().filter(|f| self.trusts(&f.relay));
         if let Some(f) = old {
-            relay::delete_room(&f.relay, &self.token, &f.room).map_err(|e| {
-                eprintln!("yoke: deleting the room a project moved from: {e}");
-                OLD_ROOM_KEPT.to_string()
+            relay::delete_room(&f.relay, &self.token, &f.room).map_err(|e| match e.kind {
+                // Never sent, so why the sign-in failed is all there is to say.
+                RoomErrorKind::SignedOut | RoomErrorKind::SignInUnreachable => e,
+                _ => {
+                    eprintln!("yoke: deleting the room a project moved from: {e}");
+                    RoomError::new(RoomErrorKind::OldRoomKept, OLD_ROOM_KEPT)
+                }
             })?;
         }
         match relay::delete_room(&relay, &self.token, &now) {
-            Err(e) if e == relay::KEPT_ON_SERVER && old.is_some() => {
+            Err(e) if e.message == relay::KEPT_ON_SERVER && old.is_some() => {
                 return Ok(Ended {
                     rooms: old.map(|f| f.room.clone()).into_iter().collect(),
                     still_shared: true,
@@ -2516,7 +2536,7 @@ mod tests {
     }
 
     fn listed(r: &Rooms) -> Vec<(String, String, Option<String>)> {
-        let v = r.owned().unwrap();
+        let v = r.owned();
         (v.rooms.into_iter())
             .map(|o| (o.room, o.relay, o.name))
             .collect()
@@ -2547,9 +2567,10 @@ mod tests {
             room::new_room("Moved", &unknown, OLD_ROOM, "org_1", 0),
         )
         .unwrap();
-        let both = r.owned().unwrap();
+        let both = r.owned();
         assert_eq!(both.quota, Some(50));
         assert!(both.unlisted.is_empty());
+        assert_eq!(both.asked, [own.clone(), test.clone()]);
         assert_eq!(
             listed(&r),
             [
@@ -2567,23 +2588,26 @@ mod tests {
         );
 
         test_down.store(true, Ordering::SeqCst);
-        let v = r.owned().unwrap();
+        let v = r.owned();
         assert_eq!(v.rooms.len(), 1);
         assert_eq!(v.rooms[0].room, ROOM);
         assert_eq!(v.unlisted.len(), 1);
-        assert!(v.unlisted[0]
-            .starts_with("Projects shared on another of Yoke's servers aren't listed: "));
+        assert_eq!(v.unlisted[0].relay, test);
+        assert_eq!(v.unlisted[0].server, "another of Yoke's servers");
+        assert_eq!(v.unlisted[0].kind, RoomErrorKind::Passing);
 
         test_down.store(false, Ordering::SeqCst);
         own_down.store(true, Ordering::SeqCst);
-        let v = r.owned().unwrap();
+        let v = r.owned();
         assert_eq!(v.rooms.len(), 1);
         assert_eq!(v.rooms[0].room, TEST_ROOM);
         assert_eq!(v.quota, None);
-        assert!(v.unlisted[0].starts_with("Projects shared on Yoke's server aren't listed: "));
+        assert_eq!(v.unlisted[0].relay, own);
+        assert_eq!(v.unlisted[0].server, "Yoke's server");
 
         test_down.store(true, Ordering::SeqCst);
-        assert!(r.owned().is_err(), "nothing could be read: no empty list");
+        let v = r.owned();
+        assert_eq!((v.rooms.len(), v.unlisted.len(), v.asked.len()), (0, 2, 2));
     }
 
     #[test]
@@ -2600,13 +2624,13 @@ mod tests {
         });
         std::thread::spawn(move || seen.into_iter().for_each(drop));
         let r = on_servers(d.path(), &own, NOWHERE);
-        let rooms = r.owned().unwrap().rooms;
+        let rooms = r.owned().rooms;
         let shown: Vec<_> = (rooms.iter())
             .map(|o| (o.name.as_deref(), o.on_server))
             .collect();
         assert_eq!(shown, [(Some("Launch plan"), true), (None, false)]);
         let refused = r.delete(ROOM, &own).unwrap_err();
-        assert_eq!(refused, relay::KEPT_ON_SERVER);
+        assert_eq!(refused, RoomError::refused(relay::KEPT_ON_SERVER));
     }
 
     #[test]
@@ -2635,9 +2659,7 @@ mod tests {
                 (ROOM.to_string(), own.clone(), name),
             ]
         );
-        let old: Vec<bool> = (r.owned().unwrap().rooms.iter())
-            .map(|o| o.old_room)
-            .collect();
+        let old: Vec<bool> = (r.owned().rooms.iter()).map(|o| o.old_room).collect();
         assert_eq!(old, [true, false], "ending the old one leaves it shared");
         assert_eq!(r.delete(OLD_ROOM, &test).unwrap(), ended(&[OLD_ROOM], true));
         assert!(test_held.lock().unwrap().is_empty());
@@ -2687,7 +2709,7 @@ mod tests {
 
         assert_eq!(
             r.delete(TEST_ROOM, &own).unwrap_err(),
-            "That project is no longer shared on that server."
+            RoomError::refused("That project is no longer shared on that server.")
         );
         let (unknown, l) = old_relay();
         assert!(r.delete(TEST_ROOM, &unknown).is_err());
@@ -2746,7 +2768,16 @@ mod tests {
         own_down.store(false, Ordering::SeqCst);
 
         test_down.store(true, Ordering::SeqCst);
-        assert_eq!(r.delete(ROOM, &own).unwrap_err(), OLD_ROOM_KEPT);
+        assert_eq!(
+            r.delete(ROOM, &own).unwrap_err(),
+            RoomError::new(RoomErrorKind::OldRoomKept, OLD_ROOM_KEPT)
+        );
+        let mut out = on_servers(d.path(), &own, &test);
+        out.token = Arc::new(|| Err(crate::auth::SIGNED_OUT.into()));
+        assert_eq!(
+            out.delete(ROOM, &own).unwrap_err().kind,
+            RoomErrorKind::SignedOut
+        );
         assert_eq!(
             *own_held.lock().unwrap(),
             [ROOM],
