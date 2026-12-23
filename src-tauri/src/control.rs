@@ -1305,6 +1305,7 @@ impl Host for AppHost {
             &self.project(project)?,
             crate::beads::READ_TIMEOUT,
         )
+        .map(crate::ideas::without)
         .map_err(|e| e.to_string())
     }
     fn thread(&self, project: &str) -> Result<Vec<Event>, String> {
