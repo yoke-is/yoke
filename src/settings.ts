@@ -651,7 +651,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     });
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
-          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; used when credits aren't available"),
+          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; no longer used"),
           btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key."), "danger"),
         ))
       : null;
@@ -718,7 +718,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Memory"),
         h("p", { class: "help" }, "Send selected projects to Sparkle."),
-        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and their terminal sessions, only when someone opens Memory. Words that look like keys or tokens are hidden before any of it is kept or sent. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
+        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and their terminal sessions, only when someone opens Memory. Words that look like keys or tokens are hidden before any of it is kept or sent. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Both use Yoke credits: 3 credits per minute of Sparkle's measured text use. Without credits, nothing is sent. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
         momentNoise(call, ownProjects()),

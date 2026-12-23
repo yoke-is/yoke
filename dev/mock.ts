@@ -101,7 +101,7 @@
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
 //   members=N           the first room is open with N admitted people and one waiting; the app
 //                       bar's member circles, room reads and the Share dialog also need relay=up
-//   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
+//   memory=error|undefined  Memory fails, or finds nothing
 //   memory=sessions     agents' terminal sessions can't be kept on this Mac
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
@@ -3171,10 +3171,8 @@ mockIPC(async (cmd, args) => {
       const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const notice = localStorage.getItem("yoke-mock-ai") === "off" ? "AI Enabled is off on this Mac."
         : params.has("credits-unavailable") ? "Memory is paused. Check your credits and try again shortly."
-        : balance < 50_000 ? "Memory is paused: no credits left." : null;
+        : balance < 50_000 ? "Memory is paused: you're out of Yoke credits. What it found stays here, and it starts again when you have credits." : null;
       if (notice) return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, notice };
-      // ?memory=own: credits aren't available, so Memory read with the person's own Sparkle key.
-      if (params.get("memory") === "own") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, key: "own" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=sessions: the log of agents' terminal sessions can't be read, so none are kept.
       if (params.get("memory") === "sessions") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, sessions_unkept: true };

@@ -152,7 +152,7 @@ Some of what yoke.is offers depends on accounts only Yoke holds. On your own ser
 | Feature | On your server | What the app shows |
 |---|---|---|
 | Credits | Each person who signs in starts with the 100 credits every new account gets. Your server can't add more. | Their balance as usual. Read-aloud stops once their credits run out. |
-| Memory | Yoke's server can't hand out Memory keys. | Memory uses a Sparkle key that person saved in an earlier version. Without one, it says "Memory is paused. Check your credits and try again shortly." |
+| Memory | Finds nothing in chat: Memory runs on Yoke credits, and only Yoke's own server can hand out its Sparkle keys. Saved memories still show. | It says "Memory is paused. Check your credits and try again shortly." |
 | Email invites | Off, unless you set `RESEND_API_KEY` to your own [Resend](https://resend.com) key and `INVITE_FROM` to a sender on a domain verified there. | With no key, Email invite opens a new message in the host's own mail app, which the host sends. |
 | Sharing with an email domain | Off, unless you set `CLERK_DOMAIN_ISSUERS` to your `CLERK_ISSUER`, once that is a production Clerk instance. | The Share dialog says "Sharing with a domain isn't set up on this server. Invite people by email instead." |
 | Preview deploys | Off. They publish to Yoke's Cloudflare account. | Deploy preview says "Deploys are open to invited people only for now." |
