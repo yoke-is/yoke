@@ -186,7 +186,7 @@ const PROMPT = {
   options: ["Yes", "Yes, and don't ask again for git push commands in this project", "No, and tell Claude what to do differently (esc)"],
 };
 
-const NEXT = { ...PROMPT, id: "pmock2", question: "Do you want to make this edit?", subject: "Edit file\nsrc/login.ts\nDo you want to make this edit?", options: ["Yes", "No"] };
+const NEXT = { ...PROMPT, id: "pmock-next", question: "Do you want to make this edit?", subject: "Edit file\nsrc/login.ts\nDo you want to make this edit?", options: ["Yes", "No"] };
 
 const MULTI = { question: "Which colours do you like?", subject: "Ask · Colours", options: undefined, multi_select: true };
 

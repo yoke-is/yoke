@@ -107,8 +107,8 @@ describe("an agent waiting at a prompt", () => {
     promptCards(p as never)[0].querySelector("button")!.click();
     await settle();
     const shown = promptCards(p as never);
-    expect(shown.map((e) => e.className)).toEqual(["prompt-note"]);
-    expect(shown[0].textContent).toBe("Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.");
+    expect(shown.map((e) => e.className)).toEqual(["agent-prompt closed", "prompt-note"]);
+    expect(shown[1].textContent).toBe("Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.");
     prompts.open.set("p", [ask]);
     app.state.role = "guest";
     expect(promptCards(p as never)).toEqual([]);
@@ -130,7 +130,7 @@ describe("an agent waiting at a prompt", () => {
     app.call.mockImplementation(async () => "gone");
     card.querySelectorAll("button")[1].click();
     await settle();
-    expect(promptCards(p as never).map((e) => e.textContent)).toEqual([
+    expect(promptCards(p as never).filter((e) => e.className === "prompt-note").map((e) => e.textContent)).toEqual([
       "Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.",
     ]);
   });
@@ -597,17 +597,18 @@ describe("a press that finds its prompt gone", () => {
   it.each([
     ["before the press", () => "gone"],
     ["at the press", () => { throw { kind: "failed", message: "kitchen press: expected text not found" }; }],
-  ])("leaves the note and no closed card when that agent asks nothing more (%s)", async (_when, answer) => {
-    const { prompts, readPrompts } = await import("../agentPrompts");
+  ])("closes the card in its place, where the Inbox keeps showing the note, when that agent asks nothing more (%s)", async (_when, answer) => {
+    const { prompts, readPrompts, listsPrompts, realPrompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
     prompts.open.set("p", [ask]);
     world(answer, []);
     promptCards(p as never)[0].querySelector("button")!.click();
     await settle();
     await readPrompts(p as never, busySous as never);
-    expect(prompts.open.has("p")).toBe(false);
-    expect(prompts.closed.has("p")).toBe(false);
-    expect(promptCards(p as never).map((e) => e.textContent)).toEqual([missed]);
+    expect(realPrompts("p")).toEqual([]);
+    expect(listsPrompts("p")).toBe(true);
+    const [card, note, ...rest] = promptCards(p as never);
+    expect([card.className, card.querySelectorAll("button").length, note.textContent, rest.length]).toEqual(["agent-prompt closed", 0, missed, 0]);
   });
 
   it.each([
@@ -628,7 +629,7 @@ describe("a press that finds its prompt gone", () => {
       promptCards(p as never)[0].querySelector("button")!.click();
       await settle();
       if (between) {
-        expect(shown()).toEqual(["pbea"]);
+        expect(shown()).toEqual(["pabc", "pbea"]);
         world(answer, [bea, next]);
         await readPrompts(p as never, busySous as never);
       }
@@ -655,7 +656,11 @@ describe("a press that finds its prompt gone", () => {
       app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screen : sent));
       await readPrompts(p as never, busySous as never);
       const answered = answerPrompt(p as never, ask, 1);
-      for (screen of screens) await readPrompts(p as never, busySous as never);
+      for (screen of screens) {
+        await readPrompts(p as never, busySous as never);
+        // Its card holds its place until the press comes back or that agent asks something else.
+        expect(shown()).toEqual([screen.includes(next) ? "pnext" : "pabc", "pbea"]);
+      }
       expect(shown()).toEqual(["pnext", "pbea"]);
       expect(prompts.closed.has("p")).toBe(false);
       finish();
@@ -757,10 +762,10 @@ describe("a press that finds its prompt gone", () => {
     promptCards(p as never)[0].querySelector("button")!.click();
     await settle();
     expect(prompts.note.get("p")).toBe(missed);
-    expect(prompts.closed.get("p")!.map((x) => x.agent)).toEqual(["bea"]);
+    expect(prompts.closed.get("p")!.map((x) => x.agent)).toEqual(["sous", "bea"]);
     await readPrompts(p as never, busySous as never);
     expect(prompts.note.get("p")).toBe(missed);
-    expect(prompts.closed.get("p")!.map((x) => x.agent)).toEqual(["bea", "cee"]);
+    expect(prompts.closed.get("p")!.map((x) => x.agent)).toEqual(["sous", "bea", "cee"]);
     // The note is the Concierge's alone, and a live view's own screen shows that its question went.
     expect(livePrompts(p as never, "sous").map((e) => e.textContent)).toEqual([missed]);
     expect(livePrompts(p as never, "bea")).toEqual([]);
