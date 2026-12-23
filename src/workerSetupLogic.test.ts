@@ -34,6 +34,24 @@ it("says which app and which Mac at every sign-in step, and explains the code", 
   expect(signinStep({ ...base, provider: "codex", url: "https://x", code: "A" }, mac, { exchanging: false, timedOut: true }).stage).toBe("timedOut");
   for (const s of [codexStart, code]) expect(`${s.title} ${s.say}`).not.toMatch(/check sign-in|check again/i);
 });
+import { readFileSync } from "node:fs";
+import { keyCopyCommand, workerFix } from "./workerSetupLogic";
+it("knows which worker refusals come with a fix, by the openings bridge.rs writes", () => {
+  const rust = readFileSync(new URL("../src-tauri/src/bridge.rs", import.meta.url), "utf8");
+  const opening = (name: string) => rust.match(new RegExp(`const ${name}: &str = "([^.]+\\.)`))![1];
+  expect(workerFix(opening("WORKER_REMOTE_LOGIN_OFF"))).toBe("remote_login");
+  expect(workerFix(opening("WORKER_SIGNIN_SAME_NAME"))).toBe("key");
+  expect(workerFix(opening("WORKER_SIGNIN_TYPED_NAME"))).toBe("key");
+  for (const other of ["WORKER_ASLEEP", "WORKER_NOT_FOUND"]) expect(workerFix(opening(other))).toBeNull();
+  expect(workerFix(null)).toBeNull();
+});
+it("puts this Mac's key on a plain address in one line, and offers none for any other", () => {
+  expect(keyCopyCommand("pat@mini.local")).toBe("test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519; ssh-copy-id -i ~/.ssh/id_ed25519.pub pat@mini.local");
+  expect(keyCopyCommand("-oProxyCommand=x")).toBeNull();
+  expect(keyCopyCommand("me@-oProxyCommand=x")).toBeNull();
+  expect(keyCopyCommand("a b'c")).toBeNull();
+  expect(keyCopyCommand("mini.local\nrm")).toBeNull();
+});
 
 import { contactStep, firstSshCommand, hostKeyCommand, type WorkerContact } from "./workerSetupLogic";
 const contact = (step: WorkerContact["step"]): WorkerContact => ({ step, address: "Mini.local", fingerprint: "SHA256:abc", key_type: "ssh-ed25519", undo: [] });
@@ -41,7 +59,8 @@ it("names the one-time step a new worker Mac needs, by the name it was picked by
   expect(contactStep(contact("trust"), "Studio Mac mini")?.title).toBe("Is this your Studio Mac mini?");
   expect(contactStep(contact("trust"), "Studio Mac mini")?.say).toContain("(Mini.local)");
   expect(contactStep(contact("changed"), "Studio Mac mini")?.say).toContain("won't connect");
-  expect([contactStep(contact("ready"), "x"), contactStep(contact("login"), "x"), contactStep(contact("unreachable"), "x")]).toEqual([null, null, null]);
+  expect(contactStep(contact("login"), "Studio Mac mini")?.say).toContain("isn't saved");
+  expect([contactStep(contact("ready"), "x"), contactStep(contact("unreachable"), "x")]).toEqual([null, null]);
 });
 
 it("shows the command that prints the offered key's fingerprint on the worker Mac", () => {
@@ -55,4 +74,15 @@ it("gives a proxied Mac one copyable command that lets ssh itself confirm its ke
   expect(firstSshCommand("ana@studio.local")).toBe("ssh -- ana@studio.local true");
   expect(firstSshCommand("-oProxyCommand=x")).toBe("ssh -- '-oProxyCommand=x' true");
   expect(firstSshCommand("a b")).toBe("ssh -- 'a b' true");
+});
+
+it("says why a Mac Yoke won't send the password to has its key set up by the person", () => {
+  const own = (no_password: "proxied" | "not_own_key"): WorkerContact => ({ ...contact("own_key"), no_password });
+  expect(contactStep(own("proxied"), "Studio")).toEqual({
+    title: "Set up this Mac's key on Studio yourself",
+    say: "Your ssh config reaches Studio through another machine, so Yoke won't send your password there. Put this Mac's SSH key on Studio yourself (ssh-copy-id in Terminal does it), then go on.",
+  });
+  expect(contactStep(own("not_own_key"), "Studio")?.say).toBe(
+    "Yoke sends your password only to a Mac whose key is in your own known_hosts file, and Studio's isn't there; it may be only in this Mac's shared list. Put this Mac's SSH key on Studio yourself (ssh-copy-id in Terminal does it), then go on.",
+  );
 });

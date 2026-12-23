@@ -56,6 +56,8 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   }
   if (cmd === "agent_models") return modelOffer;
   if (cmd === "node_agent_start") return "a-1";
+  if (cmd === "own_agents_here") return [["builder-mary", "claude"], ["acme-merger", "claude"]];
+  if (cmd === "guest_offer_agent") return [{ name: a!.name, runtime: "claude", state: "asking" }];
   if (cmd === "node_agent_stop") return nodeStopped;
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
@@ -79,7 +81,7 @@ const app = {
 };
 vi.mock("../app", () => app);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
-vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }) }));
+vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }), lightBesidesInbox: () => null }));
 vi.mock("./versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "/Users/me/picked") }));
 
@@ -249,12 +251,12 @@ describe("sidebar", () => {
     expect(app.setMode).not.toHaveBeenCalled();
   });
 
-  it("lists the projects in a dropdown that ends with New project, and Lucide icons", async () => {
+  it("lists the projects in a dropdown headed by Add project, and Lucide icons", async () => {
     const { sidebar } = await import("./sidebar");
-    expect(sidebar().querySelector(".projects, .new-project")).toBeNull();
+    expect(sidebar().querySelector(".projects, .add-proj")).toBeNull();
     const el = await openSidebar();
-    const make = el.querySelector<HTMLElement>(".project-menu > button.new-project")!;
-    expect([make.textContent, await drawn(make, "Plus"), el.querySelector(".project-menu")!.lastElementChild]).toEqual(["New project", true, make]);
+    const make = el.querySelector<HTMLElement>(".project-menu > .menu-head:first-child > .menu-label + button.add-proj")!;
+    expect([make.getAttribute("aria-label"), await drawn(make, "Plus")]).toEqual(["Add project", true]);
     make.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
@@ -262,7 +264,7 @@ describe("sidebar", () => {
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
     // A guest's sets up this Mac to host its own projects.
     app.state.role = "guest";
-    expect((await openSidebar()).querySelector(".new-project")).not.toBeNull();
+    expect((await openSidebar()).querySelector(".add-proj")).not.toBeNull();
   });
 
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
@@ -362,7 +364,7 @@ describe("toolbar", () => {
     ["add", "chat", "Add project", ""],
     ["view", "library", "Library", "Yoke › "],
     ["view", "memory", "Memory", "Yoke › "],
-  ])("puts a Project › Page (or Yoke › Page) breadcrumb with Here/Away and Stop on every top-level page (%s %s)", async (mode, view, name, project) => {
+  ])("puts a Project › Page (or Yoke › Page) breadcrumb with Here/Away and no Stop on every top-level page (%s %s)", async (mode, view, name, project) => {
     const { stop } = await import("../stop");
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
     app.state.mode = { kind: mode };
@@ -376,7 +378,7 @@ describe("toolbar", () => {
       expect(bar.querySelector("h1")).toBeNull();
       expect(bar.querySelector(".view-toggle")).toBeNull();
       expect(bar.querySelector('[aria-label="Here or Away"], .availability')).not.toBeNull();
-      expect(bar.lastElementChild?.classList.contains("stop-act")).toBe(true);
+      expect(bar.querySelector(".stop-act, [aria-label=\"Stop\"]")).toBeNull();
       crumb.querySelector<HTMLButtonElement>("button")!.click();
       if (mode === "view") {
         expect(app.setView).toHaveBeenCalledWith("chat");
@@ -463,12 +465,12 @@ describe("toolbar", () => {
     expect(bar.querySelector(".view-toggle")).not.toBeNull();
   });
 
-  it("keeps Stop after every host toolbar action", async () => {
+  it("has no Stop in the project's bar: the host's actions end it", async () => {
     const { stop } = await import("../stop");
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
     const bar = (await import("./toolbar")).toolbar();
-    expect(bar.lastElementChild?.classList.contains("stop-act")).toBe(true);
-    expect(bar.querySelector(".bar-acts")?.nextElementSibling).toBe(bar.querySelector(".stop-act"));
+    expect(bar.querySelector(".stop-act, [aria-label=\"Stop\"]")).toBeNull();
+    expect(bar.lastElementChild?.classList.contains("bar-acts")).toBe(true);
     stop.state = null;
   });
 
@@ -478,7 +480,6 @@ describe("toolbar", () => {
     const bar = (await import("./toolbar")).toolbar();
     const names = [...bar.querySelectorAll(".bar-act")].map((b) => [b.getAttribute("aria-label"), b.querySelector(".bar-word")?.textContent]);
     expect(names).toContainEqual(["Add agents", "Add agents"]);
-    expect(names).toContainEqual(["Stop", "Stop"]);
     stop.state = null;
   });
 
@@ -620,7 +621,7 @@ describe("toolbar", () => {
     expect([none.querySelector(".badge"), none.getAttribute("aria-label")]).toEqual([null, "Board"]);
   });
 
-  it("shows the Board badge amber for tasks waiting on work, red with the count of tasks that need you", async () => {
+  it("shows the Board badge amber for tasks waiting on work, and no count for tasks that need you, which the Inbox lists", async () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [] as string[], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     noteBeads("p", [task("a"), task("b"), task("e", { issue_type: "epic", status: "open", labels: ["needs-you"] })]);
@@ -629,26 +630,10 @@ describe("toolbar", () => {
     noteBeads("p", [task("a"), task("b"), task("c", { status: "open", labels: ["needs-you"] })]);
     const bar = (await import("./toolbar")).buildBar(p);
     board = bar.querySelector(".build-views button[aria-label^=Board]")!;
-    // The red count is a button of its own right after Board's segment; the tab still says the count.
-    const count = board.parentElement!.nextElementSibling!;
-    expect([board.querySelector(".badge"), count.tagName, count.className, count.textContent, count.getAttribute("aria-label"), board.getAttribute("aria-label")]).toEqual([null, "BUTTON", "badge needs-step", "1", "Open your Inbox: 1 task needs you", "Board, 1 task needs you, 3 blocked"]);
-    // The Board badge is the one count: no separate needs-you chip repeats it in either bar.
-    expect(bar.querySelectorAll(".badge").length).toBe(1);
+    // No count beside Chat and Board: the tab's label still says it for screen readers.
+    expect([bar.querySelectorAll(".badge").length, bar.children.length, board.getAttribute("aria-label")]).toEqual([0, 1, "Board, 1 task needs you, 3 blocked"]);
     const top = (await import("./toolbar")).toolbar();
     expect([top.querySelectorAll(".badge").length, top.querySelectorAll(".needs-you-review, .review-needs-you").length]).toEqual([0, 0]);
-  });
-
-  it("opens the Inbox on this project's items from the Board tab's red count", async () => {
-    const { noteBeads } = await import("../chat");
-    const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
-    noteBeads("p", [task("t-2"), task("t-10"), task("e", { issue_type: "epic" })]);
-    const { buildBar } = await import("./toolbar");
-    const count = buildBar(p).querySelector<HTMLButtonElement>("button.needs-step")!;
-    expect([count.textContent, count.getAttribute("aria-label")]).toEqual(["2", "Open your Inbox: 2 tasks need you"]);
-    count.click();
-    expect(app.setMode.mock.lastCall?.[0]).toEqual({ kind: "inbox" });
-    const { inboxView } = await import("./inboxView");
-    expect(inboxView().querySelector<HTMLSelectElement>(".inbox-filter-project")!.value).toBe("p");
   });
 
   it("leaves an amber count to the tab: clicking it opens the board and no task", async () => {
@@ -658,7 +643,6 @@ describe("toolbar", () => {
     const { buildBar } = await import("./toolbar");
     const toolbar = () => buildBar(p);
     const opened = vi.spyOn(await import("../board"), "openBead");
-    expect(toolbar().querySelector(".needs-step")).toBeNull();
     toolbar().querySelector<HTMLElement>(".build-views .badge.waiting")!.click();
     expect([app.setView.mock.lastCall?.[0], opened.mock.calls.length]).toEqual(["board", 0]);
   });
@@ -682,6 +666,20 @@ describe("toolbar", () => {
     expect([...chatView(p as never).querySelectorAll(".facts dt")].map((x) => x.textContent)).not.toContain("Room");
     d.querySelector<HTMLElement>(".dialog-x")!.click();
     expect(dialogOverlay()).toBeNull();
+  });
+
+  it("draws the whole Share dialog first when the sidebar already read that the project isn't shared", async () => {
+    const { waitingToJoin } = await import("../room");
+    const { dialogOverlay, openDialog } = await import("./dialogs");
+    waitingToJoin(p as never);
+    await flush();
+    const drawn: (string | null)[][] = [];
+    app.render.mockImplementation(() => {
+      const d = dialogOverlay();
+      if (d) drawn.push([...d.querySelectorAll("h3, button.link")].map((x) => x.textContent));
+    });
+    openDialog("invite", "p");
+    expect(drawn[0]).toEqual(["Share a secret link", "Invite by email"]);
   });
 
   /** Add agents, with the Plow chat picker open unless `chats` is false. */
@@ -1507,7 +1505,7 @@ describe("toolbar", () => {
     expect(!!withText(sidebar(), "People"), "People").toBe(owner);
     const invite = sidebar().querySelector<HTMLElement>(".people-invite");
     expect(!!invite, "Invite people").toBe(owner);
-    const add = (await openSidebar()).querySelector<HTMLElement>(".new-project")!;
+    const add = (await openSidebar()).querySelector<HTMLElement>(".add-proj")!;
     expect(!!add).toBe(true);
     add.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
@@ -1518,7 +1516,7 @@ describe("toolbar", () => {
     const dialog = (await import("./dialogs")).dialogOverlay()!;
     expect(dialog.querySelector(".dialog")?.textContent).toContain("Copy invite link");
     expect(call).not.toHaveBeenCalledWith("room_view", expect.anything());
-    // Add agents asks the host's app, which starts the agent on the host's Mac.
+    // Add agents can also ask the host's app, which starts the agent on the host's Mac.
     byLabel(bar, "Add agents").click();
     const adding = (await import("./dialogs")).dialogOverlay()!;
     const form = adding.querySelector<HTMLFormElement>('form[aria-label="New agent"]')!;
@@ -1539,10 +1537,65 @@ describe("toolbar", () => {
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
   });
 
+  it("starts an admitted Owner's own agent on their Mac, in their own project, and asks the host for nothing", async () => {
+    const own = { id: "mine", name: "Garden", folder: "/garden", kitchen: { host: "local", name: "garden" }, subtitle: "" };
+    const far = { id: "far", name: "Attic", folder: "/attic", kitchen: { host: "mini", name: "attic" }, subtitle: "" };
+    app.state.role = "host";
+    app.state.projects = [p, far, own];
+    app.state.joined = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], offers: [{ name: "builder-mary", runtime: "claude", state: "withdrawn" }] };
+    try {
+      call.mockClear();
+      const { openDialog, dialogOverlay } = await import("./dialogs");
+      openDialog("bots", p.id);
+      const adding = dialogOverlay()!;
+      // The agent on the host's Mac is a choice apart, closed until they open it.
+      expect(adding.querySelector<HTMLDetailsElement>("details.agent-there")!.open).toBe(false);
+      const form = adding.querySelector<HTMLFormElement>('form[aria-label="Your own agent"]')!;
+      expect(form.querySelector(".help")!.textContent).toContain("with nobody to ask");
+      // Only their own projects on this Mac: never the joined one, nor one on another Mac.
+      expect([...form.querySelectorAll("option")].map((o) => o.value)).toEqual(["mine"]);
+      const name = form.querySelector<HTMLInputElement>('[name="own-agent"]')!;
+      const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+      name.value = "Builder-Mary";
+      submit();
+      expect(form.querySelector(".hire-status")!.textContent).toContain("already used");
+      // Nor one of an agent already running on this Mac.
+      await vi.waitFor(() => expect(adding.querySelector('[aria-label="Your running agents"]')).not.toBeNull());
+      name.value = "acme-merger";
+      submit();
+      expect(form.querySelector(".hire-status")!.textContent).toContain("already used");
+      name.value = "builder-2";
+      submit();
+      await vi.waitFor(() => expect(form.querySelector(".hire-status")!.textContent).toContain("Started builder-2 on this Mac, in Garden."));
+      expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-2", folder: "/garden" });
+      expect(call).not.toHaveBeenCalledWith("guest_hire", expect.anything());
+      // The one they started is added, and it alone: their other running agent is only listed here.
+      const offered = () => call.mock.calls.filter(([c]) => c === "guest_offer_agent").map(([, a]) => a);
+      expect(offered()).toEqual([{ id: p.id, name: "builder-2" }]);
+      const running = adding.querySelector('[aria-label="Your running agents"]')!;
+      expect([...running.querySelectorAll(".name")].map((n) => n.textContent)).toEqual(["acme-merger"]);
+      expect(call.mock.calls.filter(([c, a]) => c !== "own_agents_here" && JSON.stringify(a ?? {}).includes("acme-merger"))).toEqual([]);
+      running.querySelector<HTMLButtonElement>("button")!.click();
+      await vi.waitFor(() => expect(running.textContent).toContain("Sent"));
+      expect(offered().at(-1)).toEqual({ id: p.id, name: "acme-merger" });
+      form.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "mine", agent: "a-1" }));
+      // With no project of their own here, it says why and offers to add one.
+      app.state.projects = [p, far];
+      openDialog("bots", p.id);
+      const none = dialogOverlay()!;
+      expect(none.querySelector('form[aria-label="Your own agent"]')).toBeNull();
+      withText(none, "Add a project on this Mac")!.click();
+      expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
+    } finally {
+      app.state.projects = [p];
+    }
+  });
+
   it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
     app.state.role = "guest";
     app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
-    (await openSidebar()).querySelector<HTMLElement>(".new-project")!.click();
+    (await openSidebar()).querySelector<HTMLElement>(".add-proj")!.click();
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
   });
 });

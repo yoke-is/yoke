@@ -230,7 +230,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
 
   it("lists the shared project next to its own", () => {
     expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
-    expect(texts(".projects .sub")).toEqual(["harbor on this Mac", "Shared by Lena Ortiz"]);
+    expect(texts(".projects .sub")).toEqual(["Hosted on this Mac", "Shared by Lena Ortiz"]);
     // Its own can still be forgotten; someone else's isn't this Mac's to forget.
     expect(row("Harbor").querySelector('[aria-label="Remove Harbor"]')).not.toBeNull();
     expect(row("Rocket").querySelector('[aria-label="Remove Rocket"]')).toBeNull();
@@ -249,7 +249,9 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     expect(has("", "Memory")).toBe(true);
     // Enabled: the host's app adds an Owner's agent on the host's Mac.
     expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(false);
-    for (const control of ["Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
+    for (const control of ["Terminal", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
+    // A picture, screenshot or sketch from this Mac goes inside the message.
+    for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
     expect(root().querySelector('input[name="keep-improving"], .panel .remote-switch')).toBeNull();
   });
 
@@ -478,5 +480,19 @@ describe("a Mac that hosts a project, removed from someone else's", TESTS, () =>
     await openLink(OTHER_LINK);
     await waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
     expect(document.querySelector(".toast")?.textContent ?? "").not.toContain("before joining another project");
+  });
+});
+
+describe("a Mac joined to someone else's project as a Team lead", TESTS, () => {
+  beforeAll(async () => {
+    Object.assign(room, { access: "lead" });
+    joined = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => void Object.assign(room, { access: "owner" }));
+
+  it("names the role in full at the top of the project", async () => {
+    await open("Rocket");
+    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Team lead"]);
   });
 });

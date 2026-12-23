@@ -3,7 +3,7 @@
 #
 # Usage: scripts/verify-bundle.sh --team TEAMID APP [DMG] [--notarized]
 #   Always: the app's signature is valid and strict, signed by a Developer ID Application
-#   certificate of TEAMID, with the hardened runtime and audio-input as its only entitlement, and
+#   certificate of TEAMID, with the hardened runtime and audio-input and camera as its only entitlements, and
 #   Contents/MacOS holds `tmux`, `yoke`, `yoke-session` and the node `yoked`, with each helper
 #   signed by TEAMID with the hardened runtime.
 #   A DMG, if given, is signed by the same team.
@@ -34,7 +34,7 @@ grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$info" || fail "app
 ok "app signed by team $team with the hardened runtime"
 
 "$(dirname "$0")/check-entitlements.sh" "$app" || fail "entitlements of $app"
-ok "the only entitlement is audio-input"
+ok "the only entitlements are audio-input and camera"
 
 bins="$(LC_ALL=C ls -A "$app/Contents/MacOS" | tr '\n' ' ')"
 [ "$bins" = "tmux yoke yoke-session yoked " ] || fail "Contents/MacOS should hold only tmux, yoke, yoke-session and yoked, has: $bins"
@@ -44,6 +44,11 @@ for binary in tmux yoke-session yoked; do
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$binary_info" || fail "$binary is not signed with the hardened runtime"
   ok "$binary signed by team $team with the hardened runtime"
 done
+# What a development build of the node says instead of asking for Touch ID (yoked/confirm.rs).
+rc=0
+grep -qaF 'This development build of Yoke never asks for Touch ID or a password.' "$app/Contents/MacOS/yoked" || rc=$?
+[ "$rc" = 1 ] || fail "yoked is a development build, which never asks for Touch ID, or can't be read"
+ok "yoked is a release build, which asks for Touch ID"
 
 if [ -n "$dmg" ]; then
   codesign --verify --verbose=2 "$dmg" || fail "codesign --verify on $dmg"

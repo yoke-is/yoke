@@ -1,5 +1,5 @@
 #!/bin/bash
-# stack-merge.sh BASE_HEAD [MAIN]
+# stack-merge.sh [-m MESSAGE | -F FILE] BASE_HEAD [MAIN]
 # Brings a stacked branch up to date after the PR it was stacked on squash-merged into MAIN
 # (default origin/main), with a merge commit and no force-push.
 #
@@ -7,15 +7,40 @@
 # added and your branch then edited conflicts with the squashed copy of the same lines. This
 # merges MAIN, then re-merges each conflicted file, and each file your branch changed, with the base
 # PR's last head (BASE_HEAD, e.g. `gh pr view N --json headRefOid -q .headRefOid`) as the base,
-# which leaves only your own edits on top of main. A file git merged with no conflict can still
-# hold the base PR's lines twice, when the old fork point lets git read them as two inserts. A
-# file that still conflicts is left with markers for you to resolve.
+# which leaves only your own edits on top of main, and deletes again each file your branch deleted.
+# A file git merged with no conflict can still hold the base PR's lines twice, when the old fork
+# point lets git read them as two inserts. A file that still conflicts is left with markers for
+# you to resolve.
 #
 # On success it commits the merge and checks that your changes against MAIN are exactly your
 # changes against BASE_HEAD. Exit: 0 merged and checked; 1 conflicts left, or the check failed;
 # 2 usage or setup, or copies of the base PR's commits it can't match to BASE_HEAD.
+#
+# -m MESSAGE or -F FILE is the message of the commit that merges MAIN, as for git commit; without
+# one it gets git's own. When conflicts are left, it is kept for the commit you make after
+# resolving them. A branch only behind MAIN fast-forwards, with no commit to carry it, and the run
+# says so. A merge of the base PR's later review fixes keeps git's message.
 set -euo pipefail
-base=${1:?usage: stack-merge.sh BASE_HEAD [MAIN]}
+usage="usage: stack-merge.sh [-m MESSAGE | -F FILE] BASE_HEAD [MAIN]"
+message=; has_message=0
+while getopts ':m:F:' opt; do
+  case $opt in
+    m|F)
+      [ "$has_message" -eq 0 ] || { echo "stack-merge: give one -m or one -F for the merge message"; exit 2; }
+      has_message=1
+      if [ "$opt" = m ]; then message=$OPTARG
+      else
+        # Read now: the run moves to the top of the checkout below, where a relative path means another file.
+        message=$(cat -- "$OPTARG" 2>/dev/null) || { echo "stack-merge: can't read $OPTARG"; exit 2; }
+      fi
+      # git strips whitespace and refuses what is left empty, which would stop the run mid-merge.
+      [[ $message =~ [^[:space:]] ]] || { echo "stack-merge: the merge message is empty"; exit 2; } ;;
+    *) echo "$usage"; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+[ $# -ge 1 ] && [ $# -le 2 ] || { echo "$usage"; exit 2; }
+base=$1
 main=${2:-origin/main}
 git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "stack-merge: $base is not a commit here (git fetch first?)"; exit 2; }
 git rev-parse -q --verify "$main^{commit}" >/dev/null || { echo "stack-merge: $main is not a commit here"; exit 2; }
@@ -32,8 +57,16 @@ build="before you push, build and test the merged tree (npm run test:affected, a
 
 # Returns 1 for conflicts left to resolve; any other failure stops here with git's own words.
 merge() {
-  local out
-  if out=$(git merge -q --no-edit "${@:2}" "$1" 2>&1); then return 0; fi
+  local out opt caller_commits=0
+  # git merge runs no post-commit hook, so commit through git commit, which does. A caller that
+  # passes --no-commit commits the merge itself, after re-merging files.
+  for opt in "${@:2}"; do [ "$opt" = --no-commit ] && caller_commits=1; done
+  if out=$(git merge -q --no-commit "${@:2}" "$1" 2>&1); then
+    if [ "$caller_commits" -eq 0 ] && git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+      git commit -q --no-edit || { echo "stack-merge: committing the merge of $1 failed (above); git merge --abort undoes it"; exit 2; }
+    fi
+    return 0
+  fi
   if git rev-parse -q --verify MERGE_HEAD >/dev/null && [ -n "$(git diff --name-only --diff-filter=U)" ]; then return 1; fi
   printf '%s\n' "$out"
   echo "stack-merge: merging $1 failed for a reason other than conflicts (above)"
@@ -69,18 +102,52 @@ if ! git merge-base --is-ancestor "$base" HEAD; then
 fi
 mine=$(git rev-parse HEAD)
 
+# git commit --no-edit, here or by hand after resolving, takes the message from MERGE_MSG.
+keep_message() {
+  if [ "$has_message" -eq 1 ] && git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    printf '%s\n' "$message" >"$(git rev-parse --git-path MERGE_MSG)"
+  fi
+}
+
+if [ "$has_message" -eq 1 ] && git merge-base --is-ancestor "$main_sha" "$mine"; then
+  echo "stack-merge: $main is already in your branch, so the message you passed went unused"
+fi
+
 conflicted=0
 if git merge-base --is-ancestor "$mine" "$main_sha"; then
-  merge "$main"
+  if [ "$has_message" -eq 0 ]; then
+    merge "$main"
+  else
+    # A fast-forward makes no commit; with merge.ff=false git leaves one for the message.
+    merge "$main" --no-commit
+    if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+      keep_message
+      git commit -q --no-edit || { echo "stack-merge: committing the merge of $main failed (above); git merge --abort undoes it"; exit 2; }
+    elif [ "$mine" != "$main_sha" ]; then
+      echo "stack-merge: $main fast-forwarded with no merge commit, so the message you passed went unused"
+    fi
+  fi
   echo "stack-merge: $main merged with no conflicts"
 elif ! merge "$main" --no-commit; then
   conflicted=1
 fi
+keep_message
 if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
   left=()
   # Each file git left conflicted, then each file your branch changed that git merged on its own.
   while IFS= read -r -d '' f; do
     clash=0; [ -n "$(git --literal-pathspecs ls-files -u -- "$f")" ] && clash=1
+    # A file the base PR added and your branch deleted is absent at the old fork point, so git
+    # takes main's squashed copy as a fresh add and brings it back.
+    if ! git cat-file -e "$mine:$f" 2>/dev/null; then
+      [ -n "$(git --literal-pathspecs ls-files -- "$f")" ] || continue
+      if [ "$(git rev-parse -q --verify "$main_sha:$f" || true)" = "$(git rev-parse -q --verify "$base:$f" || true)" ]; then
+        git --literal-pathspecs rm -q -f -- "$f"; echo "kept deleted, as your branch has it: $f"
+      else
+        left+=("$f (your branch deleted it and main changed it since the base PR: keep it, or git rm it)")
+      fi
+      continue
+    fi
     # Only a plain file is re-merged: a symlink's blob is its target, and writing the result
     # would write through the link.
     if [ -L "$f" ] || ! git --literal-pathspecs ls-tree "$mine" -- "$f" | grep -qE '^100(644|755) blob'; then
@@ -109,10 +176,11 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
       left+=("$f (added or deleted on one side: left as git left it)")
     fi
     rm -f "$ours" "$theirs" "$old"
-  done < <({ git diff -z --name-only --diff-filter=U; git diff -z --name-only "$base" "$mine"; } | sort -zu)
+  done < <({ git diff -z --name-only --diff-filter=U; git diff -z --no-renames --name-only "$base" "$mine"; } | sort -zu)
   [ "$conflicted" -eq 1 ] || echo "stack-merge: $main merged with no conflicts"
   if [ ${#left[@]} -gt 0 ]; then
     echo "stack-merge: still conflicted; resolve these by hand, git add them and commit:"
+    [ "$has_message" -eq 0 ] || echo "  (git commit --no-edit keeps the message you passed)"
     printf '  %s\n' "${left[@]}"
     echo "then compare with your own changes; only the lines you resolved should differ:"
     echo "  $(compare "$mine")"

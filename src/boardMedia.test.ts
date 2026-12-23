@@ -19,7 +19,7 @@ it("switches an unchanged task's local page to a newly shared build", async () =
   expect(el.querySelector<HTMLButtonElement>(".page-load")!.disabled).toBe(false);
 });
 
-it("shows task media above mentions, enlarges it, and refreshes on chat-only updates", async () => {
+it("shows task media above the discussion, enlarges it, and refreshes on chat-only updates", async () => {
   let images = [{ kind: "image" as const, src: "data:image/png;base64,YQ==", alt: "A" }];
   const links = { mentions: () => [], show: vi.fn(), media: () => images };
   const call = vi.fn(async () => beads) as never;
@@ -30,7 +30,7 @@ it("shows task media above mentions, enlarges it, and refreshes on chat-only upd
   const section = el.querySelector(".task-media")!;
   expect(section).not.toBeNull();
   expect(section.querySelector(".media-caption")?.textContent).toBe("A");
-  expect(section.nextElementSibling?.classList.contains("mentions-none")).toBe(true);
+  expect(section.nextElementSibling?.classList.contains("card-discussion")).toBe(true);
   section.querySelector<HTMLButtonElement>(".message-image")!.click();
   expect(document.querySelector(".image-dialog img")?.getAttribute("alt")).toBe("A");
   document.querySelector<HTMLButtonElement>(".image-dialog button")!.click();
@@ -52,7 +52,7 @@ it("keeps image bytes out of comment and evidence prose while showing their pict
   expect(el.querySelector(".desc")?.textContent).toBe("Evidence notes");
   el.querySelector<HTMLAnchorElement>(".desc a")!.click();
   expect(call).toHaveBeenCalledWith("open_url", { url: "https://example.test/notes" });
-  expect(el.querySelector(".comment .text")?.textContent).toBe("Comment");
+  expect(el.querySelector(".card-comment .text")?.textContent).toBe("Comment");
 });
 
 it("preserves existing description and comment prose when there are no pictures", async () => {
@@ -63,7 +63,7 @@ it("preserves existing description and comment prose when there are no pictures"
   await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
   await openBead("demo-1");
   expect(el.querySelector(".desc")?.textContent).toBe(prose);
-  expect(el.querySelector(".comment .text")?.textContent).toBe(prose);
+  expect(el.querySelector(".card-comment .text")?.textContent).toBe(prose);
 });
 
 it("shows an oversized-image notice without exposing its encoded payload", async () => {
@@ -95,4 +95,23 @@ it("renders a Markdown table in a description that also carries pictures", async
   expect([...el.querySelectorAll(".desc th")].map((c) => c.textContent)).toEqual(["Moment", "Live"]);
   expect([...el.querySelectorAll(".desc td")].map((c) => c.textContent)).toEqual(["Standup", "yes"]);
   expect(el.querySelector(".desc")?.textContent).not.toContain("|");
+});
+
+it.each([false, true])("draws a link to a document in a task's words (guest: %s)", async (guest) => {
+  const bead = { ...beads[0], description: "See [the plan](docs/plan.md)\n\n![A](data:image/png;base64,YQ==)" };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" || cmd === "room_beads" ? [bead] : cmd === "document_read" ? { name: "plan.md", text: "# Plan" } : { bead, comments: [] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, guest);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  const desc = el.querySelector(".desc")!;
+  if (guest) {
+    expect(desc.textContent).toBe("See the plan (not shared with you)");
+    expect(desc.querySelector("a")).toBeNull();
+    return;
+  }
+  expect(desc.textContent).toBe("See the plan");
+  desc.querySelector<HTMLElement>("a")!.click();
+  expect(call).toHaveBeenCalledWith("document_read", { id: "r1", path: "docs/plan.md" });
+  document.querySelector<HTMLElement>(".doc-close")!.click();
 });

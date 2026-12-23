@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.29"
+version = "0.1.33"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -117,8 +117,12 @@ getrandom = "0.2"
 # Host setup: checking kitchen's signed and bd's checksummed releases.
 sha2 = "0.10"
 minisign-verify = "0.3"
+# Deploys leave out what a site's `.assetsignore` names (site_deploy.rs).
+ignore = "0.4"
 portable-pty = "0.9"
 tempfile = "3"
+toml = "1"
+zeroize = "1"
 # The @-mention handle the app gives a name: accents removed as NFD does (control.rs).
 unicode-normalization = "0.1"
 
@@ -144,6 +148,19 @@ objc2-av-foundation = { version = "0.3", optional = true, default-features = fal
     "AVCaptureDevice",
     "AVMediaFormat",
 ] }
+# Screen videos (screen_video.rs): Yoke's own windows in the selected area, with the microphone.
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "libc",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "SCShareableContent",
+    "SCStream",
+    "SCRecordingOutput",
+    "SCError",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 # Natural speech requests must close when Stop or the provider preference cancels them.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }

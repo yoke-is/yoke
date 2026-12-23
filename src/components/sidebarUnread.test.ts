@@ -49,7 +49,7 @@ it("lists no Agent conversations: they open from the agents panel", () => {
   inbox.counts = { "p:agents": 2 };
   const el = sidebar();
   expect([el.querySelector("[aria-label='Agent conversations']"), el.querySelector(".agent-talk")]).toEqual([null, null]);
-  expect([...el.querySelector(".project-menu")!.children].map((x) => x.className || x.tagName)).toEqual(["menu-label", "projects", "HR", "new-project"]);
+  expect([...el.querySelector(".project-menu")!.children].map((x) => x.className || x.tagName)).toEqual(["menu-head", "projects"]);
 });
 
 it("puts Inbox first, above the projects and the other rows; a guest's sidebar starts at the projects", () => {
@@ -141,22 +141,26 @@ it("closes the dropdown on Escape inside it, but not on an Escape that answers s
   document.body.replaceChildren();
 });
 
-it("keeps another project that needs you in sight, with why, while the dropdown is closed", () => {
+it("shows only the active project while the dropdown is closed: another that needs you is in the button's tooltip", () => {
   lights.set("p", { color: "red", why: "2 blocked tasks" });
   setProjectMenu(false);
-  const need = sidebar().querySelector<HTMLButtonElement>(".switch-needs .switch-need")!;
-  expect(need.textContent).toBe("YYoke needs you: 2 blocked tasks");
-  // It opens the project as its row does: People follows it.
-  app.state.mode = { kind: "people" };
-  need.click();
-  expect(app.select).toHaveBeenCalledWith("p");
-  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
-  app.state.mode = { kind: "view" };
-  // The open one's own light is on its button, not listed again.
-  lights.set("q", { color: "red", why: "a question" });
-  expect([...sidebar().querySelectorAll(".switch-need")].map((b) => b.textContent)).toEqual(["YYoke needs you: 2 blocked tasks"]);
-  setProjectMenu(true);
-  expect(sidebar().querySelector(".switch-needs")).toBeNull();
+  const el = sidebar();
+  expect(el.textContent).not.toContain("Yoke");
+  expect(el.querySelector<HTMLElement>("button.project-switch")!.title).toBe("Site: switch project or make a new one. Yoke needs you: 2 blocked tasks");
+});
+
+it("marks the closed button red, with why, in a window with no Inbox to list what another project needs", () => {
+  const mark = () => sidebar().querySelector(".project-switch .need-mark");
+  setProjectMenu(false);
+  lights.set("p", { color: "red", why: "1 question waits on your answer" });
+  inbox.counts = { "p:chat": 4 };
+  expect(mark()).toBeNull();
+  app.state.role = "guest";
+  expect([mark()?.getAttribute("role"), mark()?.getAttribute("aria-label")]).toEqual(["img", "Yoke needs you: 1 question waits on your answer"]);
+  // The project on screen has its own colour on the button.
+  lights.set("q", lights.get("p")!);
+  lights.set("p", { color: "amber", why: "imac is slow to answer" });
+  expect(mark()).toBeNull();
 });
 
 it("closes the dropdown when a shortcut moves to another project or page, or the keyboard leaves it", async () => {
@@ -189,9 +193,38 @@ it("closes the dropdown once a right-click, Ctrl-click or middle click outside i
     outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, ...press }));
     await new Promise((r) => setTimeout(r));
     expect(sidebar().querySelector(".project-menu"), `${how}: open until the press ends`).not.toBeNull();
-    outside.dispatchEvent(new MouseEvent(end, { bubbles: true, ...press }));
+    outside.dispatchEvent(new MouseEvent(end, { bubbles: true, detail: 1, ...press }));
     await new Promise((r) => setTimeout(r));
     expect(sidebar().querySelector(".project-menu"), how).toBeNull();
+  }
+  document.body.replaceChildren();
+});
+
+it("closes the dropdown when the keyboard leaves it after a right-click whose menu took the release", async () => {
+  // In WebKit a right-click's context menu takes the release: the press ends in contextmenu, with no pointerup.
+  document.body.replaceChildren(sidebar());
+  const outside = document.body.appendChild(document.createElement("button"));
+  outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 2 }));
+  outside.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+  await new Promise((r) => setTimeout(r));
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+  setProjectMenu(true);
+  document.body.replaceChildren(sidebar(), outside);
+  document.body.querySelector(".project-menu .proj")!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }));
+  await new Promise((r) => setTimeout(r));
+  expect(sidebar().querySelector(".project-menu"), "Tab out of the reopened menu").toBeNull();
+  document.body.replaceChildren();
+});
+
+it("leaves the dropdown open after a click inside it, or in a dialog it opened", async () => {
+  document.body.replaceChildren(sidebar());
+  const dialog = document.body.appendChild(document.createElement("dialog"));
+  for (const target of [document.body.querySelector(".project-menu")!, dialog]) {
+    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    target.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, detail: 1 }));
+    await new Promise((r) => setTimeout(r));
+    expect(sidebar().querySelector(".project-menu"), target.tagName).not.toBeNull();
   }
   document.body.replaceChildren();
 });

@@ -5,8 +5,8 @@
 //! JSON-RPC for one turn. The node runs in a scratch HOME with no machine.json (no pairing) and no
 //! `kitchen` on its PATH.
 //!
-//! This is the real node, so a start above Intern would open a real Touch ID or password window:
-//! every agent here starts at Intern, which asks nobody.
+//! This is the real node, with no stand-in for the person's Touch ID or password: agents here
+//! start at Intern, which asks nobody, and a start that would ask is refused.
 #![cfg(all(unix, feature = "dev-tools"))]
 
 use serde_json::Value;
@@ -16,6 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use yoke_lib::yoked::confirm::{REAL_PROMPT, REFUSED};
 
 const YOKED: &str = env!("CARGO_BIN_EXE_yoked");
 /// How long any one wait or `yoked call` may take before the test fails.
@@ -115,6 +116,8 @@ impl Node {
             .env("HOME", home.path())
             .env("SHELL", "/usr/bin/false")
             .env("PATH", node_path(home.path()))
+            // Someone who lets their own development node ask doesn't mean a test's.
+            .env_remove(REAL_PROMPT)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
@@ -297,4 +300,18 @@ fn a_codex_agent_answers_its_turn_and_ends() {
     assert_eq!(turn["text"], "codex stub answered", "{turn}");
     let sent = fs::read_to_string(work.join("codex-in.txt")).unwrap();
     assert!(sent.contains(r#""permissions":"yoke-folder""#), "{sent}");
+}
+
+#[test]
+fn a_start_that_would_ask_the_person_is_refused_and_opens_no_window() {
+    let n = Node::start();
+    let r = n.answer(
+        serde_json::json!({"request": "e2e-3", "method": "agent.start",
+        "name": "stub", "project": "e2e", "folder": n.work("asks"), "prompt": "work",
+        "autonomy": "teammate"}),
+    );
+    assert_eq!(r["state"], "failed", "{r}");
+    assert_eq!(r["error"], REFUSED, "{r}");
+    let r = n.answer(serde_json::json!({"request": "e2e-4", "method": "node.status"}));
+    assert_eq!(r["development"], true, "a released app replaces it: {r}");
 }

@@ -6,6 +6,11 @@ export const AUTONOMY_LEVELS = [
   { code: "senior", name: "Senior", description: "Handle reversible work and medium-risk merges; ask before high-risk merges and every deploy.", merge: "high", act: "very-high", deploy: false },
   { code: "yolo", name: "YOLO", description: "Merge and deploy reversible work automatically; always ask before unrecoverable loss or irreversible commitments.", merge: "very-high", act: "very-high", deploy: true },
 ] as const;
+/** Put an autonomy slider at level `index`: its handle and the ink up to it (`.autonomy-slider`). */
+export function slideTo(slider: HTMLInputElement, index: number) {
+  slider.value = String(index);
+  slider.style.setProperty("--at", String(index / (AUTONOMY_LEVELS.length - 1)));
+}
 export type AutonomyCode = typeof AUTONOMY_LEVELS[number]["code"];
 export interface RiskSettings {
   low: string; medium: string; high: string; very_high: string;
@@ -13,17 +18,19 @@ export interface RiskSettings {
   autonomy?: AutonomyCode | null;
   ask_before_acting_at?: RiskCode | null;
   automatic_deploys?: boolean | null;
+  /** At YOLO, whether a PR an Owner asked for merges under the threshold without asking the host; unset is yes. */
+  owner_merges?: boolean | null;
 }
 export function autonomyState(saved: RiskSettings) {
   const legacy = { low: 0, medium: 2, high: 3, "very-high": 4 };
   const index = saved.autonomy ? AUTONOMY_LEVELS.findIndex(p => p.code === saved.autonomy) : legacy[saved.ask_before_merging_at ?? "medium"];
   const profile = AUTONOMY_LEVELS[index];
-  return { index, merge: saved.ask_before_merging_at ?? "medium", act: saved.ask_before_acting_at ?? profile.act, deploy: saved.automatic_deploys ?? saved.autonomy === "yolo" };
+  return { index, merge: saved.ask_before_merging_at ?? "medium", act: saved.ask_before_acting_at ?? profile.act, deploy: saved.automatic_deploys ?? saved.autonomy === "yolo", owners: saved.autonomy === "yolo" && saved.owner_merges !== false };
 }
-export function autonomyOverrides(index: number, merge: RiskCode, act: RiskCode, deploy: boolean): string[] {
+export function autonomyOverrides(index: number, merge: RiskCode, act: RiskCode, deploy: boolean, owners: boolean): string[] {
   const profile = AUTONOMY_LEVELS[index];
   const name = (code: RiskCode) => ({ low: "Low", medium: "Medium", high: "High", "very-high": "Very high" })[code];
-  return [merge !== profile.merge ? `Merges: ask at ${name(merge)}` : "", act !== profile.act ? `Other actions: ask at ${name(act)}` : "", deploy !== profile.deploy ? `Automatic deploys: ${deploy ? "on" : "off"}` : ""].filter(Boolean);
+  return [merge !== profile.merge ? `Merges: ask at ${name(merge)}` : "", act !== profile.act ? `Other actions: ask at ${name(act)}` : "", deploy !== profile.deploy ? `Automatic deploys: ${deploy ? "on" : "off"}` : "", profile.code === "yolo" && !owners ? "Merges Owners ask for: wait for you" : ""].filter(Boolean);
 }
 /** True while the saved policy is still the default nobody chose: no profile picked and no override set. */
 export function untouchedAutonomy(saved: RiskSettings): boolean {

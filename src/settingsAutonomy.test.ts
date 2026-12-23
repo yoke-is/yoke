@@ -41,6 +41,27 @@ it("saves YOLO with deployment override, shows YOLO-ish and restores it on reloa
  closeSettings();el.remove();const fresh=f.open();
  await vi.waitFor(()=>expect(fresh.querySelector('.autonomy-title')?.textContent).toBe('YOLO-ish'));
  expect(fresh.querySelector<HTMLInputElement>('input[aria-label="Automatic deploys"]')!.checked).toBe(false);
+ expect(fresh.querySelector<HTMLInputElement>('input[aria-label="How autonomous should Yoke be?"]')!.style.getPropertyValue('--at')).toBe('1');
+});
+it("lets Owners' requests merge only at YOLO, on by default there, and keeps it off once turned off",async()=>{
+ const f=fixture(),el=f.open();
+ await vi.waitFor(()=>expect(el.querySelector('.autonomy-title')?.textContent).toBe('Teammate'));
+ const box=(root:HTMLElement)=>root.querySelector<HTMLInputElement>('input[aria-label="Merge what Owners ask for without asking me"]')!;
+ const slider=el.querySelector<HTMLInputElement>('input[aria-label="How autonomous should Yoke be?"]')!;
+ const save=async(n:number)=>{const before=f.call.mock.calls.filter(c=>c[0]==='set_risk_levels').length;el.querySelector<HTMLButtonElement>('.save-autonomy')!.click();await vi.waitFor(()=>expect(f.call.mock.calls.filter(c=>c[0]==='set_risk_levels').length).toBe(before+1));await vi.waitFor(()=>expect(slider.disabled).toBe(false));expect(slider.value).toBe(String(n))};
+ expect([box(el).checked,box(el).disabled]).toEqual([false,true]);
+ slider.value='4';slider.dispatchEvent(new Event('input'));
+ expect([box(el).checked,box(el).disabled]).toEqual([true,false]);
+ await save(4);
+ expect(f.saved().owner_merges).toBeNull();
+ expect(el.querySelector('.autonomy-title')?.textContent).toBe('YOLO');
+ box(el).checked=false;box(el).dispatchEvent(new Event('change'));
+ expect(el.querySelector('.autonomy-overrides')?.textContent).toContain('Merges Owners ask for: wait for you');
+ await save(4);
+ expect(f.saved().owner_merges).toBe(false);
+ closeSettings();el.remove();const fresh=f.open();
+ await vi.waitFor(()=>expect(fresh.querySelector('.autonomy-title')?.textContent).toBe('YOLO-ish'));
+ expect([box(fresh).checked,box(fresh).disabled]).toEqual([false,false]);
 });
 it("preserves a legacy Very high threshold without silently enabling deploys",async()=>{
  const f=fixture({ask_before_merging_at:'very-high'}),el=f.open();

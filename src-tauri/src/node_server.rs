@@ -1,9 +1,11 @@
 //! This Mac's node and the project server, as the app does it with the person's sign-in: pairing
-//! the node's key to them (`/api/nodes`), and listing their Macs. The node signs; the app carries
+//! the node's key to them (`/api/nodes`), listing their Macs, and telling the node which of
+//! this Mac's projects to follow there. The node signs; the app carries
 //! the signature to the server, so the person's Clerk token never reaches the node and the
 //! node's private key never leaves it. Every failure is told in fixed words.
 
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// One of the person's Macs, as the server lists it.
@@ -131,6 +133,162 @@ pub fn record(dir: &std::path::Path, action: &str, user: &str, node: &str) -> st
         .append(true)
         .open(dir.join("node-pairing.jsonl"))?;
     writeln!(f, "{line}")
+}
+
+/// The room ids of the projects this Mac hosts on `server`, from the saved rooms in `app_dir`:
+/// what a node paired with `server` follows. A room kept only for item links isn't a project, and
+/// neither is one left by a removed project, which stays until the relay confirms its close. While
+/// the project list can't be read, which were removed can't be told, so every room counts.
+pub fn hosted_rooms(app_dir: &std::path::Path, server: &str) -> Vec<String> {
+    let same = |relay: &str| relay.trim_end_matches('/') == server.trim_end_matches('/');
+    let listed = crate::store::Store::new(app_dir.to_path_buf()).load_projects();
+    let known = |project: &str| match &listed {
+        Ok(Some(projects)) => projects.iter().any(|p| p.id == project),
+        _ => true,
+    };
+    let mut rooms: Vec<String> = std::fs::read_dir(app_dir.join("rooms"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.strip_suffix(".json").is_some_and(known)
+        })
+        .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
+        .filter(|r| r["item_shares_only"] != true && same(r["relay"].as_str().unwrap_or("")))
+        .filter_map(|r| r["room"].as_str().map(str::to_string))
+        .filter(|id| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+        .collect();
+    rooms.sort();
+    rooms.dedup();
+    rooms
+}
+
+/// Which of the app's projects each of `rooms` is, by the id its agents are started under. Only
+/// those on the app's list: while it can't be read, [`hosted_rooms`] keeps every room, but none
+/// of them is matched to a project, so no agent's output goes to one.
+fn project_ids(app_dir: &std::path::Path, rooms: &[String]) -> BTreeMap<String, String> {
+    let projects = crate::store::Store::new(app_dir.to_path_buf()).load_projects();
+    (projects.ok().flatten().unwrap_or_default().into_iter())
+        .filter_map(|p| {
+            let saved = std::fs::read(crate::room::path(app_dir, &p.id)).ok()?;
+            let saved: Value = serde_json::from_slice(&saved).ok()?;
+            let room = saved["room"]
+                .as_str()
+                .filter(|r| rooms.iter().any(|x| x == r))?;
+            Some((room.to_string(), p.id))
+        })
+        .collect()
+}
+
+/// [`follow`] on a thread of its own, for a change in this Mac's rooms. The node keeps what it
+/// was told in `follow.json`, but sends no output by it after a restart until it is told again;
+/// one that isn't running is told once [`follow_each_node`] sees it start.
+pub fn follow_later(app_dir: std::path::PathBuf) {
+    // A test's rooms are in a temporary folder, but the node is the real one: a test only notes
+    // that it would be told.
+    #[cfg(test)]
+    {
+        TOLD.lock().unwrap_or_else(|e| e.into_inner()).push(app_dir);
+    }
+    #[cfg(not(test))]
+    // one-shot: one node.follow, ended by the node's answer or its timeout.
+    std::thread::spawn(move || {
+        if let Err(e) = follow(&app_dir, &crate::store::home()) {
+            if e != crate::node_local::NOT_RUNNING {
+                crate::applog::write(&format!(
+                    "the node wasn't told which projects to follow: {e}"
+                ));
+            }
+        }
+    });
+}
+
+/// How often the app looks for a node that started since it last told one what to follow.
+const NODE_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Tell each node that starts on this Mac what to follow, for as long as the app runs. A node
+/// sends no output until it is told in its own run, so one that restarted, was updated, or came
+/// up after the app would otherwise wait for the next change in this Mac's rooms.
+pub fn follow_each_node(app_dir: std::path::PathBuf) {
+    // It goes on through a Stop: a stopped node sends nothing, whatever it follows, and its
+    // connections are closed.
+    // process-lifetime: a look at the node's socket every NODE_LOOK, and a node.follow when one is owed.
+    std::thread::spawn(move || {
+        let home = crate::store::home();
+        let dir = crate::yoked::contract::dir(&home);
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let owed = || OWED.load(std::sync::atomic::Ordering::SeqCst);
+        tell_each_node(&dir, NODE_LOOK, &never, owed, || {
+            follow(&app_dir, &home).is_ok()
+        });
+    });
+}
+
+/// Set while the last [`follow`] failed, so the node may be waiting to be told.
+static OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Every `every` until `quit`, call `tell` for a node in `dir` that wasn't told yet: one whose
+/// socket is new (each node binds its own), the first one seen, or any while `owed`. One `tell`
+/// didn't reach is asked again at the next look.
+fn tell_each_node(
+    dir: &std::path::Path,
+    every: std::time::Duration,
+    quit: &std::sync::atomic::AtomicBool,
+    owed: impl Fn() -> bool,
+    mut tell: impl FnMut() -> bool,
+) {
+    let mut told = None;
+    while !quit.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(every);
+        let now = crate::node_local::socket_of(dir);
+        if now.is_some() && (now != told || owed()) && tell() {
+            told = now;
+        }
+    }
+}
+
+/// The app folders [`follow_later`] was called for, in tests.
+#[cfg(test)]
+static TOLD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// How often [`follow_later`] was called for `app_dir`, in tests.
+#[cfg(test)]
+pub fn told(app_dir: &std::path::Path) -> usize {
+    let told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    told.iter().filter(|t| t.as_path() == app_dir).count()
+}
+
+/// Tell this Mac's node to follow the projects this Mac hosts on the server it is paired with,
+/// so it receives their events. Nothing when it isn't paired. One at a time, so an older set
+/// never arrives after a newer one. Only the installed app's own folder counts: a dev build, or a
+/// copy with its own `YOKE_DATA_DIR`, shares the node, and its set would replace the app's.
+pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), String> {
+    if app_dir != crate::store::installed_dir(home) {
+        return Ok(());
+    }
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = crate::yoked::contract::dir(home);
+    let Some(paired) = crate::yoked::pairing::Paired::unverified(&dir) else {
+        OWED.store(false, std::sync::atomic::Ordering::SeqCst);
+        return Ok(());
+    };
+    let projects = hosted_rooms(app_dir, &paired.server);
+    let ids = project_ids(app_dir, &projects);
+    let told = crate::node_local::ask(
+        &dir,
+        "node.follow",
+        json!({ "projects": projects, "project_ids": ids }),
+    )
+    .map(|_| ());
+    OWED.store(told.is_err(), std::sync::atomic::Ordering::SeqCst);
+    told
 }
 
 /// The person's Macs, as the server lists them, revoked ones left out; `this_node` marks this Mac's.
@@ -343,5 +501,159 @@ mod tests {
             .collect();
         assert_eq!(seen, [("Studio", true, false), ("Air", false, true)]);
         assert!(listed(&json!({"error": "x"}), None).is_err());
+    }
+
+    #[test]
+    fn each_new_node_is_told_what_to_follow_and_one_not_reached_is_told_again() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let socket = dir.join(crate::yoked::contract::CALL_SOCKET);
+        // As each node does: a socket of its own, renamed over the last one.
+        let start_node = |n: u32| {
+            let fresh = dir.join(format!("call.new{n}"));
+            let l = std::os::unix::net::UnixListener::bind(&fresh).unwrap();
+            std::fs::rename(&fresh, &socket).unwrap();
+            l
+        };
+        let _first = start_node(0);
+        // Every tell, and those that reached the node.
+        let (tried, told) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (reach, owed, quit) = (
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (tr, t, r, o, q, at) = (
+            tried.clone(),
+            told.clone(),
+            reach.clone(),
+            owed.clone(),
+            quit.clone(),
+            dir.clone(),
+        );
+        // one-shot: ends when the test sets quit.
+        let watch = std::thread::spawn(move || {
+            let owed = || o.load(Ordering::SeqCst);
+            super::tell_each_node(&at, Duration::from_millis(10), &q, owed, || {
+                tr.fetch_add(1, Ordering::SeqCst);
+                let reached = r.load(Ordering::SeqCst);
+                if reached {
+                    t.fetch_add(1, Ordering::SeqCst);
+                }
+                reached
+            })
+        });
+        let reaches = |count: &AtomicUsize, n: usize, what: &str| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while count.load(Ordering::SeqCst) < n {
+                assert!(Instant::now() < until, "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // Told, to stay so: some looks without a change ask nothing more.
+        let stays = |what: &str| {
+            let had = tried.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(tried.load(Ordering::SeqCst), had, "{what}");
+        };
+        reaches(
+            &told,
+            1,
+            "the node the app opened with, in case its first tell was lost",
+        );
+        stays("the node the app opened with, once told");
+        let _second = start_node(1);
+        reaches(&told, 2, "a node that started since");
+        stays("a node that started since, once told");
+        reach.store(false, Ordering::SeqCst);
+        let _third = start_node(2);
+        let n = tried.load(Ordering::SeqCst);
+        reaches(&tried, n + 2, "one not reached is asked again");
+        reach.store(true, Ordering::SeqCst);
+        reaches(&told, 3, "until it is reached");
+        stays("and once it was, no more");
+        // A tell that failed elsewhere is owed to the same node.
+        owed.store(true, Ordering::SeqCst);
+        reaches(&told, 4, "a node owed a tell");
+        owed.store(false, Ordering::SeqCst);
+        quit.store(true, Ordering::SeqCst);
+        watch.join().unwrap();
+    }
+
+    #[test]
+    fn a_node_follows_the_projects_this_mac_hosts_on_its_server_only() {
+        let d = tempfile::tempdir().unwrap();
+        let rooms = d.path().join("rooms");
+        std::fs::create_dir_all(&rooms).unwrap();
+        let (a, b, c, e) = (
+            "a".repeat(32),
+            "b".repeat(32),
+            "c".repeat(32),
+            "e".repeat(32),
+        );
+        let save = |name: &str, v: Value| {
+            std::fs::write(rooms.join(format!("{name}.json")), v.to_string()).unwrap()
+        };
+        save(
+            "p1",
+            json!({"project": "p1", "relay": "https://yoke.is", "room": a}),
+        );
+        save(
+            "p2",
+            json!({"project": "p2", "relay": "https://yoke.is/", "room": b}),
+        );
+        // On another server, kept only for links, or not a room id: none is followed.
+        save(
+            "p3",
+            json!({"project": "p3", "relay": "https://relay-staging.yoke.is", "room": c}),
+        );
+        save(
+            "p4",
+            json!({"project": "p4", "relay": "https://yoke.is", "room": e, "item_shares_only": true}),
+        );
+        save(
+            "p5",
+            json!({"project": "p5", "relay": "https://yoke.is", "room": "../x"}),
+        );
+        std::fs::write(rooms.join("p6.json"), "not json").unwrap();
+        assert_eq!(hosted_rooms(d.path(), "https://yoke.is"), vec![a, b]);
+        assert_eq!(
+            hosted_rooms(d.path(), "https://relay-staging.yoke.is"),
+            vec![c]
+        );
+        assert!(hosted_rooms(&d.path().join("none"), "https://yoke.is").is_empty());
+    }
+
+    #[test]
+    fn a_removed_projects_leftover_room_isnt_followed_but_a_bad_project_list_drops_none() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("rooms")).unwrap();
+        let (kept, gone) = ("a".repeat(32), "b".repeat(32));
+        for (project, room) in [("KEEP", &kept), ("GONE", &gone)] {
+            std::fs::write(
+                d.path().join("rooms").join(format!("{project}.json")),
+                json!({"project": project, "relay": "https://yoke.is", "room": room}).to_string(),
+            )
+            .unwrap();
+        }
+        let followed = || hosted_rooms(d.path(), "https://yoke.is");
+        let list = d.path().join("projects.json");
+        std::fs::write(
+            &list,
+            r#"{"projects": [{"id": "KEEP", "name": "Keep", "folder": "/keep",
+                "kitchen": {"host": "local", "name": "k"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(followed(), vec![kept.clone()]);
+        std::fs::write(&list, r#"{"projects": []}"#).unwrap();
+        assert!(followed().is_empty());
+        // Which projects were removed can't be told, so none is dropped.
+        std::fs::write(&list, "{ torn").unwrap();
+        assert_eq!(followed(), vec![kept.clone(), gone.clone()]);
+        std::fs::remove_file(&list).unwrap();
+        assert_eq!(followed(), vec![kept, gone]);
     }
 }

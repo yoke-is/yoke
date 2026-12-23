@@ -5,6 +5,7 @@ import type { Project } from "../logic";
 import { askPublic } from "./askPublic";
 import { packLine, type Pack } from "./deployPackLogic";
 import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
+import { sendsLine, type Sends } from "./deployPlanLogic";
 
 /** GitHub check runs on the commit the project folder has checked out. */
 export interface HeadChecks { sha: string; state: "passing" | "failing" | "pending" | "none" | "unknown"; failing: string[]; pending: string[] }
@@ -16,7 +17,7 @@ interface NamedPreview { id: string; name: string }
 /** A preview the relay has up for this account that this Mac never logged: Yoke stopped after the
  * relay published its first deploy and before writing it down. Its name and folder were never sent. */
 export interface Unlisted extends Pack { id: string; url: string | null }
-export interface SiteState { local: boolean; site: string | null; live: string | null; access?: "public" | "permissioned" | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null; products?: NamedPreview[]; unlisted?: Unlisted[] }
+export interface SiteState { local: boolean; site: string | null; worker?: string | null; refused?: string | null; without_worker?: string | null; live: string | null; access?: "public" | "permissioned" | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null; products?: NamedPreview[]; unlisted?: Unlisted[] }
 type Action = "deploying" | "taking_down" | "rolling_back";
 type Busy = Action | null;
 const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down: "site_take_down", rolling_back: "site_roll_back" };
@@ -70,12 +71,13 @@ async function load(id: string, s: Preview) {
   }
 }
 
-/** After an action: the history and whether Roll back has somewhere to go come from the log, and
- * the preview's state and access from the relay. The action's own answer already set the address. */
+/** After an action: the history and whether Roll back has somewhere to go come from the log, the
+ * preview's state and access from the relay, and what the next deploy sends from a fresh plan. The
+ * action's own answer already set the address. */
 async function refreshHistory(id: string, s: Preview) {
   try {
-    const { history, can_roll_back, access, pack } = await readSite(id);
-    if (s.value) s.value = { ...s.value, history, can_roll_back, access, pack };
+    const { history, can_roll_back, access, pack, site, worker, without_worker, refused } = await readSite(id);
+    if (s.value) s.value = { ...s.value, history, can_roll_back, access, pack, site, worker, without_worker, refused };
   } catch { unread(s); }
   render();
 }
@@ -113,6 +115,8 @@ export function reloadPreview(p: Project) {
     const state = previews.get(id);
     if (state && !state.busy && !state.accessBusy && !state.loading) void load(id, state);
   }
+  const draft = drafts.get(p.id);
+  if (draft?.folder && !draft.busy) void readSends(p, draft, draft.folder, true);
 }
 
 /** Shipped just changed who can open preview `id`: this tab's copy says the same, or, when
@@ -141,8 +145,27 @@ function productSection(id: string, state: Preview, title: string, checks?: Head
   }, () => { void call("site_preview_open", { id }).catch(() => { state.error = "Couldn't open the preview. Log in and try again."; render(); }); }, title, id);
 }
 
-type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string };
+/** `sends`: what the picked folder's deploy sends, once read; `asked`: how many reads were asked. */
+type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string; sends?: string; asked?: number };
 const drafts = new Map<string, Draft>();
+
+/** Read what `folder` would deploy as a product of `p`, for the form to say before a name is given.
+ * Each pick reads again, the same folder too, and so does Refresh, which keeps the line until the
+ * answer comes; only the last read's answer is shown, and none once the form is closed. */
+async function readSends(p: Project, draft: Draft, folder: string, keep = false) {
+  const asked = (draft.asked ?? 0) + 1;
+  draft.asked = asked;
+  if (!keep) draft.sends = undefined;
+  let line: string;
+  try { line = sendsLine(await call<Sends>("site_product_plan", { id: p.id, folder })); }
+  catch (e) {
+    const err = e as { kind?: string; message?: string } | null;
+    line = (err?.kind === "invalid" || err?.kind === "stopped") && err.message ? err.message : "Couldn't read what this folder deploys. Choose it again.";
+  }
+  if (drafts.get(p.id) !== draft || draft.asked !== asked) return;
+  draft.sends = line;
+  render();
+}
 
 async function deployProduct(p: Project, state: Preview, draft: Draft) {
   if (draft.busy || draft.choosing || !draft.name.trim() || !draft.folder) return;
@@ -178,7 +201,7 @@ function addProduct(p: Project, state: Preview): HTMLElement {
     draft.error = undefined;
     render();
     void chooseFolder({ directory: true, defaultPath: p.folder, title: "Choose a product folder" }).then(folder => {
-      if (typeof folder === "string") draft.folder = folder;
+      if (typeof folder === "string") { draft.folder = folder; void readSends(p, draft, folder); }
     }, () => { draft.error = "Couldn't choose a folder. Try again."; })
       .finally(() => { draft.choosing = false; render(); });
   }, "btn"), "deploy-product-folder", "deploy-product-name");
@@ -195,7 +218,7 @@ function addProduct(p: Project, state: Preview): HTMLElement {
     h("label", {}, "Name", name),
     h("div", { class: "deploy-product-folder" }, h("span", {}, "Folder"), choose,
       draft.folder ? h("span", {}, draft.folder.startsWith(`${p.folder}/`) ? draft.folder.slice(p.folder.length + 1) : draft.folder) : null),
-    h("p", {}, "New previews are Permissioned. ", packLine(price && { ...price, state: "none" }, false).text),
+    h("p", {}, draft.sends ?? "New previews are Permissioned.", " ", packLine(price && { ...price, state: "none" }, false).text),
     h("div", { class: "deploy-actions" }, submit, cancel),
     draft.error ? h("p", { role: "alert" }, draft.error) : null);
   form.addEventListener("submit", e => { e.preventDefault(); void deployProduct(p, state, draft); });
@@ -267,7 +290,15 @@ export function checksNotice(c: HeadChecks): string | null {
   }
 }
 
+/** What Deploy again sends for a live Worker project, which the access text alone doesn't say. */
+function againSends(v: SiteState): string | null {
+  if (v.without_worker) return `Deploy again publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's server can't host a project's own Worker yet.`;
+  if (v.worker) return `Deploy again builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}.`;
+  return null;
+}
+
 /** Kept apart from loading so each state renders without a backend. */
+
 export function previewSection(s: Preview, deploy: () => void, takeDown: () => void, checks?: HeadChecks | null, rollBack: () => void = () => {}, changeAccess: (access: "public" | "permissioned") => void = () => {}, openPreview?: () => void, title = "Preview", id = ""): HTMLElement | null {
   const v = s.value;
   const attrs = { class: "deploy-note deploy-preview", "aria-label": title };
@@ -315,8 +346,8 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   return h("section", attrs,
     h("h3", {}, title),
     v.site === null
-      ? h("p", {}, "No site found. Add an index.html, or build into dist, build, out or public.")
-      : h("p", {}, paused ? "Preview paused." : live && down ? "This preview is down. Deploy again to bring it back as Permissioned." : live ? v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it." : `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`),
+      ? h("p", {}, sendsLine(v))
+      : h("p", {}, paused || live ? [paused ? "Preview paused." : down ? "This preview is down. Deploy again to bring it back as Permissioned." : v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it.", live ? againSends(v) : null].filter(Boolean).join(" ") : sendsLine(v)),
     ask ?? h("label", {}, "Access ", select),
     link ? h("p", {}, link) : null,
     v.site !== null || live || paused ? (line => h("p", { class: line.paused ? "deploy-pack paused" : "deploy-pack", ...(line.paused ? { role: "status" } : {}) }, line.text))(packLine(v.pack, !!live)) : null,

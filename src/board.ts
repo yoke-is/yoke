@@ -1,10 +1,10 @@
-// The board view: epics down the left, Backlog · Blocked · In progress · Done
-// to their right, and a card panel. Cards drag between columns; a move, a
+// The board view: Backlog · Blocked · In progress · Done, each epic in the lane its
+// tasks put it in, and a card panel. Cards drag between columns; a move, a
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import type { RiskSettings } from "./autonomyLogic";
-import { focusAgain } from "./dom";
+import { button, focusAgain } from "./dom";
 import { browserGuest } from "./platform";
 import { ARCI, ARCI_HELP, RACI_HELP } from "./arciLogic";
 import { holderPicker, newTask, statusPicker, type NewTask } from "./components/serverTask";
@@ -20,6 +20,7 @@ import { assigneeChoices } from "./assigneeLogic";
 import { readProjectAccountable } from "./projectAccountableLogic";
 import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
+import { roleLabel } from "./directoryLogic";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
@@ -31,7 +32,7 @@ import { closesOnEscape } from "./components/sidePanel";
 import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleUnit } from "./boardAgeLogic";
 import { hiddenByKindText, keptByKind, readBoardKinds, toggleBoardKind, type BoardKind, type BoardKinds } from "./boardKindsLogic";
 import { anyFacet, hiddenByFacetsText, keptByFacets, NO_FACETS, PRIORITY_VALUES, readBoardFacets, SIZE_CODES, type BoardFacets } from "./boardFacetsLogic";
-import { Check, ChevronDown, ChevronRight, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
+import { Check, ChevronDown, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
 import { taskShipping } from "./shipStage";
 import { shippedIn, type Shipping } from "./shipStageLogic";
 import {
@@ -54,7 +55,6 @@ import {
   columnOf,
   columnTitle,
   commentTicket,
-  newestComments,
   posted,
   type Posted,
   unlisted,
@@ -81,7 +81,6 @@ import {
   readBeadsAnswer,
   plainLabels,
   sizeOf,
-  toggleFilter,
   type Bead,
   type BeadsAnswer,
   type BeadDetail,
@@ -95,10 +94,11 @@ import {
   APPROVED,
   citedMessages,
 } from "./boardLogic";
-import { discussionSignature, type DiscussionLine } from "./epicDiscussionLogic";
+import { discussionSignature, withComments, type DiscussionLine } from "./epicDiscussionLogic";
 import { CanvasIcon, icon } from "./components/icons";
 import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
+import { docLink } from "./components/docLink";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
@@ -106,16 +106,13 @@ import { attachedCanvases, canvasPath, hasCanvas, newCanvasId, sendTicket } from
 import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
-import { inlineText, splitBeadIds, type BeadMention } from "./thread";
+import { inlineText, type BeadMention } from "./thread";
 import { ONE_READING, readingsIn } from "./readingLogic";
 import { chat } from "./chat";
 import { parseMarkdown, type Block, type Inline } from "./markdown";
-import { messageImage } from "./components/messageImage";
-import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences, messagePill } from "./components/messageReference";
 import { taskMedia, type TaskMedia } from "./taskMediaLogic";
-import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
 import type { PageAccess } from "./components/pagePreview";
@@ -124,6 +121,8 @@ import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } 
 import { beadsRead } from "./beadsReads";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
+import { withHelpAsk } from "./components/helpAsk";
+import { liveServerMove, liveServerMoveKey } from "./room";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -147,12 +146,16 @@ export interface ChatLinks {
   memory?: (key: string) => void;
   /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
   messageAuthor?: MessageAuthor;
-  /** An epic's discussion: the chat's messages about it, oldest first. */
+  /** A task's or epic's discussion: the chat's messages about it, oldest first. */
   discussion?: (id: string) => DiscussionLine[];
-  /** Post words to an epic's discussion, as a chat message about it: null once sent, else why not. */
-  discuss?: (id: string, words: string) => Promise<string | null>;
+  /** Post words to a task's or epic's discussion, as a chat message about it: null once sent, else why not. */
+  discuss?: (id: string, words: string, epic: boolean, holder: string | null) => Promise<string | null>;
   /** Whether this person may post there now: a Viewer only reads. */
   mayDiscuss?: () => boolean;
+  /** A task's or epic's Files: what was added on it, kept in the Library. Null when there's none to show. */
+  cardFiles?: (id: string, epic: boolean) => HTMLElement | null;
+  /** What that section shows, so an open card redraws when it changes. */
+  cardFilesKey?: (id: string) => string;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -228,7 +231,8 @@ class Board {
   private landingCanvas: string | null = null;
   /** The last read failed. Over a list already shown it is a notice; with none, the page. */
   private error: UiError | null = null;
-  private filter: string | null = null;
+  /** Open epics in rank order as the lanes were last drawn: an epic card's #N is its place here. */
+  private ranks: string[] = [];
   /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
   private labelFilter: string | null = null;
   /** "Not updated in": In progress shows only tasks that haven't moved for this long. */
@@ -282,6 +286,11 @@ class Board {
   private detailError: UiError | null = null;
   /** Cards being read: a copy shown meanwhile says so, and Try again waits for the read. */
   private readonly readingDetails = new Set<string>();
+  /** Epics a task's card is reading now: a poll doesn't start another read of one. */
+  private readonly readingEpics = new Set<string>();
+  /** The epic canvases the open task's card last drew, so any read of that epic, whoever
+   *  started it, redraws the card only when they changed. */
+  private drawnEpicCanvases: { epic: string; key: string } | null = null;
   /** Open cards a list poll is reading again; the next poll waits for that read. */
   private readonly reloading = new Map<string, object>();
   /** Each card's latest read started. bd may take minutes, so an older read can answer after
@@ -319,8 +328,6 @@ class Board {
   private menu: { id: string; top: number; left: number } | null = null;
   /** A one-line note over the board, e.g. a priority change that failed. */
   private flash: string | null = null;
-  /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
-  private mentionsOpen = false;
   /** The panel's audit log is open; closed again for each card opened. */
   private auditOpen = false;
   /** Bead id → each change of who is Accountable for it, for its audit log, or "failed" when it
@@ -331,15 +338,10 @@ class Board {
   private fieldChanges = new Map<string, FieldChange[] | "failed">();
   /** Bead id → the latest history read asked for, so an older answer can't replace a newer one. */
   private changeReads = new Map<string, number>();
-  private expandedMentions = new Set<string>();
   /** What each risk level means, as the host wrote it in Settings; read once, when a chip first shows. */
   private riskMeanings: Partial<Record<RiskLevel["code"], string>> | null = null;
   private riskMeaningsAsked = false;
-  /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
-  private drawnMentions: BeadMention[] = [];
   private drawnMedia: TaskMedia[] = [];
-  /** The panel's half-typed comment, kept across re-renders. */
-  private draft = "";
   /** Each epic's half-typed discussion post, kept across re-renders. */
   private discussionDrafts = new Map<string, string>();
   private discussing = false;
@@ -347,6 +349,7 @@ class Board {
   private discussionErrors = new Map<string, string>();
   /** The discussion the open panel last drew, so a new line in the chat redraws it. */
   private drawnDiscussion = "";
+  private drawnFiles = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
   /** A card dropped on Blocked, waiting for its optional reason. */
   private blocking: Bead | null = null;
@@ -376,6 +379,8 @@ class Board {
   /** `deferredKey` when last drawn. */
   private drawnDeferred = "";
   private drawnStartReason: string | null = null;
+  /** The state of the move to the live server the open task's Needs you offers, as drawn; null when it offers none. */
+  private drawnMove: string | null = null;
   private stopPillOverflow = () => {};
   private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
 
@@ -523,9 +528,7 @@ class Board {
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) {
       this.peopleOpen = null;
-      this.mentionsOpen = false;
       this.auditOpen = false;
-      this.expandedMentions.clear();
     }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
     if (this.landingCanvas !== id) this.landingCanvas = null;
@@ -545,6 +548,7 @@ class Board {
       return this.render();
     }
     if (!this.room) void this.loadPeople();
+    void this.readEpicOf(id);
     const read = this.readDetail(id);
     // With no copy to show, the comments alone are one bd read, quicker than the whole task's two.
     this.panelComments.delete(id);
@@ -766,7 +770,7 @@ class Board {
     const label = arciLabeller(choices, (entry) => {
       if (typeof entry === "string") return entry.toLowerCase() === host.toLowerCase() ? "project owner" : undefined;
       const role = roles.get(entry.id);
-      return role ? role[0].toUpperCase() + role.slice(1) : undefined;
+      return role ? roleLabel(role) : undefined;
     });
     const selected = chosenOption(chosen[b.id], choices, host, this.room ? undefined : p?.memberNames);
     const readOnly = !!this.room && !sent?.canChange;
@@ -893,6 +897,7 @@ class Board {
 
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
+    void this.readEpicOf(id);
     const latest = this.startRead(this.detailReads, id);
     // Marked, so the next list poll doesn't start another read that would outdate this one.
     const mark = {};
@@ -904,6 +909,8 @@ class Board {
       keepDetail(this.project, id, d);
       // The panel's own comments-only read is older than this one.
       this.panelComments.delete(id);
+      // A task card open under this epic shows what its read found.
+      this.epicRead(id);
       if (this.detail?.id !== id) return;
       const fixed = this.detailError !== null;
       this.detailError = null;
@@ -1004,16 +1011,14 @@ class Board {
     this.render();
   }
 
-  /** Post a comment on the bead and send it to the Concierge for the agent that holds it.
-   *  `keepDraft`: a one-click comment leaves what the person is typing alone. */
-  async comment(b: Bead, text: string, keepDraft = false) {
+  /** Post a comment on the bead and send it to the Concierge for the agent that holds it. */
+  async comment(b: Bead, text: string) {
     if (!text.trim() || this.posting) return;
     this.posting = true;
     this.render();
     const actor = await this.write(b.id, { kind: "comment", text });
     this.posting = false;
     if (actor !== null) {
-      if (!keepDraft) this.draft = "";
       // bd holds it now: it shows on the task at once, whatever the read back or the ticket take.
       const listed = this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data) ? this.detail.data.comments : [];
       const mine = posted({ author: actor, text: text.trim(), created_at: new Date().toISOString() }, listed);
@@ -1070,8 +1075,9 @@ class Board {
   /** False when the canvas couldn't save, so the panel stays open. */
   private async close(): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
+    // An unsent post goes with its card: nothing else would show it, or keep it through a restart.
+    if (this.detail) this.discussionDrafts.delete(this.detail.id);
     this.detail = null;
-    this.draft = "";
     this.render();
     this.presentation?.close();
     taskMoved();
@@ -1159,9 +1165,13 @@ class Board {
   openShared(id: string, kind: "task" | "epic", onMissing: () => void) {
     const target = { id, kind, onMissing };
     this.sharedItem = target;
-    if (this.beads && !this.stale) this.landShared(this.beads);
+    // A list from before this board opened may lack a task made since, so only finding the item
+    // there is enough to open it; not finding it waits for bd's fresh read.
+    if (this.beads && (!this.stale || this.beads.some((b) => isShared(b, target)))) this.landShared(this.beads);
     else void this.refresh();
-    setTimeout(() => {
+    // A host's list decides, however long a big project's first read takes. A guest's board can
+    // wait on a host snapshot that never comes, so only that one gives up.
+    if (this.room) setTimeout(() => {
       if (!this.stopped && this.sharedItem === target) this.missShared();
     }, 10_000);
   }
@@ -1175,10 +1185,10 @@ class Board {
   private landShared(beads: Bead[]) {
     // An empty guest list can mean the host's snapshot hasn't arrived yet.
     if (!this.sharedItem || (this.room && !beads.length)) return;
-    const { id, kind, onMissing } = this.sharedItem;
+    const target = this.sharedItem;
     this.sharedItem = null;
-    if (beads.some((b) => b.id === id && (kind === "epic") === (b.issue_type === "epic"))) void this.open(id);
-    else onMissing();
+    if (beads.some((b) => isShared(b, target))) void this.open(target.id);
+    else target.onMissing();
   }
 
   /** A guest's view of a card's canvases: the host says which there are, and each opens shared live. */
@@ -1263,6 +1273,11 @@ class Board {
   private canvasesSection(bead: string, comments: readonly { text: string }[]): HTMLElement | null {
     const ids = attachedCanvases(bead, comments);
     if (!ids.length) return null;
+    return h("section", { class: "canvases" }, h("h3", {}, `Canvases (${ids.length})`), this.canvasThumbs(bead, ids));
+  }
+
+  /** `bead`'s canvases `ids` as pictures, each opening that canvas of `bead` for editing. */
+  private canvasThumbs(bead: string, ids: readonly string[]): HTMLElement {
     const thumbs = ids.map((canvas, i) => {
       const key = `${bead}/${canvas}`;
       const url = this.previews.get(key);
@@ -1273,7 +1288,65 @@ class Board {
       b.addEventListener("click", () => void this.openCanvas(bead, canvas));
       return b;
     });
-    return h("section", { class: "canvases" }, h("h3", {}, `Canvases (${ids.length})`), h("div", { class: "canvas-thumbs" }, ...thumbs));
+    return h("div", { class: "canvas-thumbs" }, ...thumbs);
+  }
+
+  /**
+   * What a card takes from the epic it sits under, on the card itself: the epic, a link to its
+   * Discussion (on the epic's card, where it is posted to) and its canvases, each opening as the
+   * epic's. A card under a task takes nothing. The epic's comments, which name its canvases, are
+   * read with the card (`readEpicOf`), never by a redraw.
+   */
+  private inheritedSection(epic: Bead | undefined, byId: Map<string, Bead>): HTMLElement | null {
+    if (!epic || !isEpic(epic)) return null;
+    const discussion = button("Its Discussion", () => void this.open(epic.id), "link epic-discussion-open");
+    const ids = this.epicCanvases(epic.id);
+    this.drawnEpicCanvases = { epic: epic.id, key: JSON.stringify(ids) };
+    return h("section", { class: "task-section from-epic", "data-task-section": "from-epic" },
+      h("h3", {}, "From its epic"),
+      h("p", {}, this.identityPill(epic, byId), " ", epic.title, " · ", discussion),
+      ids.length ? h("p", { class: "muted from-epic-canvases" }, `Its canvases (${ids.length})`) : null,
+      ids.length ? this.canvasThumbs(epic.id, ids) : null);
+  }
+
+  /** The canvases of `epic` as last read. */
+  private epicCanvases(epic: string): string[] {
+    const read = lastDetail(this.project, epic);
+    return read ? attachedCanvases(epic, read.comments) : [];
+  }
+
+  /** Redraw the open task's card when its epic's canvases, as last read, aren't what it drew. */
+  private epicRead(epic: string) {
+    const drawn = this.drawnEpicCanvases;
+    const parent = this.beads?.find((b) => b.id === this.detail?.id)?.parent;
+    if (!drawn || drawn.epic !== epic || parent !== epic) return;
+    if (JSON.stringify(this.epicCanvases(epic)) !== drawn.key) this.render();
+  }
+
+  /** Read the epic card `id` sits under, when it has one, as its own card is read: on opening it
+   *  and at each poll. A newer read of the epic wins, and any read of it that lands redraws the
+   *  card when its canvases changed. A failed read leaves the last copy, and the next poll tries
+   *  again. */
+  private async readEpicOf(id: string) {
+    const parent = this.beads?.find((b) => b.id === id)?.parent;
+    const epic = parent ? this.beads?.find((b) => b.id === parent) : undefined;
+    if (!epic || !isEpic(epic) || this.snapshot || this.room || this.server) return;
+    // One read of the epic at a time, whoever started it: a slower read superseded at each poll
+    // would never land.
+    if (this.readingEpics.has(epic.id) || this.readingDetails.has(epic.id) || this.reloading.has(epic.id)) return;
+    const latest = this.startRead(this.detailReads, epic.id);
+    this.readingEpics.add(epic.id);
+    let d: BeadDetail;
+    try {
+      d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: epic.id });
+    } catch {
+      return;
+    } finally {
+      this.readingEpics.delete(epic.id);
+    }
+    if (!latest() || this.stopped) return;
+    keepDetail(this.project, epic.id, d);
+    this.epicRead(epic.id);
   }
 
   private async loadPreview(bead: string, canvas: string) {
@@ -1340,7 +1413,7 @@ class Board {
       if (!ghost) {
         if (!isDrag(start, { x: e.clientX, y: e.clientY }, 4)) return;
         ghost = card.cloneNode(true) as HTMLElement;
-        ghost.className = "card card-ghost";
+        ghost.className = `card card-ghost${isEpic(b) ? " epic-ghost" : ""}`;
         ghost.style.width = `${card.offsetWidth}px`;
         document.body.append(ghost);
         card.classList.add("lifted");
@@ -1381,6 +1454,7 @@ class Board {
 
   private renderContent() {
     if (!this.detail) stopTaskPanelResize(this.el);
+    this.drawnMove = null;
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
     this.drawnDeferred = deferredKey(this.beads ?? []);
@@ -1424,11 +1498,16 @@ class Board {
     return h("p", { class: "work-order", title: "Where this task is in the order agents claim from." }, placeInLine(n));
   }
 
+  /** Put a ? in `part`'s heading that asks the Concierge about the whole of it. */
+  private helped(part: HTMLElement, what: string): HTMLElement {
+    return withHelpAsk(part, part.querySelector("h3")!, what);
+  }
+
   /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
    *  are held, waiting on the person, kept for the host's approval or lessons. */
   private claimable(backlog: Bead[], byId: Map<string, Bead>): HTMLElement {
     const n = backlog.filter((b) => claimableNow(b, byId)).length;
-    const count = h("p", { class: "lane-claimable", title: "Tasks an agent may claim now: open, not held, waiting on no open task, and not kept for you, the host's approval, an access agents lack, or a lesson." }, `${n} claimable now`);
+    const count = h("p", { class: "lane-claimable", title: "Tasks an agent may claim now: open, not held, waiting on no open task, with no open child task, and not kept for you, the host's approval, an access agents lack, or a lesson." }, `${n} claimable now`);
     if (!this.order.size) return count;
     const note = h("p", { class: "lane-order-note" }, "Your tasks share one line with the host's. An agent asking for its next task gets the highest priority first, then by epic order, then the oldest.");
     return h("div", {}, count, note);
@@ -1439,8 +1518,7 @@ class Board {
     if (this.error && !this.presentation && (!this.beads || isNoBeads(this.error.message))) return [this.errorState(this.error)];
     if (!this.beads && !this.presentation) return [this.state("Loading tasks…")];
     const known = this.beads ?? [];
-    const model = buildBoard(known, this.filter, this.labelFilter);
-    this.filter = model.filter;
+    const model = buildBoard(known, this.labelFilter);
     const now = Date.now();
     const working = model.columns.in_progress;
     // Until the comment times arrive, an age is a guess: the filter waits for them. An epic is
@@ -1448,9 +1526,8 @@ class Board {
     if (!this.readingAges()) model.columns.in_progress = working.filter((b) => isEpic(b) || keptByStale(this.moved(b), now, this.staleFilter));
     this.staleHidden = working.length - model.columns.in_progress.length;
     this.drawnStale = this.staleKey(known, now);
-    // #N is a place in the stored rank among open epics: a closed epic shown as the filter
-    // isn't counted, and an epic shown first for its P0 keeps its own number.
-    const open = epicRankOrder(known);
+    // #N is a place in the stored rank among open epics: an epic shown first for its P0 keeps its own number.
+    this.ranks = epicRankOrder(known);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
@@ -1466,9 +1543,6 @@ class Board {
       h(
         "div",
         { class: "board-main" },
-        model.epics.length
-          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e) => this.epicCard(e, open.indexOf(e.epic.id), byId)))
-          : null,
         h(
           "div",
           { class: "lanes" },
@@ -1479,7 +1553,7 @@ class Board {
             // Counted before the stale filter: with tasks hidden, the ones it held back are hidden too.
             const kindHidden = hiddenByKindText((key === "in_progress" ? working : model.columns[key]).filter((b) => !keptByKind(b, this.kinds)));
             const { shown, hidden, count } = laneSummary(all, key === "done" ? DONE_SHOWN : Infinity);
-            return h(
+            return this.helped(h(
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
               h("h3", {}, title, h("span", {}, count)),
@@ -1495,7 +1569,7 @@ class Board {
                 facetHidden ? h("p", { class: "more" }, facetHidden) : null,
                 all.length === 0 && !kindHidden && !facetHidden && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
-            );
+            ), `the ${title} lane`);
           }),
         ),
       ),
@@ -1870,40 +1944,6 @@ class Board {
     return form;
   }
 
-  private epicCard(s: EpicSummary, index: number, byId: Map<string, Bead>): HTMLElement {
-    const on = this.filter === s.epic.id;
-    // A closed epic shows only while it is the filter: it has no place in the order.
-    const ranked = s.epic.status !== "closed";
-    const movable = ranked && !this.room;
-    const b = h(
-      "button",
-      {
-        type: "button",
-        class: `epic${on ? " on" : ""}`,
-        "aria-pressed": String(on),
-        "data-epic": s.epic.id,
-        ...(movable ? { "data-drag": "" } : {}),
-        ...(s.p0 ? { "data-p0": "" } : {}),
-        title: on ? "Show all tasks" : `Show only “${s.epic.title}”`,
-        [CONTEXT_ATTR]: JSON.stringify(epicContext(s.epic, s.done, s.total, s.blocked)),
-      },
-      ranked ? this.rankBadge(s.epic, index + 1) : null,
-      h("div", { class: "head" }, this.identityPill(s.epic, byId, { passive: true }), this.riskPill(s.epic)),
-      h("p", { class: "t" }, s.epic.title),
-      epicBoard(s.strip, (id) => void this.open(id)),
-      h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
-    );
-    b.addEventListener("click", () => {
-      this.filter = toggleFilter(this.filter, s.epic.id);
-      // Filtering to an epic opens its panel too; clearing the filter closes it.
-      if (this.filter) void this.open(s.epic.id);
-      else if (this.detail?.id === s.epic.id) this.close();
-      else this.render();
-    });
-    if (movable) b.addEventListener("pointerdown", (e) => this.pressEpic(e, s.epic, b));
-    return b;
-  }
-
   /** "#N" in the epic's corner; on the host's board it opens the menu that changes it. */
   private rankBadge(epic: Bead, n: number): HTMLElement {
     const badge = h("span", { class: "rank" }, `#${n}`);
@@ -1957,7 +1997,7 @@ class Board {
     );
   }
 
-  /** Open epics in rank order (the column shows those holding a P0 above the rest). */
+  /** Open epics in rank order (the lanes show those holding a P0 above the rest). */
   private epicOrder(): string[] {
     return epicRankOrder(this.beads ?? []);
   }
@@ -2030,67 +2070,6 @@ class Board {
     return result;
   }
 
-  /** Press on an epic: past a few pixels it is lifted and dropped between the others. */
-  private pressEpic(down: PointerEvent, epic: Bead, card: HTMLElement) {
-    if (down.button !== 0 || down.altKey || down.metaKey || down.ctrlKey) return;
-    const start = { x: down.clientX, y: down.clientY };
-    let ghost: HTMLElement | null = null;
-    let to = -1;
-    const others = () => [...this.el.querySelectorAll<HTMLElement>(".epics .epic[data-drag]")].filter((e) => e.dataset.epic !== epic.id);
-    /** Marks where the drop lands: above `below`, or after the last epic when it's null. */
-    const mark = (below: HTMLElement | null | undefined) => {
-      const list = others();
-      list.forEach((e, i) => {
-        e.classList.toggle("drop-before", e === below);
-        e.classList.toggle("drop-after", below === null && i === list.length - 1);
-      });
-    };
-    const moveAt = (e: PointerEvent) => {
-      if (!ghost) {
-        if (!isDrag(start, { x: e.clientX, y: e.clientY }, 4)) return;
-        ghost = card.cloneNode(true) as HTMLElement;
-        ghost.className = "epic epic-ghost";
-        ghost.style.width = `${card.offsetWidth}px`;
-        document.body.append(ghost);
-        card.classList.add("lifted");
-        document.documentElement.classList.add("yk-card-drag");
-      }
-      ghost.style.transform = `translate(${e.clientX + 4}px, ${e.clientY + 4}px)`;
-      // The epic it lands above sets the place. The column shows epics holding a P0 first, out
-      // of rank order, so landing among them means the top; among the rest, the rank order.
-      const below =
-        others().find((o) => {
-          const r = o.getBoundingClientRect();
-          return r.top + r.height / 2 >= e.clientY;
-        }) ?? null;
-      const rest = this.epicOrder().filter((id) => id !== epic.id);
-      to = below === null ? rest.length : below.hasAttribute("data-p0") ? 0 : rest.indexOf(below.dataset.epic!);
-      mark(below);
-    };
-    /** Ends the drag either way; only a drop (not a cancelled gesture) moves the epic. */
-    const end = (drop: boolean) => {
-      window.removeEventListener("pointermove", moveAt, true);
-      window.removeEventListener("pointerup", up, true);
-      window.removeEventListener("pointercancel", cancel, true);
-      if (!ghost) return;
-      ghost.remove();
-      card.classList.remove("lifted");
-      document.documentElement.classList.remove("yk-card-drag");
-      mark(undefined);
-      if (!drop) return;
-      // The click this drag ends in would toggle the filter.
-      const stop = (c: Event) => c.stopPropagation();
-      window.addEventListener("click", stop, { capture: true, once: true });
-      setTimeout(() => window.removeEventListener("click", stop, true), 0);
-      if (to >= 0) void this.rerank(epic.id, to);
-    };
-    const up = () => end(true);
-    const cancel = () => end(false);
-    window.addEventListener("pointermove", moveAt, true);
-    window.addEventListener("pointerup", up, true);
-    window.addEventListener("pointercancel", cancel, true);
-  }
-
   /** Reference controls stop at their own action, even inside a clickable card. */
   private references(text: string): (HTMLElement | string)[] {
     const beads = this.beads ?? [];
@@ -2147,25 +2126,33 @@ class Board {
     return el;
   }
 
-  /** An epic in the lane its tasks put it in. It drags only between Backlog and In progress (epicDrop). */
+  /** An epic in the lane its tasks put it in: a stack of cards with its #N and its tasks' mini
+   *  board. It drags only between Backlog and In progress (epicDrop); the #N opens the rank menu. */
   private laneEpicCard(b: Bead, byId: Map<string, Bead>): HTMLElement {
     const s = summarizeEpic(b, this.beads ?? [], byId);
     const column = statusColumn(b, this.beads ?? [], byId);
+    const rank = this.ranks.indexOf(b.id);
     const el = h(
       "article",
       {
         class: "card epic-card",
         "data-bead": b.id,
         "data-bead-id": b.id,
+        "data-epic": b.id,
         "data-status": column,
         ...(this.room ? {} : { "data-drag": "" }),
         [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
       },
+      rank >= 0 ? this.rankBadge(b, rank + 1) : null,
+      h("p", { class: "epic-kind" }, "EPIC"),
       h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
       // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
       columnOf(b, byId) === "blocked" ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
-      h("p", { class: "line" }, s.line),
+      epicBoard(s.strip, (id) => void this.open(id)),
+      h("div", { class: "epic-foot" },
+        h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
+        h("span", { class: "epic-status", style: `--dot: ${beadMark(b, this.beads ?? [], byId).color}` }, h("i", { "aria-hidden": "true" }), columnTitle(column))),
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
@@ -2570,7 +2557,9 @@ class Board {
         b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
-        isEpic(known) && this.links.discussion ? this.discussionSection(b.id, byId) : this.mentionsSection(b.id),
+        this.filesSection(known),
+        // The card's comments sit in its discussion with the chat's messages about it, by time.
+        this.discussionSection(assignee, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments),
         // Each child as its task ID pill, under its status column.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
           const child = byId.get(id)!;
@@ -2579,8 +2568,10 @@ class Board {
           return pill;
         }) : null,
         this.server ? null : this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
+        // The host's own card only: a guest's snapshot and the project server carry no epic comments.
+        this.server || this.room ? null : this.inheritedSection(parent, byId),
         // The host's snapshot carries no comments: say so rather than count none.
-        ...(this.server ? [this.serverComments(b, data.comments)] : this.room ? [h("p", { class: "muted" }, "Comments stay on the project owner's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, this.withPosted(b.id, data.comments))),
+        this.server ? null : this.room ? h("p", { class: "muted" }, "Comments stay on the project owner's Mac.") : fromList ?? this.auditSection(b, splitComments(this.withPosted(b.id, data.comments)).notes),
       ].filter((n): n is HTMLElement => n !== null);
     }
     const head = this.taskHeader(id, data);
@@ -2589,20 +2580,10 @@ class Board {
       : held && this.readingDetails.has(id) ? h("p", { class: "task-updating", role: "status" }, "Updating…")
       : null;
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, needsYouSection, note, ...body));
-    for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
+    for (const text of panel.querySelectorAll<HTMLElement>(".desc, .card-comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     if (this.canvas) panel.hidden = true;
     else closesOnEscape(panel, () => void this.close());
     return panel;
-  }
-
-  private commentRow(c: BeadDetail["comments"][number]): HTMLElement {
-    return h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text)));
-  }
-
-  /** The task's comments from the server, which keeps no log of changes apart from them. */
-  private serverComments(b: Bead, all: BeadDetail["comments"]): HTMLElement {
-    const shown = newestComments(this.withPosted(b.id, all));
-    return this.taskSection(`Comments (${shown.length})`, ...(this.fixed ? [] : [this.commentBox(b)]), ...shown.map((c) => this.commentRow(c)));
   }
 
   private async create(title: string): Promise<boolean> {
@@ -2623,13 +2604,6 @@ class Board {
     if (this.detail?.id === b.id) await this.reload(b.id);
   }
 
-  /** Comments, then the audit log of notes marked "Log:" and Accountable changes. */
-  private commentsAndLog(b: Bead, all: BeadDetail["comments"]): HTMLElement[] {
-    const { comments, notes } = splitComments(all);
-    const section = this.taskSection(`Comments (${comments.length})`, this.commentBox(b), ...newestComments(comments).map((c) => this.commentRow(c)));
-    return [section, this.auditSection(b, notes)];
-  }
-
   /** The audit log of `b`: how it was made, then its log notes, Accountable changes and the
    *  changes bd recorded to its status, priority and assignee, closed until opened. */
   private auditSection(b: Bead, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
@@ -2640,7 +2614,7 @@ class Board {
     const role = (id: string) => {
       if (id === p?.hostId) return "project owner";
       const r = roles.get(id);
-      return !p ? undefined : !r ? "left" : r === "not let in" ? r : r[0].toUpperCase() + r.slice(1);
+      return !p ? undefined : !r ? "left" : r === "not let in" ? r : roleLabel(r);
     };
     const fields = this.fieldChanges.get(b.id);
     const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role, createdEntry(b), Array.isArray(fields) ? fields : []);
@@ -2713,9 +2687,14 @@ class Board {
     if (canApprove) {
       const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here; the Concierge is told too` }, "Approve");
       approve.disabled = this.posting;
-      approve.addEventListener("click", () => void this.comment(b, APPROVED, true));
+      approve.addEventListener("click", () => void this.comment(b, APPROVED));
       actions.push(approve);
     }
+    // The move Share offers, here where the task asks for it, so the person needn't find the menu.
+    const offersMove = plan.appAction === "move-live" && !this.room;
+    if (offersMove) this.drawnMove = liveServerMoveKey(this.project);
+    const move = offersMove ? liveServerMove(this.project) : null;
+    if (move) actions.push(h("span", { class: "unblock-move" }, move));
     const buttons = actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null;
     const explanation = plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null;
     const knownBlocker = plan.blockers.length || b.labels.includes("stalled") ? plan.why : null;
@@ -2781,7 +2760,7 @@ class Board {
       if (entry === host) return "project owner";
       if (typeof entry === "string") return undefined;
       const role = roles.get(entry.id);
-      return !role ? "left" : role === "not let in" ? role : role[0].toUpperCase() + role.slice(1);
+      return !role ? "left" : role === "not let in" ? role : roleLabel(role);
     });
     const identity = { members: p.members, priorNames: p.memberNames, hostId };
     const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor, identity);
@@ -2873,10 +2852,11 @@ class Board {
     return chip;
   }
 
-  /** Pictures live together in Media; their captions never expose encoded bytes in the prose. */
-  private mediaProse(text: string): HTMLElement[] {
+  /** Pictures live together in Media; their captions never expose encoded bytes in the prose.
+   *  `markdown`: the text is a chat message, drawn as the chat draws it. */
+  private mediaProse(text: string, markdown = false): HTMLElement[] {
     const imageLine = text.includes("data:image/") && text.split("\n").some((line) => /^!\[[^\]\n]*\]\(data:image\//.test(line.trim()));
-    if (!imageLine) return [h("span", {}, ...this.references(text))];
+    if (!imageLine && !markdown) return [h("span", {}, ...this.references(text))];
     const blocks = parseMarkdown(text);
     const inline = (xs: Inline[]): (HTMLElement | string)[] => xs.flatMap((x): (HTMLElement | string)[] => {
       if (x.kind === "text") return this.references(x.text);
@@ -2888,6 +2868,7 @@ class Board {
         link.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
         return [link];
       }
+      if (x.kind === "doc") return [docLink(x.path, [inlineText(x.children)], { call: this.call, project: this.project.id, guest: !!this.room })];
       return [h(x.kind, {}, ...inline(x.children))];
     });
     const draw = (b: Block): HTMLElement[] => {
@@ -2917,91 +2898,9 @@ class Board {
     return taskMediaGrid(images, this.project.id, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { id: this.project.id, url }), show: key => this.links.show(key) });
   }
 
-  /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
-  private mentionsSection(id: string): HTMLElement {
-    const found = this.links.mentions(id);
-    this.drawnMentions = found.map((mention) => ({ ...mention }));
-    if (!found.length) return h("p", { class: "muted mentions-none" }, "Mentions: 0");
-    const toggle = h("button", { type: "button", class: "mentions-toggle", "aria-expanded": String(this.mentionsOpen) }, icon(this.mentionsOpen ? ChevronDown : ChevronRight, 14), `Mentioned in chat (${found.length})`);
-    toggle.addEventListener("click", () => {
-      this.mentionsOpen = !this.mentionsOpen;
-      this.render();
-      // The drawer is rebuilt: keep the keyboard on the toggle.
-      this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")?.focus();
-    });
-    const pills = this.mentionsOpen ? this.snippetPills() : null;
-    const list = pills
-      ? h(
-          "ul",
-          { class: "mentions-list" },
-          ...found.map((m) => {
-            const expanded = this.expandedMentions.has(m.key);
-            const jump = messagePill(m.key, (key) => this.links.show(key));
-            jump.classList.add("mention-jump");
-            jump.dataset.msg = m.key;
-            const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
-            const bodyId = `mention-${encodeURIComponent(id)}-${encodeURIComponent(m.key)}`;
-            const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded), "aria-label": `Message from ${m.who}: ${snippet.textContent}`, "aria-controls": bodyId }, snippet);
-            const full = h("div", { class: "mention-full", id: bodyId });
-            full.hidden = !expanded;
-            if (expanded) full.append(...this.mentionBody(m.text));
-            item.addEventListener("click", () => {
-              const open = item.getAttribute("aria-expanded") !== "true";
-              if (open) this.expandedMentions.add(m.key);
-              else this.expandedMentions.delete(m.key);
-              item.setAttribute("aria-expanded", String(open));
-              full.hidden = !open;
-              if (open) full.replaceChildren(...this.mentionBody(m.text));
-            });
-            const images = parseMarkdown(m.text).filter((b) => b.kind === "image");
-            const media = images.length ? h("div", { class: "mention-media" }, ...images.map((b) => messageImage(b.src, b.alt, this.project.id))) : null;
-            return h("li", {}, media, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
-          }),
-        )
-      : null;
-    return h("section", { class: "mentions-in-chat" }, toggle, list);
-  }
-
-  /** Full message blocks can open their references; collapsed excerpts remain one expand control. */
-  private mentionBody(text: string): HTMLElement[] {
-    const inline = this.snippetPills(true);
-    const draw = (block: Block): HTMLElement => {
-      if (block.kind === "quote") return h("blockquote", { class: "md-quote" }, ...block.blocks.map(draw));
-      if (block.kind === "table") return markdownTable(block, inline);
-      if (block.kind === "image") return h("p", {}, block.alt);
-      if (block.kind === "p") return h("p", {}, ...inline(block.inline));
-      if (block.kind === "code") return h("pre", {}, h("code", {}, pageSummary(block) ?? block.text));
-      const items = block.items.map((item) => h("li", {}, ...inline(item)));
-      return block.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(block.start) }, ...items);
-    };
-    return parseMarkdown(text).map(draw);
-  }
-
-  /** Draws a message's words as they read in the chat: bold, italic and code kept, the board's
-   *  bead ids as pills. Nothing in the collapsed excerpt is a control of its own. */
-  private snippetPills(interactive = false): (xs: Inline[]) => (Node | string)[] {
-    const beads = this.beads ?? [];
-    const byId = new Map(beads.map((b) => [b.id, b]));
-    const known = new Set(byId.keys());
-    const runs = (x: Inline): (Node | string)[] => {
-      switch (x.kind) {
-        case "text":
-          return messageReferences(x.text, (id) => this.links.show(id), (text) => splitBeadIds(text, known).map((r) => {
-            if (!r.bead) return r.text;
-            return this.identityPill(byId.get(r.text)!, byId, { passive: !interactive });
-          })).map((node) => !interactive && node instanceof HTMLButtonElement
-            ? h("span", { class: node.className, title: node.title, role: "img", "aria-label": node.getAttribute("aria-label") ?? node.title }, ...Array.from(node.childNodes))
-            : node);
-        case "code":
-          return [h("code", {}, x.text)];
-        case "strong":
-        case "em":
-          return [h(x.kind, {}, ...x.children.flatMap(runs))];
-        case "link":
-          return x.children.flatMap(runs);
-      }
-    };
-    return (xs) => xs.flatMap(runs);
+  private filesSection(b: Bead): HTMLElement | null {
+    this.drawnFiles = this.links.cardFilesKey?.(b.id) ?? "";
+    return this.links.cardFiles?.(b.id, isEpic(b)) ?? null;
   }
 
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
@@ -3011,24 +2910,26 @@ class Board {
       if (this.detail) this.render();
       return;
     }
+    // The move a task offers redraws as Share's does: asked, moving, then moved.
+    if (this.drawnMove !== null && this.drawnMove !== liveServerMoveKey(this.project)) {
+      // A keyboard press of the move keeps focus on what replaces it (Move sharing, after the first press).
+      const onMove = !!document.activeElement?.closest(".drawer .unblock-move");
+      this.render();
+      if (onMove) this.el.querySelector<HTMLElement>(".drawer .unblock-move button")?.focus();
+      return;
+    }
     const id = this.detail?.id;
     // Only a panel that drew the section (not one still loading or failed) can be stale.
-    if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none, .drawer .epic-discussion")) return;
+    if (!id || !this.el.querySelector(".drawer .card-discussion")) return;
     const data = this.snapshot ? this.shared(id) : this.detail?.data;
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
     const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
-    const sameDiscussion = !this.el.querySelector(".drawer .epic-discussion") || discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion;
-    if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia && sameDiscussion) return;
+    const sameFiles = (this.links.cardFilesKey?.(id) ?? "") === this.drawnFiles;
+    if (sameMedia && sameFiles && discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion) return;
     const focused = document.activeElement as HTMLElement | null;
     const onPill = focused?.closest(".discussion-list") ? focused.dataset.msg : undefined;
-    const onToggle = focused?.classList.contains("mentions-toggle");
-    const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
-    const control = focused?.classList.contains("mention-jump") ? ".mention-jump" : ".mention-expand";
     this.render();
-    const target = onToggle
-      ? this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")
-      : onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`)
-      : onPill ? this.el.querySelector<HTMLElement>(`.drawer .discussion-list .msg-pill[data-msg="${CSS.escape(onPill)}"]`) : null;
+    const target = onPill ? this.el.querySelector<HTMLElement>(`.drawer .discussion-list .msg-pill[data-msg="${CSS.escape(onPill)}"]`) : null;
     target?.focus();
     // The outer app render can reparent the board after this redraw, blurring its new control.
     if (target) queueMicrotask(() => {
@@ -3057,38 +2958,44 @@ class Board {
   }
 
   /**
-   * An epic's discussion: the project chat's messages about it with their replies, each with the
-   * tasks filed from it, and a box that posts to the chat about the epic.
+   * A task's or epic's discussion: the project chat's messages about it with their replies, each
+   * with the tasks filed from it, its `comments` among them by time, and a box that posts to the
+   * chat about it. `comments` is null while they aren't known yet: then nothing is counted.
    */
-  private discussionSection(id: string, byId: Map<string, Bead>): HTMLElement {
-    const lines = this.links.discussion?.(id) ?? [];
-    this.drawnDiscussion = discussionSignature(lines);
-    this.drawnMentions = this.links.mentions(id).map((mention) => ({ ...mention }));
+  private discussionSection(b: Bead, byId: Map<string, Bead>, comments: readonly BeadDetail["comments"][number][] | null): HTMLElement {
+    const id = b.id;
+    const chatLines = this.links.discussion?.(id) ?? [];
+    // A redraw compares the chat's part alone: comments change only with a read, which redraws.
+    this.drawnDiscussion = discussionSignature(chatLines);
+    const lines = withComments(chatLines, comments ?? []);
+    const kind = isEpic(b) ? "epic" : "task";
     const filed = citedMessages(this.beads ?? []);
     const list = h("ol", { class: "discussion-list" }, ...lines.map((l) => {
       // A task cites the message its ask came in, so its pill sits under that message.
-      const tasks = l.reply ? [] : (filed.get(l.turn) ?? []).filter((t) => t !== id).flatMap((t) => byId.get(t) ?? []);
-      const jump = messagePill(l.key, (key) => this.links.show(key));
-      jump.dataset.msg = l.key;
-      if (l.agent) {
+      const tasks = l.reply || l.comment ? [] : (filed.get(l.turn) ?? []).filter((t) => t !== id).flatMap((t) => byId.get(t) ?? []);
+      // A comment is on the card itself: there is no chat message to open.
+      const jump = l.comment ? null : messagePill(l.key, (key) => this.links.show(key));
+      if (jump) jump.dataset.msg = l.key;
+      if (jump && l.agent) {
         jump.title = "Show in the agent-to-agent chat log";
         jump.setAttribute("aria-label", `${jump.textContent}. ${jump.title}`);
       }
-      return h("li", { class: `discussion-line${l.reply ? " reply" : ""}`, "data-msg": l.key },
-        h("div", { class: "who" }, h("b", {}, l.who), ` ${when(new Date(l.at).toISOString())}`, jump),
-        h("div", { class: "text" }, ...this.mediaProse(l.text)),
+      return h("li", { class: `discussion-line${l.reply ? " reply" : ""}${l.comment ? " card-comment" : ""}`, "data-msg": l.key },
+        h("div", { class: "who" }, h("b", {}, l.who), Number.isFinite(l.at) ? ` ${when(new Date(l.at).toISOString())}` : "", jump),
+        h("div", { class: "text" }, ...this.mediaProse(l.text, !l.comment)),
         tasks.length ? h("div", { class: "discussion-tasks" }, h("span", { class: "muted" }, "Filed from this:"), ...tasks.map((t) => this.identityPill(t, byId))) : null);
     }));
-    const empty = lines.length ? null : h("p", { class: "muted" }, "No messages about this epic yet.");
-    return h("section", { class: "task-section epic-discussion", "data-task-section": "discussion" },
-      h("h3", {}, `Discussion (${lines.length})`), empty, lines.length ? list : null, this.discussionBox(id));
+    const empty = lines.length || !comments ? null : h("p", { class: "muted" }, `No messages about this ${kind} yet.`);
+    return h("section", { class: `task-section card-discussion${isEpic(b) ? " epic-discussion" : ""}`, "data-task-section": "discussion" },
+      h("h3", {}, comments ? `Discussion (${lines.length})` : "Discussion"), empty, lines.length ? list : null, this.discussionBox(id, isEpic(b), b.assignee));
   }
 
-  /** Posts to the project chat about the epic: a person or an agent answers as in the chat. */
-  private discussionBox(id: string): HTMLElement | null {
+  /** Posts to the project chat about the card: a person or an agent answers as in the chat. */
+  private discussionBox(id: string, epic: boolean, holder: string | null): HTMLElement | null {
     const discuss = this.links.discuss;
     if (!discuss || this.links.mayDiscuss?.() === false) return null;
-    const text = h("textarea", { name: "discussion", rows: "3", placeholder: "Message about this epic…", "aria-label": "Message about this epic" });
+    const about = `Message about this ${epic ? "epic" : "task"}`;
+    const text = h("textarea", { name: "discussion", rows: "3", placeholder: `${about}…`, "aria-label": about });
     text.value = this.discussionDrafts.get(id) ?? "";
     text.addEventListener("input", () => {
       this.discussionDrafts.set(id, text.value);
@@ -3106,7 +3013,7 @@ class Board {
       this.render();
       let failure: string | null;
       try {
-        failure = await discuss(id, words);
+        failure = await discuss(id, words, epic, holder);
       } catch {
         failure = "Not sent.";
       } finally {
@@ -3126,25 +3033,6 @@ class Board {
     });
     text.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit();
-    });
-    return form;
-  }
-
-  /** Details and comments alike are bead comments; each is also sent to the Concierge. */
-  private commentBox(b: Bead): HTMLElement {
-    const text = h("textarea", { name: "comment", rows: "3", placeholder: "Comment…", "aria-label": "Comment" });
-    text.value = this.draft;
-    text.addEventListener("input", () => (this.draft = text.value));
-    const post = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.posting ? "Posting…" : "Post");
-    post.disabled = this.posting;
-    const form = h("form", { class: "comment-box" }, text, h("div", {}, this.server ? null : h("span", { class: "muted" }, "Also sent to Concierge"), post));
-    const submit = () => void this.comment(b, text.value);
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      submit();
-    });
-    text.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
     });
     return form;
   }
@@ -3253,10 +3141,6 @@ export function closeBoardTask() {
   void current?.closeTask();
 }
 
-function sameMentions(found: BeadMention[], drawn: BeadMention[]): boolean {
-  return found.length === drawn.length && found.every((m, i) => m.key === drawn[i].key && m.text === drawn[i].text && m.who === drawn[i].who && m.at === drawn[i].at);
-}
-
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
 export function boardView(
   project: Project,
@@ -3287,6 +3171,11 @@ export function stopBoard() {
 /** Open a bead's card on the shown board (the chat's bead chips use this). */
 export function openBead(id: string) {
   current?.open(id);
+}
+
+/** The bead a shared link names: its id, and a task or an epic as the link says. */
+function isShared(b: Bead, target: { id: string; kind: "task" | "epic" }): boolean {
+  return b.id === target.id && (target.kind === "epic") === (b.issue_type === "epic");
 }
 
 export function openSharedBead(project: string, id: string, kind: "task" | "epic", onMissing: () => void) {

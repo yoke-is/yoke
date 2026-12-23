@@ -57,6 +57,15 @@ const WHILE_STOPPED: &[&str] = &[
 pub const LOCKED: &str =
     "This Mac's login Keychain is locked. Yoke's node waits until you unlock it.";
 
+/// What stopped a start under way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Halt {
+    /// `agent.stop` for it alone.
+    One,
+    /// A Stop of everything.
+    All,
+}
+
 /// Where the node's key is.
 pub enum KeyState {
     Waiting,
@@ -104,19 +113,27 @@ pub struct Server {
     /// The projects the node follows, each with the last event number it saved. Read and
     /// written only under this lock, by `node.follow` and the connection.
     pub follow: super::uplink::Follow,
+    /// Set once the app has said what to follow since the node started, and cleared by any
+    /// `node.follow` that fails. Until then no output goes: the list the node has may name a project
+    /// the app removed meanwhile.
+    follow_told: bool,
+    /// While the connection is up: its pairing, and the followed projects the server said it has.
+    pub live: Option<(super::pairing::Paired, std::collections::BTreeSet<String>)>,
     /// The server and account the person last confirmed pairing for, until `node.paired`.
     pub pending_pair: Option<super::pairing::Pending>,
     /// The levels the person confirmed starting agents at.
     pub confirmed: super::confirm::Levels,
-    /// The starts a person asked for that aren't saved as starting yet, by request id, each with
-    /// whether a Stop came meanwhile: their runtime is being checked, or the person is being asked.
-    pub pending_starts: HashMap<String, bool>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
+    /// The starts under way, each with the Stop that came since it was asked for, if any: Resume
+    /// doesn't bring those back.
+    starting: HashMap<String, Option<Halt>>,
     /// While a newer node is being installed in this one's place: until when starts are refused.
     pub(super) replacing: Option<Instant>,
     /// The agents this node started.
     pub agents: Agents,
+    /// The tasks they took from the project server.
+    pub work: super::work::Work,
 }
 
 /// What a request needs.
@@ -183,7 +200,9 @@ impl Server {
         log.rotate(now_secs() / 86_400)?;
         let done = Done::open(&dir.join("done.jsonl"))?;
         let stopped = dir.join("stopped.json").exists();
-        let agents = Agents::open(&dir)?;
+        let mut agents = Agents::open(&dir)?;
+        let work = super::work::Work::open(&dir)?;
+        agents.restore(work.agents())?;
         let mut s = Server {
             yoke: yoke.to_path_buf(),
             dir,
@@ -199,14 +218,17 @@ impl Server {
             key: None,
             node_key: KeyState::Waiting,
             uplink: json!({"state": "unpaired"}),
+            live: None,
+            follow_told: false,
             refollow: false,
             follow,
             pending_pair: None,
             confirmed: Default::default(),
-            pending_starts: HashMap::new(),
             waiting: HashMap::new(),
+            starting: HashMap::new(),
             replacing: None,
             agents,
+            work,
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
         for (_, ev) in s.log.since(0)? {
@@ -239,6 +261,27 @@ impl Server {
 
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Whether everything was stopped since start `id` was asked for, resumed or not.
+    pub fn start_stopped(&self, id: &str) -> bool {
+        self.stopped || self.starting.get(id) == Some(&Some(Halt::All))
+    }
+
+    /// Stop start `id` alone, before its agent is saved. Whether it was under way.
+    pub fn cancel_start(&mut self, id: &str) -> bool {
+        match self.starting.get_mut(id) {
+            Some(halt) => {
+                halt.get_or_insert(Halt::One);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether start `id` alone was stopped, by [`Server::cancel_start`].
+    pub fn start_cancelled(&self, id: &str) -> bool {
+        self.starting.get(id) == Some(&Some(Halt::One))
     }
 
     /// Log every new reply and outbox file; how many there were. Old log days and request ids
@@ -313,6 +356,23 @@ impl Server {
     /// The node's own folder.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The room `agent`'s output goes to in the pairing `to`, and from where in it: only while the
+    /// server has said, on this pairing's connection, that it has that project, never while
+    /// everything is stopped, and never before the app has said what to follow since the node
+    /// started.
+    pub fn sends(
+        &self,
+        to: &super::pairing::Paired,
+        agent: &super::agents::Agent,
+    ) -> Option<(String, u64)> {
+        if self.stopped || !self.follow_told {
+            return None;
+        }
+        let (room, from) = self.follow.output(to, agent)?;
+        let (paired, live) = self.live.as_ref()?;
+        (paired == to && live.contains(room)).then(|| (room.to_string(), from))
     }
 
     /// The node's key to sign with, or why there is none yet.
@@ -489,14 +549,17 @@ impl Server {
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 // A node before this asked nobody, so the app sends that one no start that must ask.
                 b["confirms_starts"] = true.into();
+                b["development"] = super::confirm::DEVELOPMENT.into();
                 reply(Message::ok(id, b))
+            }
+            // The app gave up on the install it asked for: starts are taken again at once.
+            "node.replace" if params.get("cancel") == Some(&Value::Bool(true)) => {
+                self.replacing = None;
+                reply(Message::ok(id, json!({"replacing": false})))
             }
             // Decided with the server held, so no start can come between this and the refusals.
             "node.replace" => {
-                let idle = !self.done.any_running() && {
-                    let procs = super::tree::snapshot();
-                    !self.agents.list().iter().any(|a| a.may_run(&procs))
-                };
+                let idle = !self.done.any_running() && self.agents.idle();
                 self.replacing = idle.then(|| Instant::now() + contract::REPLACING_FOR);
                 reply(Message::ok(id, json!({"replacing": idle})))
             }
@@ -506,14 +569,41 @@ impl Server {
                     .get("projects")
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
                 let Some(projects) = projects else {
+                    self.follow_told = false;
                     return reply(Message::error(id, "node.follow sends projects: [room ids]"));
                 };
-                match self.follow.set(&self.dir, &projects) {
+                let ids = match params.get("project_ids") {
+                    None => Default::default(),
+                    Some(v) => match serde_json::from_value(v.clone()) {
+                        Ok(ids) => ids,
+                        Err(_) => {
+                            let e =
+                                "node.follow sends project_ids: {room id: the app's project id}";
+                            self.follow_told = false;
+                            return reply(Message::error(id, e));
+                        }
+                    },
+                };
+                // Only compared: output goes only in a pairing the node's key signed.
+                let to = super::pairing::Paired::unverified(&self.dir);
+                let agents = self.agents.list();
+                let agents: Vec<_> = (agents.iter())
+                    .map(|a| {
+                        let out = fs::metadata(self.agents.output(&a.id));
+                        (a, out.map_or(0, |m| m.len()))
+                    })
+                    .collect();
+                match self.follow.set(&self.dir, &projects, &ids, to, &agents) {
                     Ok(()) => {
                         self.refollow = true;
+                        self.follow_told = true;
                         reply(Message::ok(id, json!({"projects": self.follow.projects})))
                     }
-                    Err(e) => reply(Message::error(id, &e)),
+                    Err(e) => {
+                        // What it follows may have changed: no output goes until a follow saves.
+                        self.follow_told = false;
+                        reply(Message::error(id, &e))
+                    }
                 }
             }
             "stop" | "resume" | "agent.start" | "agent.stop" | "agent.autonomy" | "node.pair"
@@ -526,6 +616,15 @@ impl Server {
                     .and_then(|s| s.check());
                     if let Err(e) = start {
                         return reply(Message::error(id, &e));
+                    }
+                    // Its request is forgotten after IDS_KEPT_DAYS, but the agent can outlive it:
+                    // starting again under its id would take over its record, and Stop couldn't
+                    // find it any more.
+                    if self.agents.may_still_run(id) {
+                        return reply(Message::error(
+                            id,
+                            "An agent with this id may still be running. Start it under another id.",
+                        ));
                     }
                 }
                 if method == "agent.stop" && !params.get("agent").is_some_and(Value::is_string) {
@@ -543,11 +642,28 @@ impl Server {
                         "agent.autonomy names the agent and its autonomy level",
                     ));
                 }
+                // First, so what a Stop names counts as stopped even when nothing can be saved, and
+                // under the lock that takes it, so no Resume comes between.
+                if method == "stop" {
+                    self.starting
+                        .values_mut()
+                        .for_each(|halt| *halt = Some(Halt::All));
+                    let live: Vec<String> =
+                        self.agents.live().iter().map(|a| a.id.clone()).collect();
+                    self.work.stopping(live);
+                } else if method == "agent.stop" {
+                    self.cancel_start(params["agent"].as_str().unwrap_or(""));
+                    self.work
+                        .stopping(params["agent"].as_str().map(String::from));
+                }
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));
                 }
                 if matches!(method, "stop" | "resume") {
                     self.set_stopped(method == "stop")?;
+                }
+                if method == "agent.start" {
+                    self.starting.insert(id.into(), None);
                 }
                 Ok(Step::Run {
                     id: id.into(),
@@ -555,21 +671,24 @@ impl Server {
                     params: params.clone(),
                 })
             }
-            other => reply(Message::error(
-                id,
-                &format!("This Mac's Yoke node doesn't take {other:?}."),
-            )),
+            other => reply(Message::error(id, &contract::not_taken(other))),
         }
     }
 
     /// Record how a request ended; its response, which also goes to each connection waiting
     /// on its id.
     pub fn finish(&mut self, id: &str, state: State, text: String) -> io::Result<Message> {
+        self.starting.remove(id);
         let m = response(&self.done.finish(id, state, text)?);
         for tx in self.waiting.remove(id).unwrap_or_default() {
             let _ = tx.send(m.clone());
         }
         Ok(m)
+    }
+
+    /// Whether the node remembers a request `id`.
+    pub fn has_request(&self, id: &str) -> bool {
+        self.done.get(id).is_some()
     }
 
     /// After [`Step::Wait`]: `None` while `id` still runs, and its final response goes to `tx`

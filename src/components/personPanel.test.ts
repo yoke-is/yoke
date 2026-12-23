@@ -8,7 +8,7 @@ vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => roo
 const dm = vi.hoisted(() => ({ lists: new Map<string, unknown>(), openDm: vi.fn() }));
 vi.mock("../dm", () => ({ dmLists: dm.lists, openDm: dm.openDm }));
 const role = vi.hoisted(() => ({ guest: false }));
-vi.mock("../role", () => ({ isGuestIn: () => role.guest, featuresIn: () => ({ library: true }) }));
+vi.mock("../role", () => ({ admittedOwner: () => null, isGuestIn: () => role.guest, featuresIn: () => ({ library: true }) }));
 const chat = vi.hoisted(() => ({ events: [] as unknown[], turns: [] as unknown[] }));
 vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.events } }, threadTurns: () => chat.turns, writableAgents: () => new Set(["ap"]), beadPriority: () => null }));
 const jump = vi.hoisted(() => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
@@ -110,8 +110,8 @@ describe("person panel", () => {
   it("for the person at this Mac, says Needs you and Only you can do, with their needs-you tasks and checklist, and no Message", async () => {
     const { personDetails } = await import("./personPanel");
     const { h } = await import("../dom");
-    // A checklist item and an agent's on-screen choice both count.
-    hands.rows = [h("ul", { class: "hands-list" }, h("li", {}, "Sign in to Apple")), h("div", { class: "hands-live" }, h("section", { class: "agent-prompt" }, "Allow fern to run tests?"))];
+    // A checklist item and an agent's on-screen choice both count; a choice that closed doesn't.
+    hands.rows = [h("ul", { class: "hands-list" }, h("li", {}, "Sign in to Apple")), h("div", { class: "hands-live" }, h("section", { class: "agent-prompt closed" }, "Overwrite it?"), h("section", { class: "agent-prompt" }, "Allow fern to run tests?"))];
     const els = personDetails(p as never, host);
     const [needs, only] = els;
     expect(needs.querySelector("summary")!.textContent).toBe("Needs you1");

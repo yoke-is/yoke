@@ -54,16 +54,34 @@ export function signinStep(c: WorkerCheck, mac: string, at: { exchanging: boolea
     say: (c.code ? "On the page that opened, sign in and type this code." : "Sign in on the page that opened.") + ` ${here} Yoke checks on its own and goes on when you're done.`,
   };
 }
+/** The fix a worker refusal comes with: turning on Remote Login, or putting this Mac's key on that
+ *  Mac. Matched by the openings of `WORKER_REMOTE_LOGIN_OFF` and the two sign-in sentences in
+ *  src-tauri/src/bridge.rs. */
+export function workerFix(message: string | null | undefined): "remote_login" | "key" | null {
+  if (message?.startsWith("Remote Login is off on that Mac.")) return "remote_login";
+  if (message?.startsWith("That Mac turned down the sign-in.")) return "key";
+  return null;
+}
+/** The one line, run on this Mac, that makes this Mac a key if it has none and puts it on `host`.
+ *  Only for a plain name@address: none for anything else, nor for a part starting with "-", which
+ *  ssh-copy-id would read as an option. */
+export function keyCopyCommand(host: string): string | null {
+  if (!/^[A-Za-z0-9_.@-]+$/.test(host) || host.split("@").some((part) => part.startsWith("-"))) return null;
+  return `test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519; ssh-copy-id -i ~/.ssh/id_ed25519.pub ${host}`;
+}
+/** What turns Remote Login on from Terminal on the worker Mac. */
+export const REMOTE_LOGIN_COMMAND = "sudo systemsetup -setremotelogin on";
 /** Where a worker Mac stands before setup can check it (`first_contact.rs`). */
 export interface WorkerContact {
-  step: "ready" | "trust" | "changed" | "login" | "proxied" | "unreachable";
+  step: "ready" | "trust" | "changed" | "login" | "own_key" | "proxied" | "unreachable";
+  /** Why Yoke won't use a password for this Mac, at `own_key`. */
+  no_password?: "proxied" | "not_own_key" | null;
   address: string;
   fingerprint: string | null;
   key_type: string | null;
-  undo: "trust"[];
+  undo: ("trust" | "authorize")[];
 }
-/** The one-time step a Mac needs before setup goes on, worded for the person; null when none.
- *  A Mac that doesn't let this Mac's key in goes on to setup's check, which says how to fix it. */
+/** The one-time step a Mac needs before setup goes on, worded for the person; null when none. */
 export function contactStep(c: WorkerContact, mac: string): { title: string; say: string } | null {
   if (c.step === "trust") return {
     title: `Is this your ${mac}?`,
@@ -77,6 +95,16 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
     title: `Connect to ${mac} once yourself`,
     say: `Your ssh config reaches ${mac} through another machine, so Yoke can't read the key it offers. Run this in Terminal, check the key ssh shows, and answer yes; then check this Mac again.`,
   };
+  if (c.step === "login") return {
+    title: `Let this Mac connect to ${mac}`,
+    say: `Type the password of your account on ${mac}. Yoke uses it once to add this Mac's SSH key there, so setup never asks again. The password isn't saved. If this Mac has no SSH key yet, Yoke first makes one here, in ~/.ssh, without a passphrase, as Terminal's ssh-keygen would; it stays after an undo. If that Mac doesn't take passwords over SSH, set up the key yourself instead.`,
+  };
+  if (c.step === "own_key") return {
+    title: `Set up this Mac's key on ${mac} yourself`,
+    say: c.no_password === "proxied"
+      ? `Your ssh config reaches ${mac} through another machine, so Yoke won't send your password there. Put this Mac's SSH key on ${mac} yourself (ssh-copy-id in Terminal does it), then go on.`
+      : `Yoke sends your password only to a Mac whose key is in your own known_hosts file, and ${mac}'s isn't there; it may be only in this Mac's shared list. Put this Mac's SSH key on ${mac} yourself (ssh-copy-id in Terminal does it), then go on.`,
+  };
   return null;
 }
 /** The one command that lets ssh itself ask the person to confirm a proxied Mac's key. */
@@ -84,8 +112,9 @@ export function firstSshCommand(address: string): string {
   return /^[\w.@:%-]+$/.test(address) ? `ssh -- ${address} true` : `ssh -- '${address.replace(/'/g, "'\\''")}' true`;
 }
 /** What Undo takes back for a step Yoke did. */
-export const CONTACT_UNDO: Record<"trust", string> = {
+export const CONTACT_UNDO: Record<"trust" | "authorize", string> = {
   trust: "Forget this Mac's key",
+  authorize: "Remove this Mac's key there",
 };
 /** The read-only command that prints, on the worker Mac itself, the fingerprint of the key it offers. */
 export function hostKeyCommand(keyType: string | null): string {
