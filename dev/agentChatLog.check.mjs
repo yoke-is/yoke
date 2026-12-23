@@ -97,6 +97,12 @@ async function pills(page, panel) {
   const bare = panel.locator(`[data-msg="${id(26)}"] > summary .pr-pill`); // Second look at #955
   await bare.waitFor();
   assert.equal(await bare.getAttribute('data-href'), 'https://github.com/yoke-is/yoke/pull/955');
+  // That pill came after its closed line was drawn, and Tab from the line still skips it.
+  const late = panel.locator(`[data-msg="${id(26)}"] > summary`);
+  await late.focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await late.evaluate((s) => s !== document.activeElement && s.contains(document.activeElement)), false, 'Tab from a closed line skips the pill that arrived in it');
+  assert.equal(await bare.evaluate((b) => b.tabIndex), -1);
   // A task opens over the log, which comes back where it was.
   await panel.locator('.agent-chat-log').evaluate((list) => { list.scrollTop = 100; });
   await page.waitForTimeout(100);

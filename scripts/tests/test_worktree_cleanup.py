@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import copy
 import os
 import subprocess
@@ -50,6 +52,7 @@ class CleanupTest(unittest.TestCase):
         self.artifact = self.path / "node_modules"
         self.artifact.mkdir()
         (self.artifact / "cache").write_text("generated")
+        (self.artifact / ".package-lock.json").touch()
         (self.path / "source.ts").write_text("keep this source")
 
     def tearDown(self):
@@ -73,6 +76,7 @@ class CleanupTest(unittest.TestCase):
         target = self.path / "src-tauri" / "target"
         target.mkdir(parents=True)
         (target / "binary").write_bytes(b"old executable")
+        (target / "CACHEDIR.TAG").touch()
         self.assertEqual({r.get("artifact") for r in self.actions()}, set(cleanup.ARTIFACTS))
         self.now += cleanup.DAY
         self.clock_mock.return_value = self.now
@@ -87,6 +91,106 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(deps_row["action"], "skip")
         self.assertFalse(target.exists())
         self.assertTrue(self.artifact.exists())
+
+    def test_a_directory_its_tool_did_not_mark_is_kept_whatever_its_name(self):
+        (self.artifact / ".package-lock.json").unlink()
+        row = self.actions(True)[0]
+        self.assertEqual((row["action"], row["reason"]), ("skip", "no .package-lock.json: not known to be rebuildable"))
+        self.assertTrue(self.artifact.exists())
+
+    def test_one_run_removes_no_more_than_its_limit(self):
+        target = self.path / "src-tauri" / "target"
+        target.mkdir(parents=True)
+        (target / "CACHEDIR.TAG").touch()
+        rows = cleanup.clean(self.reader, True, most=1)["items"]
+        self.assertEqual([r["action"] for r in rows], ["removed", "skip"])
+        self.assertEqual(rows[1]["reason"], "this run's limit of 1 is reached")
+        self.assertTrue(self.artifact.exists())
+        with self.assertRaises(ValueError):
+            cleanup.clean(self.reader, True, most=0)
+
+    def test_the_manifest_names_each_removal_before_and_after_and_the_report_measures_the_disk(self):
+        manifest = self.root / "manifest.jsonl"
+        free = iter((100, 175))
+        with patch.object(cleanup.shutil, "disk_usage", side_effect=lambda _: SimpleNamespace(free=next(free))):
+            with patch.object(cleanup, "remove_artifact", wraps=cleanup.remove_artifact) as remove:
+                remove.side_effect = lambda *a: (self.assertIn('"removing"', manifest.read_text()), cleanup.shutil.rmtree(a[0]))[1]
+                report = cleanup.clean(self.reader, True, manifest=manifest)
+        self.assertEqual(report["free_bytes"], {"before": 100, "after": 175})
+        rows = [cleanup.json.loads(line) for line in manifest.read_text().splitlines()]
+        self.assertEqual([r["action"] for r in rows], ["removing", "removed"])
+        self.assertEqual({(r["worktree"], r["artifact"], r["head"]) for r in rows}, {(str(self.path), "node_modules", "1" * 40)})
+
+    def test_a_manifest_that_cannot_be_written_refuses_the_run(self):
+        with self.assertRaises(OSError):
+            cleanup.clean(self.reader, True, manifest=self.root / "missing" / "manifest.jsonl")
+        self.assertTrue(self.artifact.exists())
+        with patch.object(cleanup, "record", side_effect=OSError("disk full")):
+            report = cleanup.clean(self.reader, True, manifest=self.root / "manifest.jsonl")
+        self.assertEqual([r["action"] for r in report["items"]], ["skip"])
+        self.assertIn("disk full", report["stopped"])
+        self.assertTrue(self.artifact.exists())
+
+    def test_a_manifest_lost_after_a_removal_keeps_it_in_the_report_and_stops_the_run(self):
+        target = self.path / "src-tauri" / "target"
+        target.mkdir(parents=True)
+        (target / "CACHEDIR.TAG").touch()
+        with patch.object(cleanup, "record", side_effect=[None, OSError("disk full")]):
+            report = cleanup.clean(self.reader, True, manifest=self.root / "manifest.jsonl")
+        self.assertEqual([(r["artifact"], r["action"]) for r in report["items"]], [("src-tauri/target", "removed")])
+        self.assertIn("disk full", report["stopped"])
+        self.assertIn("free_bytes", report)
+        self.assertTrue(self.artifact.exists())
+
+    def test_applying_from_the_command_line_needs_a_manifest(self):
+        with patch.object(cleanup.sys, "argv", ["cleanup", "--root", str(self.root), "--apply"]), \
+                patch.object(cleanup, "clean") as clean, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                cleanup.main()
+        clean.assert_not_called()
+
+    def test_a_stopped_run_exits_non_zero(self):
+        for report, code in (({"items": [], "stopped": "disk full"}, 1), ({"items": []}, 0)):
+            with patch.object(cleanup.sys, "argv", ["cleanup", "--root", str(self.root)]), \
+                    patch.object(cleanup, "Reader"), patch.object(cleanup, "clean", return_value=report), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cleanup.main(), code)
+
+    def test_a_folder_or_link_swapped_in_during_the_claim_gets_no_marker(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        rename = os.rename
+        for link in (False, True):
+            with self.subTest(link=link):
+                expected = cleanup.artifact_info(self.artifact)["inode"]
+                aside = self.root / f"aside-{link}"
+                def swap(source, target):
+                    rename(source, target)
+                    if source == self.artifact.name:
+                        # The original lives on, so what replaces it can't reuse its inode.
+                        rename(target, aside)
+                        os.symlink(outside, target) if link else os.mkdir(target)
+                with patch.object(cleanup.os, "rename", side_effect=swap):
+                    with self.assertRaisesRegex(ValueError, "replaced during claim"):
+                        cleanup.remove_artifact(self.artifact, expected, lambda _: True, ".package-lock.json")
+                self.assertEqual(self.artifact.is_symlink(), link)
+                self.assertEqual(list(self.artifact.iterdir()), [])
+                self.assertEqual(list(outside.iterdir()), [])
+                self.assertEqual((aside / "cache").read_text(), "generated")
+                if not link:
+                    self.artifact.rmdir()
+                    self.artifact.mkdir()
+                    (self.artifact / "cache").write_text("generated")
+
+    def test_a_target_without_its_marker_or_with_a_linked_one_is_kept(self):
+        target = self.path / "src-tauri" / "target"
+        target.mkdir(parents=True)
+        for link in (False, True):
+            if link:
+                (target / "CACHEDIR.TAG").symlink_to(self.path / "source.ts")
+            row = next(r for r in self.actions(True) if r.get("artifact") == "src-tauri/target")
+            self.assertEqual(row["action"], "skip")
+            self.assertTrue(target.exists())
 
     def test_live_cwd_or_executable_or_open_file_protects_the_entire_worktree(self):
         for suffix in ("", "/src-tauri/target/debug/yoke", "/source.ts", "/node_modules/cache"):
@@ -175,6 +279,7 @@ class CleanupTest(unittest.TestCase):
         outside.mkdir()
         (outside / "precious").write_text("leave alone")
         (self.artifact / "cache").unlink()
+        (self.artifact / ".package-lock.json").unlink()
         self.artifact.rmdir()
         self.artifact.symlink_to(outside, target_is_directory=True)
         self.assertEqual(self.actions(True)[0]["action"], "skip")
@@ -214,7 +319,7 @@ class CleanupTest(unittest.TestCase):
         self.artifact.mkdir()
         (self.artifact / "new-work").write_text("live output")
         with self.assertRaisesRegex(ValueError, "changed since inspection"):
-            cleanup.remove_artifact(self.artifact, expected, lambda _quarantine: True)
+            cleanup.remove_artifact(self.artifact, expected, lambda _quarantine: True, ".package-lock.json")
         self.assertTrue((self.artifact / "new-work").exists())
         self.assertTrue((old / "cache").exists())
 
@@ -255,6 +360,7 @@ class CleanupTest(unittest.TestCase):
     def test_partial_removal_failure_restores_the_remaining_artifact_and_reports_error(self):
         def partial(path):
             (Path(path) / "cache").unlink()
+            (Path(path) / ".package-lock.json").unlink()
             raise OSError("injected partial failure")
         with patch.object(cleanup.shutil, "rmtree", side_effect=partial) as remove:
             remove.avoids_symlink_attacks = True
@@ -263,6 +369,9 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(self.artifact.is_dir())
         self.assertFalse(list(self.path.glob(".yoke-cleanup-*")))
         self.assertEqual((self.path / "source.ts").read_text(), "keep this source")
+        self.now += 3 * cleanup.DAY
+        self.clock_mock.return_value = self.now
+        self.assertEqual(self.actions(True)[0]["action"], "removed", "a later run finishes it")
 
     def test_concurrent_replacement_is_kept_alongside_the_claimed_artifact(self):
         expected = cleanup.artifact_info(self.artifact)["inode"]
@@ -271,7 +380,7 @@ class CleanupTest(unittest.TestCase):
             (self.artifact / "replacement").write_text("new output")
             return False
         with self.assertRaisesRegex(RuntimeError, "concurrent replacement"):
-            cleanup.remove_artifact(self.artifact, expected, replaced)
+            cleanup.remove_artifact(self.artifact, expected, replaced, ".package-lock.json")
         self.assertEqual((self.artifact / "replacement").read_text(), "new output")
         retained = list(self.path.glob(".yoke-cleanup-*"))
         self.assertEqual(len(retained), 1)

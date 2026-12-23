@@ -18,7 +18,7 @@ async function logPanel() {
 // The chat view's first import takes seconds on a loaded Mac. Loaded here, under its own limit,
 // it can't time out a test, or leave the next one a half-loaded module.
 beforeAll(async () => {
-  await import("./chatView");
+  await import("./threadTestHelpers");
 }, 60_000);
 
 beforeEach(() => {
@@ -33,7 +33,7 @@ beforeEach(() => {
 
 it("keeps routine agent lines out of the project chat and shows both directions in the agent-to-agent chat log", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const agentChatLogPanel = await logPanel();
   chat.threads.set("p", [
     { type: "sent", id: "human", at: 1, to: "p", label: "AD", text: "Coordinate this" },
@@ -108,7 +108,7 @@ it("separates unsigned guests from the local host", async () => {
 
 it("keeps overlapping human turns grouped with agent conversations out of the chat", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   chat.threads.set("p", [
     { type: "sent", id: "first", at: 1, to: "p", label: "AD", text: "First question" },
     { type: "sent", id: "second", at: 3, to: "p", label: "AD", text: "Second question" },
@@ -152,7 +152,7 @@ it("collapses routine activity to a native one-line summary and retains expansio
 
 it("keeps marked needs-you agent lines expanded and full-color even when routine activity is hidden", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
   chat.threads.set("p", [{ type: "agent_chat", id: "urgent", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `_Unreviewed: its reviewer is unavailable._\n\n${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt on Pool House iMac` }]);
   const view = chatView(p as never);
@@ -164,7 +164,7 @@ it("keeps marked needs-you agent lines expanded and full-color even when routine
 
 it("renders lifecycle and ticket/report labels with both Mac names in the log without changing human styling", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const agentChatLogPanel = await logPanel();
   chat.threads.set("p", [
     { type: "sent", id: "person", at: 1, to: "p", label: "AD", text: "Keep me informed" },
@@ -183,7 +183,7 @@ it("renders lifecycle and ticket/report labels with both Mac names in the log wi
 
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
   const agentChatLogPanel = await logPanel();
   const urgent = { type: "agent_chat" as const, id: "resolved", at: 50, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };
@@ -462,6 +462,35 @@ it("makes a bare pull request number in an agent's line a pill once it is confir
       "https://github.com/team/app/pull/955", "https://github.com/team/yoke-site/pull/957",
     ]);
     expect(preview().textContent).toContain("then #956 and yoke-site");
+  } finally { app.call.mockImplementation(async () => null); }
+});
+
+it("keeps a pill that arrives in a closed line out of the Tab order until the line opens, and in it when the line is open", async () => {
+  const { chat } = await import("../chat");
+  (await import("./agentChatLogPanel")).dropAgentChatLogs(new Set());
+  const agentChatLogPanel = await logPanel();
+  let answer = () => {};
+  const asked = new Promise<void>((resolve) => { answer = resolve; });
+  app.call.mockImplementation((async (cmd: string, args?: { number: number }) => {
+    if (cmd !== "pull_request") return null;
+    await asked;
+    return { repo: "team/app", url: `https://github.com/team/app/pull/${args!.number}`, state: "open" };
+  }) as never);
+  try {
+    const line = (id: string, at: number, number: number) => ({ type: "agent_chat" as const, id, at, from: { name: "AD", project: "p" }, to: { name: "cook", project: "p" }, text: `Second look at #${number}` });
+    chat.threads.set("p", [line("shut", 1, 971), line("open", 2, 972)]);
+    document.body.replaceChildren(agentChatLogPanel(p as never));
+    const row = (id: string) => document.querySelector<HTMLDetailsElement>(`details[data-msg="${id}"]`)!;
+    const pill = (id: string) => row(id).querySelector<HTMLButtonElement>(":scope > summary .pr-pill");
+    const toggle = (id: string, open: boolean) => { row(id).open = open; row(id).dispatchEvent(new Event("toggle")); };
+    toggle("open", true);
+    expect([pill("shut"), pill("open")]).toEqual([null, null]);
+    answer();
+    await vi.waitFor(() => expect([pill("shut"), pill("open")]).not.toContain(null));
+    expect(pill("shut")!.tabIndex).toBe(-1);
+    expect(pill("open")!.tabIndex).toBe(0);
+    toggle("shut", true);
+    expect(pill("shut")!.tabIndex).toBe(0);
   } finally { app.call.mockImplementation(async () => null); }
 });
 

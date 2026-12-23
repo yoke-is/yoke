@@ -13,20 +13,60 @@ pub fn forget_memory(b: &KitchenBridge, id: &str) {
     crate::memory_store::forget_everywhere(b.store().dir(), id);
 }
 
+/// Forgets what Yoke keeps of project `id`'s agents and channels: the agents' names, accounts,
+/// autonomy, model choices and ticket routes, the connected sessions and the channels. Its agents'
+/// owners move to the past. The project is gone either way, so what couldn't be cleared is logged.
+pub fn forget_records(b: &KitchenBridge, id: &str) {
+    let (store, dir) = (b.store(), b.store().dir());
+    let by = b.host_author().name;
+    for (what, done) in [
+        ("agents' names", crate::agents::forget_project(store, id)),
+        ("channels", crate::channels::forget(dir, id)),
+        (
+            "connected sessions",
+            crate::session_members::forget_project(store, id, &by),
+        ),
+        ("agents' owners", crate::owners::forget_project(store, id)),
+        (
+            "agents' accounts",
+            crate::hired_on::forget_project(store, id),
+        ),
+        (
+            "agents' autonomy",
+            crate::agent_autonomy::forget_project(dir, id),
+        ),
+        (
+            "ticket routes",
+            crate::limit_move::forget_ticket_routes(store, id),
+        ),
+        (
+            "model choices",
+            crate::agent_models::forget_project(store, id),
+        ),
+    ] {
+        if let Err(e) = done {
+            eprintln!("yoke: couldn't clear a forgotten project's {what}: {e}");
+        }
+    }
+}
+
 /// Whether project `id`'s Library holds anything, which only Remove, after asking, deletes.
 pub fn library_held(b: &KitchenBridge, id: &str) -> std::io::Result<bool> {
     crate::library::held(b.store().dir(), id)
 }
 
-/// Forgets project `id` without asking: its record, its Memory as [`forget_memory`] does, and its
-/// Library only while that holds nothing, so the only copy of something is never lost. A caller
-/// that could find something there checks [`library_held`] first. A local project's preview sites
-/// are queued for takedown as Remove queues them; the caller starts `crate::preview_cleanup::start`
-/// when the project may have deployed, and otherwise the next launch or Resume runs the queue.
+/// Forgets project `id` without asking: its record, its Memory as [`forget_memory`] does, what is
+/// kept of its agents and channels ([`forget_records`]), and its Library only while that holds
+/// nothing, so the only copy of something is never lost. Its sketch history stays for the same
+/// reason: only Remove deletes it. A caller that could find something in the Library checks
+/// [`library_held`] first. A local project's preview sites are queued for takedown as Remove queues
+/// them; the caller starts `crate::preview_cleanup::start` when the project may have deployed, and
+/// otherwise the next launch or Resume runs the queue.
 pub fn remove_unasked(b: &KitchenBridge, id: &str) -> std::io::Result<()> {
     b.store()
         .remove_project_with_preview_cleanup(id, &crate::relay::base())?;
     forget_memory(b, id);
+    forget_records(b, id);
     match crate::library::forget_if_empty(b.store().dir(), id) {
         Ok(true) => {}
         Ok(false) => eprintln!("yoke: kept a forgotten project's Library, which holds items"),
@@ -56,9 +96,105 @@ pub(crate) mod tests {
         b.store().dir().join("library").join(id)
     }
 
+    /// What Yoke keeps of project `id`'s agents and channels, one of each.
+    fn seed_records(b: &KitchenBridge, id: &str) {
+        let (store, dir) = (b.store(), b.store().dir());
+        crate::agents::set_alias(store, id, "dev", "Ada").unwrap();
+        crate::channels::add(dir, id, "Plans", None, None, "Host").unwrap();
+        let sessions = dir.join("session-members.json");
+        let mut all: serde_json::Value = crate::store::read_json(&sessions)
+            .unwrap()
+            .unwrap_or_else(|| serde_json::json!({}));
+        all[id] = serde_json::json!([{ "name": "laptop", "by": "Host", "at": 1 }]);
+        crate::store::write_json(&sessions, &all).unwrap();
+        let ana = crate::owners::Who {
+            name: "Ana".into(),
+            user_id: None,
+        };
+        crate::owners::hired(store, id, "dev", Some(ana)).unwrap();
+        crate::hired_on::hired(store, id, "dev", Some("work")).unwrap();
+        let level = crate::agent_autonomy::Setting {
+            level: Some(crate::risk::Autonomy::Intern),
+            ..Default::default()
+        };
+        crate::agent_autonomy::set(
+            dir,
+            &crate::risk::Definitions::default(),
+            id,
+            "dev",
+            level,
+            "Host",
+            false,
+            0,
+        )
+        .unwrap();
+        let route = crate::limit_move::TicketRoute {
+            ticket: "t-2".into(),
+            cook: "dev-2".into(),
+            at: 1,
+        };
+        crate::limit_move::record_ticket_move(store, id, "t-1", route).unwrap();
+        let opus = crate::agents::Profile {
+            model: Some("opus".into()),
+            ..Default::default()
+        };
+        crate::agent_models::remember(store, id, "claude", &opus).unwrap();
+    }
+
+    /// Which of the records [`seed_records`] made still name project `id`.
+    fn records(b: &KitchenBridge, id: &str) -> Vec<&'static str> {
+        let dir = b.store().dir();
+        let names = |file: &str, under: Option<&str>| {
+            let all: serde_json::Value = crate::store::read_json(&dir.join(file))
+                .unwrap()
+                .unwrap_or_default();
+            !under.map_or(&all, |k| &all[k])[id].is_null()
+        };
+        [
+            ("agents' names", names("agents.json", Some("projects"))),
+            ("channels", dir.join(format!("channels/{id}.json")).exists()),
+            (
+                "channels' log",
+                dir.join(format!("channels/{id}.jsonl")).exists(),
+            ),
+            ("sessions", names("session-members.json", None)),
+            ("owners", names("owners.json", Some("projects"))),
+            ("agents' accounts", names("hired-on.json", None)),
+            ("autonomy", names("agent-autonomy.json", None)),
+            ("ticket routes", names("limit-move-tickets.json", None)),
+            ("model choices", names("agent-models.json", None)),
+        ]
+        .into_iter()
+        .filter_map(|(what, kept)| kept.then_some(what))
+        .collect()
+    }
+
+    /// Keeps one past sketch in project `id`'s history.
+    fn seed_sketch(b: &KitchenBridge, id: &str) {
+        let keep = crate::sketch_history::Keep {
+            id: None,
+            name: "Bigger logo".into(),
+            kind: crate::sketch_history::Kind::Draft,
+            scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
+        };
+        let thumb = b"\x89PNG\r\n\x1a\nthumb";
+        crate::sketch_history::put(b.store().dir(), id, keep, thumb, 1).unwrap();
+    }
+
+    /// The sketch [`seed_sketch`] kept is still listed and still opens.
+    fn assert_sketch_kept(b: &KitchenBridge, id: &str) {
+        let dir = b.store().dir();
+        let kept = crate::sketch_history::list(dir, id).unwrap();
+        assert_eq!(kept.len(), 1, "{id}'s past sketch");
+        crate::sketch_history::scene(dir, id, &kept[0].entry.id).unwrap();
+    }
+
     /// Ticks Memory for project `id`, keeps its Memory files, and gives it a Library: with a
     /// pasted text when `held`, else one whose only item was removed long ago, as that leaves it.
+    /// It gets one of each record of its agents and channels, and a past sketch, too.
     pub(crate) fn seed(b: &KitchenBridge, id: &str, held: bool) {
+        seed_records(b, id);
+        seed_sketch(b, id);
         b.set_sparkle(id, true).unwrap();
         for f in memory_files(b, id) {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -84,7 +220,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Memory is off for project `id`, and its Memory files and Library are gone.
+    /// Memory is off for project `id`, and its Memory files, Library and records are gone. Its past
+    /// sketch is still there: only Remove, which asks first, deletes that.
     pub(crate) fn assert_forgotten(b: &KitchenBridge, id: &str) {
         assert!(
             !b.config().sparkle_projects.iter().any(|p| p == id),
@@ -94,6 +231,8 @@ pub(crate) mod tests {
             assert!(!f.exists(), "left behind: {}", f.display());
         }
         assert!(!library(b, id).exists(), "Library left behind for {id}");
+        assert_eq!(records(b, id), Vec::<&str>::new(), "left behind for {id}");
+        assert_sketch_kept(b, id);
     }
 
     #[test]
@@ -135,6 +274,7 @@ pub(crate) mod tests {
             .list()
             .unwrap();
         assert_eq!(items.len(), 1, "the only copy of its pasted text");
+        assert_sketch_kept(b, &held.id);
 
         assert!(b.store().get_project(&other.id).is_ok());
         assert_kept(b, &other.id, true);
@@ -160,5 +300,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(items.len(), usize::from(held), "{id}'s Library");
         assert!(library(b, id).join("items.json").exists());
+        assert_eq!(records(b, id).len(), 9, "{id}: {:?}", records(b, id));
+        assert_sketch_kept(b, id);
     }
 }

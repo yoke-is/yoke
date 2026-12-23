@@ -28,6 +28,7 @@ import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
+import { listen } from "@tauri-apps/api/event";
 import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 
@@ -56,6 +57,9 @@ export const chat = {
   beadIds: new Map<string, Set<string>>(),
   /** A reply verdict waits for its read; failure leaves absence unknown until a retry succeeds. */
   beadReadPending: new Set<string>(),
+  /** By project, each message with a reply newer than the last read of the tasks, and its newest
+   *  reply: whether it was filed isn't known yet. */
+  beadsUnread: new Map<string, Map<string, ChatEvent>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
   /** Each project's chat messages that its beads cite, with the citing beads' ids. */
@@ -156,6 +160,28 @@ const loadingBeads = new Set<string>();
 /** Asked for while a load ran (which may predate a new bead): load once more after. */
 const beadsAgain = new Set<string>();
 
+/** Projects whose thread grew soon after a read of their tasks for the same reason, which are read
+ *  once more when POLL_MS has passed since that one: lines can be saved many times a second, and each
+ *  read runs bd. */
+const beadsDue = new Set<string>();
+const grewAt = new Map<string, number>();
+
+/** A thread grew by `lines`, which may name tasks filed since the last look. */
+function readBeadsAfterGrowth(id: string, lines: ChatEvent[]) {
+  const replies = lines.filter((e) => e.type === "reply");
+  if (replies.length) chat.beadsUnread.set(id, new Map([...(chat.beadsUnread.get(id) ?? []), ...replies.map((e) => [e.id, e] as const)]));
+  if (beadsDue.has(id)) return;
+  const wait = (grewAt.get(id) ?? -Infinity) + POLL_MS - Date.now();
+  const read = () => {
+    beadsDue.delete(id);
+    grewAt.set(id, Date.now());
+    void loadBeadIds(id);
+  };
+  if (wait <= 0) return read();
+  beadsDue.add(id);
+  setTimeout(read, wait);
+}
+
 /** Each project's last list from bd and its version, so an unchanged one isn't sent again. */
 const heldBeads = new Map<string, { version: string | null; beads: Bead[] }>();
 
@@ -189,6 +215,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   }
   loadingBeads.add(projectId);
   const revision = trackerRevision.get(projectId);
+  const unread = [...(chat.beadsUnread.get(projectId) ?? [])];
   try {
     const known = heldBeads.get(projectId)?.version ?? null;
     const read = beadsRead();
@@ -203,8 +230,11 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     const changed = noteBeads(projectId, beads, read);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
+    // Those whose newest reply came before the read; one that came during it waits for the next.
+    const still = chat.beadsUnread.get(projectId);
+    const settled = unread.filter(([message, reply]) => still?.get(message) === reply && still.delete(message));
     // A verdict is drawn beside its reply, in this project's chat alone.
-    if (changed || verdictReady) render(changed ? SOON : new Arrival(projectId));
+    if (changed || verdictReady || settled.length) render(changed ? SOON : new Arrival(projectId));
   } catch (e) {
     if (revision !== trackerRevision.get(projectId)) return;
     heldBeads.delete(projectId);
@@ -339,6 +369,7 @@ export async function loadThreads(projects: Project[]) {
           chat.threads.set(p.id, events);
           noteThread(p.id, events, viewerIn(p.id));
           if (events.some(e => e.type === "agent_chat" && e.request_hash)) void poll(p.id);
+          if (savedEarly.delete(p.id)) void readSaved(p.id);
         } catch (e) {
           chat.sendError.set(p.id, `couldn't load this thread: ${(e as UiError).message}`);
         }
@@ -562,13 +593,19 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
   render();
   try {
     const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
-    chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+    showSaved(p.id, e);
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);
   } finally {
     interrupting.delete(key);
   }
   render();
+}
+
+/** Show line `e`, which a command just saved, unless a read of the thread already brought it. */
+function showSaved(id: string, e: ChatEvent) {
+  const current = chat.threads.get(id) ?? [];
+  if (!current.some((item) => eventKey(item) === eventKey(e))) chat.threads.set(id, [...current, e]);
 }
 
 /** What "Tell it to go on" steers into an interrupted agent. */
@@ -616,7 +653,8 @@ export async function record(p: Project, e: ChatEvent): Promise<boolean> {
     chat.sendError.set(p.id, `couldn't save to the thread; what's shown stays until Yoke quits: ${(err as UiError).message}`);
   }
   const mine = e.type === "bot" && e.role === "me";
-  if (saved || !mine) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+  if (saved) showSaved(p.id, e);
+  else if (!mine) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
   noteThread(p.id, chat.threads.get(p.id) ?? [], viewerIn(p.id));
   render();
   return saved;
@@ -627,7 +665,7 @@ export async function record(p: Project, e: ChatEvent): Promise<boolean> {
 export async function react(p: Project, target: string, emoji: string, on: boolean): Promise<string | null> {
   try {
     const e = await call<ChatEvent>("chat_react", { id: p.id, target, emoji, on });
-    chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+    showSaved(p.id, e);
     render();
     return null;
   } catch (err) {
@@ -784,8 +822,7 @@ export async function askAgain(p: Project, t: Turn) {
   try {
     const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
     const e = await call<ChatEvent>("chat_ask_again", { id: p.id, message: t.id, text, ...(context ? { context } : {}) });
-    const current = chat.threads.get(p.id) ?? [];
-    if (!current.some((item) => eventKey(item) === eventKey(e))) chat.threads.set(p.id, [...current, e]);
+    showSaved(p.id, e);
   } catch (e) {
     chat.sendError.set(p.id, `couldn't ask again: ${(e as UiError).message}`);
   } finally {
@@ -902,7 +939,8 @@ async function deliver(p: Project, to: string, text: string, options: { context?
   // Before the redraw, so the message is never shown twice.
   taken?.();
   render();
-  if (to !== p.id) refreshProject(to);
+  // A busy lead's line says where the message waits, from a status read made after it was sent.
+  if (to !== p.id || !isGuestIn(p.id)) refreshProject(to);
 }
 
 /** Send to the project's lead (its Concierge) always: an @-name in the words or the agent the chat
@@ -1000,6 +1038,81 @@ export function reviewNotice(): string | null {
   const more = held.length - 1;
   return `${why} (${where})${more ? `, and ${more} more ${more === 1 ? "project" : "projects"}` : ""}`;
 }
+/** What a read that sent `sent`'s cursor brought, with the cursor it moves to held. */
+function takeLines(id: string, sent: Held | undefined, got: Polled) {
+  const took = takePolled(held.get(id), sent, got, chat.threads.get(id));
+  if (took.held) held.set(id, took.held);
+  else held.delete(id);
+  return took;
+}
+
+/** Show the backend's copy of a thread. True when there is something new to draw. */
+function showCopy(id: string, events: ChatEvent[]): boolean {
+  const savedChanged = tookBackendCopy(id, events);
+  // Lines recorded (or unsavable) while the read ran aren't in its snapshot: keep them.
+  const before = new Set(chat.threads.get(id));
+  const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
+  placeSending(id, thread);
+  chat.threads.set(id, thread);
+  noteThread(id, thread, viewerIn(id));
+  if (grew) readBeadsAfterGrowth(id, thread.filter((e) => !before.has(e)));
+  // The inbox reads the saved copy, so it changing is reason to redraw even when the screen's didn't.
+  return grew || savedChanged;
+}
+
+/** A message of the host's that a read brings before its send answers goes in the channel it was
+ *  said in: until the answer, it would show in General. */
+function placeSending(id: string, thread: ChatEvent[]) {
+  const said = (chat.sending.get(id) ?? []).filter((m) => m.channel !== GENERAL);
+  if (!said.length) return;
+  for (const e of thread.slice(-200)) {
+    const m = e.type === "sent" && said.find((x) => x.id === e.id || x.id === e.group_id);
+    if (m) placeSent(id, e.id, m.channel);
+  }
+}
+
+const readingSaved = new Set<string>();
+/** Threads that lines were saved to while they were being read, or before they were first read. */
+const savedMeanwhile = new Set<string>();
+const savedEarly = new Set<string>();
+
+/** Read what was just saved to a project's thread, and show it: only the thread's file is read,
+ *  where a poll also asks the project's swarm and can take many seconds. A read that fails is left
+ *  to the next poll. */
+async function readSaved(id: string) {
+  // A joined project's thread is its room's, which says when it changes (guest-changed).
+  if (isGuestIn(id)) return;
+  if (!chat.threads.has(id)) return void savedEarly.add(id);
+  if (readingSaved.has(id)) return void savedMeanwhile.add(id);
+  readingSaved.add(id);
+  try {
+    do {
+      savedMeanwhile.delete(id);
+      const sent = held.get(id);
+      const got = await call<Polled>("chat_history", { id, cursor: true, ...(sent ? { since: sent.cursor } : {}) });
+      if (!chat.threads.has(id)) return;
+      const { copy } = takeLines(id, sent, got);
+      if (copy) {
+        if (showCopy(id, copy)) render(new Arrival(id, true));
+      } else if (got.events.length && (held.get(id)?.cursor ?? -1) < (got.cursor ?? 0)) {
+        // Another read moved the cursor on while this one ran, though not as far: read on from there.
+        savedMeanwhile.add(id);
+      }
+    } while (savedMeanwhile.has(id));
+  } catch (e) {
+    console.warn("couldn't read a thread's new lines; the next poll does", e);
+  } finally {
+    savedMeanwhile.delete(id);
+    readingSaved.delete(id);
+  }
+}
+
+/** Show each line as soon as it is saved. The poll goes on: it is what collects the replies, and it
+ *  shows anything this misses. */
+export function watchThreads() {
+  void listen<string>("thread-changed", ({ payload }) => void readSaved(payload));
+}
+
 async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") {
   const key = `${cmd}:${id}`;
   if (polling.has(key)) return;
@@ -1029,9 +1142,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const requests = isGuestIn(id) ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);
-    const took = takePolled(held.get(id), sent, polled, chat.threads.get(id));
-    if (took.held) held.set(id, took.held);
-    else held.delete(id);
+    const took = takeLines(id, sent, polled);
     const events = took.copy;
     let errorsChanged = beforeReview !== reviewNotice() || activityChanged;
     // Only a reply poll knows whether a message's replies could be checked.
@@ -1048,16 +1159,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       if (errorsChanged || requestChanged) drawNews();
       return;
     }
-    const savedChanged = tookBackendCopy(id, events);
-    // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
-    const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
-    // The inbox reads the saved copy, so it changing is reason to redraw even when the screen's didn't.
-    const changed = grew || savedChanged || errorsChanged || requestChanged;
-    chat.threads.set(id, thread);
-    noteThread(id, thread, viewerIn(id));
-    // A reply may name beads filed since the last look.
-    if (grew) void loadBeadIds(id, true);
-    if (changed) drawNews();
+    if (showCopy(id, events) || errorsChanged || requestChanged) drawNews();
   } catch (e) {
     if (cmd !== "chat_poll") return;
     for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
