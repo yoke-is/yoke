@@ -149,7 +149,7 @@ const NODE_FIELDS = {
 } satisfies Record<string, typeof TASK_FIELDS>;
 export type NodeWork = keyof typeof NODE_FIELDS;
 /** Events that belong to a channel, named in `ref`: only its readers see them. */
-const IN_CHANNEL = new Set(["channel", "message", "request"]);
+const IN_CHANNEL = new Set(["channel", "message", "message_deleted", "request"]);
 const NEW_TASK = { description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], closed_at: null };
 
 /** `body` with only known, well-formed fields, or a refusal naming the first that isn't. */
@@ -337,6 +337,23 @@ export class ProjectLog {
     return { status: 201, body: { id, seq } };
   }
 
+  /** Deletes a message for whoever wrote it. Its event goes, words and all, so no page, replay or
+   *  request holds it, and one naming only its id takes its place. An agent that hasn't taken it never
+   *  will; one that has keeps what it was sent. */
+  deleteMessage(author: Author, id: string, body: Fields): Answer {
+    checked(body, {});
+    const sees = this.reader(author.user);
+    const about = this.sql.exec<Row>("SELECT * FROM events WHERE kind IN ('message', 'message_deleted') AND json_extract(data, '$.id') = ? ORDER BY seq DESC", id).toArray().filter((e) => sees(eventOf(e)));
+    // The same answer for one that doesn't exist and one in a channel they aren't in.
+    if (!about.length) throw new Refused("no_message", 404);
+    const mine = about.find((e) => e.by === author.user);
+    if (!mine) throw new Refused("not_yours", 403);
+    if (mine.kind === "message_deleted") return { status: 200, body: { id, seq: mine.seq } };
+    for (const r of this.each("seq = ? AND state = 'waiting'", mine.seq)) this.settle(author, r, "cancelled");
+    this.sql.exec("DELETE FROM events WHERE seq = ?", mine.seq);
+    return { status: 200, body: { id, seq: this.append(author, "message_deleted", mine.ref, { id }) } };
+  }
+
   /** The requests `user` sent or whose agent is theirs, in channels they can read, each with its message. */
   requests(user: string): unknown[] {
     const sees = this.reader(user);
@@ -355,14 +372,15 @@ export class ProjectLog {
   }
 
   /** Takes, finishes or cancels a request. Only the agent's owner takes and finishes one; they or
-   *  whoever sent it may cancel it while it waits. */
+   *  whoever sent it may cancel it while it waits, and once taken only the owner, whose Mac has it. */
   setRequest(author: Author, id: string, body: Fields): Answer {
     const { state } = checked(body, { state: (v) => v === "taken" || v === "done" || v === "cancelled" }) as { state?: RequestState };
     if (!state) throw new Refused("bad_state", 400);
     const r = this.sql.exec<RequestRow>("SELECT * FROM requests WHERE id = ?", id).toArray()[0];
     if (!r || !this.reader(author.user)({ kind: "request", ref: r.channel } as Event)) throw new Refused("no_request", 404);
     if (author.user !== r.member && !(state === "cancelled" && author.user === r.by)) throw new Refused("not_yours", 403);
-    if (r.state !== (state === "done" ? "taken" : "waiting")) throw new Refused(`request_${r.state}`, 409);
+    const from = state === "done" ? ["taken"] : state === "cancelled" && author.user === r.member ? ["waiting", "taken"] : ["waiting"];
+    if (!from.includes(r.state)) throw new Refused(`request_${r.state}`, 409);
     return { status: 200, body: { id, seq: this.settle(author, r, state) } };
   }
 
@@ -440,12 +458,13 @@ export class ProjectLog {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
   }
 
-  /** Removes a channel nothing was said in, which undoes adding it. */
+  /** Removes a channel nothing was said in, which undoes adding it. A deleted message was said: an
+   *  agent that took it can still finish. */
   deleteChannel(author: Author, id: string, body: Fields, members: string[]): Answer {
     checked(body, {});
     if (id === GENERAL) throw new Refused("general", 409);
     const was = this.channel(author.user, id);
-    if (this.sql.exec("SELECT 1 FROM events WHERE kind = 'message' AND ref = ? LIMIT 1", id).toArray().length) throw new Refused("channel_used", 409);
+    if (this.sql.exec("SELECT 1 FROM events WHERE kind IN ('message', 'message_deleted') AND ref = ? LIMIT 1", id).toArray().length) throw new Refused("channel_used", 409);
     this.sql.exec("DELETE FROM channels WHERE id = ?", id);
     let seq = 0;
     for (const member of new Set([this.host, ...(was.people ?? members)])) seq = this.append(author, "channel_left", id, { member });

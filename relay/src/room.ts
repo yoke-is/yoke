@@ -166,6 +166,9 @@ export interface Frame {
   left?: true;
   /** On a `member` frame with `left`: the domain that let them in, where they no longer hold a verified mailbox. */
   left_domain?: string;
+  /** On a `member` frame with `left`: the creator closed the domain that let them in, which takes them out as
+   *  Remove does, so the host's app changes the room's key as after one. */
+  taken_out?: true;
   /** On a `member` frame for someone who just redeemed one: how they came in, so the host's app
    *  needn't guess which kind of invite it was. */
   by?: "link" | "reusable" | "address" | "domain";
@@ -1138,8 +1141,9 @@ export class Room extends DurableObject<RoomEnv> {
     ).toArray();
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     forgetMemberKeys(this.sql, member);
+    // The host's app may not have read yet how they went before.
     this.sql.exec(
-      "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
+      "DELETE FROM frames WHERE json_extract(frame, '$.left') IS NULL AND (json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1)",
       member,
     );
     // Every socket of theirs, including one already closing whose client withholds the close reply.
@@ -1319,6 +1323,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (route === "POST /import/finish") return this.finishImport(author, id, fields);
     if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, canWrite));
+    const message = /^DELETE \/messages\/([\w-]+)$/.exec(route);
+    if (message) return this.log.once(author, id, () => this.log.deleteMessage(author, message[1], fields));
     if (route === "POST /requests/stop") return this.log.once(author, id, () => this.log.stopRequests(author, fields));
     const request = /^PATCH \/requests\/([\w-]+)$/.exec(route);
     if (request) return this.log.once(author, id, () => this.log.setRequest(author, request[1], fields));
@@ -1503,7 +1509,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
       const gone = this.takeOut(member, 4003, "revoked");
       // The host's People list drops them, as a leave tells it.
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, taken_out: true });
       return gone ?? [];
     });
     this.log.domain({ user }, domain, null, through.length);
@@ -1997,7 +2003,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     this.openLog()?.forget(member);
-    this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1", member);
+    // Not how they went before, as in `takeOut`.
+    this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.left') IS NULL AND (json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1)", member);
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, 4001, "unauthorized");
     }
