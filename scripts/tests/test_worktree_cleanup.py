@@ -547,7 +547,7 @@ class ProjectTest(unittest.TestCase):
         return path
 
     def look(self):
-        return cleanup.project(self.folder)
+        return cleanup.project(self.folder, manifest=self.home / "m.jsonl")
 
     def reasons(self, report=None):
         return {Path(row["worktree"]).name: row.get("reason", row["action"]) for row in (report or self.look())["items"]
@@ -641,6 +641,10 @@ class ProjectTest(unittest.TestCase):
         link.symlink_to(path / "src-tauri" / "target")
         self.assertEqual(self.reasons()["done"], "another worktree uses it")
         link.unlink()
+        for around in (path / "src-tauri", path):
+            link.symlink_to(around)
+            self.assertEqual(self.reasons()["done"], "another worktree uses it")
+            link.unlink()
         self.assertEqual(self.reasons()["done"], "would-remove")
         lists = [0]
         def late(args, cwd):
@@ -671,6 +675,10 @@ class ProjectTest(unittest.TestCase):
         self.waiting = []
         self.agents.append({"agent": {"name": "b", "cwd": str(path / "src-tauri")}})
         self.assertEqual(self.reasons()["finished-one"], "an agent's folder is in it")
+        for cwd in ({}, {"cwd": None}, {"cwd": "relative"}):
+            self.agents[-1] = {"agent": {"name": "b", **cwd}}
+            with self.assertRaisesRegex(ValueError, "folder is unavailable"):
+                self.look()
 
     def test_a_shared_cache_is_never_a_candidate_wherever_the_project_is(self):
         self.worktree("done", "app-a1b")
@@ -733,15 +741,36 @@ class ProjectTest(unittest.TestCase):
     def test_a_claim_a_killed_run_left_is_put_back_and_cleared_later(self):
         path = self.worktree("done", "app-a1b")
         target = path / "src-tauri" / "target"
+        def killed(_path):
+            raise KeyboardInterrupt
+        killed.avoids_symlink_attacks = True
+        manifest = self.home / "m.jsonl"
+        with patch.object(cleanup.shutil, "rmtree", killed), self.assertRaises(KeyboardInterrupt):
+            cleanup.project(self.folder, apply=True, only=str(path), manifest=manifest)
         (target / "CACHEDIR.TAG").unlink()
         target.rename(target.parent / ".yoke-cleanup-abc")
         self.assertEqual(self.reasons()["done"], "would-remove")
         self.assertTrue((target / "big").exists())
+        self.assertEqual(json.loads(manifest.read_text().splitlines()[-1])["action"], "put-back")
         # A folder built since is left as it is, and so is the leftover.
         (target.parent / ".yoke-cleanup-abc").mkdir()
         (target.parent / ".yoke-cleanup-abc" / "old").touch()
         self.assertEqual(self.reasons()["done"], "dirty checkout")
         self.assertTrue((target / "big").exists())
+
+    def test_a_folder_only_named_like_a_claim_is_never_put_back_or_cleared(self):
+        path = self.worktree("done", "app-a1b")
+        target = path / "src-tauri" / "target"
+        mine = path / "src-tauri" / ".yoke-cleanup-mine"
+        target.rename(mine)
+        manifest = self.home / "m.jsonl"
+        other = {"worktree": str(path), "artifact": "src-tauri/target", "action": "removing", "inode": 1}
+        for lines in ("", "not json\n[]\n", json.dumps(other) + "\n",
+                      json.dumps({**other, "worktree": "/else", "inode": mine.stat().st_ino}) + "\n"):
+            manifest.write_text(lines)
+            self.look()
+            self.assertTrue((mine / "big").exists())
+            self.assertFalse(target.exists())
 
     def test_two_runs_at_once_on_one_mac_are_refused(self):
         self.worktree("done", "app-a1b")

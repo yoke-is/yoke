@@ -194,15 +194,15 @@ fn due(last: Option<&Run>, now: i64) -> bool {
 }
 
 fn script(t: &Target, only: Option<&str>) -> String {
-    let mut args = format!("--project {}", sh_quote(&t.folder));
+    let mut args = format!(
+        "--project {} --manifest \"$HOME/.yoke/build-cleanup.jsonl\"",
+        sh_quote(&t.folder)
+    );
     if !t.swarm.is_empty() {
         args.push_str(&format!(" --swarm {}", sh_quote(&t.swarm)));
     }
     if let Some(worktree) = only {
-        args.push_str(&format!(
-            " --apply --only {} --manifest \"$HOME/.yoke/build-cleanup.jsonl\"",
-            sh_quote(worktree)
-        ));
+        args.push_str(&format!(" --apply --only {}", sh_quote(worktree)));
     }
     // `exec`, so ending the call ends the look itself and not only the shell around it.
     format!(

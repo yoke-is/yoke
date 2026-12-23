@@ -200,8 +200,9 @@ def swarm(folder, name):
         agent = row.get("agent") if isinstance(row, dict) else None
         if not isinstance(agent, dict):
             raise ValueError("the swarm's agents are unreadable")
-        if isinstance(agent.get("cwd"), str) and agent["cwd"].startswith("/"):
-            folders.append(agent["cwd"])
+        if not isinstance(agent.get("cwd"), str) or not agent["cwd"].startswith("/"):
+            raise ValueError("an agent's folder is unavailable")
+        folders.append(agent["cwd"])
     for ticket in tickets:
         if not isinstance(ticket, dict):
             raise ValueError("the swarm's tickets are unreadable")
@@ -276,11 +277,12 @@ class ProjectReader(Reader):
 
 
 def used_elsewhere(snapshot, artifact):
-    """Whether another worktree's build folder is a link to this one or into it."""
+    """Whether another worktree's build folder leads to this one, into it or to a folder around it."""
     for tree in snapshot["worktrees"]:
         for name in ARTIFACTS:
             path = os.path.join(tree["path"], name)
-            if path != str(artifact) and under(os.path.realpath(path), str(artifact)):
+            real = os.path.realpath(path)
+            if path != str(artifact) and (under(real, str(artifact)) or under(str(artifact), real)):
                 return True
     return False
 
@@ -503,7 +505,7 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                                 reader._quarantine = None
                         # Written first: a run cut off here still says what it was removing.
                         try:
-                            record(manifest, {**item, "action": "removing", "head": tree["head"], "at": int(time.time())})
+                            record(manifest, {**item, "action": "removing", "head": tree["head"], "inode": info["inode"][1], "at": int(time.time())})
                         except OSError as error:
                             item["reason"] = report["stopped"] = f"the manifest can't be written: {error}"
                             report["items"].append(item)
@@ -566,18 +568,37 @@ def end_cleanly():
         signal.signal(one, lambda *_: sys.exit(1))
 
 
-def put_back(repo):
+def claims(manifest):
+    """(worktree, artifact) to the number of the folder last set aside there, which a rename keeps."""
+    found = {}
+    with contextlib.suppress(FileNotFoundError), open(manifest, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            with contextlib.suppress(ValueError):
+                row = json.loads(line)
+                if isinstance(row, dict) and row.get("action") == "removing":
+                    found[str(row.get("worktree")), str(row.get("artifact"))] = row.get("inode")
+    return found
+
+
+def put_back(repo, manifest):
     """A run that was killed, or a Mac that lost power, leaves a folder under its claimed name, which
-    makes the checkout look changed for good. Only call this inside alone(): it could be in use."""
+    makes the checkout look changed for good. Only a folder the manifest says was claimed is touched:
+    anyone may use such a name. Only call this inside alone(): it could be in use."""
+    if manifest is None:
+        return
+    claimed = claims(manifest)
     for tree in worktrees(run(["git", "-C", str(repo), "worktree", "list", "--porcelain", "-z"], repo))[1:]:
         for name in ARTIFACTS:
             artifact = Path(tree["path"]) / name
             for left in artifact.parent.glob(".yoke-cleanup-*"):
                 if left.is_symlink() or artifact.parent.is_symlink() or not left.is_dir() or os.path.lexists(artifact):
                     continue
-                with contextlib.suppress(OSError):
-                    (left / MADE_BY[name]).touch()
-                    left.rename(artifact)
+                inode = left.stat().st_ino
+                if claimed.get((tree["path"], name)) != inode:
+                    continue
+                record(manifest, {"worktree": tree["path"], "artifact": name, "action": "put-back", "inode": inode, "at": int(time.time())})
+                (left / MADE_BY[name]).touch()
+                left.rename(artifact)
 
 
 def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None):
@@ -589,7 +610,7 @@ def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None
     with alone():
         for repo, name in checkouts(folder, swarm):
             try:
-                put_back(repo)
+                put_back(repo, manifest)
                 part = clean(ProjectReader(folder, repo, name, swarm), apply, most=most, manifest=manifest, only=only)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 report["failed"].append(f"{name}: {error}")
@@ -615,7 +636,7 @@ def main():
     parser.add_argument("--retired-worktree", metavar="PATH=ISSUE", action="append", default=[],
                         help="bind an exact legacy worktree to its task; the task must remain closed at every recheck")
     parser.add_argument("--apply", action="store_true", help="remove only artifacts that still pass every guard")
-    parser.add_argument("--manifest", type=Path, help="file that gets a line before and after each removal; needed with --apply")
+    parser.add_argument("--manifest", type=Path, help="file that gets a line before and after each removal; needed with --apply. With --project, a folder it says a killed run set aside is put back")
     parser.add_argument("--most", type=int, default=MOST, help="artifacts one run removes at most (default %(default)s)")
     args = parser.parse_args()
     if args.apply and args.manifest is None:

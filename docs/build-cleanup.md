@@ -13,8 +13,8 @@ The app must be open; other Macs are reached over the connection the app already
 that was asleep, or whose check failed, is tried again after six hours. One checkout that can't be
 checked doesn't hold up the project's others.
 
-Stop ends it. A look under way ends at once on this Mac; on another Mac its read-only commands may
-finish. A removal under way finishes the one worktree it is on, and nothing more is removed until
+Stop ends it. A look under way ends at once on this Mac; on another Mac its commands, which remove
+nothing, may finish. A removal under way finishes the one worktree it is on, and nothing more is removed until
 Resume.
 
 ## What goes
@@ -31,7 +31,8 @@ only when all of this holds:
 - it has no uncommitted or untracked files and isn't locked;
 - no process of yours works in it or has a file in it open, no agent of the project's swarm was started
   in it, and none of that swarm's waiting tickets names it, its branch or its tasks;
-- no other worktree links to the folder, and no checkout is inside it;
+- no other worktree's build folder is a link to it, into it or to a folder around it, and no checkout
+  is inside it;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
@@ -46,7 +47,8 @@ themselves stay.
 the folder back (`npm ci` or `cargo build`), and one for each run, with the disk's own free space
 before and after. That is what the disk gained, other programs' writes included; it can be less than
 the folders' sizes, since copies on a Mac share their blocks. If that log can't be written, nothing is
-removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`.
+removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`. If a removal is cut off there, by a crash say, the next run
+gives the folder that list names its own name back, notes that there, and checks it again like any other.
 
 The code is `src-tauri/src/build_cleanup.rs` and `scripts/worktree-cleanup.py`, which the app carries
 and sends to the Mac. It needs `python3`, `git`, `gh`, `bd`, `kitchen`, `ps` and `lsof` there.
