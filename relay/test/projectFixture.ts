@@ -1,5 +1,5 @@
 // A project on the server, with people let in to it, for the project API's tests. Clerk is mocked:
-// it knows everyone `person` made until `gone` names them.
+// it knows everyone `person` made until `gone` names them, and puts on a team only who `teams` lists.
 import { SELF, env } from "cloudflare:test";
 import { SignJWT, importPKCS8 } from "jose";
 import { expect, vi } from "vitest";
@@ -16,6 +16,9 @@ export const named = new Map<string, { first_name?: string | null; last_name?: s
 export const addresses = new Map<string, { id: string; email_address: string; verification: { status: string; strategy?: string } | null }[]>();
 /** The colours people chose. */
 export const rings = new Map<string, string>();
+/** Who is on each team (Clerk org), by user id: Clerk says anyone else isn't. `project` adds its host. */
+export const teams = new Map<string, Set<string>>();
+export const joinTeam = (org: string, who: Someone) => void teams.set(org, (teams.get(org) ?? new Set()).add(who.user));
 /** People Clerk says are banned. */
 export const banned = new Set<string>();
 /** `gate`: while set, Clerk's answers wait on it, so a test can act while a request is mid-await.
@@ -25,6 +28,7 @@ export const clerk = { gate: null as Promise<void> | null, asked: 0, answers: In
 export function mockClerk() {
   clerk.gate = null;
   clerk.answers = Infinity;
+  teams.clear();
   const real = globalThis.fetch;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -38,6 +42,8 @@ export function mockClerk() {
     if (url.pathname.startsWith("/v1/users/")) {
       return here ? Response.json({ id: user, ...name, ...(banned.has(user) && { banned: true }), public_metadata: { ring: rings.get(user) }, email_addresses: [{ id: "e", email_address: `${user}@example.com`, verification: { status: "verified" } }, ...(addresses.get(user) ?? [])], primary_email_address_id: "e" }) : Response.json({}, { status: 404 });
     }
+    const org = url.pathname.match(/^\/v1\/organizations\/([^/]+)\/memberships$/)?.[1];
+    if (org && !teams.get(org)?.has(user)) return Response.json({ data: [] });
     return Response.json({ data: here ? [{ role: "org:admin", public_user_data: { user_id: user, ...name, identifier: `${user}@example.com` } }] : [] });
   });
 }
@@ -64,6 +70,7 @@ export const requestId = () => crypto.randomUUID();
 
 export async function project({ moved = true } = {}) {
   const host = await person("host");
+  joinTeam("org_t", host);
   const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", guest_scope: "project" });
   expect(room).toMatch(/^[0-9a-f]{32}$/);
   const api = (who: Someone | null, method: string, path: string, body?: Msg) =>
