@@ -208,7 +208,7 @@ fn panic_place(text: &str) -> Option<String> {
 /// The text Copy logs puts on the clipboard: what it holds, then the lines.
 pub fn text(version: &str, os: &str, lines: &[String]) -> String {
     let mut body = clean(lines);
-    let all = body.split('\n').count();
+    let all = body.lines().count();
     let head = |lines: String| {
         format!(
             "Yoke {version}\n{os}\n\nYoke's recent log ({lines}). It keeps only what Yoke knows to be safe: the fixed words of its \
@@ -552,5 +552,11 @@ mod tests {
         // A message with a break in it is two lines.
         let two = text("1", "mac", &["(this run)\n(this run)".to_string()]);
         assert!(two.contains("(2 lines)"), "{two}");
+        assert!(text("1", "mac", &[]).contains("(0 lines)"));
+        let mut ends_in_a_break = long;
+        ends_in_a_break.push("(this run)\n".into());
+        let out = text("1", "mac", &ends_in_a_break);
+        let kept = out.split("\n\n").last().unwrap().lines().count();
+        assert!(out.contains(&format!("(the newest {kept} of 3001 lines)")));
     }
 }
