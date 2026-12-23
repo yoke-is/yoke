@@ -458,4 +458,34 @@ describe("the thread panel", () => {
       Object.assign(app.state, { role: "host", joined: undefined });
     }
   });
+
+  it("stays on its newest message as the message box takes room, unless the reader is further up or scrolling", async () => {
+    const watched = new Map<Element, () => void>();
+    const real = globalThis.ResizeObserver;
+    vi.stubGlobal("ResizeObserver", class { constructor(private cb: () => void) {} observe(el: Element) { watched.set(el, this.cb); } disconnect() {} });
+    try {
+      const { to } = await start();
+      await to("a");
+      const list = document.querySelector<HTMLElement>(".thread-list")!;
+      let view = 500;
+      Object.defineProperty(list, "scrollHeight", { get: () => 2000 });
+      Object.defineProperty(list, "clientHeight", { get: () => view });
+      const sized = (height: number) => { view = height; watched.get(list)!(); };
+      list.scrollTop = 1500;
+      sized(500);
+      sized(479);
+      expect(list.scrollTop).toBe(1521);
+      // Their scroll has begun, and hasn't moved the list yet.
+      list.dispatchEvent(new Event("wheel"));
+      sized(458);
+      expect(list.scrollTop).toBe(1521);
+      // Nothing more comes of it: the list follows after all.
+      await vi.waitFor(() => expect(list.scrollTop).toBe(1542), 2000);
+      list.scrollTop = 900;
+      sized(437);
+      expect(list.scrollTop).toBe(900);
+    } finally {
+      vi.stubGlobal("ResizeObserver", real);
+    }
+  });
 });
