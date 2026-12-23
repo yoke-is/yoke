@@ -397,6 +397,23 @@ it("opens a picture to annotate on the canvas, in place of a blank sketch",async
  }finally{at.resetAttachments();}
 });
 
+it("moved to a thread, a sketch doesn't show an error that was there before it",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const seed=JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}});
+ at.useCanvasAdapter(async()=>({mount:()=>({destroy:vi.fn(),toScene:()=>seed,toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string)=>{if(cmd==="screenshot_access")return"granted";if(cmd==="screenshot_take")throw{kind:"failed",message:"no screen"};return null;});
+ let thread:string|undefined="t1";
+ const draw=()=>document.body.replaceChildren(composer(p as never,thread));app.render.mockImplementation(draw);draw();await flush();
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Take a screenshot"]')!.click();await flush();draw();
+  expect(document.querySelector(".attach-note.error")!.textContent).toContain("Couldn't take a screenshot");
+  thread=undefined;draw();await flush();
+  expect(await at.draw(p as never,seed)).toBe(true);await flush();
+  at.moveSketch("p","t1");thread="t1";draw();await flush();
+  expect(document.querySelector(".inline-sketch > .sketch-problem")!.textContent).toBe("");
+ }finally{at.resetAttachments();thread=undefined;draw();}
+});
+
 it("keeps a sketch already in progress instead of replacing it with a picture to annotate",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const saved=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});const initial:(string|null)[]=[];

@@ -1230,14 +1230,14 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(asks()).toBe("");
   });
 
-  it("a sketch in a thread's box says so, and attaching it doesn't leave the thread", async () => {
+  it("a sketch in a thread's box names that thread's channel, not where it was drawn, and attaching it doesn't leave the thread", async () => {
     keptSketch = { scene, note: "Move the logo", channel: "c1" };
     await launch();
     app.render.mockImplementation(() => document.body.replaceChildren(composer.composer(p as never, "t1")));
     app.render();
     await flush();
     await canvas();
-    expect(document.querySelector(".sketch-place")!.textContent).toBe("for a thread in #secret");
+    expect(document.querySelector(".sketch-place")!.textContent).toBe("for a thread in #General");
     await attach();
     expect(panel.currentChannel("p")).toBe("general");
     expect(asks()).toContain("for secret");

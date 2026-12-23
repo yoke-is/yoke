@@ -263,7 +263,11 @@ export const sketchPlace = (id: string) => sketchedIn.get(id)?.thread ?? "";
 const drewIn = (id: string, channel: string) => void sketchedIn.set(id, { channel, thread: sketchPlace(id) });
 export function moveSketch(id: string, thread: string) {
   const at = sketchedIn.get(id);
-  if (at) sketchedIn.set(id, { ...at, thread });
+  if (!at) return;
+  sketchedIn.set(id, { ...at, thread });
+  // An error already noted there isn't this sketch's, which would show it as its own.
+  const box = heldAt(id, thread);
+  if (notes.get(box)?.kind === "error") notes.delete(box);
 }
 /** What a sketch is called, attached or kept in the Library. */
 const sketchName = (draft: SketchDraft) => draft.note.trim() || "Sketch feedback";
@@ -337,7 +341,9 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       },
       place: () => {
         const from = sketchedIn.get(p.id) ?? to;
-        return channelGone(p.id, from.channel) ? null : `${from.thread ? "a thread in " : ""}#${channelName(p.id, from.channel)}`;
+        // A thread's box is the channel's on screen, wherever the sketch was drawn.
+        const at = from.thread ? currentChannel(p.id) : from.channel;
+        return channelGone(p.id, at) ? null : `${from.thread ? "a thread in " : ""}#${channelName(p.id, at)}`;
       },
       problem: () => {
         const note = notes.get(p.id);
