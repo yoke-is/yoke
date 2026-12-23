@@ -21,10 +21,11 @@ import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
- *  `card` is set on a question asked inside another card's conversation: it opens that one. */
+ *  `card` is set on a question asked inside another card's conversation: it opens that one.
+ *  `dismiss` hides the item from the Inbox and answers nothing. */
 export type CardSource =
-  | { kind: "ask"; item: InboxItem; discuss: () => void; approved?: () => void; card?: CardChat }
-  | { kind: "task"; news: Pick<TaskNews, "project" | "id" | "title">; discuss: () => void; approved?: () => void };
+  | { kind: "ask"; item: InboxItem; discuss: () => void; approved?: () => void; dismiss?: () => void; card?: CardChat }
+  | { kind: "task"; news: Pick<TaskNews, "project" | "id" | "title">; discuss: () => void; approved?: () => void; dismiss?: () => void };
 
 let open: CardSource | null = null;
 /** A blocked task's card, read from its project; a string while it couldn't be. */
@@ -416,6 +417,10 @@ export function inboxCardOverlay(): HTMLElement | null {
       : talk
       ? button(source.kind === "ask" ? "Show in the chat" : "Open on the Board", () => { closeInboxCard(); source.discuss(); })
       : button("Discuss", () => startTalk(source));
+    // Once it is approved there is nothing left to dismiss, and one being sent may still fail.
+    const dismiss = source.dismiss && !done
+      ? Object.assign(button("Dismiss", () => { closeInboxCard(); source.dismiss!(); }, "link inbox-card-dismiss"), { disabled: posting === opening, title: "Hide this from your Inbox. Nothing is answered or changed." })
+      : null;
     // A redraw replaces the button that had focus; focus stays in the card, so Escape still closes it.
     const hadFocus = shown.contains(document.activeElement);
     queueMicrotask(() => {
@@ -427,7 +432,7 @@ export function inboxCardOverlay(): HTMLElement | null {
       ...(card ? [part("What it needs from you", card.needs), ...checked.lines, part("Why it's waiting", card.why), part("Recommended", card.recommend)] : []),
       ...(note ? [h("p", { class: "muted" }, note)] : []),
       ...[done, problem].filter(Boolean).map((text) => h("p", { class: "notice", role: "status" }, text)),
-      h("div", { class: "inbox-card-actions" }, ...[approveButton, discuss].filter((b): b is HTMLButtonElement => !!b)),
+      h("div", { class: "inbox-card-actions" }, ...[approveButton, discuss, dismiss].filter((b): b is HTMLButtonElement => !!b)),
     );
   }
   return shown;

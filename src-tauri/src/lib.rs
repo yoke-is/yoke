@@ -48,6 +48,7 @@ pub mod fleet;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;
+mod inbox_dismissed;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
@@ -199,6 +200,9 @@ const HOST_ONLY: &[&str] = &[
     "hands_list",
     "hands_refresh",
     "hands_set_done",
+    "inbox_dismiss",
+    "inbox_dismissed",
+    "inbox_dismissed_end",
     "install_knightwatch",
     "knightwatch_pulls",
     "knightwatch_review",
@@ -9530,6 +9534,9 @@ pub fn run() {
             hands_list,
             hands_refresh,
             hands_set_done,
+            inbox_dismiss,
+            inbox_dismissed,
+            inbox_dismissed_end,
             presence_state,
             presence_set,
             presence_configure,
@@ -11843,4 +11850,26 @@ async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snap
 #[tauri::command]
 async fn hands_set_done(b: State<'_, Bridge>, id: String, done: bool) -> R<hands::Snapshot> {
     blocking(&b, move |b| Ok(hands::set_done(b, &id, done)?)).await
+}
+/// What the host dismissed from their Inbox.
+#[tauri::command]
+async fn inbox_dismissed(b: State<'_, Bridge>) -> R<Vec<inbox_dismissed::Dismissed>> {
+    blocking(&b, |b| Ok(inbox_dismissed::read(b)?)).await
+}
+/// Dismiss an Inbox item, or put it back.
+#[tauri::command]
+async fn inbox_dismiss(
+    b: State<'_, Bridge>,
+    item: inbox_dismissed::Item,
+    dismissed: bool,
+) -> R<Vec<inbox_dismissed::Dismissed>> {
+    blocking(&b, move |b| Ok(inbox_dismissed::set(b, item, dismissed)?)).await
+}
+/// Forget dismissals whose item stopped waiting or asks something new.
+#[tauri::command]
+async fn inbox_dismissed_end(
+    b: State<'_, Bridge>,
+    over: Vec<inbox_dismissed::Over>,
+) -> R<Vec<inbox_dismissed::Dismissed>> {
+    blocking(&b, move |b| Ok(inbox_dismissed::end(b, over)?)).await
 }

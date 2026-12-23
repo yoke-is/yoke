@@ -1,6 +1,7 @@
 import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
+import { startDismissed } from "./inboxDismissed";
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
@@ -369,6 +370,7 @@ function start() {
   startPolling();
   startDmPolling();
   startHandsPolling();
+  startDismissed();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
   if (!browserGuest) installDragToChat();

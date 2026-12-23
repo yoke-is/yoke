@@ -1,0 +1,237 @@
+//! What the host dismissed from their Inbox, kept on this Mac. Dismissing hides an item there and
+//! does nothing else: no task, message or request changes. The window decides whether an item still
+//! asks what it asked when it was dismissed (`src/inboxDismissLogic.ts`); this file keeps the
+//! choices, and a log of who made each one and when.
+use crate::{
+    bridge::{BridgeError, KitchenBridge, Result},
+    store,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const MAX_KEY: usize = 1_000;
+const MAX_TITLE: usize = 400;
+
+/// One dismissed item: which it is, what it asked then (none when that hadn't been read yet), and
+/// the words it was listed by.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dismissed {
+    pub key: String,
+    #[serde(default)]
+    pub ask: Option<String>,
+    pub at: u64,
+    pub title: String,
+}
+
+/// An item as the window names it when it dismisses one or puts it back.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Item {
+    pub key: String,
+    #[serde(default)]
+    pub ask: Option<String>,
+    pub title: String,
+}
+
+/// A dismissal that is over, by its item and when it was made: one made since stays.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Over {
+    pub key: String,
+    pub at: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    items: BTreeMap<String, Dismissed>,
+    changes: Vec<Change>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Change {
+    key: String,
+    title: String,
+    dismissed: bool,
+    at: u64,
+    who: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+/// Who a change Yoke made on its own is recorded as, and why it made it.
+const YOKE: &str = "Yoke";
+const OVER: &str = "It stopped waiting, or asks something new.";
+
+fn path(bridge: &KitchenBridge) -> std::path::PathBuf {
+    bridge.store().dir().join("inbox-dismissed.json")
+}
+
+fn load(bridge: &KitchenBridge) -> Result<Saved> {
+    Ok(store::read_json(&path(bridge))?.unwrap_or_default())
+}
+
+pub fn read(bridge: &KitchenBridge) -> Result<Vec<Dismissed>> {
+    Ok(load(bridge)?.items.into_values().collect())
+}
+
+/// Dismiss an item, or put it back. A save that fails is logged, since the window only says it
+/// wasn't saved.
+pub fn set(bridge: &KitchenBridge, item: Item, dismissed: bool) -> Result<Vec<Dismissed>> {
+    let saved = save(bridge, item, dismissed);
+    if let Err(error) = &saved {
+        crate::report::record(&format!(
+            "yoke: {} an Inbox item wasn't saved: {error}",
+            if dismissed {
+                "Dismissing"
+            } else {
+                "Putting back"
+            }
+        ));
+    }
+    saved
+}
+
+fn save(bridge: &KitchenBridge, item: Item, dismissed: bool) -> Result<Vec<Dismissed>> {
+    if item.key.trim().is_empty() || item.key.chars().count() > MAX_KEY {
+        return Err(BridgeError::Invalid(
+            "That Inbox item can't be dismissed.".into(),
+        ));
+    }
+    let title: String = item.title.chars().take(MAX_TITLE).collect();
+    let _lock = bridge.store().lock();
+    let mut saved = load(bridge)?;
+    let at = crate::chat::now_ms();
+    let changed = if dismissed {
+        let next = Dismissed {
+            key: item.key.clone(),
+            ask: item.ask,
+            at,
+            title: title.clone(),
+        };
+        saved.items.insert(item.key.clone(), next);
+        true
+    } else {
+        saved.items.remove(&item.key).is_some()
+    };
+    if changed {
+        saved.changes.push(Change {
+            key: item.key,
+            title,
+            dismissed,
+            at,
+            who: bridge.host_author().name,
+            reason: None,
+        });
+        store::write_json(&path(bridge), &saved)?;
+    }
+    Ok(saved.items.into_values().collect())
+}
+
+/// Forget dismissals whose item stopped waiting or asks something new, so it shows if it asks again.
+pub fn end(bridge: &KitchenBridge, over: Vec<Over>) -> Result<Vec<Dismissed>> {
+    let _lock = bridge.store().lock();
+    let mut saved = load(bridge)?;
+    let now = crate::chat::now_ms();
+    let before = saved.items.len();
+    for Over { key, at } in over {
+        if saved.items.get(&key).is_none_or(|d| d.at != at) {
+            continue;
+        }
+        if let Some(d) = saved.items.remove(&key) {
+            saved.changes.push(Change {
+                key,
+                title: d.title,
+                dismissed: false,
+                at: now,
+                who: YOKE.into(),
+                reason: Some(OVER.into()),
+            });
+        }
+    }
+    if saved.items.len() != before {
+        store::write_json(&path(bridge), &saved)?;
+    }
+    Ok(saved.items.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+
+    fn item(key: &str, ask: Option<&str>) -> Item {
+        Item {
+            key: key.into(),
+            ask: ask.map(Into::into),
+            title: "Approve the release".into(),
+        }
+    }
+    fn log(rig: &Rig) -> Vec<(String, bool, String)> {
+        load(&rig.bridge)
+            .unwrap()
+            .changes
+            .into_iter()
+            .map(|c| (c.key, c.dismissed, c.who))
+            .collect()
+    }
+
+    #[test]
+    fn a_dismissed_item_is_read_back_from_disk_put_back_and_logged_each_time() {
+        let rig = Rig::new();
+        assert!(read(&rig.bridge).unwrap().is_empty());
+        set(&rig.bridge, item("task|p|t-1", Some("a")), true).unwrap();
+        let kept = read(&rig.bridge).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            (kept[0].key.as_str(), kept[0].ask.as_deref()),
+            ("task|p|t-1", Some("a"))
+        );
+        assert!(kept[0].at > 0);
+        assert!(set(&rig.bridge, item("task|p|t-1", None), false)
+            .unwrap()
+            .is_empty());
+        assert!(read(&rig.bridge).unwrap().is_empty());
+        // Putting back what isn't dismissed changes nothing, so nothing is logged.
+        set(&rig.bridge, item("task|p|t-1", None), false).unwrap();
+        let who = rig.bridge.host_author().name;
+        assert_eq!(
+            log(&rig),
+            [
+                ("task|p|t-1".to_string(), true, who.clone()),
+                ("task|p|t-1".to_string(), false, who)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dismissal_that_is_over_is_forgotten_unless_it_was_made_again_since() {
+        let rig = Rig::new();
+        let at = set(&rig.bridge, item("a", None), true).unwrap()[0].at;
+        let over = |at| {
+            vec![Over {
+                key: "a".into(),
+                at,
+            }]
+        };
+        assert_eq!(end(&rig.bridge, over(at + 1)).unwrap().len(), 1);
+        assert_eq!(log(&rig).len(), 1);
+        assert!(end(&rig.bridge, over(at)).unwrap().is_empty());
+        assert_eq!(log(&rig)[1], ("a".to_string(), false, YOKE.to_string()));
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_is_an_error_and_is_left_as_it_is() {
+        let rig = Rig::new();
+        let file = path(&rig.bridge);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "not json").unwrap();
+        assert!(read(&rig.bridge).is_err());
+        assert!(set(&rig.bridge, item("a", None), true).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+    }
+
+    #[test]
+    fn an_item_with_no_key_is_refused() {
+        let rig = Rig::new();
+        assert!(set(&rig.bridge, item(" ", None), true).is_err());
+        assert!(!path(&rig.bridge).exists());
+    }
+}

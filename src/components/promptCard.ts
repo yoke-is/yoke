@@ -11,11 +11,15 @@ import type { AgentPrompt } from "../promptLogic";
 import { liveCook, openLive } from "./liveView";
 import { isGuestIn } from "../role";
 
-export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElement[] {
+/** `each` can change or drop (null) the card of a prompt that waits on the person. */
+export function promptCards(p: Project, beforeOpenLive?: () => void, each: (ask: AgentPrompt, el: HTMLElement) => HTMLElement | null = (_, el) => el): HTMLElement[] {
   if (isGuestIn(p.id)) return [];
   const list = prompts.open.get(p.id) ?? [];
   const note = prompts.note.get(p.id);
-  const cards = list.map((ask) => card(p, ask, beforeOpenLive));
+  const cards = list.flatMap((ask) => {
+    const el = card(p, ask, beforeOpenLive);
+    return (ask.optional ? el : each(ask, el)) ?? [];
+  });
   return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;
 }
 

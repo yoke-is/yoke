@@ -1259,6 +1259,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "dm_unforget",
     "hands_list",
     "hands_set_done",
+    // What the person dismissed from the Inbox is a file on this Mac.
+    "inbox_dismiss",
+    "inbox_dismissed",
+    "inbox_dismissed_end",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
     // The Library is files on this Mac; adding a link fetches nothing.

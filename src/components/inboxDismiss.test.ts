@@ -1,0 +1,313 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
+import type { Dismissed } from "../inboxDismissLogic";
+
+type Item = { key: string; ask: string | null; title: string };
+/** The core's file and log, which outlive the window. */
+const core = vi.hoisted(() => ({
+  items: new Map<string, { key: string; ask: string | null; at: number; title: string }>(),
+  calls: [] as string[],
+  fail: false,
+  hold: null as Promise<void> | null,
+  hands: [] as object[],
+  comments: {} as Record<string, { author: string; text: string; created_at: string }[]>,
+}));
+const app = vi.hoisted(() => ({
+  state: { role: "host", loaded: true, projects: [] as object[], status: new Map<string, object>(), mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
+  render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(),
+  inboxShown: () => app.state.mode.kind === "inbox",
+  call: vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
+    core.calls.push(cmd);
+    if (cmd === "host_name") return "Dan";
+    if (cmd === "hands_list" || cmd === "hands_refresh") return { items: core.hands };
+    if (cmd === "bead_blocked_comments") return structuredClone(core.comments);
+    if (!cmd.startsWith("inbox_dismiss")) return null;
+    if (core.hold) await core.hold;
+    if (core.fail) throw new Error("disk full");
+    if (cmd === "inbox_dismiss") {
+      const item = args!.item as Item;
+      if (args!.dismissed) core.items.set(item.key, { ...item, at: Date.now() });
+      else core.items.delete(item.key);
+    }
+    if (cmd === "inbox_dismissed_end") for (const o of args!.over as { key: string; at: number }[]) if (core.items.get(o.key)?.at === o.at) core.items.delete(o.key);
+    return structuredClone([...core.items.values()]);
+  }),
+}));
+vi.mock("../app", () => app);
+vi.mock("../board", () => ({ landOn: vi.fn(), openBead: vi.fn() }));
+const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" }, beadIds: new Map(), beadMarks: new Map(), beadNeedsYou: new Map<string, Set<string>>(), sendError: new Map() }));
+vi.mock("../chat", () => ({
+  chat,
+  savedThread: (id: string) => chat.threads.get(id),
+  writableAgents: () => new Set<string>(),
+  notedBeads: () => [{ id: "t-m", title: "Land the composer", status: "blocked", labels: ["needs-you"], dependencies: [] }],
+  beadTitle: (_p: string, id: string) => ({ "t-1": "Approve the release", "t-m": "Land the composer" })[id],
+  beadPriority: () => null, sendMessage: vi.fn(), sendToLead: vi.fn(), tellConcierge: vi.fn(), threadTurns: () => [],
+}));
+vi.mock("./channelsPanel", () => ({ channelOfMessage: async () => false, forChosenPeople: () => false, showChannel: vi.fn(), onLeaving: vi.fn() }));
+vi.mock("./beadChip", () => ({ beadChip: (id: string) => id }));
+vi.mock("./markdownView", () => ({ markdown: (text: string) => [text] }));
+vi.mock("./prPill", () => ({ prPill: () => null }));
+vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => [...(chat.beadNeedsYou.get(p) ?? [])] }));
+vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
+vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
+vi.mock("./liveView", () => ({ liveCook: () => null, openLive: vi.fn() }));
+vi.mock("../attention", async (original) => ({ ...(await original<object>()), tellAboutTask: vi.fn() }));
+const outside = vi.hoisted(() => ({ light: null as { color: string; why: string } | null, held: [] as object[] }));
+vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: () => outside.light }));
+vi.mock("../room", () => ({ heldRequests: () => outside.held, answerHeld: vi.fn(async () => null) }));
+
+const live = vi.hoisted(() => ({ open: new Map<string, { id: string; agent: string; question: string; options: string[]; optional?: boolean }[]>(), sending: new Set<string>(), note: new Map<string, string>() }));
+vi.mock("../agentPrompts", () => ({ prompts: live, answerPrompt: vi.fn(), realPrompts: (id: string) => (live.open.get(id) ?? []).filter((x) => !x.optional) }));
+const dms = vi.hoisted(() => new Map<string, object>());
+vi.mock("../dm", () => ({ dmLists: dms, dmName: () => "Bea", openDm: vi.fn(), refreshDms: vi.fn() }));
+
+const PROJECT = { id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } };
+const question = (text: string, at = Date.now()): ChatEvent => ({ type: "posted", id: `q${at}`, at, file: "g", text: `${NEEDS_ANSWER_MARKER}\n${text}` });
+const unblock = (text: string, at = Date.now()) => ({ author: "AD", text: `Unblock: ${text}`, created_at: new Date(at).toISOString() });
+const news = (id: string, at: number) => localStorage.setItem("yoke.inbox.tasks", JSON.stringify([{ project: "p", id, title: "Rotate the key", to: "blocked", why: "accountable", at }]));
+
+const SENT: ChatEvent = { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" };
+const read = (k: string) => localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k, n: 1 } } }));
+const dm = (when: number, text: string) => dms.set("p", { conversations: [{ with: "u1", unread: 1, last: { when, text } }] });
+
+/** Start a window: every module fresh, as after a restart, with what is on disk kept. */
+async function open() {
+  vi.resetModules();
+  const { loadDismissed } = await import("../inboxDismissed");
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  await loadDismissed();
+  const settle = async () => { for (let i = 0; i < 4; i++) { inboxBadge(); draw(); await new Promise((r) => setTimeout(r)); } };
+  const draw = () => { document.body.replaceChildren(inboxView()); };
+  await settle();
+  return { settle, badge: inboxBadge, card: (await import("./inboxCard")).inboxCardOverlay };
+}
+const $ = (css: string) => document.querySelector<HTMLElement>(css);
+const all = (css: string) => [...document.querySelectorAll<HTMLElement>(css)];
+const dismissButtons = () => all(".inbox-dismiss");
+
+beforeEach(() => {
+  localStorage.clear();
+  core.items.clear();
+  Object.assign(core, { calls: [], fail: false, hold: null, hands: [], comments: {} });
+  Object.assign(app.state, { role: "host", projects: [PROJECT], mode: { kind: "inbox" } });
+  app.state.status = new Map([["p", { agents: [] }]]);
+  chat.threads = new Map([["p", []]]);
+  chat.beadNeedsYou = new Map([["p", new Set()]]);
+  outside.light = null;
+  outside.held = [];
+  live.open.clear();
+  dms.clear();
+});
+
+/** Each kind: how it comes to wait, and (where it can) how it comes to ask something new. */
+const kinds: Record<string, { wait: () => void; anew?: () => void; prompt?: string }> = {
+  question: { wait: () => chat.threads.set("p", [question("Deploy now?")]), anew: () => chat.threads.set("p", [question("Deploy to production instead?", Date.now() + 5)]) },
+  "labelled task": { wait: () => { chat.beadNeedsYou.set("p", new Set(["t-1"])); core.comments = { "t-1": [unblock("approve the release", 1)] }; }, anew: () => (core.comments = { "t-1": [...core.comments["t-1"], unblock("approve the hotfix")] }) },
+  "blocked task": { wait: () => news("t-2", Date.now() - 1_000), anew: () => news("t-2", Date.now() + 2) },
+  "merge approval": { wait: () => { chat.beadNeedsYou.set("p", new Set(["t-m"])); core.comments = { "t-m": [unblock("\nThe blocker: It is medium risk.\nProposed fix: Merge PR #49.\nWhat you can do: Approve merging PR #49.", 1)] }; }, anew: () => core.comments["t-m"].push(unblock("\nThe blocker: It is medium risk.\nProposed fix: Merge PR #50.\nWhat you can do: Approve merging PR #50.")) },
+  "checklist item": { wait: () => (core.hands = [{ id: "h1", project: "p", source: "reply/1", need: { title: "Sign in", steps: ["Open Settings."] }, done: false, active: true }]) },
+  "held request": { wait: () => (outside.held = [{ project: PROJECT, held: { member: "u1", id: "r1", text: "Fix the header" }, who: "Bea", admitted: true }]), anew: () => (outside.held = [{ project: PROJECT, held: { member: "u1", id: "r2", text: "Fix the header" }, who: "Bea", admitted: true }]) },
+  "on-screen choice": { wait: () => live.open.set("p", [{ id: "a1", agent: "AD", question: "Run the script?", options: ["Yes", "No"] }]), anew: () => live.open.set("p", [{ id: "a2", agent: "AD", question: "Run the other script?", options: ["Yes", "No"] }]) },
+  "direct message": { wait: () => dm(10, "Are you there?"), anew: () => dm(20, "Are you there?") },
+  mention: { wait: () => { read("sent|s1"); chat.threads.set("p", [SENT, { type: "posted", id: "m1", at: Date.now(), file: "g", text: "@Dan the build is green." }]); }, anew: () => chat.threads.get("p")!.push({ type: "posted", id: "m2", at: Date.now() + 5, file: "h", text: "@Dan the build is green." }) },
+  reply: { wait: () => { read("sent|s1"); chat.threads.set("p", [SENT, { type: "reply", id: "s1", at: Date.now(), file: "f", seq: 1, is_final: true, text: "Shipped." }]); } },
+  "unavailable approval": { wait: () => localStorage.setItem("yoke.inbox.mergeAsks", JSON.stringify([{ project: "gone", id: "t-9", title: "Land it", prs: [{ repo: "a/b", number: 9 }] }])) },
+  "project row": { wait: () => (outside.light = { color: "red", why: "AD is blocked" }), anew: () => (outside.light = { color: "red", why: "Bea is waiting to join" }) },
+};
+
+for (const [name, kind] of Object.entries(kinds)) {
+  it(`${name}: Dismiss hides it at once, through a restart, until it is put back`, async () => {
+    kind.wait();
+    let w = await open();
+    expect(w.badge()).toBe(1);
+    expect(dismissButtons()).toHaveLength(1);
+    expect(dismissButtons()[0].getAttribute("aria-label")).toMatch(/^Dismiss ./);
+    dismissButtons()[0].click();
+    // Before the core has answered.
+    expect(w.badge()).toBe(0);
+    await w.settle();
+    expect(dismissButtons()).toHaveLength(0);
+    expect($(".inbox-empty")?.textContent).toBe("Nothing else needs you right now.");
+
+    w = await open();
+    expect(w.badge()).toBe(0);
+    expect($(".inbox-dismissed-toggle")?.textContent).toBe("Dismissed 1");
+    $(".inbox-put-back")!.click();
+    expect(w.badge()).toBe(1);
+    await w.settle();
+    expect(dismissButtons()).toHaveLength(1);
+    expect($(".inbox-dismissed")).toBeNull();
+    // Nothing was written but the dismissal: no comment, label, answer or handled mark.
+    expect(core.calls.filter((c) => /write|send|set_done|dm_read|answer/.test(c))).toEqual([]);
+  });
+
+  if (kind.anew) it(`${name}: comes back when it asks something new`, async () => {
+    kind.wait();
+    let w = await open();
+    dismissButtons()[0].click();
+    await w.settle();
+    expect(w.badge()).toBe(0);
+    kind.anew!();
+    w = await open();
+    expect(w.badge()).toBe(1);
+    expect(dismissButtons()).toHaveLength(1);
+    // Nothing of its own but what the person did is left hiding it.
+    dismissButtons()[0].click();
+    await w.settle();
+    expect(w.badge()).toBe(0);
+  });
+}
+
+it("a repeat of the same question or Unblock note stays dismissed", async () => {
+  chat.threads.set("p", [question("Deploy now?", 10)]);
+  chat.beadNeedsYou.set("p", new Set(["t-1"]));
+  core.comments = { "t-1": [unblock("approve the release", 1)] };
+  let w = await open();
+  for (const _ of [1, 2]) { dismissButtons()[0].click(); await w.settle(); }
+  expect(w.badge()).toBe(0);
+  chat.threads.set("p", [question("Deploy now?", 10), question("Deploy  now?", 20)]);
+  core.comments["t-1"].push(unblock("approve the release"));
+  w = await open();
+  expect(w.badge()).toBe(0);
+});
+
+it("an ask that stopped and came later in the same words is new", async () => {
+  chat.beadNeedsYou.set("p", new Set(["t-1"]));
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  chat.beadNeedsYou.set("p", new Set());
+  await w.settle();
+  expect(core.items.size).toBe(0);
+  chat.beadNeedsYou.set("p", new Set(["t-1"]));
+  expect(w.badge()).toBe(1);
+});
+
+it("keeps a dismissal while what waits can't be read yet", async () => {
+  chat.beadNeedsYou.set("p", new Set(["t-1"]));
+  let w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  chat.beadNeedsYou = new Map();
+  outside.light = null;
+  w = await open();
+  expect(core.items.size).toBe(1);
+  chat.beadNeedsYou.set("p", new Set(["t-1"]));
+  await w.settle();
+  expect(w.badge()).toBe(0);
+});
+
+it("a project row stays dismissed when a restart first reads only part of why it needs the person", async () => {
+  outside.light = { color: "red", why: "Wren is waiting to join" };
+  let w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  // Its agents are read before its room is.
+  outside.light = { color: "red", why: "2 agents are blocked" };
+  w = await open();
+  outside.light = { color: "red", why: "Wren is waiting to join" };
+  await w.settle();
+  expect(w.badge()).toBe(0);
+  // Once it needs nothing, the same reason later is new.
+  outside.light = null;
+  await w.settle();
+  outside.light = { color: "red", why: "Wren is waiting to join" };
+  expect(w.badge()).toBe(1);
+});
+
+it("offers Undo right after, and says when a dismissal wasn't saved", async () => {
+  kinds["project row"].wait();
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  const note = $(".inbox-dismissed-note")!;
+  expect(note.textContent).toBe("Dismissed “AD is blocked”. Undo");
+  note.querySelector("button")!.click();
+  await w.settle();
+  expect(w.badge()).toBe(1);
+  expect($(".inbox-dismissed-note")).toBeNull();
+
+  core.fail = true;
+  dismissButtons()[0].click();
+  await w.settle();
+  expect(w.badge()).toBe(1);
+  expect($(".inbox-dismissed-note")?.textContent).toBe("“AD is blocked” wasn't dismissed. Try again.");
+});
+
+it("Undo pressed before the dismissal is saved still wins", async () => {
+  kinds["project row"].wait();
+  const w = await open();
+  let go = () => {};
+  core.hold = new Promise((r) => (go = r));
+  dismissButtons()[0].click();
+  await new Promise((r) => setTimeout(r));
+  document.body.replaceChildren((await import("./inboxView")).inboxView());
+  $(".inbox-dismissed-note button")!.click();
+  expect(w.badge()).toBe(1);
+  go();
+  await w.settle();
+  expect(w.badge()).toBe(1);
+  expect(core.items.size).toBe(0);
+});
+
+it("lists everything, and says so, when what was dismissed can't be read", async () => {
+  kinds["project row"].wait();
+  core.fail = true;
+  const w = await open();
+  expect(w.badge()).toBe(1);
+  expect($(".inbox-dismissed-note")?.textContent).toBe("What you dismissed couldn't be read, so everything is listed.");
+});
+
+it.each(["question", "blocked task", "merge approval"])("%s: its card has Dismiss as a link after Discuss, which hides it", async (name) => {
+  kinds[name].wait();
+  const w = await open();
+  ($(".inbox-item") ?? $(".merge-review"))!.click();
+  const card = w.card()!;
+  document.body.append(card);
+  const actions = [...card.querySelectorAll<HTMLButtonElement>(".inbox-card-actions button")];
+  expect(actions.slice(-2).map((b) => b.textContent)).toEqual(["Discuss", "Dismiss"]);
+  expect(actions.at(-1)!.classList.contains("link")).toBe(true);
+  actions.at(-1)!.click();
+  expect(w.card()).toBeNull();
+  expect(w.badge()).toBe(0);
+});
+
+it("an agent's optional tip has no Dismiss of the Inbox's: nothing waits on it", async () => {
+  live.open.set("p", [{ id: "tip", agent: "AD", question: "Teach auto mode?", options: ["Not now"], optional: true }, { id: "a1", agent: "AD", question: "Run it?", options: ["Yes"] }]);
+  await open();
+  expect(dismissButtons()).toHaveLength(1);
+  expect(dismissButtons()[0].closest("[data-ask]")?.getAttribute("data-ask")).toBe("a1");
+});
+
+it("Mark all read leaves what was dismissed as it was", async () => {
+  kinds["blocked task"].wait();
+  dm(10, "Are you there?");
+  const w = await open();
+  for (const _ of [1, 2]) { dismissButtons()[0].click(); await w.settle(); }
+  expect(w.badge()).toBe(0);
+  read("sent|s1");
+  chat.threads.set("p", [SENT, { type: "reply", id: "s1", at: Date.now(), file: "f", seq: 1, is_final: true, text: "Shipped." }]);
+  await w.settle();
+  core.calls = [];
+  all(".inbox-head button").find((b) => b.textContent === "Mark all read")!.click();
+  expect(core.calls).not.toContain("dm_read");
+  expect(localStorage.getItem("yoke.inbox.tasks")).toContain("t-2");
+});
+
+it("a search doesn't match the Dismiss button's own word", async () => {
+  kinds["project row"].wait();
+  await open();
+  const { searchInbox, inboxView } = await import("./inboxView");
+  searchInbox("dismiss");
+  expect(inboxView().querySelector(".inbox-search-note")?.textContent).toContain("Nothing in the Inbox matches");
+});
+
+it("a dismissal kept by the core has the item's words", async () => {
+  kinds.question.wait();
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  expect([...core.items.values()].map((d: Dismissed) => d.title)).toEqual([expect.stringMatching(/: Deploy now\?$/)]);
+});

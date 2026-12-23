@@ -24,7 +24,7 @@ vi.mock("../chat", () => ({
   beadTitle: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.title,
   beadPriority: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.priority,
 }));
-vi.mock("./hands", () => ({ handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
+vi.mock("./hands", () => ({ handsCount: () => world.hands.length, handsItems: () => [], handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => ((world.beads[p] ?? []) as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
@@ -150,7 +150,7 @@ it("an approval whose project left Yoke says so, offers its source and never Rev
   app.state.projects = app.state.projects.slice(1);
   const gone = () => inboxView().querySelector(".merge-ask.unavailable")!;
   expect(text(gone())).toContain("Project unavailableacme/orchard #12");
-  expect([...gone().querySelectorAll("button")].map(text)).toEqual(["View source", "Mark handled"]);
+  expect([...gone().querySelectorAll("button")].map(text)).toEqual(["View source", "Mark handled", "Dismiss"]);
   press(gone(), "View source");
   expect(app.call).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/acme/orchard/pull/12" });
   expect(inboxBadge()).toBe(2);

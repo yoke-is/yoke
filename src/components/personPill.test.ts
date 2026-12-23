@@ -15,7 +15,7 @@ vi.mock("../role", () => ({ isGuestIn: () => app.state.role === "guest", feature
 // The panel's sections read the chat, the Inbox's lists and the Library, which these tests don't.
 vi.mock("../chat", () => ({ chat: { threads: new Map() }, threadTurns: () => [], writableAgents: () => new Set(), beadPriority: () => null }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
-vi.mock("./hands", () => ({ handsIn: () => [], handsTaskIds: () => new Set() }));
+vi.mock("./hands", () => ({ handsIn: () => [], handsItems: () => [], handsTaskIds: () => new Set() }));
 vi.mock("./libraryView", () => ({ libraryItemsIn: () => [], libraryTile: vi.fn() }));
 vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: () => [] }));

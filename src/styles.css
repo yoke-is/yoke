@@ -1564,6 +1564,23 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* A review pill has its own column, so the times line up on rows with and without one. */
 .inbox .inbox-item > .review-badge { grid-column: 6; }
 .inbox .inbox-item > .inbox-ago { grid-column: 7; }
+/* Dismiss, at an item's right while the pointer or the keyboard is on it; it takes the time's place. */
+.inbox .inbox-dismiss { opacity: 0; padding: 2px 4px; border-radius: var(--radius-chip); font-size: 12px; white-space: nowrap; background: none; color: var(--ink); }
+.inbox li:hover > .inbox-dismiss, .inbox li:focus-within > .inbox-dismiss, .inbox li:hover > div > .inbox-dismiss, .inbox li:focus-within > div > .inbox-dismiss, .inbox li:hover > span > .inbox-dismiss, .inbox li:focus-within > span > .inbox-dismiss, .inbox .agent-prompt:hover > .inbox-dismiss, .inbox .agent-prompt:focus-within > .inbox-dismiss { opacity: 1; }
+.inbox .inbox-dismiss:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+.inbox .inbox-row, .inbox .hands-list > li, .inbox .hands-live .agent-prompt { position: relative; }
+.inbox .inbox-row > .inbox-dismiss { position: absolute; top: 4px; right: 6px; background: var(--side); }
+.inbox .inbox-row:is(:hover, :focus-within) > .inbox-item { background: var(--side); }
+.inbox .inbox-row:is(:hover, :focus-within) > .inbox-item > .inbox-ago { visibility: hidden; }
+.inbox .hands-list > li > .inbox-dismiss, .inbox .hands-live .agent-prompt > .inbox-dismiss { position: absolute; top: 8px; right: 8px; background: none; color: var(--ink); }
+.inbox .hands-list > li > h3, .inbox .hands-live .agent-prompt > h3 { padding-right: 64px; }
+/* With no pointer to hover, it always shows, in room of its own. */
+@media (hover: none) { .inbox .inbox-dismiss { opacity: 1; } .inbox .inbox-row > .inbox-item { padding-right: 72px; } .inbox .inbox-row > .inbox-dismiss { background: none; } .inbox .inbox-row:is(:hover, :focus-within) > .inbox-item > .inbox-ago { visibility: visible; } }
+.inbox .inbox-dismissed-note { margin-top: 12px; margin-bottom: 0; color: var(--muted); overflow-wrap: anywhere; }
+.inbox .inbox-dismissed-row { display: flex; align-items: baseline; gap: 10px; padding: 6px 8px; }
+.inbox .inbox-dismissed-row > .inbox-text { flex: 1; min-width: 0; color: var(--muted); }
+.inbox .inbox-put-back { flex: none; font-size: 12px; }
+.inbox .inbox-dismissed-toggle[aria-expanded="false"]::after { transform: none; }
 /* What an item is (a chat message, an epic or a task), as a small icon leading its row. */
 .inbox .inbox-kind { display: inline-flex; align-self: center; color: var(--muted); }
 .hands-list h3 .inbox-kind, .hands-live h3 .inbox-kind { margin-right: 6px; vertical-align: -2px; }
@@ -1622,6 +1639,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox-card-actions { display: flex; gap: 8px; margin-top: 16px; }
 .inbox-card-actions button { border-radius: 4px; padding: 5px 12px; background: var(--ink); color: var(--white); }
 .inbox-card-actions .approve { background: var(--amber); color: var(--ink); }
+.inbox-card-actions .inbox-card-dismiss { padding: 5px 4px; background: none; color: var(--ink); }
 /* The card's own conversation with the project lead (inboxCard.ts). */
 .card-chat { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
 .card-chat-lines { max-height: 260px; overflow-y: auto; display: grid; gap: 8px; }

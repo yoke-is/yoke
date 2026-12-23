@@ -4,7 +4,7 @@ const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "inbox" }, 
 vi.mock("../app", () => app);
 const live = vi.hoisted(() => ({ open: new Map(), sending: new Map(), note: new Map() }));
 const tellAboutTask = vi.hoisted(() => vi.fn());
-vi.mock("../attention", () => ({ tellAboutTask }));
+vi.mock("../attention", async (original) => ({ ...(await original<object>()), tellAboutTask }));
 vi.mock("../agentPrompts", () => ({ prompts: live, realPrompts: (id: string) => ((live.open.get(id) ?? []) as { optional?: boolean }[]).filter((x) => !x.optional) }));
 vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => void) => [Object.assign(document.createElement("button"), { textContent: "Approve once", onclick: beforeOpen })] }));
 const marks = vi.hoisted(() => new Map<string, Map<string, { epic: boolean }>>());
@@ -88,7 +88,7 @@ it("routes a reviewed task warning through host attention", async () => {
   await vi.waitFor(() => expect(tellAboutTask).toHaveBeenCalledWith("p", warning.title, warning.body));
 });
 it("lists agents' live on-screen choices in the same section and counts them", async () => {
-  live.open.set("p", [{ id: "prompt" }]);
+  live.open.set("p", [{ id: "prompt", question: "Proceed?" }]);
   const hands = await import("./hands");
   app.call.mockResolvedValue(snap([]));
   await hands.refreshHands(true); draw(hands);
@@ -105,7 +105,7 @@ it("leaves an agent's optional tip out: nothing waits on it", async () => {
   expect([hands.handsCount(), hands.handsSection()]).toEqual([0, null]);
 });
 it("keeps an agent's live choice under a priority filter: only the project filter hides it", async () => {
-  live.open.set("p", [{ id: "prompt" }]);
+  live.open.set("p", [{ id: "prompt", question: "Proceed?" }]);
   const hands = await import("./hands");
   app.call.mockResolvedValue(snap([]));
   await hands.refreshHands(true);
@@ -120,7 +120,7 @@ it("leaves its section out of the Inbox when nothing needs the person", async ()
 });
 it("marks an item from a task as a task, from an epic as an epic, and any other, and a live choice, as chat", async () => {
   marks.set("p", new Map([["e-1", { epic: true }]]));
-  live.open.set("p", [{ id: "prompt" }]);
+  live.open.set("p", [{ id: "prompt", question: "Proceed?" }]);
   const hands = await import("./hands");
   app.call.mockResolvedValue(snap([{ ...item }, { ...item, id: "two", source: "task/p/t-1" }, { ...item, id: "three", source: "task/p/e-1" }]));
   await hands.refreshHands(true); draw(hands);
@@ -128,7 +128,7 @@ it("marks an item from a task as a task, from an epic as an epic, and any other,
   marks.clear();
 });
 it("leaves the Inbox for the prompt's project chat before its live view", async () => {
-  live.open.set("p", [{ id: "cut-off" }]);
+  live.open.set("p", [{ id: "cut-off", question: "Proceed?" }]);
   const hands = await import("./hands");
   app.call.mockResolvedValue(snap([]));
   await hands.refreshHands(true); draw(hands);

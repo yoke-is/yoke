@@ -3264,6 +3264,18 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
       return next;
     }
+    case "inbox_dismissed":
+    case "inbox_dismiss":
+    case "inbox_dismissed_end": {
+      type Kept = { key: string; ask: string | null; at: number; title: string };
+      const x = args as { item?: Omit<Kept, "at">; dismissed?: boolean; over?: { key: string; at: number }[] } | undefined;
+      const was: Kept[] = JSON.parse(localStorage.getItem("yoke-mock-inbox-dismissed") ?? "[]");
+      let list = was;
+      if (cmd === "inbox_dismiss" && x?.item) list = [...was.filter((d) => d.key !== x.item!.key), ...(x.dismissed ? [{ ...x.item, at: Date.now() }] : [])];
+      if (cmd === "inbox_dismissed_end") list = was.filter((d) => !x?.over?.some((o) => o.key === d.key && o.at === d.at));
+      if (list !== was) localStorage.setItem("yoke-mock-inbox-dismissed", JSON.stringify(list));
+      return list;
+    }
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",
