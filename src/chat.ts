@@ -1127,7 +1127,6 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
   try {
     const sent = held.get(id);
     const polled = await call<AgentSnapshot>(cmd, sent ? { id, since: sent.cursor } : { id });
-    if (isGuestIn(id)) await readJoined(id);
     // A project's activity failure travels apart from its messages' errors, under its own key.
     const activityKey = `activity:${id}`;
     const activity = polled.errors.find(([m]) => m === activityKey)?.[1];
@@ -1150,6 +1149,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const requests = isGuestIn(id) ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);
+    if (isGuestIn(id)) await readJoined(id);
     const took = takeLines(id, sent, polled);
     const events = took.copy;
     let errorsChanged = beforeReview !== reviewNotice() || activityChanged;

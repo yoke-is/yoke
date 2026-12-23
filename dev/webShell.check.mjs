@@ -268,8 +268,6 @@ async function checkChannels(browser, name, dir, viewport) {
         channels: [{ id: 'c-launch', name: 'launch', at: 1 }, { id: 'c-plans', name: 'plans', at: 2, people: [member, 'bo'] }], names: { [member]: person.name, bo: 'Bo' } } }),
     ]);
     const page = await context.newPage();
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
     // Every state the page is in between two pieces of work, while General is open: a message the
     // channel list files elsewhere must not be there, and the private one never.
     await page.addInitScript(() => {
@@ -281,6 +279,8 @@ async function checkChannels(browser, name, dir, viewport) {
         if (said.includes('Let us settle the icon.')) window.misfiled.push(listed ? 'private' : 'private, before the list');
       }).observe(document, { childList: true, subtree: true, characterData: true });
     });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin);
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
