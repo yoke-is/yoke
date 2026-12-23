@@ -2,6 +2,7 @@
 // address's owner, so the host's app can let them in with no Admit. The relay itself never does.
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Env } from "../src/index";
 import { addresses, call, clerk, gone, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 let sent: Msg[] = [];
@@ -162,6 +163,27 @@ it("promises nothing in a room that goes by its organization, where it can't vou
   await emailed(p, "ada@home.example");
   expect(sent.at(-1)!.text).toContain("Whoever opens it first can join");
   expect(await fingerprints(p)).toEqual([null]);
+});
+
+it.each([["none", undefined], ["only another one", "https://clerk.next.test"]])("promises nothing and vouches for nobody on a relay where %s of the sign-ins counts", async (_, issuers) => {
+  const p = await project();
+  const ada = await person("ada");
+  const set = (value: string | undefined) => runInDurableObject(p.stub, (room) => {
+    const at = room as unknown as { env: Env };
+    at.env = { ...at.env, CLERK_DOMAIN_ISSUERS: value };
+  });
+  // Emailed while the sign-in counted, and used once it no longer does.
+  const before = await emailed(p, mail(ada));
+  await set(issuers);
+  await redeem(p, ada, before.secret);
+  expect(await listed(p, ada)).toMatchObject({ admitted: false, addressed: null });
+  const after = await emailed(p, mail(ada));
+  if (issuers === undefined) {
+    expect(sent.at(-1)!.text).toContain("Whoever opens it first can join");
+    expect((await fingerprints(p)).at(-1)).toBeNull();
+  }
+  await redeem(p, ada, after.secret);
+  expect((await listed(p, ada)).addressed).toBeNull();
 });
 
 it("vouches for nobody when the app didn't ask for it, as an older one doesn't", async () => {

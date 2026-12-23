@@ -1839,8 +1839,10 @@ export class Room extends DurableObject<RoomEnv> {
     const to = typeof body?.to === "string" ? body.to.trim() : "";
     if (!isEmail(to)) return error("bad_email", 400);
     if (body?.admit !== undefined && typeof body.admit !== "boolean") return error("bad_admit", 400);
-    // An older room goes by its organization and never asks Clerk for a person's addresses.
-    const address = body?.admit && this.meta("guest_scope") === "project" ? inviteAddress(to) : null;
+    // Only where `redeem` can tell who owns an address: an older room goes by its organization and
+    // never asks Clerk for a person's addresses, and a relay may count no sign-in's.
+    const vouches = this.meta("guest_scope") === "project" && domainsSetUp(this.env);
+    const address = body?.admit && vouches ? inviteAddress(to) : null;
     const link = typeof body?.link === "string" ? body.link.trim() : "";
     const origins = [...LINK_ORIGINS, new URL(request.url).origin];
     const secret = linkSecret(link, this.meta("room")!, origins);

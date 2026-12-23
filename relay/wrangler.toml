@@ -36,6 +36,7 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # Invite email: RESEND_API_KEY is a Worker secret only (`wrangler secret put RESEND_API_KEY`), a
 # Resend key with sending access to yoke.is. INVITE_FROM (optional var) is the sender. Without the
 # key, email invites go through the host's own mail app.
+# Only once CLERK_DOMAIN_ISSUERS is set does an invite emailed from Yoke for Mac let its address's owner in without Admit.
 # An invite to an address in a project on the server also needs CLERK_DOMAIN_ISSUERS: until it is
 # set, no one can use one.
 # Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
