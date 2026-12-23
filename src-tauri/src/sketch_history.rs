@@ -218,6 +218,19 @@ fn entry(id: &str, name: &str, kind: Kind, at: u64) -> Entry {
     }
 }
 
+/// Delete a forgotten project's sketch history. A project with none is fine.
+pub fn forget_project(root: &Path, project: &str) -> Result<()> {
+    let dir = root
+        .join("sketches")
+        .join("history")
+        .join(crate::canvas::scene_sha(project));
+    let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 /// The removed entries of the history in `dir` that the index doesn't list.
 fn still_removed(dir: &Path) -> Result<Vec<Removed>> {
     let index = read_index(dir)?;
@@ -377,19 +390,6 @@ fn logged(
         }
     }
     result
-}
-
-/// Delete a forgotten project's sketch history. A project with none is fine.
-pub fn forget_project(root: &Path, project: &str) -> Result<()> {
-    let dir = root
-        .join("sketches")
-        .join("history")
-        .join(crate::canvas::scene_sha(project));
-    let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
-    match fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
 }
 
 /// `project`'s history, newest first. An entry whose thumbnail can't be read is listed without one.
