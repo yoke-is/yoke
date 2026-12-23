@@ -513,7 +513,8 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                                 if row != tree or reason(reader, latest, row, time.time(), inactivity) or used_elsewhere(latest, artifact):
                                     return False
                                 # Last, and under its new name: whoever still held it open may have written to it.
-                                return artifact_info(quarantine)["content"] == again["content"] and reproducible(quarantine, name)
+                                moved = artifact_info(quarantine)
+                                return all(moved[key] == again[key] for key in ("inode", "content")) and reproducible(quarantine, name)
                             finally:
                                 reader._quarantine = None
                         # Written first: a run cut off here still says what it was removing.
