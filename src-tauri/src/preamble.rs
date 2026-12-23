@@ -613,7 +613,7 @@ case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/de
 case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"$f\");; esac; why=${{why:-exit $r}}; return 1; }}; \
 gave_up() {{ command -v dolt >/dev/null 2>&1 || return 1; b=$(bd where 2>/dev/null | head -n 1); \
 db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/dev/null)\"; [ -d \"$db\" ] || return 1; \
-owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p); \
+owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p | tr -d '\"'); \
 [ -n \"$owner\" ] && [ \"$owner\" != \"$as\" ] || return 1; \
 c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
 synced=''; [ -n \"$c\" ] && (cd \"$db\" && dolt revert \"$c\" >/dev/null 2>&1) && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
@@ -2795,6 +2795,50 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             assert_eq!(owner(dir, second), "nova", "{dir}: {out}");
         }
         sh("a", "bd dolt push --remote origin >/dev/null 2>&1");
+    }
+
+    /// A refused push asks the shared tracker who has the task. Dolt's CSV prints an owner that
+    /// was cleared as `""` and one never set as an empty line: nobody has either task, so this
+    /// agent keeps its claim and gets the ticket. Only a name gives the task up.
+    #[test]
+    fn a_blank_owner_on_the_shared_tracker_is_nobody() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("embeddeddolt/x")).unwrap();
+        std::fs::write(
+            home.path().join("metadata.json"),
+            r#"{"dolt_database":"x"}"#,
+        )
+        .unwrap();
+        let claimed = |owner: &str| {
+            let stubs = format!(
+                "sysctl() {{ echo 80; }}; \
+top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }}; \
+bd() {{ case \"$1 $2\" in 'list --limit') echo '[]';; 'ready --unassigned') printf '%s' '{READY}';; 'where ') echo \"$TRACKER\";; 'dolt push') return 1;; esac; }}; \
+dolt() {{ case $1 in sql) printf 'assignee\\n%s\\n' '{owner}';; esac; }}; \
+kitchen() {{ printf '<%s>' \"$@\"; echo; }}"
+            );
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("{stubs}\n{}", pull_next()))
+                .env("KITCHEN_AGENT", "nova")
+                .env("YOKE_SYNC_S", "5")
+                .env("YOKE_ROOM_WAIT_S", "0")
+                .env("TRACKER", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{owner}: {out:?}");
+            String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap()
+        };
+        for owner in ["\"\"", ""] {
+            let out = claimed(owner);
+            assert!(out.contains("Claimed x-1"), "{owner}: {out}");
+            assert!(out.contains("<ticket><nova><x-1: First"), "{owner}: {out}");
+            assert!(!out.contains("went to"), "{owner}: {out}");
+        }
+        let out = claimed("wren");
+        assert!(out.contains("x-1 went to wren first"), "{out}");
+        assert!(!out.contains("<x-1:"), "{out}");
     }
 
     #[test]
