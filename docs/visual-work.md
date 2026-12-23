@@ -24,7 +24,7 @@ The published address replaces matching cards in chat and task Media, including 
 
 ## Sketches
 
-Draw on a canvas opens the existing editor inline in the conversation. Its normal drawing, text, undo and clear tools remain available. Add a note, then **Attach sketch** to stage one matching PNG and editable `.excalidraw` revision for the next message. Nothing is sent until the normal Send action. Once sent, the picture appears in the conversation and the related task’s Media.
+Draw on a canvas opens the existing editor inline in the conversation. Its normal drawing, text, undo and clear tools remain available. Add a note, then **Attach sketch** to stage one matching PNG and editable `.excalidraw` revision for the next message. Nothing is sent until the normal Send action. In a project you host, attaching also puts the picture in the project’s Library at once, named by its note, even if you never send the message; sending it adds no second copy, and removing it there doesn’t take it off your message. Once sent, the picture appears in the conversation and the related task’s Media.
 
 **Add snapshot to library**, the Library icon beside Attach sketch, puts a picture of the drawing as it is now in the project’s Library, named for the sketch, else for its note (“Sketch feedback” without either). The sketch stays open, and each press adds another picture. The editable drawing isn’t added. Remove it in the Library as you would any item.
 

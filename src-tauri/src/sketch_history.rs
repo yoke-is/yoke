@@ -196,12 +196,16 @@ fn entry(id: &str, name: &str, note: &str, kind: Kind, at: u64) -> Entry {
     }
 }
 
+/// Where `project`'s sketch history is kept, whether or not it has one.
+pub fn kept_in(root: &Path, project: &str) -> PathBuf {
+    root.join("sketches")
+        .join("history")
+        .join(crate::canvas::scene_sha(project))
+}
+
 /// Delete a forgotten project's sketch history. A project with none is fine.
 pub fn forget_project(root: &Path, project: &str) -> Result<()> {
-    let dir = root
-        .join("sketches")
-        .join("history")
-        .join(crate::canvas::scene_sha(project));
+    let dir = kept_in(root, project);
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
