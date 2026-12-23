@@ -7193,7 +7193,11 @@ async fn room_domain_remove(
 type StreamsState<'a> = State<'a, Arc<streams::Streams>>;
 
 /// The relay routes of the room stream `id` of `project` was made in.
-fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<relay::Api, String> {
+fn stream_api(
+    streams: &streams::Streams,
+    project: &str,
+    id: &str,
+) -> Result<streams::IfTrusted<relay::Api>, String> {
     let (relay, room) = streams
         .place(project, id)?
         .ok_or("That live stream has ended.")?;
@@ -7202,8 +7206,24 @@ fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<rel
 
 /// The relay routes of room `room` on `relay`. It reads nothing of `streams.json`, so it may be
 /// called while the streams are locked.
-fn stream_api_at(relay: &str, room: &str) -> Result<relay::Api, String> {
-    Ok(relay::Api::at(relay, room, relay::clerk_token()))
+fn stream_api_at(relay: &str, room: &str) -> Result<streams::IfTrusted<relay::Api>, String> {
+    Ok(stream_api_with(
+        relay,
+        room,
+        &relay::base(),
+        relay::clerk_token(),
+    ))
+}
+
+/// `stream_api_at`, for an app that uses the relay `base` and signs in with `token`: no routes on
+/// a relay it doesn't trust, so the sign-in never goes to one a file names.
+fn stream_api_with(
+    relay: &str,
+    room: &str,
+    base: &str,
+    token: relay::Token,
+) -> streams::IfTrusted<relay::Api> {
+    streams::IfTrusted(relay::trusted(relay, base).then(|| relay::Api::at(relay, room, token)))
 }
 
 /// Ends the live streams `marked` picks (a project's, or a room's): they are marked in one save,
@@ -10185,6 +10205,100 @@ mod tests {
                 .collect();
         assert_eq!(waits, vec![30, 60, 120, 240, 480, 600, 600]);
         assert_eq!(super::next_stream_retry(600, true), 30);
+    }
+
+    #[test]
+    fn a_live_stream_on_an_untrusted_relay_is_forgotten_without_asking_it() {
+        use crate::streams::{StreamApi, StreamState, Streams};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let relay = format!("http://{}", l.local_addr().unwrap());
+        let d = tempfile::tempdir().unwrap();
+        // Well-formed ids, so nothing but the trust check keeps a request back.
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        let saved: Vec<_> = [&a, &b]
+            .iter()
+            .map(|id| {
+                serde_json::json!({
+                    "id": id, "project": "p", "relay": relay, "room": "r", "token": "00",
+                    "visibility": "anyone", "hide": true, "stopping": false, "confirmed": true,
+                    "paused": false,
+                })
+            })
+            .collect();
+        std::fs::write(
+            d.path().join(crate::streams::FILE),
+            serde_json::to_string(&saved).unwrap(),
+        )
+        .unwrap();
+        let streams = Streams::new(d.path().to_path_buf());
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let token: crate::relay::Token = {
+            let asked = std::sync::Arc::clone(&asked);
+            std::sync::Arc::new(move || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Ok("tok".into())
+            })
+        };
+        let api_at = |relay: &str, room: &str| {
+            Ok(super::stream_api_with(
+                relay,
+                room,
+                "https://yoke.is",
+                token.clone(),
+            ))
+        };
+        let quiet = |when: &str| {
+            assert_eq!(
+                l.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock,
+                "nothing reached the relay: {when}"
+            );
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "no sign-in read: {when}");
+        };
+        let states = || -> Vec<(String, StreamState)> {
+            let views = streams.list("p").unwrap();
+            views.into_iter().map(|v| (v.id, v.state)).collect()
+        };
+
+        // The global Stop can't pause them, so they still read as live and nothing is owed.
+        let owed = streams.retry_once(&|| true, api_at);
+        quiet("everything stopped");
+        assert!(!owed);
+        assert_eq!(
+            states(),
+            [
+                (a.clone(), StreamState::Live),
+                (b.clone(), StreamState::Live)
+            ]
+        );
+
+        // Stop forgets the one it is for.
+        let api = api_at(&relay, "r").unwrap();
+        assert_eq!(streams.stop("p", &a, &api).unwrap(), None);
+        quiet("stop");
+        assert_eq!(states(), [(b.clone(), StreamState::Live)]);
+
+        // One marked to be ended is forgotten by the retry, which then has nothing left to do.
+        streams.end_project("p").unwrap();
+        let owed = streams.retry_once(&|| false, api_at);
+        quiet("retry");
+        assert!(!owed);
+        assert_eq!(states(), []);
+
+        let log = std::fs::read_to_string(d.path().join(crate::rooms::LINK_LOG)).unwrap();
+        let actions: Vec<_> = log
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["action"].clone())
+            .collect();
+        assert_eq!(actions, ["stream_forget", "stream_forget"]);
+
+        // The app's own lookup makes the same check.
+        assert!(!super::stream_api_at(&relay, "r").unwrap().may_ask());
+        assert!(super::stream_api_at("https://yoke.is", "r")
+            .unwrap()
+            .may_ask());
     }
 
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};

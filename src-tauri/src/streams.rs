@@ -35,7 +35,60 @@ const MEMBERS_ONLY: &str =
 const WIDEN_STOPPED: &str =
     "Everything is stopped. Resume to open this live stream to more people.";
 
+/// Why a stream on a server this app doesn't trust can't be changed.
+const OTHER_SERVER: &str =
+    "This live stream is on a server Yoke doesn't use. Stop it to forget it on this Mac.";
+/// The undo of forgetting such a stream, which says what forgetting it doesn't do.
+const FORGOTTEN: &str = "none: its server wasn't asked, so it may run there until it ends by itself; start a new stream, with a new link";
+
+/// The routes of a stream's server, or none when this app doesn't trust the server a file names:
+/// then nothing is asked of it, so it never gets the person's sign-in.
+pub struct IfTrusted<A>(pub Option<A>);
+
+impl<A> IfTrusted<A> {
+    fn api(&self) -> Result<&A, String> {
+        self.0.as_ref().ok_or_else(|| OTHER_SERVER.into())
+    }
+}
+
+impl<A: StreamApi> StreamApi for IfTrusted<A> {
+    fn may_ask(&self) -> bool {
+        self.0.is_some()
+    }
+    fn create_stream(
+        &self,
+        id: &str,
+        visibility: Visibility,
+        hide: bool,
+        token_hash: &str,
+    ) -> Result<Created, CreateError> {
+        self.api()
+            .map_err(CreateError::Refused)?
+            .create_stream(id, visibility, hide, token_hash)
+    }
+    fn set_stream_visibility(
+        &self,
+        id: &str,
+        visibility: Visibility,
+        change: u64,
+    ) -> Result<(), String> {
+        self.api()?.set_stream_visibility(id, visibility, change)
+    }
+    fn set_stream_paused(&self, id: &str, paused: bool, change: u64) -> Result<bool, String> {
+        self.api()?.set_stream_paused(id, paused, change)
+    }
+    fn end_stream(&self, id: &str) -> Result<(), String> {
+        self.api()?.end_stream(id)
+    }
+    fn list_streams(&self) -> Result<Vec<Listed>, String> {
+        self.api()?.list_streams()
+    }
+}
+
 impl<T: StreamApi + ?Sized> StreamApi for &T {
+    fn may_ask(&self) -> bool {
+        (**self).may_ask()
+    }
     fn create_stream(
         &self,
         id: &str,
@@ -87,6 +140,11 @@ pub struct Listed {
 
 /// The server's routes for streams, so tests can stand in for it.
 pub trait StreamApi {
+    /// Whether the server may be asked anything. When not, every route refuses, and a stream
+    /// there can only be forgotten on this Mac.
+    fn may_ask(&self) -> bool {
+        true
+    }
     /// Make stream `id`, with only the token's hash.
     fn create_stream(
         &self,
@@ -435,7 +493,8 @@ impl Streams {
     }
 
     /// Stop stream `id`. It is marked stopping first, so it is only ever ended from then on; its
-    /// token goes only once the server confirms it ended. Until then it reads as stopping.
+    /// token goes only once the server confirms it ended. Until then it reads as stopping. One on
+    /// a server that may not be asked is forgotten here at once, since no try could end it.
     pub fn stop(
         &self,
         project: &str,
@@ -457,17 +516,22 @@ impl Streams {
             streams[at].stopping = true;
             self.save(&streams)
         };
-        if api.end_stream(id).is_err() {
+        let forget = !api.may_ask();
+        if !forget && api.end_stream(id).is_err() {
             marked?;
             return Ok(Some(streams[at].view(None)));
         }
         let ended = streams.remove(at);
         self.save(&streams)?;
-        self.log(
-            &ended,
-            "stream_stop",
-            "start a new stream, with a new link; the old one stays ended",
-        );
+        if forget {
+            self.log(&ended, "stream_forget", FORGOTTEN);
+        } else {
+            self.log(
+                &ended,
+                "stream_stop",
+                "start a new stream, with a new link; the old one stays ended",
+            );
+        }
         Ok(None)
     }
 
@@ -544,6 +608,8 @@ impl Streams {
             .filter(|(_, s)| s.confirmed && !s.stopping && s.paused != Some(stopped))
         {
             match api_at(&s.relay, &s.room) {
+                // Left as last known: trying again would never get to ask its server.
+                Ok(api) if !api.may_ask() => {}
                 Ok(api) => {
                     s.paused = None;
                     asking.push((at, api, s.next_change()));
