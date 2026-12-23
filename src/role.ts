@@ -22,8 +22,10 @@ export function roleIn(id: Id): typeof state.role {
   return isGuestIn(id) ? "guest" : state.role;
 }
 
-/** `text` with the owner of someone else's project called by name, once this Yoke has the name. */
-export const callOwner = (text: string, id: Id = state.selected): string => isGuestIn(id) ? ownerWords(text, state.joined?.host?.name) : text;
+/** `text` with the owner of the open shared project called by name, once this Yoke has the name. Text
+ *  about another project stays as it is: its owner is someone else. */
+export const callOwner = (text: string, id: Id = state.selected): string =>
+  isGuestIn(id) && id === state.joined?.room ? ownerWords(text, state.joined?.host?.name) : text;
 
 /** Whether the project on screen is someone else's. */
 export const guestHere = () => isGuestIn(state.selected);

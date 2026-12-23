@@ -564,7 +564,7 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
     const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
     chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
   } catch (e) {
-    chat.sendError.set(p.id, callOwner((e as UiError).message, p.id));
+    chat.sendError.set(p.id, (e as UiError).message);
   } finally {
     interrupting.delete(key);
   }
@@ -739,7 +739,7 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     return null;
   } catch (error) {
     await poll(p.id);
-    return callOwner(agentActionError(error));
+    return callOwner(agentActionError(error), p.id);
   } finally {
     agentActions.delete(key);
     render();
@@ -922,7 +922,7 @@ async function sendTo(p: Project, to: string, text: string, context?: string, co
     return true;
   } catch (e) {
     taken?.();
-    chat.sendError.set(p.id, callOwner((e as UiError).message, p.id));
+    chat.sendError.set(p.id, (e as UiError).message);
     render();
     return false;
   }

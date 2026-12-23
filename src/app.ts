@@ -202,8 +202,7 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
     const error = toUiError(e);
     // Joining and opening are about a project other than the one on screen.
     const room = cmd === "guest_join" || cmd === "guest_open" ? null : args.id ?? (cmd.startsWith("guest_") ? state.joined?.room : null);
-    // The name on hand is the open project's owner: a late answer can be about the one open before it.
-    throw room && room === state.joined?.room ? { ...error, message: callOwner(error.message, state.joined.room) } : error;
+    throw typeof room === "string" ? { ...error, message: callOwner(error.message, room) } : error;
   }
 }
 
