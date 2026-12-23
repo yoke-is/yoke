@@ -382,7 +382,8 @@ impl Runner {
                 number: pr.number,
                 title: pr.title.clone(),
                 head: pr.head_ref_oid.clone(),
-                review: review(pr),
+                // A fork's review an older Yoke queued stays saved until a pass drops it.
+                review: review(pr).filter(|_| pr.refusal().is_none()),
                 refused: pr.refusal(),
             })
             .collect();
@@ -1077,7 +1078,9 @@ mod tests {
         let mut open = mixed();
         open.pop();
         let m = mac(open);
-        Runner::new(dir.path()).tick(&m);
+        let r = Runner::new(dir.path());
+        assert_eq!(shown(&r, &m), [(2, None), (1, None)]);
+        r.tick(&m);
         assert!(heads(&m).is_empty());
         assert!(load(dir.path()).is_empty());
     }
