@@ -3014,8 +3014,8 @@ class Board {
     const list = h("ol", { class: "discussion-list" }, ...lines.map((l) => {
       // A task cites the message its ask came in, so its pill sits under that message.
       const tasks = l.reply || l.comment ? [] : (filed.get(l.turn) ?? []).filter((t) => t !== id).flatMap((t) => byId.get(t) ?? []);
-      // A comment is on the card itself: there is no chat message to open.
-      const jump = l.comment ? null : messagePill(l.key, (key) => this.links.show(key));
+      // A comment is on the card itself, and a message on its way isn't in the chat yet: neither has one to open.
+      const jump = l.comment ? null : l.sending ? h("span", { role: "status" }, "Sending…") : messagePill(l.key, (key) => this.links.show(key));
       if (jump) jump.dataset.msg = l.key;
       if (jump && l.agent) {
         jump.title = "Show in the agent-to-agent chat log";
