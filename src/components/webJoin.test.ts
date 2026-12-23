@@ -6,6 +6,8 @@ const p = { id: "r1", name: "Arcanist", folder: "", kitchen: { host: "the host's
 const joined = () => ({ room: "r1", member: "m1", name: "Sam", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] as unknown[], server: undefined as unknown });
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "guest", view: "chat", projects: [p], selected: "r1", status: new Map<string, unknown>(), beads: new Map(), rooms: new Map(), joined: joined() } };
 vi.mock("../app", () => app);
+/** What both backends answer `kitchen_status` with while the host says no agents are running. */
+const CLOSED = { kind: "agents_closed", message: "This project's agents aren't running right now." };
 beforeAll(async () => {
   await import("./chatView");
   await import("./agentsPanel");
@@ -18,7 +20,7 @@ beforeEach(async () => {
 
 it("says a joined project's agents aren't running, not that its Mac needs checking", async () => {
   const { agentsPanel } = await import("./agentsPanel");
-  app.state.status.set("r1", { kitchen_id: "", agents: [], closed: true });
+  app.state.status.set("r1", CLOSED);
   const panel = agentsPanel(p as never);
   expect([...panel.querySelectorAll(".note")].map((n) => n.textContent)).toContain("This project's agents aren't running right now.");
   expect(panel.querySelector(".remote-problem")).toBeNull();
@@ -29,7 +31,7 @@ it("says where the chat of someone who joined begins, above its messages, and on
   const { chatView } = await import("./chatView");
   const { chat } = await import("../chat");
   const line = () => chatView(p as never).querySelector<HTMLElement>(".history-start");
-  const words = "You see chat from up to a day before you joined. Anything earlier stays with the project's owner.";
+  const words = "Chat here starts at most a day before this device first connected. Anything earlier stays with the host.";
   expect(line()?.textContent).toBe(words);
   chat.threads.set("r1", [{ type: "sent", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: 1, text: "Hello", to: "r1", label: "Concierge" }]);
   const view = chatView(p as never);
@@ -39,4 +41,22 @@ it("says where the chat of someone who joined begins, above its messages, and on
   expect(line()).toBeNull();
   app.state.joined = { ...joined(), server: { people: [] } };
   expect(line()).toBeNull();
+});
+
+it("shows no working light and says no agent left a channel while none are running", async () => {
+  const { lightOf } = await import("../statusLights");
+  const { chat, projectCooks } = await import("../chat");
+  chat.inProgress.set("r1", 2);
+  app.state.status.set("r1", CLOSED);
+  expect(lightOf(p as never)?.color).not.toBe("green");
+  expect(projectCooks(p as never)).toEqual([]);
+  const channels = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["eng1"] }], placed: {}, names: {} };
+  app.state.joined = { ...joined(), channels } as never;
+  const { channelsPanel } = await import("./channelsPanel");
+  const panel = () => channelsPanel(p as never, [], new Set());
+  expect(panel().textContent).toContain("build");
+  expect(panel().querySelector(".channel-gone")).toBeNull();
+  // The same channel, once the host's list comes without its agent.
+  app.state.status.set("r1", { kitchen_id: "k", agents: [] });
+  expect(panel().querySelector(".channel-gone")?.textContent).toContain("eng1");
 });

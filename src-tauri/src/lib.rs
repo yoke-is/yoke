@@ -675,6 +675,18 @@ fn from_room<T>(r: Result<T, String>) -> R<T> {
     })
 }
 
+/// The agents the host sent, or that none are running (`AppSous::agents`): an error rather than an
+/// empty list, which the window reads as every agent having left the project.
+fn shared_status(sent: serde_json::Value) -> R<serde_json::Value> {
+    if sent["closed"] == true {
+        return Err(UiError {
+            kind: "agents_closed".into(),
+            message: "This project's agents aren't running right now.".into(),
+        });
+    }
+    Ok(sent)
+}
+
 /// Error shape the UI receives: a kind it can branch on plus readable text.
 #[derive(Debug, Serialize)]
 pub struct UiError {
@@ -2649,10 +2661,9 @@ async fn kitchen_status(
     id: String,
 ) -> R<serde_json::Value> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(
-            g.with(&id, |r| r.agents())
-                .and_then(|a| a.ok_or_else(|| "The host hasn't shared its agents yet.".into())),
-        );
+        return shared_status(from_room(g.with(&id, |r| r.agents()).and_then(|a| {
+            a.ok_or_else(|| "The host hasn't shared its agents yet.".into())
+        }))?);
     }
     let stop = Arc::clone(s.inner());
     let bridge = Arc::clone(b.inner());
@@ -9877,6 +9888,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shared_project_with_no_agents_running_is_not_an_empty_list() {
+        let open = serde_json::json!({"kitchen_id": "k", "agents": []});
+        assert_eq!(super::shared_status(open.clone()).unwrap(), open);
+        let closed = serde_json::json!({"kitchen_id": "", "agents": [], "closed": true});
+        assert_eq!(
+            super::shared_status(closed).unwrap_err().kind,
+            "agents_closed"
+        );
+    }
+
     #[test]
     fn the_stream_stop_retry_backs_off_and_starts_over_for_new_work() {
         let waits: Vec<u64> =

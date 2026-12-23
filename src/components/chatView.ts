@@ -1602,12 +1602,12 @@ export function memoryChip(key: string, project: string): HTMLElement {
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
-/** Where an invited person's chat begins. The relay hands a new member the last day at most, and what
+/** Where an invited person's chat begins. The relay hands a new device the last day at most, and what
  *  was said before the project was shared never leaves the host's Mac (`Rooms::create`), so without
  *  this an old project's chat reads as empty or broken. */
 function historyStart(p: Project): HTMLElement | null {
   if (!isGuestIn(p.id) || onServer(p.id) || !state.joined?.admitted) return null;
-  return h("p", { class: "muted history-start" }, "You see chat from up to a day before you joined. Anything earlier stays with the project's owner.");
+  return h("p", { class: "muted history-start" }, "Chat here starts at most a day before this device first connected. Anything earlier stays with the host.");
 }
 
 /** A new project's empty chat: what to ask, and the host's way to invite people. */

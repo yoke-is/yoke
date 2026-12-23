@@ -61,8 +61,6 @@ export interface KitchenStatus {
   agents: AgentState[];
   /** In an invited person's copy: the Owners' agents the host approved, each under its person. */
   owner_agents?: SharedOwnerAgent[];
-  /** In an invited person's copy: the project's agents aren't running, so `agents` is empty. */
-  closed?: true;
 }
 
 export interface UiError {

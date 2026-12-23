@@ -34,7 +34,7 @@ const check = async (name, engine) => {
       window.__TAURI_INTERNALS__.invoke = (cmd, args) => bridge.invoke(cmd, args);
       state.projects = await bridge.invoke('list_projects'); state.selected = room; state.view = 'chat';
       becomeGuest(await bridge.invoke('guest_view')); replaceThread(room, await bridge.invoke('chat_history'));
-      state.status.set(room, await bridge.invoke('kitchen_status', { id: room }));
+      state.status.set(room, await bridge.invoke('kitchen_status', { id: room }).catch((e) => e));
       render();
     });
     const panel = page.locator('aside.panel').filter({ has: page.locator('.panel-head') }).first();
@@ -43,7 +43,7 @@ const check = async (name, engine) => {
     await page.screenshot({ path: join(out, `${name}${tag}.png`) });
     assert.match(await panel.innerText(), /This project's agents aren't running right now\./);
     assert.doesNotMatch(await panel.innerText(), /unavailable|Not seen yet|Check /);
-    await page.getByText("You see chat from up to a day before you joined. Anything earlier stays with the project's owner.", { exact: true }).waitFor({ timeout: 2000 });
+    await page.getByText("Chat here starts at most a day before this device first connected. Anything earlier stays with the host.", { exact: true }).waitFor({ timeout: 2000 });
     console.log(`${name}: OK`);
   } finally {
     await browser.close();

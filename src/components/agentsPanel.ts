@@ -73,7 +73,6 @@ export function agentsPanel(p: Project): HTMLElement {
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
-  else if (st.closed) body = h("p", { class: "note" }, "This project's agents aren't running right now.");
   else {
     if (isGuestIn(p.id)) {
       // The host's tickets stay the host's: the room's agents name each task by its bead,

@@ -634,6 +634,8 @@ async function refreshGuest() {
   if (state.joined?.room !== room || (browserGuest && state.selected !== room)) return;
   if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
   if (status.status === "fulfilled") state.status.set(v.room, status.value);
+  // The agents stopped since: the last list no longer holds.
+  else if ((status.reason as UiError)?.kind === "agents_closed") state.status.set(v.room, status.reason as UiError);
   render();
   // What was missed while away comes in frame by frame, and only the last says what still holds. A
   // busy room is never quiet, though, so this waits 10 s at most.
