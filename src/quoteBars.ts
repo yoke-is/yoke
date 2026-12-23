@@ -1,6 +1,6 @@
 // Quoted words are the one place Yoke draws a bar down a left edge (DESIGN.md, No left-edge accent
 // bars): a 3px amber bar, in the chat, the composer and the words of a message replied to. The
-// stylesheet guards take these declarations out, and only these, before they look for bars.
+// stylesheet guard takes these declarations out, and only these, before it looks for bars.
 
 /** Each quote bar's stylesheet (from src/), its rule's selector and its one declaration. */
 export const QUOTE_BARS: readonly { file: string; selector: string; declaration: string }[] = [
