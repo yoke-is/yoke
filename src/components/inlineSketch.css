@@ -1,4 +1,4 @@
-.inline-sketch { border: 1px solid var(--rule, #dedbd2); border-radius: 6px; padding: 10px; background: #fff; display: grid; grid-template-rows: auto minmax(160px, 360px) auto auto; box-sizing: border-box; height: 100%; min-height: min-content; }
+.inline-sketch { border: 1px solid var(--rule, #dedbd2); border-radius: 6px; padding: 10px; background: #fff; display: grid; grid-template-rows: auto minmax(160px, 360px) auto auto; box-sizing: border-box; height: 100%; min-height: fit-content; }
 .inline-sketch > header, .inline-sketch > footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 /* Its row (above) holds 340px, or less when the sketch is held shorter (the composer in styles.css), down to a size still worth drawing in. */
 .inline-sketch-editor { position: relative; min-height: 0; min-width: 0; margin: 10px 0; border: 1px solid #dedbd2; border-radius: 6px; overflow: hidden; }
@@ -11,6 +11,14 @@
 .sketch-snapshot:hover:not(:disabled) { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .sketch-snapshot:disabled { opacity: 0.45; cursor: default; }
 .inline-sketch .btn { white-space: nowrap; }
+.sketch-history { display: flex; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule, #dedbd2); overflow-x: auto; }
+.sketch-history[hidden] { display: none; }
+.sketch-history-item { display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 112px; padding: 4px; border: 1px solid #dedbd2; border-radius: 6px; background: #fff; font: inherit; text-align: left; cursor: pointer; }
+.sketch-history-item:hover, .sketch-history-item:focus-visible { border-color: #9c988c; }
+.sketch-history-item[aria-current="true"] { border-color: #605d54; background: #f6f5f1; }
+.sketch-history-item img, .sketch-history-blank { display: block; width: 100%; height: 64px; object-fit: contain; background: #fbfaf7; border-radius: 4px; }
+.sketch-history-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sketch-history-kind { font-size: 11px; color: #605d54; }
 .inline-sketch-actions { display: flex; align-items: center; gap: 6px; }
 @media (max-width: 700px) { .inline-sketch > footer { flex-wrap: wrap; } }
 /* Excalidraw stacks its canvases and toolbars with z-indexes of its own; isolating the editor keeps

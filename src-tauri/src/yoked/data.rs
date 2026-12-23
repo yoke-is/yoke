@@ -2,14 +2,18 @@
 //! apart from its control connection ([`super::uplink`]): agent output goes here, on a thread
 //! and socket of its own, so a large transfer can't hold up a message or a Stop there.
 //!
-//! Only the output of agents working in a project the node follows (a project on the server)
-//! is sent; an agent in a project that lives only on this Mac sends nothing. Output goes in
-//! parts of at most the server's `part_bytes`, each one binary frame: a line of JSON naming the
+//! Only the output of agents working in a project the node follows and the server said it has is
+//! sent, and only what was written since the node began to follow it; an agent in a project that
+//! lives only on this Mac sends nothing. Output goes in parts of at most the server's `part_bytes`, each one binary frame: a line of JSON naming the
 //! agent, its project and where the part starts in its output, then the bytes. The next part
-//! goes only once the server acknowledges the last, and `sent.json` keeps how much of each
-//! agent's output the server acknowledged, so a dropped connection resends nothing and skips
-//! nothing. While everything is stopped the connection is closed and nothing is sent.
+//! goes only once the server acknowledges the last, naming its size, and `sent.json` keeps how
+//! much of each agent's output the server acknowledged, so a dropped connection skips nothing and
+//! resends at most the part it dropped on. Those counts hold for one pairing, one spawn of an
+//! agent and an output file that only grows; past any of those, output goes from where the
+//! node began to follow its project. While
+//! everything is stopped the connection is closed and nothing is sent.
 
+use super::agents::Agent;
 use super::key::NodeKey;
 use super::pairing::{data_connecting, Paired};
 use super::uplink::{nap, Backoff, Waits};
@@ -30,23 +34,37 @@ const PART_MAX: usize = 1024 * 1024;
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 /// How often an idle node looks again for output to send, and for a pairing or its key.
 const IDLE: Duration = Duration::from_millis(250);
-/// How often an idle connection says it is still there.
-const KEEPALIVE: Duration = Duration::from_secs(30);
 /// Close code from relay/src/nodes.ts: the node's key was revoked.
 const CLOSE_REVOKED: u16 = 4003;
 
-/// How much of each agent's output the server acknowledged, in bytes.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+/// How much of each agent's output the server acknowledged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sent {
-    pub agents: BTreeMap<String, u64>,
+    /// The pairing the server acknowledged it in.
+    to: Paired,
+    pub agents: BTreeMap<String, Acked>,
+}
+
+/// What the server acknowledged of one agent's output.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Acked {
+    /// The tag of the spawn whose output it is: another agent can come to have the same id.
+    tag: Option<String>,
+    pub bytes: u64,
 }
 
 impl Sent {
-    pub fn read(dir: &Path) -> Sent {
+    /// What was acknowledged in the pairing `to`: nothing when what is saved is another's, or
+    /// can't be read.
+    pub fn read(dir: &Path, to: &Paired) -> Sent {
         std::fs::read(dir.join(SENT_FILE))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .filter(|s: &Sent| s.to == *to)
+            .unwrap_or_else(|| Sent {
+                to: to.clone(),
+                agents: BTreeMap::new(),
+            })
     }
 
     fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -85,7 +103,7 @@ pub fn data_with(shared: &Shared, quit: &AtomicBool, waits: Waits) {
             continue;
         }
         let began = Instant::now();
-        match session(shared, &dir, &paired, &key, quit) {
+        match session(shared, &dir, &paired, &key, quit, waits.quiet) {
             End::Revoked => revoked = Some(paired),
             End::Again => {}
             End::Dropped(why) => {
@@ -101,10 +119,18 @@ pub fn data_with(shared: &Shared, quit: &AtomicBool, waits: Waits) {
 
 type Socket = crate::relay::Socket;
 
-/// One read: `None` when nothing came within the socket's read timeout.
+/// One read: `None` when nothing came within the socket's read timeout. An error the server
+/// reports ends the connection, as a close does.
 fn read(ws: &mut Socket) -> Result<Option<Value>, End> {
     match ws.read() {
-        Ok(Message::Text(t)) => Ok(Some(serde_json::from_str(&t).unwrap_or(Value::Null))),
+        Ok(Message::Text(t)) => {
+            let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
+            if v["type"] == "error" {
+                let what: String = t.chars().take(200).collect();
+                return Err(End::Dropped(format!("the server answered {what:?}")));
+            }
+            Ok(Some(v))
+        }
         Ok(Message::Close(c)) => {
             let code = c.map_or(1005, |c| u16::from(c.code));
             Err(if code == CLOSE_REVOKED {
@@ -143,7 +169,14 @@ fn expect(ws: &mut Socket, kind: &str, stop: &dyn Fn() -> bool) -> Result<Value,
     Err(End::Dropped(format!("the server sent no {kind}")))
 }
 
-fn session(shared: &Shared, dir: &Path, p: &Paired, key: &NodeKey, quit: &AtomicBool) -> End {
+fn session(
+    shared: &Shared,
+    dir: &Path,
+    p: &Paired,
+    key: &NodeKey,
+    quit: &AtomicBool,
+    quiet: Duration,
+) -> End {
     // Ends the connection when the node quits, is stopped, or is paired anew.
     let stop = || {
         quit.load(Ordering::SeqCst)
@@ -172,21 +205,27 @@ fn session(shared: &Shared, dir: &Path, p: &Paired, key: &NodeKey, quit: &Atomic
             .as_u64()
             .map_or(PART_MAX, |n| n as usize)
             .clamp(1024, PART_MAX);
-        let mut sent = Sent::read(dir);
-        let mut quiet = Instant::now();
+        let mut sent = Sent::read(dir, p);
+        // When the server was last heard, and when it was asked since if it is there.
+        let (mut heard, mut asked) = (Instant::now(), None::<Instant>);
         loop {
             if stop() {
                 let _ = ws.close(None);
                 return Ok(End::Again);
             }
-            let Some(next) = next_part(shared, &sent, part)? else {
-                if quiet.elapsed() >= KEEPALIVE {
+            let Some(next) = next_part(shared, dir, p, &mut sent, part)? else {
+                if asked.is_some_and(|t| t.elapsed() >= quiet) {
+                    return Err(End::Dropped("the server answers no ping".into()));
+                }
+                if asked.is_none() && heard.elapsed() >= quiet {
                     ws.send(Message::Ping(Vec::new()))
                         .map_err(|e| End::Dropped(e.to_string()))?;
-                    quiet = Instant::now();
+                    asked = Some(Instant::now());
                 }
                 // Reading waits out the idle time, and sees a close.
-                let _ = read(&mut ws)?;
+                if read(&mut ws)?.is_some() {
+                    (heard, asked) = (Instant::now(), None);
+                }
                 continue;
             };
             let mut frame = json!({
@@ -200,62 +239,123 @@ fn session(shared: &Shared, dir: &Path, p: &Paired, key: &NodeKey, quit: &Atomic
             .into_bytes();
             frame.push(b'\n');
             frame.extend_from_slice(&next.bytes);
+            let size = frame.len();
             ws.send(Message::Binary(frame))
                 .map_err(|e| End::Dropped(e.to_string()))?;
-            expect(&mut ws, "ack", &stop)?;
-            sent.agents
-                .insert(next.agent, next.offset + next.bytes.len() as u64);
+            // The server counts the whole frame. Any other count means it lacks some of the part.
+            let got = expect(&mut ws, "ack", &stop)?["bytes"].as_u64();
+            if got != Some(size as u64) {
+                return Err(End::Dropped(format!(
+                    "the server acknowledged {got:?} of a part of {size} bytes"
+                )));
+            }
+            let acked = Acked {
+                tag: next.tag,
+                bytes: next.offset + next.bytes.len() as u64,
+            };
+            sent.agents.insert(next.agent, acked);
             sent.save(dir)
                 .map_err(|e| End::Dropped(format!("couldn't save what was sent: {e}")))?;
-            quiet = Instant::now();
+            (heard, asked) = (Instant::now(), None);
         }
     };
     run().unwrap_or_else(|e| e)
 }
 
 /// The next part of some agent's output the server hasn't acknowledged.
-struct Part {
-    agent: String,
-    project: String,
-    offset: u64,
-    bytes: Vec<u8>,
+#[derive(Debug, PartialEq)]
+pub(super) struct Part {
+    pub agent: String,
+    pub tag: Option<String>,
+    pub project: String,
+    pub offset: u64,
+    pub bytes: Vec<u8>,
 }
 
-/// The first agent, in a project the node follows, with output the server hasn't had: up to
-/// `part` bytes of it. The node's lock is held only to list the agents, not to read.
-fn next_part(shared: &Shared, sent: &Sent, part: usize) -> Result<Option<Part>, End> {
-    let candidates: Vec<(String, String, PathBuf)> = {
+/// An agent whose output goes to the server, to which room and from where in it, and its file.
+pub(super) type Sending = (Agent, (String, u64), PathBuf);
+
+/// Every agent whose output goes to the server now ([`super::server::Server::sends`]).
+pub(super) fn sending(shared: &Shared, p: &Paired) -> Vec<Sending> {
+    let s = shared.lock();
+    s.agents
+        .saved()
+        .filter_map(|a| {
+            let out = s.agents.output(&a.id);
+            s.sends(p, a).map(|to| (a.clone(), to, out))
+        })
+        .collect()
+}
+
+/// The first of those with output the server hasn't had: up to `part` bytes of it. What
+/// `sent` holds of an agent that is gone, or of an earlier one with its id, is dropped from it. The
+/// node's lock is never held while reading.
+fn next_part(
+    shared: &Shared,
+    dir: &Path,
+    p: &Paired,
+    sent: &mut Sent,
+    part: usize,
+) -> Result<Option<Part>, End> {
+    {
         let s = shared.lock();
-        s.agents
-            .list()
-            .into_iter()
-            .filter(|a| s.follow.projects.contains_key(&a.project))
-            .map(|a| {
-                let out = s.agents.output(&a.id);
-                (a.id, a.project, out)
-            })
-            .collect()
-    };
-    for (agent, project, out) in candidates {
-        let offset = sent.agents.get(&agent).copied().unwrap_or(0);
-        let Ok(mut f) = std::fs::File::open(&out) else {
-            continue;
-        };
-        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-        if len <= offset {
-            continue;
-        }
-        let take = ((len - offset) as usize).min(part);
-        let mut bytes = vec![0; take];
-        f.seek(SeekFrom::Start(offset))
-            .and_then(|_| f.read_exact(&mut bytes))
+        sent.agents
+            .retain(|id, had| s.agents.get(id).is_some_and(|a| a.tag == had.tag));
+    }
+    for next in sending(shared, p) {
+        let read = read_part(shared, dir, p, sent, part, next)
             .map_err(|e| End::Dropped(format!("couldn't read an agent's output: {e}")))?;
-        return Ok(Some(Part {
-            agent,
-            project,
-            offset,
-            bytes,
-        }));
+        if read.is_some() {
+            return Ok(read);
+        }
     }
     Ok(None)
+}
+
+/// What the server hasn't had of one agent's output, unless it no longer goes there.
+pub(super) fn read_part(
+    shared: &Shared,
+    dir: &Path,
+    p: &Paired,
+    sent: &mut Sent,
+    part: usize,
+    (agent, to, out): Sending,
+) -> std::io::Result<Option<Part>> {
+    let Ok(mut f) = std::fs::File::open(&out) else {
+        return Ok(None);
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return Ok(None);
+    };
+    let had = sent.agents.get(&agent.id).filter(|a| a.tag == agent.tag);
+    // Shorter than what was sent: the file was written anew. Saved at once, as it may have
+    // grown past the old count by the next connection.
+    let had = if had.is_some_and(|had| len < had.bytes) {
+        sent.agents.remove(&agent.id);
+        sent.save(dir)?;
+        0
+    } else {
+        had.map_or(0, |had| had.bytes)
+    };
+    let offset = had.max(to.1);
+    if len <= offset {
+        return Ok(None);
+    }
+    let take = ((len - offset) as usize).min(part);
+    let mut bytes = vec![0; take];
+    f.seek(SeekFrom::Start(offset))?;
+    f.read_exact(&mut bytes)?;
+    // Unfollowed, moved or followed anew while it was read: the next look decides again.
+    let still = {
+        let s = shared.lock();
+        let now = s.agents.get(&agent.id).filter(|a| a.tag == agent.tag);
+        now.and_then(|a| s.sends(p, a)).as_ref() == Some(&to)
+    };
+    Ok(still.then_some(Part {
+        agent: agent.id,
+        tag: agent.tag,
+        project: to.0,
+        offset,
+        bytes,
+    }))
 }

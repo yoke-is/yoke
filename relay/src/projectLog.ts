@@ -2,7 +2,7 @@
 // numbered event, stored in the same transaction as what it changed, so a client that says the last
 // number it saw is sent exactly what it missed.
 
-import { Leases, type LeaseEnv, type Lease, type Node, type Outcome } from "./leases";
+import { Leases, type LeaseEnv, type LeaseKind, type Lease, type Node, type Outcome } from "./leases";
 
 /** A refusal a client is told: its code and HTTP status. */
 export class Refused extends Error {
@@ -100,7 +100,7 @@ const MEMBER = matches(/^user_\w+$/);
 const SERVER: Author = { user: "server" };
 
 /** What a person or agent may set on a task. The names are the task tracker's, so boards read both alike. */
-const TASK_FIELDS: Record<string, (v: unknown) => boolean> = {
+export const TASK_FIELDS: Record<string, (v: unknown) => boolean> = {
   title: text(500, 1),
   description: text(TEXT_MAX),
   status: WORD,
@@ -121,7 +121,7 @@ const TASK_FIELDS: Record<string, (v: unknown) => boolean> = {
   metadata: (v) => !!v && typeof v === "object" && !Array.isArray(v) && JSON.stringify(v).length <= 16 * 1024,
 };
 /** What only an import may set: the server writes these itself otherwise. */
-const HISTORY_FIELDS: typeof TASK_FIELDS = {
+export const HISTORY_FIELDS: typeof TASK_FIELDS = {
   created_at: TIME,
   created_by: orNull(NAME),
   updated_at: TIME,
@@ -344,14 +344,15 @@ export class ProjectLog {
   }
 
   /** Takes, finishes or cancels a request. Only the agent's owner takes and finishes one; they or
-   *  whoever sent it may cancel it while it waits. */
+   *  whoever sent it may cancel it while it waits, and once taken only the owner, whose Mac has it. */
   setRequest(author: Author, id: string, body: Fields): Answer {
     const { state } = checked(body, { state: (v) => v === "taken" || v === "done" || v === "cancelled" }) as { state?: RequestState };
     if (!state) throw new Refused("bad_state", 400);
     const r = this.sql.exec<RequestRow>("SELECT * FROM requests WHERE id = ?", id).toArray()[0];
     if (!r || !this.reader(author.user)({ kind: "request", ref: r.channel } as Event)) throw new Refused("no_request", 404);
     if (author.user !== r.member && !(state === "cancelled" && author.user === r.by)) throw new Refused("not_yours", 403);
-    if (r.state !== (state === "done" ? "taken" : "waiting")) throw new Refused(`request_${r.state}`, 409);
+    const from = state === "done" ? ["taken"] : state === "cancelled" && author.user === r.member ? ["waiting", "taken"] : ["waiting"];
+    if (!from.includes(r.state)) throw new Refused(`request_${r.state}`, 409);
     return { status: 200, body: { id, seq: this.settle(author, r, state) } };
   }
 
@@ -413,9 +414,32 @@ export class ProjectLog {
     return { status: was ? 200 : 201, body: { id: ref, seq } };
   }
 
+  /** Runs a change to one of the project's live streams and, in the same transaction, records what
+   *  it changed as a `stream` event every member reads, so no one learns from elsewhere that their
+   *  project is shown outside it. */
+  streamChange<T extends { event?: { id: string; data: Fields } }>(author: Author, run: () => T): T {
+    return this.commit(() => {
+      const answer = run();
+      if (answer.event) this.append(author, "stream", answer.event.id, answer.event.data);
+      return answer;
+    });
+  }
+
   /** The project is now called `name`, which the room keeps. */
   rename(author: Author, name: string): Answer {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
+  }
+
+  /** Removes a channel nothing was said in, which undoes adding it. */
+  deleteChannel(author: Author, id: string, body: Fields, members: string[]): Answer {
+    checked(body, {});
+    if (id === GENERAL) throw new Refused("general", 409);
+    const was = this.channel(author.user, id);
+    if (this.sql.exec("SELECT 1 FROM events WHERE kind = 'message' AND ref = ? LIMIT 1", id).toArray().length) throw new Refused("channel_used", 409);
+    this.sql.exec("DELETE FROM channels WHERE id = ?", id);
+    let seq = 0;
+    for (const member of new Set([this.host, ...(was.people ?? members)])) seq = this.append(author, "channel_left", id, { member });
+    return { status: 200, body: { id, seq } };
   }
 
   /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
@@ -423,6 +447,12 @@ export class ProjectLog {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
     if (last && JSON.parse(last.data).role === role) return;
     this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
+  }
+
+  /** Records that the creator opened the project to `domain` at `role`, or closed it (`role` null),
+   *  taking out the `removed` people it had let in. */
+  domain(author: Author, domain: string, role: string | null, removed?: number) {
+    this.commit(() => this.append(author, "domain", domain, { role, ...(removed !== undefined && { removed }) }));
   }
 
   /** Takes someone who is out of the project out of its channels, so coming back doesn't put them in
@@ -438,6 +468,37 @@ export class ProjectLog {
       }
       this.work.removed({ user: member });
     });
+  }
+
+  /** Who the events after `after` name: people, from each `member` event; whoever an import's tasks and
+   *  comments name, who may be a person or an agent; and each agent the creator's own writes came
+   *  from, asked or put in a channel. A task's creator and assignee count only from an import, whose
+   *  tasks keep their tracker's ids and creators: elsewhere any member could make a word a name.
+   *  Anyone can give a write an agent's name, so only the creator's say which names are agents, and
+   *  one already in a channel they changed doesn't count. `seq` is the newest event read. */
+  named(after: number): { seq: number; people: string[]; imported: string[]; agents: string[] } {
+    const found = { seq: after, people: [] as string[], imported: [] as string[], agents: [] as string[] };
+    const rows = this.sql.exec<{ seq: number; ref: string; writer: string | null; made: number; agent: string | null; person: string | null; author: string | null; assignee: string | null; asked: string | null; held: string | null; before: string | null }>(
+      `SELECT seq, ref, agent AS writer, kind = 'task' AND json_extract(data, '$.created_at') IS NOT NULL AS made, CASE by WHEN ?2 THEN agent END AS agent,
+         CASE kind WHEN 'member' THEN json_extract(data, '$.name') END AS person,
+         CASE kind WHEN 'task' THEN json_extract(data, '$.created_by') WHEN 'comment' THEN json_extract(data, '$.author') END AS author,
+         CASE kind WHEN 'task' THEN json_extract(data, '$.assignee') END AS assignee,
+         CASE WHEN by = ?2 AND kind = 'message' THEN json_extract(data, '$.to.agent') END AS asked,
+         CASE WHEN by = ?2 AND kind = 'channel' THEN json_extract(data, '$.agents') END AS held,
+         CASE WHEN by = ?2 AND kind = 'channel' THEN (SELECT json_extract(p.data, '$.agents') FROM events p WHERE p.kind = 'channel' AND p.ref = events.ref AND p.seq < events.seq ORDER BY p.seq DESC LIMIT 1) END AS before
+       FROM events WHERE seq > ?1 AND (kind = 'member' OR (by = ?2 AND (agent IS NOT NULL OR kind IN ('task', 'comment', 'message', 'channel')))) ORDER BY seq`, after, this.host);
+    for (const r of rows) {
+      found.seq = r.seq;
+      if (typeof r.person === "string") found.people.push(r.person);
+      // A task made here has the id the server gave it, and its writer as its creator.
+      const here = r.made && /^t-[0-9a-f]{10}$/.test(r.ref) && r.author === (r.writer ?? this.host);
+      if (!here) for (const n of [r.author, r.made && r.assignee]) if (typeof n === "string") found.imported.push(n);
+      const had = new Set(r.before ? JSON.parse(r.before) as string[] : []);
+      const added = r.held ? (JSON.parse(r.held) as string[]).filter((a) => !had.has(a)) : [];
+      for (const a of [r.agent, r.asked, ...added]) if (typeof a === "string") found.agents.push(a);
+    }
+    found.seq = Math.max(found.seq, this.head());
+    return found;
   }
 
   tasks(): Fields[] {
@@ -497,7 +558,7 @@ export class ProjectLog {
 
   /** Records a change to who is doing `task`, and shows it on the task. Work that goes back
    *  to the board leaves a task someone has since given to someone else, or moved on, as they put it. */
-  private leased(by: string, kind: string, task: string, data: Fields) {
+  private leased(by: string, kind: LeaseKind, task: string, data: Fields) {
     const agent = data.agent as string;
     const mine = kind === "lease.taken" || kind === "lease.takeover" || kind === "lease.done";
     const author: Author = { user: by, ...(mine && { agent }) };
@@ -523,11 +584,11 @@ export class ProjectLog {
     return { status: 200, body: this.work.stop(author.user, id) };
   }
 
-  /** Lets stopped work be taken again. */
-  allowTask(author: Author, id: string, body: Fields): Answer {
+  /** Lets stopped work be taken again. `canWrite` says who may still write in the project. */
+  allowTask(author: Author, id: string, body: Fields, canWrite: (user: string) => boolean): Answer {
     checked(body, {});
     this.read(id);
-    this.work.allow(author.user, id);
+    this.work.allow(author.user, id, this.host, canWrite);
     return { status: 200, body: { task: id } };
   }
 

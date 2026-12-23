@@ -11,11 +11,10 @@ Yoke is a Mac app where a team of people, some of them not technical, works with
 of coding agents. It shows what is being built, what needs a person and what just
 landed. A leaked implementation detail (a branch name, a raw error) on a user-facing
 surface is a defect against that premise, not a style nit: judge copy by "would a
-non-technical teammate know what to do next?". So is an agent reading or typing into the
-person's terminal, or agent work that needs the person to open one; the person's own
-terminal drawer is fine. One-time setup or sign-in may ask the person to run a command in
-Terminal only when Yoke can't do the step in-app, and then with a copy button and one
-command per block; flag such a step where an in-app button would do.
+non-technical teammate know what to do next?". So is a break of `AGENTS.md`'s two terminal
+rules ("Honesty in the UI"): no agent reads or types into the person's terminal or needs
+them to open one, and a one-time setup or sign-in step sends them to Terminal only when
+Yoke can't do it in-app.
 
 ## Light by design
 
@@ -28,7 +27,7 @@ command per block; flag such a step where an in-app button would do.
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
-  and opt-in automatic staffing (`docs/automatic-staffing.md`). Automatic staffing uses the existing
+  opt-in automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
   retire only agents it created. It requires the host's opt-in, respects Stop and Autonomy, and
   records changes with Undo. Yoke still does not call model APIs.
@@ -39,11 +38,11 @@ command per block; flag such a step where an in-app button would do.
 
 ## Spec and design PRs
 
-A spec's chunks must be buildable in the order the work order hands out their tasks.
+A spec's chunks must be buildable in the order `bd ready` hands out their tasks.
 When one chunk produces a file, frame or response that another consumes, the spec gives each as a literal JSON example with every field, or makes a small shared types module the first PR both build to.
 Otherwise a consumer built beside its producer waits on fields still being invented.
 A spec or amendment with an order line ("A's first PR, then B, then C") lands with a `bd dep add` for each edge.
-The review checks that `bd dep list` on each chunk's task matches that line: the work order follows dependencies, not prose.
+The review checks that `bd dep list` on each chunk's task matches that line: `bd ready` follows dependencies, not prose.
 
 ## What the bar is
 
@@ -76,8 +75,6 @@ the next change.
 - **Net-neutral and net-negative PRs are the goal.** Credit a PR that deletes more than it
   adds and keeps behavior. For a net-positive PR, ask whether a smaller shape gives the same
   result, and name it.
-- **A redaction says what it still shows.** Before proposing or taking one, name what the redacted value still reveals.
-  Stripping an address's domain (`n.replace(/@\S+$/, '')`) still writes its local part, often the person's full name or handle; a neutral label hides it.
 
 Frame scope findings as questions that name the cost ("this adds a branch for a case
 nobody has hit; drop it?"). A finding that says "add X" without naming what breaks today
@@ -107,9 +104,8 @@ and the frame that would undo it, handled later on the same socket loop, can't r
 
 - **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
-   it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
-   Needs you and Only you can do collapse from their heading, and Only you can do starts
-   closed; the heading keeps the section's count, and an error notice in it stays shown.
+   it scrolls. The one exception, which the host asked for, is in `AGENTS.md` ("Honesty in
+   the UI"): how Needs you and Only you can do collapse, and what stays shown.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
@@ -187,6 +183,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    sets `BatchMode=yes`, `ConnectTimeout` and `ServerAliveInterval`. A line a person runs in their
    own terminal needs only `StrictHostKeyChecking=yes`, and never `BatchMode`, which would refuse
    their key's passphrase. Its test asserts that line's own set for a route with no `HostKeyAlias`.
+   The one exception is the line `host_key_unconfirmed` hands the person to accept a Mac's new key:
+   it leaves `StrictHostKeyChecking` out, since that option refuses the very key they are asked to
+   accept.
 
 - **A read for many ids answers every id.** When one backend call answers for a list (each task's comments, each Mac's state), tell its three outcomes apart from the first version: a value, a failed read, and not applicable (an id the backend skips by design).
    A failed read left out reads as nothing to show, so the window never asks again, and a skipped id answered as failed is asked for forever.
@@ -201,7 +200,7 @@ and the frame that would undo it, handled later on the same socket loop, can't r
 - **A terminal screen is redacted as a screen, not line by line.**
    A terminal wraps a long key onto the next line, so redacting each line alone leaves both halves in plain text.
    Redacting the lines glued end to end loses a short prefixed key (`AKIA…`, `ghp_…`) that starts a line after one ending in a word, because `secrets::prefixed` needs a character that isn't a letter or digit before the prefix.
-   Code that keeps or sends screen lines (peek lines, prompt excerpts, logs) hides the union of the spans found per line and in the glued text.
+   Code that keeps or sends screen lines (peek lines, prompt excerpts, logs) hides the union of the spans found per line and in the glued text, as `redact_screen` in `src-tauri/src/agents.rs` does.
    Its tests cover both: a key wrapped across two lines, and a prefixed key at the start of a line after a word.
 
 - **What a warning says a delete takes, it reads from what the delete removes.** A
@@ -216,7 +215,10 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    card (`unseen` in `src-tauri/src/item_share_preview.rs` runs first for that reason). The
    test starts from the data's own fields, not the ones the fix traced: put the hidden value
    in every field that can hold it (every task field the board writes, every event kind) and
-   assert the whole output is free of it.
+   assert the whole output is free of it. Before proposing or taking a redaction, name what
+   the redacted value still reveals: stripping an address's domain
+   (`n.replace(/@\S+$/, '')`) still writes its local part, often the person's full name or
+   handle, where a neutral label hides it.
 
 - **Moving when shared state shows checks both ends.** A fix that defers publishing state
    (an Undo, a status) to the end of an operation closes the early-visibility race and can
@@ -248,10 +250,11 @@ A task's Done-when can name parts that are not code, such as an answer posted to
 Before reporting one missing, read the task's comments (`bd comments ID`), where the author logs them.
 An author names those parts, and where each one is, in the review request.
 
-Before merging, rebase on the latest `origin/main` and rerun the affected checks.
-For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
-if the branch passed its earlier checks: main may have added a formatting gate
-since the branch was created. Confirm CI passes on the rebased head before merging.
+A PR lands through the merge queue, which tests it on top of the latest main ("Land through
+the merge queue" in `AGENTS.md`), so it needs no rebase first. When it conflicts with main,
+merge main in and rerun the affected checks on the merged head, `cargo fmt --check` included
+for Rust changes: main may have added a formatting gate since the branch was created.
+Confirm CI passes on that head, and have it reviewed, before it is queued.
 
-A hand review posts its verdict on the PR as a comment that names the head SHA it reviewed.
-Each High or Medium finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over can read the finding itself, not a relay of it.
+A hand review posts its verdict on the PR as a comment whose first line names its reviewer, the PR and the head SHA it reviewed (`Review by NAME of #N at SHA`): every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
+Each finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over reads the finding itself, not a relay of it.

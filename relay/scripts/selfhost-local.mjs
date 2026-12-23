@@ -16,7 +16,7 @@ import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { frontHeaders } from "../selfhost/front.mjs";
 import limiter, { MAX_KEYS } from "../selfhost/ratelimit.js";
-import { packageServer, SECRET_SHAPES } from "./package-selfhost.mjs";
+import { noticesFor, packageServer, SECRET_SHAPES } from "./package-selfhost.mjs";
 import { dir, endAfter, freePort, run, twoPeopleAcrossRestart, until } from "./workerd-local.mjs";
 
 const node = process.execPath;
@@ -52,11 +52,31 @@ async function limiterAlone() {
 function frontDoor() {
   const spoofed = { host: "yoke.example", "cf-connecting-ip": "198.51.100.9", "x-forwarded-proto": "https" };
   assert.deepEqual(frontHeaders(spoofed, "::ffff:203.0.113.4", { proxied: false, tls: false }), { host: "yoke.example", "cf-connecting-ip": "203.0.113.4", "x-forwarded-proto": "http" });
-  assert.deepEqual(frontHeaders(spoofed, "2001:db8::1", { proxied: false, tls: true }), { host: "yoke.example", "cf-connecting-ip": "2001:db8::1", "x-forwarded-proto": "https" });
+  assert.deepEqual(frontHeaders(spoofed, "2001:db8::1", { proxied: false, tls: true }), { host: "yoke.example", "cf-connecting-ip": "2001:db8:0:0::", "x-forwarded-proto": "https" });
   assert.deepEqual(frontHeaders(spoofed, "10.0.0.2", { proxied: true, tls: false }), spoofed);
   assert.deepEqual(frontHeaders({ host: "yoke.example" }, "10.0.0.2", { proxied: true, tls: false }), { host: "yoke.example", "cf-connecting-ip": "10.0.0.2", "x-forwarded-proto": "http" });
   assert.equal(frontHeaders({ "cf-connecting-ip": "198.51.100.9, 10.0.0.2" }, "10.0.0.2", { proxied: true, tls: false })["cf-connecting-ip"], "10.0.0.2", "a proxy's list is not an address");
   console.log("PASS the front door replaces a client's own CF-Connecting-IP and X-Forwarded-Proto with what it saw, and keeps a trusted proxy's.");
+  // An IPv6 client usually holds a whole /64, so the per-address limits count that /64 as one address.
+  const client = (remote, headers = {}, proxied = false) => frontHeaders(headers, remote, { proxied, tls: false })["cf-connecting-ip"];
+  assert.equal(client("2001:db8:aa:1::1"), "2001:db8:aa:1::");
+  assert.equal(client("2001:0db8:00aa:0001:ffff:1:2:3"), "2001:db8:aa:1::", "two addresses in one /64 are one key");
+  assert.equal(client("2001:db8:aa:2::1"), "2001:db8:aa:2::", "the next /64 is another");
+  assert.equal(client("2001:db8::"), "2001:db8:0:0::");
+  assert.equal(client("::1"), "0:0:0:0::");
+  assert.equal(client("fe80::1%en0"), "fe80:0:0:0::");
+  assert.equal(client("64:ff9b::198.51.100.7"), "64:ff9b:0:0::");
+  assert.equal(client("::ffff:203.0.113.4"), "203.0.113.4", "an IPv4 client stays its own address");
+  assert.equal(client("203.0.113.4"), "203.0.113.4");
+  // However a proxy writes an IPv4-mapped address, it is that IPv4 client, not one shared ::/64.
+  assert.equal(client("::ffff:cb00:7104"), "203.0.113.4");
+  assert.equal(client("::FFFF:CB00:7105"), "203.0.113.5", "another IPv4 client is another key");
+  assert.equal(client("0:0:0:0:0:ffff:203.0.113.4"), "203.0.113.4");
+  assert.equal(client("0000:0000:0000:0000:0000:ffff:cb00:7104"), "203.0.113.4");
+  assert.equal(client("::ffff:0:cb00:7104"), "0:0:0:0::", "an IPv4-translated address is not a mapped one");
+  assert.equal(client("10.0.0.2", { "cf-connecting-ip": "2001:db8:aa:1:2:3:4:5" }, true), "2001:db8:aa:1::", "so does an address a trusted proxy names");
+  assert.equal(client("10.0.0.2", { "cf-connecting-ip": "::ffff:198.51.100.9" }, true), "198.51.100.9");
+  console.log("PASS the front door counts an IPv6 client by its /64 and an IPv4 client by its address.");
 }
 
 function secretShapes() {
@@ -66,9 +86,18 @@ function secretShapes() {
   for (const shape of SECRET_SHAPES) assert(!shape.test(code), `${shape} matches ordinary code`);
 }
 
+/** Yoke's own files, a package with several files, and files nobody has listed a notice for. */
+function bundledNotices() {
+  const names = (inputs, files) => noticesFor(inputs, files).map(([name]) => name.split(" ")[0]);
+  assert.deepEqual(names(["src/index.ts", "../src/invitePath.ts"], ["index.js", "ab-yoke-logo.svg", "ab-sign-in.html"]), [], "Yoke's own files need no notice");
+  assert.deepEqual(names(["node_modules/jose/a.js", "node_modules/jose/b.js"], []), ["jose"], "a package is named once");
+  for (const f of ["ab-plow.svg", "ab-redact.wasm"]) assert.throws(() => noticesFor([], [f]), /no license notice listed/, `${f} would ship without a notice`);
+}
+
 async function check() {
   await limiterAlone();
   secretShapes();
+  bundledNotices();
   frontDoor();
   const { tarball, version } = packageServer(join(dir, "package"));
   const unpacked = join(dir, "fresh");
@@ -77,6 +106,9 @@ async function check() {
   assert.equal(untar.status, 0, untar.stderr);
   const folder = join(unpacked, "yoke-server");
   const launcher = join(folder, "yoke-server.mjs");
+  const notices = readFileSync(join(folder, "THIRD-PARTY-LICENSES.txt"), "utf8");
+  for (const notice of ["Copyright (c) 2018 Filip Skokan", "Copyright © 2017 Microlink", "Copyright (c) 2023 LobeHub", "Lucide Icons and Contributors", "CC0 1.0 Universal"]) assert(notices.includes(notice), `the download leaves out "${notice}"`);
+  console.log("PASS the download carries the license notices of what it bundles.");
   console.log(`packaged ${tarball.replace(dir, "$TMP")} (${readdirSync(folder).join(", ")})`);
   const clean = { PATH: process.env.PATH, WORKERD };
   const once = (env, args = []) => spawnSync(node, [launcher, ...args], { encoding: "utf8", env: { ...clean, ...env } });
@@ -165,7 +197,8 @@ async function check() {
   const tls = run(node, [launcher], tlsEnv, { env: tlsEnv });
   tls.stdout.on("data", (c) => String(c).trim().split("\n").forEach(shown));
   const health = await until("the HTTPS server", async () => {
-    const got = spawnSync("curl", ["-sk", "--max-time", "2", `https://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
+    // -f: until workerd is up, the front answers 502, which isn't the health answer.
+    const got = spawnSync("curl", ["-fsk", "--max-time", "2", `https://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
     return got.status === 0 && got.stdout;
   });
   const plain = spawnSync("curl", ["-s", "--max-time", "2", `http://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });

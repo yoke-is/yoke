@@ -8,6 +8,7 @@ import { ago } from "../agoLogic";
 import { firstLine } from "../attention";
 import { beadPriority, chat, threadTurns, writableAgents } from "../chat";
 import { openDm } from "../dm";
+import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../settingsFront";
 import { button, h } from "../dom";
 import type { InboxItem } from "../inboxLogic";
 import type { Project } from "../logic";
@@ -157,15 +158,23 @@ let drawn: { key: string; panel: HTMLElement; body: HTMLElement } | null = null;
 
 const keyOf = (who: Author) => `${who.role}:${who.id ?? ""}`;
 
-/** Open `who`'s panel beside the project's view, or close it when it already shows them. */
+/** Open `who`'s panel beside the project's view, or close it when it already shows them. Under a
+ *  channel's settings it isn't showing, so it comes forward. */
 export function togglePersonPanel(p: Project, who: Author): void {
   const key = keyOf(who);
-  open = open?.project === p.id && open.key === key ? null : { project: p.id, who, key };
+  open = personPanelOpen(p.id, who) ? null : { project: p.id, who, key };
+  putSettingsBehind(p.id);
+  if (open) hidePanels(p.id, "log");
   render();
 }
 
 export function personPanelOpen(project: string, who: Author): boolean {
-  return open?.project === project && open.key === keyOf(who);
+  return open?.project === project && open.key === keyOf(who) && !settingsInFront(project);
+}
+
+/** Whether someone's panel is open beside project `project`. */
+export function personPanelShown(project: string): boolean {
+  return open?.project === project;
 }
 
 export function closePersonPanel(): void {
@@ -173,8 +182,11 @@ export function closePersonPanel(): void {
   render();
 }
 
-/** The open person's panel in project `p`, if there is one. */
+onHide("person", (project) => { if (open?.project === project) open = null; });
+
+/** The open person's panel in project `p`, if there is one and a channel's settings don't cover it. */
 export function personPanel(p: Project): HTMLElement | null {
+  if (settingsInFront(p.id)) return null;
   if (!open || open.project !== p.id) {
     drawn = null;
     return null;

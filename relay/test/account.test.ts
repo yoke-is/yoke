@@ -122,15 +122,64 @@ describe("DELETE /api/account", () => {
     expect(seen).toHaveLength(0);
   });
 
-  it("is unavailable without the Clerk secret or the Sparkle partner key", async () => {
+  it("is unavailable without the Clerk secret", async () => {
     settings.CLERK_SECRET_KEY = undefined;
-    expect((await call()).status).toBe(503);
-    settings.CLERK_SECRET_KEY = secret;
-    settings.SPARKLE_PARTNER_KEY = undefined;
     const response = await call();
     expect(response.status).toBe(503);
     expect(await response.text()).toBe('{"error":"account_deletion_unavailable"}');
     expect(seen).toHaveLength(0);
+  });
+
+  describe("without the Sparkle partner key", () => {
+    const operation = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
+    /** A signed-in person of the test's own, since a credit ledger outlives a test here. */
+    const personOf = async (user: string) => {
+      const token = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+        .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+        .setSubject(user).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+        .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+      // Opened with the signup grant, as creditAccount.ts does; an account nothing opened has no credits.
+      const credits = env.CREDITS.get(env.CREDITS.idFromName(user));
+      await credits.open(true);
+      return { token, credits, nodes: env.NODES.get(env.NODES.idFromName(user)) };
+    };
+    const pair = (nodes: ReturnType<typeof env.NODES.get>) => runInDurableObject(nodes, (_, state) => void state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES ('n-0000000000000001', 'k', 'mac-000000000001', 'Mac', 1)"));
+    beforeEach(() => { settings.SPARKLE_PARTNER_KEY = undefined; });
+
+    it("deletes a person whose Memory was never funded, and asks Sparkle nothing", async () => {
+      const { token, credits, nodes } = await personOf("user_never_funded");
+      // Other credit spending isn't Memory: the signup grant and a read-aloud charge are in the ledger.
+      expect((await credits.debit({ operation: "speech:1", amount_units: 1, feature: "read_aloud" })).ok).toBe(true);
+      await pair(nodes);
+      expect((await call(token)).status).toBe(204);
+      expect(seen.map((r) => `${r.method} ${r.url}`)).toEqual(["DELETE https://api.clerk.test/v1/users/user_never_funded"]);
+      expect((await nodes.list()).map((n) => n.revoked?.reason), "the rest is still deleted").toEqual(["account_deleted"]);
+    });
+
+    it("refuses when the credit ledger can't be read, before deleting anything", async () => {
+      const { token, nodes } = await personOf("user_unread_ledger");
+      await pair(nodes);
+      settings.CREDITS = { idFromName: () => "id", get: () => ({ memoryEverFunded: async () => { throw new Error("unavailable"); } }) } as never;
+      const response = await call(token);
+      expect(response.status).toBe(503);
+      expect(await response.text()).toBe('{"error":"account_deletion_unavailable"}');
+      expect(seen).toHaveLength(0);
+      expect((await nodes.list()).map((n) => n.revoked), "nothing was deleted").toEqual([undefined]);
+    });
+
+    it("refuses a person whose Memory was ever funded, before deleting anything", async () => {
+      const { token, credits, nodes } = await personOf("user_funded");
+      await pair(nodes);
+      // Sparkle fails, so the authorization stops after its hold: a member may exist there already.
+      sparkleStatus = 500;
+      expect(await credits.authorizeMemory("user_funded", operation, 20)).toEqual({ error: "memory_unavailable" });
+      seen.length = 0;
+      const response = await call(token);
+      expect(response.status).toBe(503);
+      expect(await response.text()).toBe('{"error":"account_deletion_unavailable"}');
+      expect(seen).toHaveLength(0);
+      expect((await nodes.list()).map((n) => n.revoked), "nothing was deleted").toEqual([undefined]);
+    });
   });
 
   it.each([500, 307])("leaves the Clerk user alone when the Memory purge returns HTTP %i, and redacts the upstream body", async (status) => {
@@ -566,7 +615,8 @@ describe("DELETE /api/account", () => {
 
     it("keep the Clerk user and the list when a room fails, and finish on a retry", async () => {
       const good = await joined(), bad = await joined();
-      // The room can't take anyone out until its table is back.
+      // The room can't take anyone out until its table is back. workerd logs the throw as an uncaught
+      // exception, as it does every error a Durable Object's method throws, though the Worker catches it.
       await runInDurableObject(bad.stub, (_, state) => void state.storage.sql.exec("ALTER TABLE members RENAME TO members_away"));
       const res = await call();
       expect([res.status, await res.json()]).toEqual([502, { error: "joined_projects_failed" }]);
