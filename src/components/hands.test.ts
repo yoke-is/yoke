@@ -2,6 +2,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "inbox" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn() }));
 vi.mock("../app", () => app);
+const arrival = vi.hoisted(() => ({ leaveInboxFor: vi.fn() }));
+vi.mock("./inboxArrival", () => arrival);
 const live = vi.hoisted(() => ({ open: new Map(), sending: new Map(), note: new Map() }));
 const tellAboutTask = vi.hoisted(() => vi.fn());
 vi.mock("../attention", () => ({ tellAboutTask }));
@@ -134,6 +136,21 @@ it("leaves the Inbox for the prompt's project chat before its live view", async 
   await hands.refreshHands(true); draw(hands);
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Approve once")!.click();
   expect([app.setMode.mock.lastCall?.[0], app.select.mock.lastCall?.[0], app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "p", "chat"]);
+});
+it("notes the project an item's task or an agent's live choice opens, while the Inbox is still the page", async () => {
+  const { beadChip } = await import("./beadChip");
+  const hands = await import("./hands");
+  live.open.set("p", [{ id: "cut-off" }]);
+  app.call.mockResolvedValue(snap([{ ...item, source: "task/p/t-1" }]));
+  await hands.refreshHands(true); draw(hands);
+  const task = () => vi.mocked(beadChip).mock.lastCall![2]!.beforeOpen!();
+  const choice = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Approve once")!.click();
+  for (const open of [task, choice]) {
+    arrival.leaveInboxFor.mockReset(); app.setMode.mockReset();
+    open();
+    expect(arrival.leaveInboxFor.mock.calls).toEqual([["p"]]);
+    expect(arrival.leaveInboxFor.mock.invocationCallOrder[0]).toBeLessThan(app.setMode.mock.invocationCallOrder[0]);
+  }
 });
 it("rejects a stale read started while completion is being saved", async () => {
   const hands = await import("./hands");

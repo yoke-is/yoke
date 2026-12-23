@@ -91,6 +91,23 @@ try {
       });
       assert.deepEqual(at, { left: 0, right: 0, above: 0, height: 48, below: 0, bottom: 0, backInside: true }, `${width}px ${view}`);
     }
+
+    // A task under Only you can do, whose row opens it by its pill.
+    await page.evaluate(async () => {
+      localStorage.setItem('yoke-mock-hands', JSON.stringify({ items: [{ id: 'token', project: '01SEEDSHARED', source: 'task/01SEEDSHARED/dro-2', need: { title: 'Mint a deploy token', steps: ['Mint it.'] }, done: false, active: true }] }));
+      const app = await import('/src/app.ts');
+      app.select('01SEEDLOCAL');
+      app.setMode({ kind: 'inbox' });
+      await (await import('/src/components/hands.ts')).refreshHands(true);
+    });
+    const only = list.locator("section[aria-label='Only you can do']");
+    await only.locator('.needs-toggle').click();
+    await only.locator('[data-hands-id="token"] .pill-open').first().click();
+    await page.locator('main.board').waitFor();
+    assert.equal(await bar.locator('strong').textContent(), 'DROdio', 'Only you can do names it too');
+    await bar.getByRole('button', { name: 'Back to Inbox' }).click();
+    await only.waitFor();
+    assert.equal(await page.evaluate(async () => (await import('/src/app.ts')).state.selected), '01SEEDLOCAL');
     assert.deepEqual(errors, []);
     await page.close();
   }
