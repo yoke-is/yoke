@@ -1451,7 +1451,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
-    if (settledBy !== undefined) out.push(settledNote(p, settledBy));
+    if (settledBy !== undefined) out.push(settledNote(p, settledBy, "div", `working note settled${t.posted ? " of-post" : ""}`));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
     return out;
   };

@@ -668,7 +668,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .thread .msg.under-ask, .thread .chat-fold { margin-left: 44px; }
 .thread .chat-fold .msg.under-ask { margin-left: 0; }
 .thread .working:not(.msg *, .chat-fold *) { margin-left: 44px; }
-.thread .msg:not(.under-ask, .me, .them) + .settled { margin-left: 0; }
+.thread .settled.of-post { margin-left: 0; }
 .msg .who .answer-role::after { content: " ·"; }
 .msg .who:not(:has(> .review-badge)) > .answer-role { margin-right: -4px; }
 .msg .who:has(> .review-badge) > .kind { margin-right: 4px; }

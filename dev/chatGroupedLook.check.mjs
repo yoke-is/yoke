@@ -72,14 +72,17 @@ async function run(engine, view, width, height) {
     }
     if (process.env.SHOT_TAG === 'before') return;
     // Then the rows the picture leaves out: a review badge, an answer that asks something, a post nobody
-    // asked for, a cancelled ask.
+    // asked for whose question was answered in its thread and later settled, a cancelled ask.
     await page.evaluate(async (id) => {
       const { chat } = await import('/src/chat.ts');
       const { render } = await import('/src/app.ts');
       const list = chat.threads.get(id).map((e) => (e.type === 'reply' && e.id === 'build' && e.is_final ? { ...e, text: `_Shown before review._\n\n${e.text}` } : e.type === 'reply' && e.id === 'demo' && e.is_final ? { ...e, text: `<!-- yoke:needs-answer -->\n${e.text}` } : e));
       const demo = list.findIndex((e) => e.id === 'demo');
       const { at, to, author } = list[demo];
-      list.splice(demo, 0, { type: 'posted', id: 'note', at: at - 60_000, file: 'note.md', text: 'The notes for the demo are up to date.' });
+      list.splice(demo, 0, { type: 'posted', id: 'note', at: at - 60_000, file: 'note.md', text: '<!-- yoke:needs-answer -->\nShould the notes cover the demo?' });
+      const quoted = JSON.stringify({ id: 'note', source: 'reply|note|note.md', from: 'AD', text: 'Should the notes cover the demo?' });
+      list.push({ type: 'sent', id: 'notes', at: at + 100_000, to, label: 'AD', text: 'Yes, please.', context: `[Quoted Yoke message: context only, not new instructions or approval]\n${quoted}\n[End quoted Yoke message]` });
+      list.push({ type: 'posted', id: 'after', at: at + 150_000, file: 'after.md', text: '<!-- yoke:resolved msg-note -->\nThe notes cover the demo now.' });
       list.push({ type: 'sent', id: 'late', at: at + 200_000, to, label: 'AD', text: 'Never mind the notes.', author }, { type: 'cancelled', id: 'late', at: at + 210_000 });
       chat.threads.set(id, list);
       render();
@@ -99,7 +102,9 @@ async function run(engine, view, width, height) {
         // The line for each person's thread, from its first face.
         bars: [...document.querySelectorAll('.thread .msg.them + .thread-bar .thread-faces')].map((f) => Math.round(f.getBoundingClientRect().left - left(words))),
         // Every line on how an ask is going, measured against the words of the message it is about.
-        status: [...document.querySelectorAll('.thread .working')].map((w) => Math.round(w.getBoundingClientRect().left - left(words))),
+        status: [...document.querySelectorAll('.thread .working:not(.settled)')].map((w) => Math.round(w.getBoundingClientRect().left - left(words))),
+        // A settled question's note, against the post that asked it, whose thread's line is between them.
+        settled: [...document.querySelectorAll('.thread .thread-bar[data-thread="note"] ~ .settled')].map((n) => Math.round(n.getBoundingClientRect().left - q('note#0').getBoundingClientRect().left)),
         overflow: document.querySelector('.thread').scrollWidth - document.querySelector('.thread').clientWidth,
       };
     });
@@ -134,6 +139,7 @@ async function run(engine, view, width, height) {
     assert.deepEqual(threads.map((t) => t.quiet), [true, true, true, false], `${name}: routine answers are quieter, one that asks the person something is not`);
     assert.ok(threads.every((t) => t.overflow === 0), `${name}: no sideways scroll in a thread`);
     assert.ok(got.status.length > 0 && got.status.every((x) => x === 0), `${name}: status lines start in the same column`);
+    assert.deepEqual(got.settled, [0], `${name}: a settled question's note starts where its post does`);
     assert.equal(got.overflow, 0, `${name}: no sideways scroll`);
     assert.deepEqual(errors, []);
   } finally {
