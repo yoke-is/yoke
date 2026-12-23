@@ -103,6 +103,8 @@ export class CanvasPanel {
   private attached: boolean;
   /** The newest scene of a canvas not added yet. */
   private draft: { text: string; empty: boolean } | null = null;
+  /** What was drawn when it was saved with nobody able to tell whether the bead links to it. */
+  private unlinked: string | null = null;
   private adding = false;
   private readonly live: LivePanel | null;
   /** Stops hearing the room's problems. */
@@ -202,9 +204,16 @@ export class CanvasPanel {
         return false;
       }
       if (this.draft && !this.draft.empty && !this.forcing) {
-        this.status.textContent = `Not added yet. Add it to the ${this.opts.kind} to keep it, or close without adding.`;
+        const { kind } = this.opts;
+        const [says, leave] =
+          this.unlinked === null
+            ? [`Not added yet. Add it to the ${kind} to keep it, or close without adding.`, "Close without adding"]
+            : this.unlinked === this.draft.text
+              ? [`It was saved, but the ${kind} may not link to it. Press Add to ${kind} to finish, or close it.`, "Close"]
+              : [`What you drew since it was saved isn't kept yet. Press Add to ${kind} to keep it, or close without it.`, "Close without saving"];
+        this.status.textContent = says;
         this.status.classList.remove("error");
-        this.discard.textContent = "Close without adding";
+        this.discard.textContent = leave;
         this.discard.hidden = false;
         this.closing = null;
         return false;
@@ -262,6 +271,7 @@ export class CanvasPanel {
       (this.opts.onAttached ?? (() => {}))();
     } catch (e) {
       // The file is written before the task's comment and label, which are all that can be unconfirmed.
+      if (isUnconfirmed(e)) this.unlinked = draft.text;
       this.status.textContent = isUnconfirmed(e)
         ? `It was saved, but Yoke can't tell whether the ${this.opts.kind} links to it yet. Press Add to ${this.opts.kind} again to finish.`
         : `Couldn't add it: ${this.why(e)}`;

@@ -206,6 +206,28 @@ describe("a card's Canvas button", () => {
     expect(saves().map((s) => s.linked)).toEqual([false, false]);
   });
 
+  it.each([
+    { more: "", says: "It was saved, but the task may not link to it. Press Add to task to finish, or close it.", leave: "Close" },
+    { more: "drawn more", says: "What you drew since it was saved isn't kept yet. Press Add to task to keep it, or close without it.", leave: "Close without saving" },
+  ])("doesn't say a canvas that was saved isn't kept when it is closed with its link in doubt (drawn since: $more)", async ({ more, says, leave }) => {
+    const el = await openCard("t-1");
+    canvasToggle(el).click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    editor.mounts[0].onChange({ text: "drawn", empty: false });
+    failKind = "unconfirmed";
+    failSave = "not confirmed: unread";
+    addButton(el).click();
+    const status = () => el.querySelector(".canvas-status")?.textContent;
+    await vi.waitFor(() => expect(status()).toContain("It was saved, but"));
+    if (more) editor.mounts[0].onChange({ text: more, empty: false });
+    canvasToggle(el, true).click();
+    await vi.waitFor(() => expect(status()).toBe(says));
+    const discard = [...el.querySelectorAll<HTMLButtonElement>(".canvas-panel button")].find((b) => b.textContent === leave)!;
+    expect(discard.hidden).toBe(false);
+    discard.click();
+    await vi.waitFor(() => expect(el.querySelector(".canvas-panel")).toBeNull());
+  });
+
   it("says Add to epic on an epic", async () => {
     const el = await openCard("e-1");
     canvasToggle(el).click();
