@@ -766,6 +766,9 @@ pub struct Threads {
     open: Mutex<HashMap<String, OpenIndex>>,
     /// Each thread's looks at whether agents took its messages up.
     looks: Mutex<HashMap<String, Arc<Mutex<pickup::Looks>>>>,
+    /// Messages whose cancel failed after it may have deleted their copy in the waiting folder
+    /// ([`crate::waiting`]): the next poll looks at them without waiting its turn.
+    uncancelled: Mutex<HashSet<String>>,
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
@@ -810,6 +813,7 @@ impl Threads {
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
+            uncancelled: Mutex::new(HashSet::new()),
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
             remote_activity: Mutex::new(HashMap::new()),
@@ -1920,7 +1924,14 @@ impl Threads {
             .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
             .or(to_cook);
         let guest = (sender.role == Role::Guest).then_some(sender.name.as_str());
-        bridge.cancel_to_sous(&bridge.store().get_project(to)?, message, text, cook, guest)?;
+        let project = bridge.store().get_project(to)?;
+        if let Err(e) = bridge.cancel_to_sous(&project, message, text, cook, guest) {
+            if crate::waiting::kept(bridge.store().dir(), message).is_some() {
+                let mut left = self.uncancelled.lock().unwrap_or_else(|e| e.into_inner());
+                left.insert(message.to_string());
+            }
+            return Err(e);
+        }
         let e = Event::Cancelled {
             id: message.to_string(),
             at: now_ms(),

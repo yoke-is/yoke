@@ -161,15 +161,17 @@ pub fn forget(dir: &Path, entry: &Entry) -> io::Result<()> {
     change(dir, |s| s.entries.retain(|e| !e.is(entry)))
 }
 
-/// Forgets message `id` and returns what was kept of it.
+/// Forgets message `id` and returns what was kept of it. An error when that can't be read: the
+/// message may have a file in the folder.
 pub fn take(dir: &Path, id: &str) -> io::Result<Option<Entry>> {
-    if kept(dir, id).is_none() {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = read(dir)?;
+    let Some(at) = saved.entries.iter().position(|e| e.id == id) else {
         return Ok(None);
-    }
-    change(dir, |s| {
-        let at = s.entries.iter().position(|e| e.id == id)?;
-        Some(s.entries.remove(at))
-    })
+    };
+    let entry = saved.entries.remove(at);
+    write(dir, &saved)?;
+    Ok(Some(entry))
 }
 
 /// Records whether `entry` has a copy in the folder. False when it isn't what is kept any more.
@@ -187,9 +189,9 @@ pub fn kept(dir: &Path, id: &str) -> Option<Entry> {
     entries.into_iter().find(|e| e.id == id)
 }
 
-/// Whether `entry` is still what is kept of its message: it wasn't cancelled or sent again since.
-pub fn is_kept(dir: &Path, entry: &Entry) -> bool {
-    kept(dir, &entry.id).is_some_and(|e| e.is(entry))
+/// `entry` as it is kept now, unless its message was cancelled or sent again since it was read.
+pub fn current(dir: &Path, entry: &Entry) -> Option<Entry> {
+    kept(dir, &entry.id).filter(|e| e.is(entry))
 }
 
 /// The messages kept for `thread`, oldest first.
