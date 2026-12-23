@@ -269,7 +269,7 @@ it("adds a snapshot of the sketch to the Library under its name, attaching nothi
  const said=()=>document.querySelector(".toast")?.textContent;
  try{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
-  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value="Move example.com";note.dispatchEvent(new Event("input"));
+  const note=document.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!;note.value="Move example.com";note.dispatchEvent(new Event("input"));
   const press=async()=>{document.querySelector<HTMLButtonElement>('[aria-label="Add snapshot to library"]')!.click();await flush();};
   await press();expect(said()).toContain("The disk is full.");
   fail=false;draw();await press();

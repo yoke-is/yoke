@@ -80,13 +80,13 @@ it("expands the same sketch over the window and collapses it back, drawing and n
 });
 it("Escape collapses an expanded sketch, except on the drawing, where the canvas keeps it",async()=>{
  const r=rig();const root=await r.open();const outside=vi.fn();window.addEventListener("keydown",outside);
- const note=root.querySelector("input")!;
+ const note=field(root,"Sketch note");
  note.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));expect(outside).toHaveBeenCalledTimes(1);
  root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
  note.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,isComposing:true}));expect(root.classList.contains("expanded")).toBe(true);
  root.querySelector(".inline-sketch-editor")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
  expect(root.classList.contains("expanded")).toBe(true);
- root.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+ field(root,"Sketch note").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
  expect(root.classList.contains("expanded")).toBe(false);expect(outside).toHaveBeenCalledTimes(3);
  expect(document.activeElement).toBe(root.querySelector(".sketch-expand"));
  window.removeEventListener("keydown",outside);
@@ -112,7 +112,7 @@ it("expanding takes the focus and the caret out of the message box it covers, an
  // A click on a button doesn't focus it in WebKit, so the box still has the focus when expanding.
  box.focus();getSelection()!.selectAllChildren(box);expander.click();
  expect(document.activeElement).toBe(expander);expect(getSelection()!.rangeCount).toBe(0);
- expander.click();const note=root.querySelector("input")!;note.focus();expander.click();expect(document.activeElement).toBe(note);
+ expander.click();const note=field(root,"Sketch note");note.focus();expander.click();expect(document.activeElement).toBe(note);
  // Expanded by the keyboard, the expander has the focus already but the box can still have the caret.
  expander.click();expander.focus();getSelection()!.selectAllChildren(box);expander.click();expect(getSelection()!.rangeCount).toBe(0);
 });
@@ -329,7 +329,7 @@ it("keeps the sketch open and says so when its saved draft can't be deleted",asy
 it("starts no draft write while it discards, so a stroke then can't bring the draft back",async()=>{
  const r=rig();let finish:()=>void=()=>{};r.io.save=vi.fn(draft=>draft===null?new Promise<void>(resolve=>{finish=resolve;}):Promise.resolve());
  const root=await r.open();discardX(root).click();await flush();
- r.edit("late stroke");root.querySelector<HTMLInputElement>("input")!.dispatchEvent(new Event("input"));
+ r.edit("late stroke");field(root,"Sketch note").dispatchEvent(new Event("input"));
  await new Promise(resolve=>setTimeout(resolve,250));
  expect(root.textContent).toContain("Discarding this sketch…");expect(vi.mocked(r.io.save).mock.calls).toEqual([[null]]);
  finish();await flush();
