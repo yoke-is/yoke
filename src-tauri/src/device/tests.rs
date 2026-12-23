@@ -730,7 +730,7 @@ fn an_addition_delivered_again_gets_the_countersignature_it_had() {
     assert_eq!(countersigned(w.take(s.clone())), first);
     // With b revoked too, it is given to no one.
     w.h.host_revoke(&w.host, ANN, &b.id(), vec![], 21).unwrap();
-    assert_eq!(w.take(s), Err(Refusal::SignerRevoked));
+    assert_eq!(w.take(s), Err(Refusal::Settled));
 }
 
 #[test]
@@ -752,4 +752,26 @@ fn after_a_new_host_key_a_statement_delivered_again_gets_that_keys_countersignat
     let new = DeviceKey::random();
     let again = w.h.rekey(&new);
     assert_eq!(countersigned(w.h.accept(&new, s)), again[1]);
+}
+
+#[test]
+fn a_revocation_from_before_its_device_was_let_back_in_counts_no_more() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let by_b = w.revoke_stmt(&b, &b, &[], &[]);
+    let by_a = w.revoke_stmt(&w.a, &b, &[], &[]);
+    let back = |w: &mut World| {
+        w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30)
+            .unwrap();
+        w.h.clone()
+    };
+    countersigned(w.take(by_b.clone()));
+    let before = back(&mut w);
+    assert_eq!(w.take(by_b), Err(Refusal::Settled));
+    assert_eq!(w.h, before, "b stays trusted");
+    needs_confirmation(w.take(by_a.clone()));
+    countersigned(w.h.countersign_revocation(&w.host, &by_a, Some(Confirmation::default())));
+    let before = back(&mut w);
+    assert_eq!(w.take(by_a), Err(Refusal::Settled));
+    assert_eq!(w.h, before, "and the host is asked nothing");
 }

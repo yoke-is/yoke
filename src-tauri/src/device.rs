@@ -373,6 +373,8 @@ pub enum Refusal {
     NotPending,
     /// A key that doesn't decode, which no device has.
     BadKey,
+    /// The host countersigned it before, and a later change to a device it names took its place.
+    Settled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -563,9 +565,13 @@ impl HostChains {
     }
 
     /// The countersignature `s` got before, for a device that sends it again because the first was
-    /// lost on the way: unsigned while it waits for the Keychain, and None once a device it added
+    /// lost on the way: unsigned while it waits for the Keychain, and refused once a device it added
     /// was revoked, even if that is back since, or one it revoked was admitted again.
-    fn counted_before(&mut self, host: &DeviceKey, s: &Statement) -> Option<Countersign> {
+    fn counted_before(
+        &mut self,
+        host: &DeviceKey,
+        s: &Statement,
+    ) -> Option<Result<Countersign, Refusal>> {
         let mc = self.members.get(&s.body.member)?;
         let hash = s.hash();
         let at = (mc.log.iter()).position(|l| l.statement.as_deref() == Some(hash.as_str()))?;
@@ -577,17 +583,17 @@ impl HostChains {
             Counted::Decline { .. } => true,
         };
         if !stands {
-            return None;
+            return Some(Err(Refusal::Settled));
         }
         let body = self.body_of(host, &s.body.member, l);
         if self.waits(l.number) {
-            return Some(Countersign::unsigned(body));
+            return Some(Ok(Countersign::unsigned(body)));
         }
         if self.gate.staging {
             self.gate.again.push(body.clone());
-            return Some(Countersign::unsigned(body));
+            return Some(Ok(Countersign::unsigned(body)));
         }
-        Some(sign_countersign(host, body))
+        Some(Ok(sign_countersign(host, body)))
     }
 
     /// The member's chain id, made when their first device is admitted.
@@ -675,8 +681,8 @@ impl HostChains {
             return Err(Refusal::BadSignature);
         }
         let (revoked, countersigned) = (r.revoked.is_some(), r.countersigned);
-        if let Some(c) = self.counted_before(host, &s) {
-            return Ok(Accepted::Countersigned(c));
+        if let Some(before) = self.counted_before(host, &s) {
+            return before.map(Accepted::Countersigned);
         }
         let mc = &self.members[&member];
         if revoked {

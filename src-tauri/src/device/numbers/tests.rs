@@ -456,10 +456,10 @@ fn an_addition_from_before_a_revocation_is_not_countersigned_again_once_the_devi
     kc.no_write.store(true, SeqCst);
     admit(&mut h, &host, &n, &disk, &kc, &b);
     let again = take(&mut h, &host, &n, &disk, &kc, &s);
-    assert_eq!(again.value, Err(Refusal::AlreadyInChain));
+    assert_eq!(again.value, Err(Refusal::Settled));
     assert!(again.released.is_empty());
     // Nor once it has: b's countersignature is the one for its return.
     kc.no_write.store(false, SeqCst);
     h.try_again(&host, &n, disk.save(&kc)).unwrap();
-    assert_eq!(h.accept(&host, s), Err(Refusal::AlreadyInChain));
+    assert_eq!(h.accept(&host, s), Err(Refusal::Settled));
 }
