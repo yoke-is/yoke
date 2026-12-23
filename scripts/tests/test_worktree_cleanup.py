@@ -157,27 +157,30 @@ class CleanupTest(unittest.TestCase):
                 self.assertEqual(cleanup.main(), code)
 
     def test_a_folder_or_link_swapped_in_during_the_claim_gets_no_marker(self):
-        expected = cleanup.artifact_info(self.artifact)["inode"]
         outside = self.root / "outside"
         outside.mkdir()
         rename = os.rename
         for link in (False, True):
             with self.subTest(link=link):
+                expected = cleanup.artifact_info(self.artifact)["inode"]
+                aside = self.root / f"aside-{link}"
                 def swap(source, target):
-                    if source == self.artifact.name:
-                        cleanup.shutil.rmtree(self.artifact)
-                        self.artifact.symlink_to(outside) if link else self.artifact.mkdir()
                     rename(source, target)
+                    if source == self.artifact.name:
+                        # The original lives on, so what replaces it can't reuse its inode.
+                        rename(target, aside)
+                        os.symlink(outside, target) if link else os.mkdir(target)
                 with patch.object(cleanup.os, "rename", side_effect=swap):
-                    # macOS refuses to rename a link over the claimed folder; Linux may not.
-                    with self.assertRaises((ValueError, OSError)):
+                    with self.assertRaisesRegex(ValueError, "replaced during claim"):
                         cleanup.remove_artifact(self.artifact, expected, lambda _: True, ".package-lock.json")
                 self.assertEqual(self.artifact.is_symlink(), link)
                 self.assertEqual(list(self.artifact.iterdir()), [])
                 self.assertEqual(list(outside.iterdir()), [])
+                self.assertEqual((aside / "cache").read_text(), "generated")
                 if not link:
-                    (self.artifact / "x").touch()
-                    expected = cleanup.artifact_info(self.artifact)["inode"]
+                    self.artifact.rmdir()
+                    self.artifact.mkdir()
+                    (self.artifact / "cache").write_text("generated")
 
     def test_a_target_without_its_marker_or_with_a_linked_one_is_kept(self):
         target = self.path / "src-tauri" / "target"
