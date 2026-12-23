@@ -830,6 +830,25 @@ it("lists every invite with who made it, where it stands and who joined, and rea
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length).toBeGreaterThanOrEqual(2);
 });
 
+it("keeps each press on the invite history when a redraw comes before the browser's toggle", async () => {
+  const invite = { id: "a1", role: "viewer", reusable: true, created: 1, expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: [] };
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_history" ? [invite] : null));
+  mount(project("sharing-history-press"));
+  const fold = () => document.querySelector<HTMLDetailsElement>(".share-history")!;
+  await vi.waitFor(() => expect(fold()).not.toBeNull());
+  // Browsers send toggle in a later task than the click, by when the redraw has replaced the fold.
+  const late = (e: Event) => e.stopImmediatePropagation();
+  document.addEventListener("toggle", late, true);
+  try {
+    const before = fold().open;
+    for (const open of [!before, before]) {
+      fold().querySelector<HTMLElement>("summary")!.click();
+      app.render();
+      expect(fold().open).toBe(open);
+    }
+  } finally { document.removeEventListener("toggle", late, true); }
+});
+
 it("makes a link that lasts the length picked, shows when it stops, and changes or renews one from the history", async () => {
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
   // Late enough that an hour ends tomorrow, which the line then says.
