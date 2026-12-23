@@ -244,9 +244,10 @@ export async function sendSupport(text: string): Promise<string | null> {
   const to = c?.as === "user" && c.with.handle ? { handle: c.with.handle, name: c.with.name } : o.to;
   try {
     const sent = await call<{ conversation: number }>("support_dm_send", { expectedUser: me, to: to?.handle ?? null, conversation: was, message: text });
-    if (was !== null && sent.conversation !== was) {
-      if (sameAccount() === me) conversations = conversations.filter((x) => x.id !== was);
-      Object.assign(o, { to, replaced: was });
+    if (was !== null && sent.conversation !== was && sameAccount() === me) {
+      conversations = conversations.filter((x) => x.id !== was);
+      // The panel may have been closed and opened again on it meanwhile.
+      if (open?.conversation === was) Object.assign(open, { conversation: sent.conversation, to, replaced: was });
     }
     if (open === o) o.conversation = sent.conversation;
   } catch (e) {

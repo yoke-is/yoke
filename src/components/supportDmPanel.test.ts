@@ -72,6 +72,30 @@ describe("the Yoke team panel", () => {
     expect([...first.querySelectorAll(".dm-text")].map((x) => x.textContent)).toEqual(["Still there?"]);
   });
 
+  it("follows the new conversation in a panel closed and opened again while the message was on its way", async () => {
+    const { s, panel } = await load();
+    const conv = (id: number, body: string) => ({ id, as: "user", with: DRODIO, messages: [{ id, from: "me", body, created_at: at }] });
+    app.call.mockResolvedValueOnce(page([conv(7, "Hey")]));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    panel();
+    let answer!: (v: unknown) => void;
+    app.call.mockReturnValueOnce(new Promise((r) => (answer = r))).mockResolvedValueOnce(page([conv(8, "Still there?")]));
+    const sending = s.sendSupport("Still there?");
+    s.closeSupport();
+    panel();
+    s.openSupportConversation(7);
+    const again = panel();
+    again.querySelector("textarea")!.value = "and";
+    answer({ ok: true, conversation: 8, message: 8 });
+    await sending;
+    expect(panel()).toBe(again);
+    expect(again.querySelector("textarea")!.value).toBe("and");
+    expect(again.querySelector("h3")!.textContent).toBe("DROdio");
+    expect([...again.querySelectorAll(".dm-text")].map((x) => x.textContent)).toEqual(["Still there?"]);
+    expect(again.querySelector<HTMLButtonElement>(".support-dm-send")!.disabled).toBe(false);
+  });
+
   it("marks a conversation read only once it is drawn", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: DRODIO, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));

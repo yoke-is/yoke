@@ -128,8 +128,10 @@ describe("messages with the Yoke team", () => {
     const beas = s.sendSupport("Still there?");
     who.id = "user_ada";
     await s.refreshSupport();
+    s.openSupportConversation(7);
     late.answer({ ok: true, conversation: 8, message: 5 });
     await beas;
+    expect(s.supportOpen()).toMatchObject({ conversation: 7, to: null });
     expect(s.unreadSupportMessages()).toMatchObject([{ conversation: 7 }]);
   });
 
