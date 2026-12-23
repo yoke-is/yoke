@@ -7,6 +7,7 @@ import { openSecretShare, type SecretShareLink } from "./components/secretShare"
 import { shareMentionTable, type ShareMention } from "./itemShareMentionsLogic";
 import { peopleMentions } from "./people";
 import { roleIn } from "./role";
+import { threadLinked } from "./threadLogic";
 import { signedIn, signedInPerson, signInAgain } from "./signin";
 
 type SelectedItem = {
@@ -113,7 +114,7 @@ export const itemSharePublisher = {
           const { who, names } = mentionTable(project);
           return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
-        openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
+        openSecretShare({ title, ...copies, ...(kind === "message" && threadLinked(id) !== null ? { thread: true } : {}), link: link ?? undefined, membersApart }, {
           addressLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>

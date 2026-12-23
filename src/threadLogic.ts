@@ -2,7 +2,7 @@
 // quote of it (replyLogic.ts), so nothing else is stored: an older quoted reply is in a thread too.
 import { decodeReply } from "./replyLogic";
 import { isHelpTurn } from "./help";
-import type { Author, Turn } from "./thread";
+import type { Author, ChatEvent, Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
@@ -108,6 +108,32 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
   }
   sum.count = said.length;
   return sum;
+}
+
+/** A whole thread's secret link is a message's, under its first message's id with this before it. */
+const THREAD_LINK = "thread-";
+export const threadLinkId = (root: string): string => `${THREAD_LINK}${root}`;
+/** The first message of the thread a link's id is for; null when it is for one message. */
+export const threadLinked = (id: string): string | null => (id.startsWith(THREAD_LINK) ? id.slice(THREAD_LINK.length) : null);
+
+const privates = new WeakMap<readonly ChatEvent[], Set<string>>();
+/** The messages only the host may see, by id, which no secret link may hold: their iMessages, and
+ *  what quotes one. Yoke marks the first two in their text; an answer has its message's id. */
+export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
+  let ids = privates.get(events);
+  if (ids) return ids;
+  privates.set(events, (ids = new Set()));
+  for (const e of events) {
+    if (e.type === "sent" && (e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? ""))) ids.add(e.id);
+  }
+  return ids;
+}
+
+/** A thread as its link's page reads it: every message in turn, under who wrote it and when. The
+ *  first says only when, as the link's title names its author. */
+export function threadText(rows: readonly { who: string; at: number; text: string }[]): string {
+  const when = (at: number) => new Date(at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+  return rows.map((r, i) => `${i ? `**${r.who}** · ` : ""}${when(r.at)}\n\n${r.text.trim()}`).join("\n\n---\n\n");
 }
 
 export const repliesLabel = (n: number): string => (n ? `${n} ${n === 1 ? "reply" : "replies"}` : "See progress");

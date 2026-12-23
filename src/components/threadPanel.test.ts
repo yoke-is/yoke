@@ -75,6 +75,60 @@ describe("the thread panel", () => {
     expect([...document.querySelectorAll<HTMLElement>(".thread [data-msg]")].map((m) => m.dataset.msg)).toEqual(["a", "z"]);
   });
 
+  describe("its secret link", () => {
+    const link = () => document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']");
+    const quoting = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "Owner", text: "x" }) });
+    async function shared(own: unknown[] = events, may = true) {
+      const { registerSecretItemPublisher } = await import("./secretLinkButton");
+      const open = vi.fn();
+      registerSecretItemPublisher({ canShare: () => may, open });
+      const t = await start();
+      t.chat.threads.set("p", own as never);
+      await t.to("a");
+      return { ...t, open };
+    }
+
+    it("shares every message in the thread, in order, and nothing else", async () => {
+      const { open, draw } = await shared();
+      const button = link()!;
+      draw();
+      expect(link(), "kept across redraws").toBe(button);
+      button.click();
+      const { text, ...target } = open.mock.calls[0][0] as { text: string };
+      expect(target).toEqual({ project: "p", kind: "message", id: "thread-a", title: "Thread started by Owner", author: "Owner" });
+      const when = "[^*\\n]*\\d:\\d\\d[^\\n]*";
+      const said = [`${when}\n\nWhich logo\\?`, `\\*\\*AD\\*\\* · ${when}\n\nThis one\\.\n\n\\[Image: Logo\\]`, `\\*\\*Owner\\*\\* · ${when}\n\nNice`, `\\*\\*AD\\*\\* · ${when}\n\nThanks\\.`];
+      expect(text).toMatch(new RegExp(`^${said.join("\n\n---\n\n")}$`));
+    });
+
+    it("leaves out what only the host may see, and what answers it", async () => {
+      const { open } = await shared([
+        ...events,
+        sent("i", 6, "<!-- yoke:imessage quoted -->\nPrivate words", quoting("a")), answer("i", 7, "Private answer"),
+        sent("j", 8, "On the private one", quoting("i")), answer("j", 9, "More of it"),
+        sent("k", 10, "For everyone", quoting("a")),
+      ]);
+      link()!.click();
+      const { text } = open.mock.calls[0][0] as { text: string };
+      expect(text).toContain("For everyone");
+      expect(text).not.toMatch(/rivate|More of it/);
+      for (const id of ["i", "i#0", "j", "j#0"]) expect(document.querySelector(`.thread-panel [data-msg="${id}"] .message-secret-link`), id).toBeNull();
+      expect(document.querySelector('.thread-panel [data-msg="k"] .message-secret-link')).not.toBeNull();
+    });
+
+    it("isn't there for whoever can't share the project's messages", async () => {
+      await shared(events, false);
+      expect(document.querySelector(".thread-panel")).not.toBeNull();
+      expect(link()).toBeNull();
+    });
+
+    it("isn't there for a thread that hangs from a private message", async () => {
+      await shared([sent("a", 1, '<!-- yoke:imessage {"sent":"2026-12-22T10:00:00Z"} -->\nPrivate'), ...events.slice(1)]);
+      expect(document.querySelector(".thread-panel")).not.toBeNull();
+      expect(link()).toBeNull();
+    });
+  });
+
   it("keeps the messages it shows when a new one comes, so a picture isn't loaded again", async () => {
     const { chat, draw, to } = await start();
     await to("a");
