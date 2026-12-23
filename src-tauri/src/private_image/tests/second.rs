@@ -322,6 +322,18 @@ fn one_image_of_several_projects_is_kept_until_the_files_of_each_are_in_use() {
 }
 
 #[test]
+fn a_project_with_no_files_keeps_the_second_copy_only_until_it_is_in_use() {
+    let (d, keys, disk, _) = stand_ins();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    let both = copy_twice(&direct, &keys, &disk, "p-1", &[], &|_, _| Ok(())).unwrap();
+    both.keep_from(days_on(0)).unwrap();
+    drop(both);
+    assert_eq!(drop_second(&direct, &keys, &disk, days_on(30)), Ok(false));
+    use_files(&direct, "p-1");
+    assert_eq!(drop_second(&direct, &keys, &disk, days_on(30)), Ok(true));
+}
+
+#[test]
 fn days_that_start_just_before_a_copy_holds_the_image_stop_it() {
     let (d, keys, disk, p) = stand_ins();
     let sources = originals(d.path());
