@@ -146,13 +146,28 @@ fn held_moved(h: &Held, sous: &dyn Sous) -> bool {
     h.hire.is_none() && h.offer.is_none() && moved(&h.id, sous)
 }
 
-/// The ack of a message that couldn't be delivered. One the chat's move stopped never went, so its
-/// sender isn't told it may have.
-fn undelivered(error: String) -> Ack {
-    if error == CHAT_MOVED {
-        Ack::Refused { error }
-    } else {
-        Ack::Failed { error }
+/// Why a message couldn't be delivered.
+#[derive(Debug)]
+enum Undelivered {
+    /// Stopped before anything was sent, so nobody got it.
+    NotSent(String),
+    /// Sending it failed, and it may have gone before it did.
+    Unsure(String),
+}
+
+impl Undelivered {
+    fn why(&self) -> &str {
+        match self {
+            Self::NotSent(why) | Self::Unsure(why) => why,
+        }
+    }
+
+    /// What its sender is told.
+    fn ack(self) -> Ack {
+        match self {
+            Self::NotSent(error) => Ack::Refused { error },
+            Self::Unsure(error) => Ack::Failed { error },
+        }
     }
 }
 
@@ -2628,12 +2643,12 @@ impl HostRoom {
         }
         match self.deliver(&m, &held, sous, false) {
             Ok(f) => f.into_iter().collect(),
-            Err(error) => {
-                // The move finished as it was delivered: nothing went, so the day keeps its place.
-                if error == CHAT_MOVED {
+            Err(e) => {
+                // Nothing went, so the day keeps its place.
+                if matches!(e, Undelivered::NotSent(_)) {
                     self.refund(spent);
                 }
-                vec![self.finish(&m.id, &id, undelivered(error))]
+                vec![self.finish(&m.id, &id, e.ack())]
             }
         }
     }
@@ -4021,15 +4036,15 @@ impl HostRoom {
                 match self.deliver(&m, &ticket, sous, true) {
                     Ok(f) => (f.into_iter().collect(), Ok(())),
                     Err(e) => {
-                        let why = match e == CHAT_MOVED {
-                            true => "this project's chat moved to its server",
-                            false => &e,
+                        let why = match e.why() {
+                            CHAT_MOVED => "this project's chat moved to its server",
+                            why => why,
                         };
                         let told = format!(
                             "{}'s canvas was saved in {dir}/, but the Concierge wasn't told ({why})",
                             m.name
                         );
-                        (vec![self.finish(member, id, undelivered(e))], Err(told))
+                        (vec![self.finish(member, id, e.ack())], Err(told))
                     }
                 }
             }
@@ -4883,14 +4898,14 @@ impl HostRoom {
         h: &Held,
         sous: &dyn Sous,
         operations: bool,
-    ) -> Result<Option<Frame>, String> {
+    ) -> Result<Option<Frame>, Undelivered> {
         // Held before the host made them a Viewer.
         if m.role == RoomRole::Viewer {
-            return Err(VIEWER_ONLY.into());
+            return Err(Undelivered::NotSent(VIEWER_ONLY.into()));
         }
         // Asked of the window, or approved, just before the project moved.
         if moved(&h.id, sous) {
-            return Err(CHAT_MOVED.into());
+            return Err(Undelivered::NotSent(CHAT_MOVED.into()));
         }
         if h.canvas.is_some() {
             if !self
@@ -4908,20 +4923,20 @@ impl HostRoom {
         }
         // Checked again: the host may have changed the channel while it was held.
         if let Some(why) = self.channel_refusal(&m.id, h) {
-            return Err(why);
+            return Err(Undelivered::NotSent(why));
         }
-        let message = self.place(h)?;
+        let message = self.place(h).map_err(Undelivered::NotSent)?;
         let author = Author::guest(&m.id, &m.name);
         let sent = match &h.cook {
             Some(cook) => sous.send_to(cook, &h.text, h.context.as_deref(), &author, message),
             None if operations => sous.send_operations(&h.text, &author, message),
             None => sous.send(&h.text, h.context.as_deref(), &author, message),
         };
-        match sent? {
+        match sent.map_err(Undelivered::Unsure)? {
             Event::Sent { id, .. } => {
                 Ok(Some(self.finish(&m.id, &h.id, Ack::Sent { message: id })))
             }
-            _ => Err("unexpected thread event".into()),
+            _ => Err(Undelivered::Unsure("unexpected thread event".into())),
         }
     }
 
@@ -5460,20 +5475,25 @@ impl HostRoom {
             match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
-                    if e == CHAT_MOVED {
+                    if matches!(e, Undelivered::NotSent(_)) {
                         self.refund(spent);
                     }
-                    frames.push(self.finish(&m.id, &h.id, undelivered(e.clone())));
                     if result.is_ok() {
-                        // The move can finish between the check above and this.
-                        result = Err(match e == CHAT_MOVED {
-                            true => HELD_MOVED.into(),
-                            false => format!(
-                                "{}'s message may not have gone ({e}); they can send it again",
+                        result = Err(match &e {
+                            // The move can finish between the check above and this.
+                            Undelivered::NotSent(why) if why == CHAT_MOVED => HELD_MOVED.into(),
+                            Undelivered::NotSent(why) => format!(
+                                "{}'s message wasn't sent ({}). They've been told",
+                                m.name,
+                                why.trim_end_matches('.')
+                            ),
+                            Undelivered::Unsure(why) => format!(
+                                "{}'s message may not have gone ({why}); they can send it again",
                                 m.name
                             ),
                         });
                     }
+                    frames.push(self.finish(&m.id, &h.id, e.ack()));
                 }
             }
         }
@@ -9305,14 +9325,100 @@ pub(crate) mod tests {
         );
         assert_eq!(acks(&h, &out), [Ack::Held { error: None }]);
         h.room.members[0].role = RoomRole::Viewer;
-        let (out, _) = h.approve("m1", "c1", &sous);
+        let (out, told) = h.approve("m1", "c1", &sous);
         assert_eq!(
             acks(&h, &out),
-            [Ack::Failed {
+            [Ack::Refused {
                 error: VIEWER_ONLY.into()
             }]
         );
+        assert_eq!(
+            told.unwrap_err(),
+            "Sam's message wasn't sent (Viewers can only look). They've been told"
+        );
         assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_held_message_its_channel_stops_is_said_not_sent_and_gives_back_its_place_in_the_day() {
+        // What happens to the channel while the message waits, and what its sender and host read.
+        type Change = fn(&Path, &str);
+        let unread = "The host's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
+        let unread_host = "Sam's message wasn't sent (The host's Yoke couldn't read this project's channels, so the message didn't go. Try again). They've been told";
+        fn lock(dir: &Path, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(dir.join("channels"), mode).unwrap();
+        }
+        let cases: [(Change, &str, &str); 4] = [
+            (
+                |d, id| {
+                    let people = Some(vec!["m2".to_string()]);
+                    crate::channels::set_people(d, "P", id, people, "Dan").unwrap();
+                },
+                "That channel is gone. Choose another one.",
+                "Sam's message wasn't sent (That channel is gone. Choose another one). They've been told",
+            ),
+            (
+                |d, id| {
+                    let agents = Some(vec!["rev".to_string()]);
+                    crate::channels::set_agents(d, "P", id, agents, "Dan").unwrap();
+                },
+                "That agent can't be asked in this channel. Write to one that is in it, or send this in General.",
+                "Sam's message wasn't sent (That agent can't be asked in this channel. Write to one that is in it, or send this in General). They've been told",
+            ),
+            (
+                |d, _| std::fs::write(d.join("channels/P.json"), "not json").unwrap(),
+                unread,
+                unread_host,
+            ),
+            // It can be read, and recording the message in it fails.
+            (|d, _| lock(d, 0o500), unread, unread_host),
+        ];
+        for (change, sender, host) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = admitted(d.path(), &sous);
+            limit_of(d.path(), 1, 0);
+            h.room.auto_approve = false;
+            let agents = Some(vec!["app".to_string()]);
+            let (desk, _) =
+                crate::channels::add(d.path(), "P", "Desk", agents, None, "Dan").unwrap();
+            let ask = serde_json::json!({"text": "@app hi", "cook": "app", "channel": desk.id});
+            let out = h.on_frame(send(&h, 1, "m1", "c1", ask), &sous, &sam());
+            assert_eq!(acks(&h, &out), [Ack::Held { error: None }]);
+            change(d.path(), &desk.id);
+            let (out, told) = h.approve("m1", "c1", &sous);
+            lock(d.path(), 0o700);
+            let error = sender.into();
+            assert_eq!(acks(&h, &out), [Ack::Refused { error }]);
+            assert_eq!(told.unwrap_err(), host);
+            assert!(sous.to_cook.borrow().is_empty() && h.room.held.is_empty());
+            let full = crate::request_cap::full(d.path(), "P", "app", "2026-12-20");
+            assert!(
+                !full,
+                "nothing went, so the day's one request is left: {sender}"
+            );
+        }
+        // One that needs no Approve is told the same, and leaves the day alone too.
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        limit_of(d.path(), 1, 0);
+        h.room.auto_approve = true;
+        let (all, _) = crate::channels::add(d.path(), "P", "All", None, None, "Dan").unwrap();
+        lock(d.path(), 0o500);
+        let ask = serde_json::json!({"text": "@app hi", "cook": "app", "channel": all.id});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", ask), &sous, &sam());
+        lock(d.path(), 0o700);
+        let error = unread.into();
+        assert_eq!(acks(&h, &out), [Ack::Refused { error }]);
+        assert!(!crate::request_cap::full(
+            d.path(),
+            "P",
+            "app",
+            "2026-12-20"
+        ));
     }
 
     #[test]
@@ -13305,7 +13411,11 @@ pub(crate) mod tests {
         );
         *sous.fail.borrow_mut() = Some("kitchen down".into());
         let (out, err) = h.approve("m1", "c2", &sous);
-        assert!(err.unwrap_err().contains("kitchen down"));
+        // It may have reached the agent before it failed, so neither side is told it didn't.
+        assert_eq!(
+            err.unwrap_err(),
+            "Sam's message may not have gone (kitchen down); they can send it again"
+        );
         assert!(matches!(&acks(&h, &out)[..], [Ack::Failed { .. }]));
         assert!(h.room.held.is_empty());
     }
