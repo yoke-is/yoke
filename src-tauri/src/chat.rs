@@ -1815,17 +1815,16 @@ impl Threads {
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, at, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
+        let Some((to, text, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
                 text,
-                at,
                 author,
                 cook,
                 ticket,
                 ..
-            } if id == message => Some((to, text, *at, author, cook.as_deref(), ticket.as_deref())),
+            } if id == message => Some((to, text, author, cook.as_deref(), ticket.as_deref())),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
@@ -1856,7 +1855,9 @@ impl Threads {
             .iter()
             .any(|(id, _)| id == message)
         {
-            let why = if now_ms().saturating_sub(at) >= POLL_FOR_MS {
+            // Open but for its age: asked again since, an old one can also be answered or cancelled.
+            let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
+            let why = if aged {
                 "that message is more than a day old"
             } else {
                 "that message is already answered or cancelled"
@@ -5875,6 +5876,17 @@ exit 5
             err("01COOK").contains("more than a day old"),
             "{}",
             err("01COOK")
+        );
+        let done = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: now,
+            deleted: false,
+        };
+        t.append(&p.id, &[done("01OLD")]).unwrap();
+        assert!(
+            err("01OLD").contains("already answered or cancelled"),
+            "{}",
+            err("01OLD")
         );
         assert!(rig.calls().is_empty());
     }

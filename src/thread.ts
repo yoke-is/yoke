@@ -329,7 +329,7 @@ const TELL_AFTER = 5;
 export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; started: boolean; stopped: boolean } | null {
   const { retry, at } = t.askedAgain ?? {};
   if (!retry || !at || retry < TELL_AFTER) return null;
-  return { tries: retry, at, started: t.replies.some((r) => !r.note), stopped: retry >= AUTO_RETRIES || now - (t.askedByHand ?? t.at) >= WAIT_COUNTED_MS };
+  return { tries: retry, at, started: t.replies.some((r) => !r.note), stopped: retry >= AUTO_RETRIES || !lookedFor(t, now) };
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
@@ -343,14 +343,14 @@ export function waitingSince(t: Turn): number {
   return Math.max(t.at, t.askedAgain?.at ?? 0, t.foundAt ?? 0);
 }
 
-/** Past this, an unanswered message no longer counts as waiting: Yoke no longer looks for its reply. */
-const WAIT_COUNTED_MS = 24 * 3600 * 1000;
+/** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
+const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && now - t.at < WAIT_COUNTED_MS);
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && lookedFor(t, now));
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
