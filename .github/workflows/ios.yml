@@ -14,6 +14,7 @@ on:
       - "src/mobile/**"
       - "scripts/ios-project.sh"
       - "scripts/ios-check-signing.sh"
+      - "scripts/ios-check-icon.sh"
       - "scripts/ios-xcode.sh"
       - "src/dom.ts"
       - "mobile.html"
@@ -95,6 +96,7 @@ jobs:
           test -n "$app" || { echo "the build left no simulator .app"; exit 1; }
           echo "APP=$app" >> "$GITHUB_ENV"
           scripts/ios-check-signing.sh "$app" sandbox
+          scripts/ios-check-icon.sh "$app"
       - name: APNs registration unit tests on the simulator
         run: |
           udid=$(xcrun simctl list devices available -j | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const d=Object.values(j.devices).flat().find((x)=>/^iPhone \d+$/.test(x.name)) ?? Object.values(j.devices).flat().find((x)=>x.name.startsWith("iPhone")); console.log(d.udid)')
@@ -128,6 +130,9 @@ jobs:
           test -n "$ipa" || { echo "the build left no .ipa"; exit 1; }
           rm -rf "$RUNNER_TEMP/ipa" && unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
           scripts/ios-check-signing.sh "$RUNNER_TEMP"/ipa/Payload/*.app production "$GITHUB_RUN_NUMBER"
+          scripts/ios-check-icon.sh "$RUNNER_TEMP"/ipa/Payload/*.app
+          mkdir -p evidence/ios
+          cp "$RUNNER_TEMP"/ipa/Payload/*.app/AppIcon60x60@2x.png evidence/ios/packaged-icon.png
       - uses: actions/upload-artifact@v4
         if: always()
         with:
