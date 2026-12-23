@@ -1,0 +1,46 @@
+// What the daily cleanup of finished build output (`build_cleanup_state`,
+// src-tauri/src/build_cleanup.rs) did on each Mac, as lines a person reads.
+
+import { ago } from "./agoLogic";
+
+export interface CleanupRun {
+  /** Seconds since 1970. */
+  at: number;
+  project: string;
+  host: string;
+  outcome: "done" | "stopped" | "failed";
+  cleared: { worktree: string; folder: string }[];
+  free_before: number | null;
+  free_after: number | null;
+  /** A worktree whose removal started and whose end wasn't seen. */
+  unconfirmed: string | null;
+}
+export interface CleanupState {
+  pause: "stopped" | "autonomy" | "unreadable_autonomy" | null;
+  runs: CleanupRun[];
+}
+
+const PAUSED = {
+  stopped: "Paused while everything is stopped.",
+  autonomy: "Off: Autonomy asks before high-risk actions.",
+  unreadable_autonomy: "Paused: Autonomy settings can't be read.",
+};
+
+export const cleanupStatus = (s: CleanupState): string =>
+  s.pause ? PAUSED[s.pause] : s.runs.length ? "On, once a day." : "On, once a day. It hasn't run yet.";
+
+const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
+
+export function runLine(r: CleanupRun, nowMs: number): string {
+  const n = r.cleared.length;
+  const cleared = `cleared ${n} folder${n === 1 ? "" : "s"}`;
+  const what = r.outcome === "failed"
+    ? `${n ? `${cleared}, then ` : ""}couldn't finish. Yoke tries again later.`
+    : r.outcome === "stopped" ? `${cleared}, then stopped.`
+    : n ? `${cleared}.` : "nothing to clear.";
+  // What the disk itself reports, so it can be less than the folders' size.
+  const disk = n && r.free_before !== null && r.free_after !== null
+    ? ` Free disk went from ${gb(r.free_before)} to ${gb(r.free_after)}.` : "";
+  const unsure = r.unconfirmed ? ` Yoke couldn't confirm the removal in ${r.unconfirmed.split("/").pop()}.` : "";
+  return `${r.project} on ${r.host === "local" ? "this Mac" : r.host}, ${ago(nowMs - r.at * 1000)}: ${what}${disk}${unsure}`;
+}

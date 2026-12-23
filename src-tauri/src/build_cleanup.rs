@@ -1,0 +1,814 @@
+//! Once a day, on each Mac a project's agents run on: removes the build output of worktrees whose
+//! work is finished, so a Mac running many agents doesn't fill its disk.
+//!
+//! What may go is decided on that Mac by `scripts/worktree-cleanup.py`, which the app carries and
+//! sends: only `src-tauri/target` and `node_modules` that their own tools made, only in a clean
+//! worktree with a merged PR and closed tasks that no process or ticket uses. Anything it can't
+//! check is kept. It looks first and removes nothing; then each worktree it named is removed by a
+//! run of its own that checks everything again, and Stop and Autonomy are read before each one. A
+//! removal under way when Stop is pressed finishes, since half a folder is worth less than either.
+//!
+//! It deletes, so it runs only while Autonomy lets high-risk work go without asking. Everything it
+//! removes can be built again, and the log says how. `build-cleanups.jsonl` has a line before each
+//! removal and one for each run, with the disk's own free space before and after; without that log
+//! nothing is removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`.
+
+use crate::bridge::KitchenBridge;
+use crate::exec::Output;
+use crate::quote::sh_quote;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::Path;
+use std::time::Duration;
+
+/// How often the app asks whether a Mac is due.
+pub const EVERY: Duration = Duration::from_secs(600);
+const DAY: i64 = 24 * 60 * 60;
+/// A Mac that was asleep or couldn't be read is tried again sooner than one that was.
+const RETRY: i64 = 6 * 60 * 60;
+/// The look walks every candidate folder, so it can take minutes.
+const LOOK: Duration = Duration::from_secs(20 * 60);
+/// Long, because giving up kills the run and leaves a folder half removed.
+const REMOVE: Duration = Duration::from_secs(60 * 60);
+const LOG: &str = "build-cleanups.jsonl";
+const SCRIPT: &str = include_str!("../../scripts/worktree-cleanup.py");
+/// The exit code for a Mac without a Python that runs. Apple's stand-in for one opens an install
+/// window when the developer tools are missing, so it is never started then.
+const NO_PYTHON: i32 = 43;
+
+type Result<T> = std::result::Result<T, String>;
+
+/// A folder whose agents' worktrees are looked at, on the Mac it is on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub project: String,
+    pub host: String,
+    pub folder: String,
+    /// The swarm's name, or empty for the folder's own.
+    pub swarm: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cleared {
+    pub worktree: String,
+    pub folder: String,
+    /// How to have it back.
+    pub undo: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Done,
+    /// Stop or a stricter Autonomy ended it with work left.
+    Stopped,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub at: i64,
+    pub project: String,
+    pub host: String,
+    pub folder: String,
+    pub outcome: Outcome,
+    pub cleared: Vec<Cleared>,
+    /// The disk's free bytes around the removals, other programs' writes included.
+    #[serde(default)]
+    pub free_before: Option<u64>,
+    #[serde(default)]
+    pub free_after: Option<u64>,
+    /// A worktree whose removal started and whose end nobody saw.
+    #[serde(default)]
+    pub unconfirmed: Option<String>,
+    #[serde(default)]
+    pub problem: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum Line {
+    Removing {
+        at: i64,
+        project: String,
+        host: String,
+        folders: Vec<Cleared>,
+    },
+    Run(Run),
+}
+
+/// Why nothing is cleaned up right now.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pause {
+    Stopped,
+    Autonomy,
+    UnreadableAutonomy,
+}
+
+/// Stop first, then Autonomy: deleting is high-risk work.
+pub fn pause(stopped: bool, dir: &Path) -> Option<Pause> {
+    if stopped {
+        return Some(Pause::Stopped);
+    }
+    match crate::risk::load(dir) {
+        Err(_) => Some(Pause::UnreadableAutonomy),
+        Ok(r) if r.action_threshold() <= crate::risk::Level::High => Some(Pause::Autonomy),
+        Ok(_) => None,
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Shown {
+    pub pause: Option<Pause>,
+    /// The latest run of each folder that still has a project.
+    pub runs: Vec<Run>,
+}
+
+/// What Settings shows.
+pub fn shown(stopped: bool, dir: &Path, targets: &[Target]) -> Result<Shown> {
+    let mut runs = latest(dir)?;
+    Ok(Shown {
+        pause: pause(stopped, dir),
+        runs: targets
+            .iter()
+            .filter_map(|t| runs.remove(&(t.host.clone(), t.folder.clone())))
+            .collect(),
+    })
+}
+
+pub trait World {
+    fn targets(&self) -> Result<Vec<Target>>;
+    /// Runs `script` on `host`; `None` when `cancelled` ended it.
+    fn run(
+        &self,
+        host: &str,
+        script: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<Output>>;
+}
+
+/// The latest run of each folder, by its Mac and path. A line cut off by a crash is passed over.
+fn latest(dir: &Path) -> Result<BTreeMap<(String, String), Run>> {
+    let text = match std::fs::read(dir.join(LOG)) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("the cleanup log can't be read: {e}")),
+    };
+    Ok(text
+        .lines()
+        .filter_map(|l| match serde_json::from_str(l) {
+            Ok(Line::Run(run)) => Some(((run.host.clone(), run.folder.clone()), run)),
+            _ => None,
+        })
+        .collect())
+}
+
+fn append(dir: &Path, line: &Line) -> Result<()> {
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(LOG))?;
+        // Starts on a line of its own even after one a crash cut off.
+        writeln!(f, "\n{}", serde_json::to_string(line)?)?;
+        f.sync_all()
+    };
+    write().map_err(|e| format!("the cleanup log can't be written: {e}"))
+}
+
+fn due(last: Option<&Run>, now: i64) -> bool {
+    last.is_none_or(|run| {
+        let wait = match run.outcome {
+            Outcome::Done => DAY,
+            Outcome::Failed => RETRY,
+            Outcome::Stopped => 0,
+        };
+        // A clock set back must not hold it off until that time comes round again.
+        now < run.at || now - run.at >= wait
+    })
+}
+
+fn script(t: &Target, only: Option<&str>) -> String {
+    let mut args = format!("--project {}", sh_quote(&t.folder));
+    if !t.swarm.is_empty() {
+        args.push_str(&format!(" --swarm {}", sh_quote(&t.swarm)));
+    }
+    if let Some(worktree) = only {
+        args.push_str(&format!(
+            " --apply --only {} --manifest \"$HOME/.yoke/build-cleanup.jsonl\"",
+            sh_quote(worktree)
+        ));
+    }
+    // `exec`, so ending the call ends the look itself and not only the shell around it.
+    format!(
+        "PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin\"; export PATH\n\
+py=$(command -v python3) || exit {NO_PYTHON}\n\
+[ \"$py\" != /usr/bin/python3 ] || xcode-select -p >/dev/null 2>&1 || exit {NO_PYTHON}\n\
+mkdir -p \"$HOME/.yoke\" || exit 1\n\
+exec nice -n 10 \"$py\" -I - {args} <<'YOKE_BUILD_CLEANUP'\n{SCRIPT}\nYOKE_BUILD_CLEANUP\n"
+    )
+}
+
+#[derive(Deserialize)]
+struct Report {
+    mode: String,
+    #[serde(default)]
+    items: Vec<Item>,
+    #[serde(default)]
+    free_bytes: Option<Free>,
+    #[serde(default)]
+    stopped: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+#[derive(Deserialize)]
+struct Item {
+    worktree: String,
+    #[serde(default)]
+    artifact: String,
+    action: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+#[derive(Deserialize)]
+struct Free {
+    before: u64,
+    after: u64,
+}
+
+fn report(out: &Output, mode: &str) -> Result<Report> {
+    if out.code == Some(NO_PYTHON) {
+        return Err("that Mac has no Python to check with".into());
+    }
+    let r: Report = serde_json::from_str(&out.stdout).map_err(|_| {
+        format!(
+            "the check ended without a report: {}",
+            out.stderr
+                .trim()
+                .lines()
+                .last()
+                .unwrap_or("no reason given")
+        )
+    })?;
+    if r.mode != mode {
+        return Err(r.reason.unwrap_or_else(|| "the check was refused".into()));
+    }
+    Ok(r)
+}
+
+fn cleared(worktree: &str, folder: &str) -> Cleared {
+    let undo = match folder {
+        "node_modules" => format!("run npm ci in {worktree}"),
+        _ => format!("run cargo build in {worktree}/src-tauri"),
+    };
+    Cleared {
+        worktree: worktree.into(),
+        folder: folder.into(),
+        undo,
+    }
+}
+
+/// One folder's run, or `None` when Stop or Autonomy ended it before anything was removed.
+fn clean(
+    world: &dyn World,
+    dir: &Path,
+    t: &Target,
+    now: i64,
+    paused: &dyn Fn() -> bool,
+) -> Result<Option<Run>> {
+    let mut run = Run {
+        at: now,
+        project: t.project.clone(),
+        host: t.host.clone(),
+        folder: t.folder.clone(),
+        outcome: Outcome::Done,
+        cleared: Vec::new(),
+        free_before: None,
+        free_after: None,
+        unconfirmed: None,
+        problem: None,
+    };
+    let failed = |mut run: Run, why: String| {
+        run.outcome = Outcome::Failed;
+        run.problem = Some(why);
+        Ok(Some(run))
+    };
+    let look = match world.run(&t.host, &script(t, None), LOOK, paused) {
+        Ok(None) => return Ok(None),
+        Ok(Some(out)) => report(&out, "dry-run"),
+        Err(e) => Err(e),
+    };
+    let look = match look {
+        Ok(look) => look,
+        Err(e) => return failed(run, e),
+    };
+    let mut found: BTreeMap<String, Vec<Cleared>> = BTreeMap::new();
+    for i in look.items.iter().filter(|i| i.action == "would-remove") {
+        found
+            .entry(i.worktree.clone())
+            .or_default()
+            .push(cleared(&i.worktree, &i.artifact));
+    }
+    for (worktree, folders) in found {
+        if paused() {
+            run.outcome = Outcome::Stopped;
+            return Ok((!run.cleared.is_empty()).then_some(run));
+        }
+        append(
+            dir,
+            &Line::Removing {
+                at: now,
+                project: t.project.clone(),
+                host: t.host.clone(),
+                folders,
+            },
+        )?;
+        let removed = world
+            .run(&t.host, &script(t, Some(&worktree)), REMOVE, &|| false)
+            .and_then(|out| report(&out.ok_or("the removal was cut off")?, "apply"));
+        let removed = match removed {
+            Ok(removed) => removed,
+            Err(e) => {
+                run.unconfirmed = Some(worktree);
+                return failed(run, e);
+            }
+        };
+        if let Some(free) = &removed.free_bytes {
+            run.free_before.get_or_insert(free.before);
+            run.free_after = Some(free.after);
+        }
+        for i in &removed.items {
+            match i.action.as_str() {
+                "removed" => run.cleared.push(cleared(&i.worktree, &i.artifact)),
+                "error" => run.unconfirmed = Some(i.worktree.clone()),
+                _ => {}
+            }
+        }
+        let error = removed.items.into_iter().find(|i| i.action == "error");
+        if let Some(why) = removed.stopped.or(error.map(|i| {
+            i.reason
+                .unwrap_or_else(|| "a folder couldn't be removed".into())
+        })) {
+            return failed(run, why);
+        }
+    }
+    Ok(Some(run))
+}
+
+/// Cleans up every folder that is due, one after another.
+pub fn tick(world: &dyn World, dir: &Path, now: i64, paused: &dyn Fn() -> bool) -> Result<()> {
+    if paused() {
+        return Ok(());
+    }
+    let last = latest(dir)?;
+    for t in world.targets()? {
+        if paused() {
+            return Ok(());
+        }
+        if !due(last.get(&(t.host.clone(), t.folder.clone())), now) {
+            continue;
+        }
+        if let Some(run) = clean(world, dir, &t, now, paused)? {
+            append(dir, &Line::Run(run))?;
+        }
+    }
+    Ok(())
+}
+
+pub struct Live<'a>(pub &'a KitchenBridge);
+
+impl World for Live<'_> {
+    /// Each folder once, whichever projects share it. A project whose tasks are kept elsewhere
+    /// than bd is left out: nothing on its Mac says which work is finished.
+    fn targets(&self) -> Result<Vec<Target>> {
+        let store = self.0.store();
+        let mut seen = BTreeSet::new();
+        let mut found = Vec::new();
+        for p in store
+            .load_projects()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default()
+        {
+            if p.folder.is_empty()
+                || store.storage(&p.id).map_err(|e| e.to_string())?.tasks
+                    != crate::storage::Tasks::Beads
+                || !seen.insert((p.kitchen.host.clone(), p.folder.clone()))
+            {
+                continue;
+            }
+            found.push(Target {
+                project: p.name,
+                host: p.kitchen.host,
+                folder: p.folder,
+                swarm: p.kitchen.name,
+            });
+        }
+        Ok(found)
+    }
+
+    fn run(
+        &self,
+        host: &str,
+        script: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<Output>> {
+        self.0
+            .run_script_until(host, script, timeout, cancelled)
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+    use std::cell::{Cell, RefCell};
+    use std::fs;
+
+    struct Fake {
+        targets: Vec<Target>,
+        /// The worktrees a look finds.
+        found: Vec<&'static str>,
+        /// What removing one answers, instead of having removed it.
+        answer: Option<Result<String>>,
+        look: Option<Result<String>>,
+        calls: RefCell<Vec<String>>,
+        /// Paused once this many calls were made.
+        pause_after: Cell<usize>,
+    }
+
+    fn target(host: &str, folder: &str) -> Target {
+        Target {
+            project: "App".into(),
+            host: host.into(),
+            folder: folder.into(),
+            swarm: String::new(),
+        }
+    }
+
+    fn fake(found: &[&'static str]) -> Fake {
+        Fake {
+            targets: vec![target("local", "/p")],
+            found: found.to_vec(),
+            answer: None,
+            look: None,
+            calls: RefCell::default(),
+            pause_after: Cell::new(usize::MAX),
+        }
+    }
+
+    impl Fake {
+        fn paused(&self) -> bool {
+            self.calls.borrow().len() >= self.pause_after.get()
+        }
+        fn tick(&self, dir: &Path, now: i64) -> Result<()> {
+            tick(self, dir, now, &|| self.paused())
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    fn out(stdout: String) -> Option<Output> {
+        Some(Output {
+            code: Some(0),
+            stdout,
+            stderr: String::new(),
+        })
+    }
+
+    impl World for Fake {
+        fn targets(&self) -> Result<Vec<Target>> {
+            Ok(self.targets.clone())
+        }
+        fn run(
+            &self,
+            host: &str,
+            script: &str,
+            _: Duration,
+            cancelled: &dyn Fn() -> bool,
+        ) -> Result<Option<Output>> {
+            // The command alone: the script after it names its own flags.
+            let script = script.split("<<").next().unwrap();
+            let only = self
+                .found
+                .iter()
+                .find(|w| script.contains(&format!("--only {} ", sh_quote(w))));
+            assert_eq!(only.is_some(), script.contains("--apply"));
+            self.calls
+                .borrow_mut()
+                .push(format!("{host} {}", only.unwrap_or(&"look")));
+            let Some(w) = only else {
+                if cancelled() {
+                    return Ok(None);
+                }
+                if let Some(look) = &self.look {
+                    return look.clone().map(out);
+                }
+                let items: Vec<_> = self
+                    .found
+                    .iter()
+                    .map(|w| serde_json::json!({"worktree":w,"artifact":"node_modules","action":"would-remove"}))
+                    .chain([serde_json::json!({"worktree":"/busy","action":"skip","reason":"dirty checkout"})])
+                    .collect();
+                return Ok(out(
+                    serde_json::json!({"mode":"dry-run","items":items}).to_string()
+                ));
+            };
+            // A removal is never cut off, whatever is pressed meanwhile.
+            assert!(!cancelled());
+            if let Some(answer) = &self.answer {
+                return answer.clone().map(out);
+            }
+            let n = self.calls.borrow().len() as u64;
+            Ok(out(serde_json::json!({
+                "mode":"apply",
+                "items":[{"worktree":w,"artifact":"node_modules","action":"removed"}],
+                "free_bytes":{"before":n*100,"after":n*100+50},
+            })
+            .to_string()))
+        }
+    }
+
+    fn run_of(dir: &Path) -> Run {
+        latest(dir).unwrap().into_values().next().expect("a run")
+    }
+
+    #[test]
+    fn a_run_clears_what_the_look_found_and_logs_the_disks_own_free_space() {
+        let d = tempfile::tempdir().unwrap();
+        let w = fake(&["/a", "/b"]);
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(w.calls(), ["local look", "local /a", "local /b"]);
+        let run = run_of(d.path());
+        assert_eq!(run.outcome, Outcome::Done);
+        assert_eq!(
+            run.cleared
+                .iter()
+                .map(|c| c.undo.as_str())
+                .collect::<Vec<_>>(),
+            ["run npm ci in /a", "run npm ci in /b"]
+        );
+        // Before the first and after the last.
+        assert_eq!((run.free_before, run.free_after), (Some(200), Some(350)));
+        // Each removal was in the log before it started.
+        let log = fs::read_to_string(d.path().join(LOG)).unwrap();
+        let events: Vec<_> = log
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["event"].clone())
+            .collect();
+        assert_eq!(events, ["removing", "removing", "run"]);
+    }
+
+    #[test]
+    fn each_folder_is_done_once_a_day_and_a_failed_one_sooner() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&[]);
+        w.tick(d.path(), 1000).unwrap();
+        w.tick(d.path(), 1000 + DAY - 1).unwrap();
+        assert_eq!(w.calls().len(), 1);
+        w.look = Some(Err("asleep".into()));
+        w.tick(d.path(), 1000 + DAY).unwrap();
+        assert_eq!(run_of(d.path()).problem.as_deref(), Some("asleep"));
+        w.tick(d.path(), 1000 + DAY + RETRY - 1).unwrap();
+        assert_eq!(w.calls().len(), 2);
+        w.tick(d.path(), 1000 + DAY + RETRY).unwrap();
+        assert_eq!(w.calls().len(), 3);
+        // A clock set back doesn't hold it off.
+        w.tick(d.path(), 5).unwrap();
+        assert_eq!(w.calls().len(), 4);
+    }
+
+    #[test]
+    fn one_mac_that_fails_holds_up_no_other() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&[]);
+        w.look = Some(Err("asleep".into()));
+        w.targets.push(target("box", "/p"));
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(w.calls(), ["local look", "box look"]);
+        assert_eq!(latest(d.path()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn stop_ends_it_before_the_next_removal_and_resume_takes_it_up_again() {
+        let d = tempfile::tempdir().unwrap();
+        let w = fake(&["/a", "/b"]);
+        w.pause_after.set(2);
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(w.calls(), ["local look", "local /a"]);
+        let run = run_of(d.path());
+        assert_eq!((run.outcome, run.cleared.len()), (Outcome::Stopped, 1));
+        w.tick(d.path(), 1001).unwrap();
+        assert_eq!(w.calls().len(), 2);
+        w.pause_after.set(usize::MAX);
+        w.tick(d.path(), 1002).unwrap();
+        assert_eq!(w.calls()[2], "local look");
+    }
+
+    #[test]
+    fn stop_before_or_during_the_look_removes_and_logs_nothing() {
+        for after in [0, 1] {
+            let d = tempfile::tempdir().unwrap();
+            let w = fake(&["/a"]);
+            w.pause_after.set(after);
+            w.tick(d.path(), 1000).unwrap();
+            assert_eq!(w.calls().len(), after);
+            assert!(!d.path().join(LOG).exists());
+        }
+    }
+
+    #[test]
+    fn a_removal_nobody_saw_end_is_named_and_ends_the_run() {
+        for (answer, unconfirmed) in [
+            (Err("timed out".to_string()), Some("/a")),
+            (Ok("not a report".into()), Some("/a")),
+            (
+                Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"node_modules","action":"error","reason":"disk"}]}"#.into()),
+                Some("/a"),
+            ),
+            (
+                Ok(r#"{"mode":"apply","items":[],"stopped":"the manifest can't be written"}"#.into()),
+                None,
+            ),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let mut w = fake(&["/a", "/b"]);
+            w.answer = Some(answer);
+            w.tick(d.path(), 1000).unwrap();
+            assert_eq!(w.calls().len(), 2);
+            let run = run_of(d.path());
+            assert_eq!(run.outcome, Outcome::Failed);
+            assert_eq!(run.unconfirmed.as_deref(), unconfirmed);
+            assert!(run.problem.is_some() && run.cleared.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_worktree_the_second_check_keeps_is_not_counted_as_cleared() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&["/a"]);
+        w.answer = Some(Ok(
+            r#"{"mode":"apply","items":[{"worktree":"/a","action":"skip","reason":"work is not a closed task"}],"free_bytes":{"before":1,"after":1}}"#.into(),
+        ));
+        w.tick(d.path(), 1000).unwrap();
+        let run = run_of(d.path());
+        assert_eq!((run.outcome, run.cleared.len()), (Outcome::Done, 0));
+    }
+
+    #[test]
+    fn a_refused_look_says_why_and_removes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&["/a"]);
+        w.look = Some(Ok(r#"{"mode":"refused","reason":"no tracker"}"#.into()));
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(w.calls(), ["local look"]);
+        assert_eq!(run_of(d.path()).problem.as_deref(), Some("no tracker"));
+    }
+
+    #[test]
+    fn without_its_log_nothing_is_removed() {
+        let d = tempfile::tempdir().unwrap();
+        // A folder where the log goes: it can be neither read nor written.
+        fs::create_dir(d.path().join(LOG)).unwrap();
+        let w = fake(&["/a"]);
+        assert!(w.tick(d.path(), 1000).is_err());
+        assert!(w.calls().is_empty());
+        // Readable but not writable: it looks, then stops before the first removal.
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join(LOG);
+        fs::write(&log, "").unwrap();
+        let mut locked = fs::metadata(&log).unwrap().permissions();
+        locked.set_readonly(true);
+        fs::set_permissions(&log, locked).unwrap();
+        assert!(w.tick(d.path(), 1000).is_err());
+        assert_eq!(w.calls(), ["local look"]);
+    }
+
+    #[test]
+    fn a_line_cut_off_by_a_crash_hides_no_later_run() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join(LOG), r#"{"event":"run","at":9"#).unwrap();
+        let w = fake(&[]);
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(run_of(d.path()).at, 1000);
+    }
+
+    #[test]
+    fn it_runs_only_where_autonomy_lets_high_risk_work_go_without_asking() {
+        use crate::risk::{Autonomy, Definitions, Level};
+        let d = tempfile::tempdir().unwrap();
+        let save = |level: Autonomy, act: Option<Level>| {
+            let saved = Definitions {
+                autonomy: Some(level),
+                ask_before_merging_at: level.merge_threshold(),
+                ask_before_acting_at: act,
+                ..Default::default()
+            };
+            fs::write(
+                d.path().join("risk-levels.json"),
+                serde_json::to_vec(&saved).unwrap(),
+            )
+            .unwrap();
+        };
+        // Nothing chosen yet.
+        assert_eq!(pause(false, d.path()), Some(Pause::Autonomy));
+        for level in Autonomy::ALL {
+            save(level, None);
+            let runs = matches!(level, Autonomy::Senior | Autonomy::Yolo);
+            assert_eq!(pause(false, d.path()).is_none(), runs, "{level:?}");
+            assert_eq!(pause(true, d.path()), Some(Pause::Stopped));
+        }
+        save(Autonomy::Yolo, Some(Level::High));
+        assert_eq!(pause(false, d.path()), Some(Pause::Autonomy));
+        fs::write(d.path().join("risk-levels.json"), "{").unwrap();
+        assert_eq!(pause(false, d.path()), Some(Pause::UnreadableAutonomy));
+    }
+
+    /// A stand-in python3 that keeps what it was given and answers a look that found nothing.
+    fn python(rig: &Rig) {
+        let bin = rig.dir.path().join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let py = bin.join("python3");
+        fs::write(
+            &py,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/py-args\"\ncat > \"$HOME/py-script\"\necho '{\"mode\":\"dry-run\",\"items\":[]}'\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&py, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn each_mac_runs_the_apps_own_script_for_its_project() {
+        for host in ["local", "box"] {
+            let rig = Rig::new();
+            python(&rig);
+            rig.project(host, "blue", "/it's here");
+            let live = Live(&rig.bridge);
+            let targets = live.targets().unwrap();
+            assert_eq!(targets.len(), 1);
+            let dir = rig.dir.path().join("log");
+            tick(&live, &dir, 1000, &|| false).unwrap();
+            let run = run_of(&dir);
+            assert_eq!((run.outcome, run.problem), (Outcome::Done, None), "{host}");
+            assert_eq!(
+                fs::read_to_string(rig.dir.path().join("py-args")).unwrap(),
+                "-I - --project /it's here --swarm blue\n"
+            );
+            assert_eq!(
+                fs::read_to_string(rig.dir.path().join("py-script"))
+                    .unwrap()
+                    .trim_end(),
+                SCRIPT.trim_end()
+            );
+        }
+    }
+
+    #[test]
+    fn stop_ends_a_look_under_way() {
+        for host in ["local", "box"] {
+            let rig = Rig::new();
+            if host == "box" {
+                rig.start_scripts();
+            }
+            let began = std::time::Instant::now();
+            let got = rig
+                .bridge
+                .run_script_until(host, "exec sleep 30\n", LOOK, &|| {
+                    began.elapsed() > Duration::from_millis(300)
+                })
+                .unwrap();
+            assert!(got.is_none());
+            assert!(began.elapsed() < Duration::from_secs(20), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_shared_folder_is_one_target_and_settings_show_only_folders_still_there() {
+        let rig = Rig::new();
+        rig.project("local", "blue", "/one");
+        rig.project("local", "blue", "/one");
+        rig.project("box", "", "/one");
+        rig.project("box", "", "");
+        let targets = Live(&rig.bridge).targets().unwrap();
+        let at: Vec<_> = targets
+            .iter()
+            .map(|t| (t.host.as_str(), t.folder.as_str()))
+            .collect();
+        assert_eq!(at, [("local", "/one"), ("box", "/one")]);
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&[]);
+        w.targets = vec![target("local", "/one"), target("local", "/gone")];
+        w.tick(d.path(), 1000).unwrap();
+        let shown = shown(true, d.path(), &targets).unwrap();
+        assert_eq!(shown.pause, Some(Pause::Stopped));
+        assert_eq!(shown.runs.len(), 1);
+    }
+}

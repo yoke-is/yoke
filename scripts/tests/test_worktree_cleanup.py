@@ -2,8 +2,10 @@ import contextlib
 import importlib.util
 import io
 import copy
+import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -19,6 +21,7 @@ spec.loader.exec_module(cleanup)
 class FakeReader:
     def __init__(self, root, tree):
         self.root, self.tree = root, tree
+        self.managed, self.disk = (root,), root
         self.data = {"worktrees": [tree], "issues": {"yoke-old": {"status": "closed", "issue_type": "task"}},
                      "prs": [{"headRefName": "old", "headRefOid": "1" * 40, "mergedAt": "yesterday"}],
                      "tickets": set(), "paths": []}
@@ -35,6 +38,9 @@ class FakeReader:
 
     def checkout(self, _path):
         return None if self.dirty else self.activity
+
+    def cited(self, _snapshot, _tree):
+        return []
 
 
 class CleanupTest(unittest.TestCase):
@@ -464,6 +470,189 @@ class ReaderTest(unittest.TestCase):
             cleanup.process_rows(f"123 1 {os.getuid() + 1} S /usr/bin/claude\n")
         with self.assertRaises(ValueError):
             cleanup.process_rows("not a process table")
+
+
+class ProjectTest(unittest.TestCase):
+    """A project's worktrees, mapped to tasks by what their commits cite, over real git."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name).resolve()
+        self.folder = self.home / "agents" / "app"
+        self.repo = self.home / "code"
+        for path in (self.folder, self.repo, self.folder / ".beads"):
+            path.mkdir(parents=True)
+        self.env = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+                                           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                                           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+        self.env.start()
+        self.git("init", "-q", "-b", "main")
+        (self.repo / ".gitignore").write_text("node_modules\ntarget\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "start")
+        self.git("remote", "add", "origin", "https://user:secret@github.com/acme/app.git")
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.trackers = {str(self.folder): [{"id": "app-a1b", "status": "closed", "issue_type": "task"},
+                                            {"id": "app-a1b.2", "status": "closed", "issue_type": "task"},
+                                            {"id": "app-open", "status": "in_progress", "issue_type": "task"},
+                                            {"id": "app-epic", "status": "closed", "issue_type": "epic"}]}
+        self.prs = []
+        self.agents = [{"agent": {"name": "a", "cwd": str(self.repo)}}]
+        self.tickets = []
+        self.open_paths = []
+        self.asked = []
+        self.real_run = cleanup.run
+        self.runner = patch.object(cleanup, "run", side_effect=self.fake_run)
+        self.runner.start()
+        self.lsof = patch.object(cleanup, "activity", side_effect=lambda _cwd: list(self.open_paths))
+        self.lsof.start()
+
+    def tearDown(self):
+        self.lsof.stop()
+        self.runner.stop()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def git(self, *args, at=None):
+        return subprocess.run(["git", "-C", str(at or self.repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def fake_run(self, args, cwd):
+        self.asked.append(list(args))
+        if args[0] == "git":
+            return self.real_run(args, cwd)
+        if args[0] == "bd":
+            rows = self.trackers.get(str(cwd))
+            if rows is None:
+                raise subprocess.CalledProcessError(1, args)
+            return json.dumps(rows)
+        if args[:2] == ["kitchen", "status"]:
+            return json.dumps({"agents": self.agents} if "--full" in args else {"tickets": self.tickets})
+        if args[0] == "gh":
+            return json.dumps(self.prs)
+        raise AssertionError(args)
+
+    def worktree(self, name, message, merged=True, base="main"):
+        path = self.repo / "wt" / name
+        self.git("worktree", "add", "-q", "-b", name, str(path), "main")
+        self.git("commit", "-q", "--allow-empty", "-m", message, at=path)
+        target = path / "src-tauri" / "target"
+        target.mkdir(parents=True)
+        (target / "CACHEDIR.TAG").touch()
+        (target / "big").write_text("x" * 100)
+        if merged:
+            self.prs.append({"number": 1, "headRefName": name, "headRefOid": self.git("rev-parse", "HEAD", at=path),
+                             "mergedAt": "yesterday", "baseRefName": base})
+        return path
+
+    def look(self):
+        return cleanup.project(self.folder)
+
+    def reasons(self, report=None):
+        return {Path(row["worktree"]).name: row.get("reason", row["action"]) for row in (report or self.look())["items"]}
+
+    def test_a_worktree_is_finished_when_every_task_its_commits_cite_is_closed(self):
+        self.worktree("done", "Fix it\n\nTask: app-a1b.2.")
+        self.worktree("open", "Fix it (app-a1b)\n\nand app-open")
+        self.worktree("epic", "app-epic")
+        self.worktree("none", "No task named")
+        self.worktree("unknown", "app-a1b and app-zzz")
+        self.worktree("unmerged", "app-a1b", merged=False)
+        got = self.reasons()
+        self.assertEqual(got["done"], "would-remove")
+        self.assertEqual(got["open"], "work is not a closed task")
+        self.assertEqual(got["epic"], "work is not a closed task")
+        self.assertEqual(got["none"], "its commits cite no task")
+        self.assertEqual(got["unknown"], "its commits cite a task no tracker here has")
+        self.assertEqual(got["unmerged"], "checkout does not match a merged PR")
+
+    def test_a_task_cited_only_on_an_earlier_commit_of_the_branch_counts(self):
+        path = self.worktree("two", "Start app-open", merged=False)
+        self.git("commit", "-q", "--allow-empty", "-m", "Finish app-a1b", at=path)
+        self.prs.append({"headRefName": "two", "headRefOid": self.git("rev-parse", "HEAD", at=path), "mergedAt": "y", "baseRefName": "main"})
+        self.assertEqual(self.reasons()["two"], "work is not a closed task")
+
+    def test_a_base_branch_this_checkout_does_not_have_keeps_the_worktree(self):
+        self.worktree("stacked", "app-a1b", base="gone")
+        self.assertNotEqual(self.reasons()["stacked"], "would-remove")
+        self.prs[0]["baseRefName"] = None
+        self.assertEqual(self.reasons()["stacked"], "the merged PR's base branch is unknown")
+
+    def test_a_task_in_a_tracker_beside_the_project_counts_and_an_unreadable_one_only_keeps(self):
+        self.worktree("beside", "lib-x9")
+        beside = self.folder.parent / "lib"
+        (beside / ".beads").mkdir(parents=True)
+        self.assertEqual(self.reasons()["beside"], "its commits cite no task")
+        self.trackers[str(beside)] = [{"id": "lib-x9", "status": "closed", "issue_type": "task"}]
+        self.assertEqual(self.reasons()["beside"], "would-remove")
+        # The same task open in either tracker keeps it.
+        self.trackers[str(self.folder)].append({"id": "lib-x9", "status": "open", "issue_type": "task"})
+        self.assertEqual(self.reasons()["beside"], "work is not a closed task")
+
+    def test_the_projects_own_tracker_or_swarm_unreadable_refuses_the_run(self):
+        self.worktree("done", "app-a1b")
+        del self.trackers[str(self.folder)]
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.look()
+        self.trackers[str(self.folder)] = []
+        self.agents = None
+        with self.assertRaises(ValueError):
+            self.look()
+
+    def test_a_repo_elsewhere_than_github_is_left_alone(self):
+        self.worktree("done", "app-a1b")
+        self.git("remote", "set-url", "origin", "https://example.com/acme/app.git")
+        self.assertEqual(self.look()["items"], [])
+
+    def test_the_repos_address_is_read_without_its_sign_in(self):
+        self.worktree("done", "app-a1b")
+        self.assertNotIn("secret", json.dumps(self.look()))
+        self.assertIn(["acme/app"], [args[args.index("--repo") + 1:][:1] for args in self.asked if args[0] == "gh"])
+
+    def test_a_worktree_outside_the_checkout_and_the_project_is_kept(self):
+        self.worktree("done", "app-a1b")
+        self.git("worktree", "move", str(self.repo / "wt" / "done"), str(self.home / "done"))
+        self.assertEqual(self.reasons()["done"], "outside managed root")
+
+    def test_an_agent_working_in_it_keeps_it(self):
+        path = self.worktree("done", "app-a1b")
+        self.open_paths = [str(path / "src")]
+        self.assertEqual(self.reasons()["done"], "live process cwd or open file")
+
+    def test_removing_takes_only_the_one_worktree_named_and_measures_its_disk(self):
+        one, two = self.worktree("one", "app-a1b"), self.worktree("two", "app-a1b")
+        manifest = self.home / "m.jsonl"
+        report = cleanup.project(self.folder, apply=True, only=str(one), manifest=manifest)
+        self.assertEqual([(row["worktree"], row["action"]) for row in report["items"]], [(str(one), "removed")])
+        self.assertFalse((one / "src-tauri" / "target").exists())
+        self.assertTrue((two / "src-tauri" / "target" / "big").exists())
+        self.assertEqual(sorted(report["free_bytes"]), ["after", "before"])
+        self.assertEqual(self.git("status", "--porcelain", at=one), "")
+
+    def test_a_task_reopened_after_the_look_keeps_its_output(self):
+        one = self.worktree("one", "app-a1b")
+        self.assertEqual(self.reasons()["one"], "would-remove")
+        self.trackers[str(self.folder)][0]["status"] = "open"
+        report = cleanup.project(self.folder, apply=True, only=str(one), manifest=self.home / "m.jsonl")
+        self.assertEqual(self.reasons(report)["one"], "work is not a closed task")
+        self.assertTrue((one / "src-tauri" / "target" / "big").exists())
+
+    def test_removing_needs_a_worktree_named_and_a_manifest(self):
+        with self.assertRaises(ValueError):
+            cleanup.project(self.folder, apply=True, manifest=self.home / "m.jsonl")
+        with self.assertRaises(ValueError):
+            cleanup.project(self.folder, apply=True, only=str(self.repo / "wt" / "one"))
+
+    def test_the_swarm_named_is_the_one_asked(self):
+        self.worktree("done", "app-a1b")
+        cleanup.project(self.folder, swarm="blue")
+        asked = [args for args in self.asked if args[0] == "kitchen"]
+        self.assertTrue(asked and all(args[2:4] == ["--kitchen", "blue"] for args in asked), asked)
+
+    def test_it_runs_from_standard_input_as_the_app_sends_it(self):
+        script = Path(cleanup.__file__).read_text()
+        done = subprocess.run([sys.executable, "-I", "-", "--project", str(self.home / "nowhere")],
+                              input=script, capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.returncode, json.loads(done.stdout)["mode"]), (1, "refused"), done.stderr)
 
 
 if __name__ == "__main__":

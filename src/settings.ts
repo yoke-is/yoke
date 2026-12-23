@@ -2,6 +2,7 @@
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
+import { buildCleanupSection } from "./buildCleanup";
 import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
@@ -708,6 +709,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       fleetSection(call),
       autoscaleSection(call),
+      buildCleanupSection(call),
       yourVoice,
       pushToTalk,
       h(

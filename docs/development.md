@@ -149,6 +149,12 @@ by renaming it, checks live ownership again, then removes that exact artifact; a
 restores it. JSON reports logical bytes removed, which can be more than the disk gains (APFS clones may
 share blocks), and, after `--apply`, the free disk before and after.
 
+The app runs the same script by itself once a day ([docs/build-cleanup.md](build-cleanup.md)), with
+`--project FOLDER` in place of `--root`: it looks in every checkout the project's agents work in, and
+a worktree belongs to every task the commits it adds to its base branch cite, whatever its name. All
+of them must be closed, and each must be in the project's tracker or one in a folder beside it. With
+`--apply`, `--project` also needs `--only WORKTREE`.
+
 For a headless UI check, run `python3 scripts/check-ui.py --timeout 120 -- <command> <args>`.
 It starts its own Vite server on a free localhost port and passes the dev-mock URL to the
 command in `YOKE_MOCK_URL`. On a Mac it first takes one of the heavy-work slots that agents share

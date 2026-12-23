@@ -1,0 +1,45 @@
+# Clearing finished build output
+
+A Mac that runs many agents fills its disk with the build output of worktrees nobody works in any
+more. Once a day Yoke clears it on each Mac a project's agents run on. Settings → Disk space says
+whether it is on and what the last run on each Mac did.
+
+## When it runs
+
+Deleting counts as a high-risk action, so it runs only while Autonomy lets those go without asking:
+at Senior and YOLO, unless **Ask before other actions at** is set to High or lower. It never runs on
+a Mac that has joined someone else's project as a guest, or for a project whose tasks aren't in bd.
+The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
+that was asleep, or whose check failed, is tried again after six hours.
+
+Stop ends it. A look under way ends at once on this Mac; on another Mac its read-only commands may
+finish. A removal under way finishes the one worktree it is on, and nothing more is removed until
+Resume.
+
+## What goes
+
+Only `src-tauri/target` and `node_modules`, only when Cargo or npm left its own marker file in it, and
+only when all of this holds:
+
+- the worktree is inside the checkout an agent works in, or inside the project's folder;
+- its latest commit is exactly the head of a merged GitHub PR;
+- the commits it adds to that PR's base branch cite at least one task, and every task they cite is
+  closed, in the project's tracker or one in a folder beside it;
+- it has no uncommitted or untracked files and isn't locked;
+- no process works in it or has a file in it open, and no waiting ticket names it;
+- for `node_modules`, neither it nor the checkout changed in the last two days.
+
+Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
+at a time, checking all of it again right before each removal. One run takes at most 20 folders. Source
+files, branches and the worktrees themselves stay.
+
+## The record
+
+`build-cleanups.jsonl` in Yoke's folder has a line before each removal, with the command that brings
+the folder back (`npm ci` or `cargo build`), and one for each run, with the disk's own free space
+before and after. That is what the disk gained, other programs' writes included; it can be less than
+the folders' sizes, since copies on a Mac share their blocks. If that log can't be written, nothing is
+removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`.
+
+The code is `src-tauri/src/build_cleanup.rs` and `scripts/worktree-cleanup.py`, which the app carries
+and sends to the Mac. It needs `python3`, `git`, `gh`, `bd`, `kitchen`, `ps` and `lsof` there.

@@ -76,6 +76,27 @@ def process_paths(text):
     return rows, cwd
 
 
+def activity(cwd):
+    """Every path a live process of this user has open or works in."""
+    before = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], cwd))
+    result = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-Fpfn"],
+                            cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    if result.returncode or result.stderr.strip():
+        raise RuntimeError("process-file visibility is incomplete")
+    paths, visible = process_paths(result.stdout)
+    after = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], cwd))
+    missing = (before.keys() & after.keys()) - visible - {os.getpid()}
+    if missing:
+        raise RuntimeError(f"working files unavailable for {len(missing)} persistent processes")
+    return [path for pid, items in paths.items() if pid != os.getpid() for path in items]
+
+
+def merged_pr(snapshot, tree):
+    """The merged PR whose head is exactly this checkout's commit, on its branch if it has one."""
+    return next((pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"] and
+                 (tree["branch"] is None or pr.get("headRefName") == tree["branch"])), None)
+
+
 def under(path, parent):
     return path == parent or path.startswith(parent + os.sep)
 
@@ -83,6 +104,11 @@ def under(path, parent):
 class Reader:
     def __init__(self, root, repo, github_repo, retired=()):
         self.root, self.repo, self.github_repo = root, repo, github_repo
+        # A worktree outside every one of these is never touched.
+        self.managed = (root,)
+        # The disk whose free space a run reports.
+        self.disk = root
+        self.swarm = None
         self.retired = {}
         for binding in retired:
             name, separator, issue = str(binding).rpartition("=")
@@ -94,11 +120,18 @@ class Reader:
             self.retired[path] = issue
         self._quarantine = None
 
+    def issues(self):
+        return json.loads(run(["bd", "list", "--all", "--limit", "0", "--json"], self.root))
+
+    def cited(self, _snapshot, _tree):
+        """Tasks this checkout belongs to besides the one its folder is named after."""
+        return []
+
     def snapshot(self):
-        issues = json.loads(run(["bd", "list", "--all", "--limit", "0", "--json"], self.root))
-        kitchen = json.loads(run(["kitchen", "status", "--metadata"], self.root))
+        issues = self.issues()
+        kitchen = json.loads(run(swarm_status(self.swarm, "--metadata"), self.root))
         prs = json.loads(run(["gh", "pr", "list", "--repo", self.github_repo, "--state", "merged",
-                             "--limit", "1000", "--json", "number,headRefName,headRefOid,mergedAt"], self.root))
+                             "--limit", "1000", "--json", "number,headRefName,headRefOid,mergedAt,baseRefName"], self.root))
         if not isinstance(issues, list) or not isinstance(kitchen, dict) or not isinstance(kitchen.get("tickets"), list) or not isinstance(prs, list):
             raise ValueError("ownership metadata is unavailable")
         if any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in issues):
@@ -112,19 +145,10 @@ class Reader:
                 if not isinstance(token, str) or not token:
                     raise ValueError("active ticket identity is unavailable")
                 tickets.add(token)
-        before = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], self.root))
-        result = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-Fpfn"],
-                                cwd=self.root, capture_output=True, text=True, timeout=30)
-        if result.returncode or result.stderr.strip():
-            raise RuntimeError("process-file visibility is incomplete")
-        paths, visible = process_paths(result.stdout)
-        after = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], self.root))
-        missing = (before.keys() & after.keys()) - visible - {os.getpid()}
-        if missing:
-            raise RuntimeError(f"working files unavailable for {len(missing)} persistent processes")
+        paths = activity(self.root)
         return {"worktrees": worktrees(run(["git", "-C", str(self.repo), "worktree", "list", "--porcelain", "-z"], self.root)),
                 "issues": {row["id"]: row for row in issues}, "prs": prs, "tickets": tickets,
-                "paths": [path for pid, items in paths.items() if pid != os.getpid() for path in items]}
+                "paths": paths}
 
     def checkout(self, path):
         status_args = ["git", "-C", str(path), "status", "--porcelain=v1", "--untracked-files=all"]
@@ -148,12 +172,68 @@ class Reader:
         return latest
 
 
+def swarm_status(swarm, how):
+    return ["kitchen", "status", *(["--kitchen", swarm] if swarm else []), how]
+
+
+def tracked(folder):
+    """A folder's tasks, read without changing its tracker."""
+    rows = json.loads(run(["bd", "--readonly", "list", "--all", "--limit", "0", "--json"], folder))
+    if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in rows):
+        raise ValueError("issue identities are unavailable")
+    return rows
+
+
+class ProjectReader(Reader):
+    """Worktrees of a checkout a project's agents work in. Agents name those as they like, so the
+    tasks one belongs to are the ones the commits it adds to its base branch cite."""
+
+    def __init__(self, folder, repo, github_repo, swarm=None):
+        super().__init__(folder, repo, github_repo)
+        self.managed, self.disk, self.swarm = (repo, folder), repo, swarm
+
+    def issues(self):
+        # A Mac's agents can work on tasks whose tracker sits beside their own project's folder.
+        rows = {row["id"]: row for row in tracked(self.root)}
+        for beside in sorted(self.root.parent.iterdir()):
+            if beside == self.root or not (beside / ".beads").is_dir():
+                continue
+            try:
+                found = tracked(beside)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue  # Its tasks stay unknown, which keeps what cites them.
+            for row in found:
+                if row["id"] not in rows or rows[row["id"]].get("status") == "closed":
+                    rows[row["id"]] = row
+        return list(rows.values())
+
+    def cited(self, snapshot, tree):
+        pr = merged_pr(snapshot, tree)
+        if pr is None:
+            raise ValueError("checkout does not match a merged PR")
+        base = pr.get("baseRefName")
+        if not isinstance(base, str) or not base:
+            raise ValueError("the merged PR's base branch is unknown")
+        text = run(["git", "-C", str(self.repo), "log", "--format=%B", tree["head"], "--not", f"refs/remotes/origin/{base}", "--"], self.root)
+        prefixes = sorted({key.rpartition("-")[0] for key in snapshot["issues"]} - {""}, key=len, reverse=True)
+        if not prefixes:
+            raise ValueError("its commits cite no task")
+        found = set(re.findall(r"(?<![\w.-])(?:" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9]+(?:\.\d+)*(?![\w-])", text))
+        known = found & snapshot["issues"].keys()
+        if not known:
+            raise ValueError("its commits cite no task")
+        # Anything shaped like a task counts as one: it may be open where this Mac can't look.
+        if found != known:
+            raise ValueError("its commits cite a task no tracker here has")
+        return sorted(known)
+
+
 def reason(reader, snapshot, tree, now, idle_seconds):
     path = Path(tree["path"])
-    try:
-        relative = path.relative_to(reader.root)
-    except ValueError:
+    root = next((root for root in reader.managed if path.is_relative_to(root)), None)
+    if root is None:
         return "outside managed root"
+    relative = path.relative_to(root)
     if not relative.parts or relative.parts[0] == ".build-cache" or path.is_symlink() or path.resolve() != path:
         return "main, shared cache, or indirect path"
     if tree.get("main"):
@@ -176,6 +256,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
     bound = reader.retired.get(str(path))
     if bound is not None:
         owners.append(bound)
+    owners += reader.cited(snapshot, tree)
     if not owners:
         return "unmapped ownership; explicit retirement task binding required"
     # An explicit legacy binding supplements the path-derived owner. Both must remain
@@ -186,8 +267,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
             return "bound retirement task metadata unavailable"
         if issue.get("status") != "closed" or issue.get("issue_type") == "epic":
             return "work is not a closed task"
-    if not any(pr.get("mergedAt") and pr.get("headRefOid") == tree["head"] and
-               (tree["branch"] is None or pr.get("headRefName") == tree["branch"]) for pr in snapshot["prs"]):
+    if merged_pr(snapshot, tree) is None:
         return "checkout does not match a merged PR"
     latest = reader.checkout(path)
     if latest is None:
@@ -292,7 +372,7 @@ def remove_artifact(path, expected, still_retired, marker):
                     os.rename(quarantine, path.name)
 
 
-def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manifest=None):
+def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manifest=None, only=None):
     now = time.time() if now is None else now
     if idle_seconds < 2 * DAY:
         raise ValueError("the inactivity window must be at least two days")
@@ -302,18 +382,20 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
         with open(manifest, "a", encoding="utf-8"):
             pass  # refuses the run here, before anything is removed
     snapshot = reader.snapshot()
-    free_before = shutil.disk_usage(reader.root).free
+    free_before = shutil.disk_usage(reader.disk).free
     removals = 0
 
     def measured(report):
         if apply:
             # What the disk gained, other programs' writes meanwhile included; APFS clones can make
             # it far less than the logical bytes.
-            report["free_bytes"] = {"before": free_before, "after": shutil.disk_usage(reader.root).free}
+            report["free_bytes"] = {"before": free_before, "after": shutil.disk_usage(reader.disk).free}
         return report
 
     report = {"mode": "apply" if apply else "dry-run", "inactivity_days": {"src-tauri/target": 0, "node_modules": idle_seconds / DAY}, "items": []}
     for tree in snapshot["worktrees"]:
+        if only is not None and tree["path"] != only:
+            continue
         path = Path(tree["path"])
         try:
             blocked = reason(reader, snapshot, tree, now, 0)
@@ -385,10 +467,58 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
     return measured(report)
 
 
+def checkouts(folder, swarm):
+    """(main checkout, GitHub repo) of each repo with worktrees that the project's folder or one of
+    its agents' folders is in. A repo hosted elsewhere is left out: its merged PRs can't be read."""
+    agents = json.loads(run(swarm_status(swarm, "--full"), folder)).get("agents")
+    if not isinstance(agents, list):
+        raise ValueError("the swarm's agents are unavailable")
+    folders = [str(folder)]
+    for agent in agents:
+        cwd = (agent.get("agent") or {}).get("cwd") if isinstance(agent, dict) else None
+        if isinstance(cwd, str) and cwd.startswith("/") and cwd not in folders:
+            folders.append(cwd)
+    found = {}
+    for one in folders:
+        try:
+            rows = worktrees(run(["git", "-C", one, "worktree", "list", "--porcelain", "-z"], folder))
+            if len(rows) < 2 or rows[0]["path"] in found:
+                continue
+            # The address may hold a sign-in, so only the repo's name leaves this line.
+            address = run(["git", "-C", one, "remote", "get-url", "origin"], folder).strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        match = re.fullmatch(r"(?:https://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+/[\w.-]+?)(?:\.git)?/?", address)
+        if match:
+            found[rows[0]["path"]] = match.group(1)
+    return [(Path(path), name) for path, name in found.items()]
+
+
+def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None):
+    """One report for every checkout a project's agents work in. Removing takes one worktree at a
+    time, so whoever asked can stop between two."""
+    if apply and (only is None or manifest is None):
+        raise ValueError("removing needs one worktree and a manifest")
+    report = {"mode": "apply" if apply else "dry-run", "items": []}
+    for repo, name in checkouts(folder, swarm):
+        part = clean(ProjectReader(folder, repo, name, swarm), apply, most=most, manifest=manifest, only=only)
+        most -= sum(row["action"] in ("would-remove", "removed") for row in part["items"])
+        report["items"] += part["items"]
+        if part["items"] or "stopped" in part:
+            report.update({key: part[key] for key in ("free_bytes", "stopped") if key in part})
+        if "stopped" in part or most < 1:
+            break
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, required=True, help="managed worktree parent; also the Beads/Kitchen context")
-    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent.parent)
+    where = parser.add_mutually_exclusive_group(required=True)
+    where.add_argument("--project", type=Path, help="a project's folder: looks in every checkout its agents work in, and maps worktrees to the tasks their commits cite")
+    where.add_argument("--root", type=Path, help="managed worktree parent; also the Beads/Kitchen context")
+    parser.add_argument("--swarm", help="with --project: the swarm's name, when it isn't the folder's own")
+    parser.add_argument("--only", help="with --project: the one worktree to look at, which --apply needs")
+    parser.add_argument("--repo", type=Path, help="the checkout whose worktrees to look at (default: this script's own)")
     parser.add_argument("--github-repo", default="yoke-is/yoke")
     parser.add_argument("--retired-worktree", metavar="PATH=ISSUE", action="append", default=[],
                         help="bind an exact legacy worktree to its task; the task must remain closed at every recheck")
@@ -400,8 +530,16 @@ def main():
         parser.error("--apply needs --manifest")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.github_repo):
         parser.error("invalid GitHub repository")
+    if args.root is not None and (args.swarm or args.only):
+        parser.error("--swarm and --only go with --project")
+    if args.project is not None and (args.repo or args.retired_worktree):
+        parser.error("--repo and --retired-worktree go with --root")
     try:
-        report = clean(Reader(args.root.resolve(), args.repo.resolve(), args.github_repo, args.retired_worktree), args.apply, most=args.most, manifest=args.manifest)
+        if args.project is not None:
+            report = project(args.project.resolve(), args.swarm, args.apply, args.only, args.most, args.manifest)
+        else:
+            repo = args.repo or Path(__file__).resolve().parent.parent
+            report = clean(Reader(args.root.resolve(), repo.resolve(), args.github_repo, args.retired_worktree), args.apply, most=args.most, manifest=args.manifest)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(json.dumps({"mode": "refused", "reason": str(error)}))
         return 1
