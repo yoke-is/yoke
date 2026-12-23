@@ -542,7 +542,7 @@ One function, `authorize(scope, target, act)`, is called for each of `infer`, `h
 - **The cap counts a message once,** when it first passes, against the settled target. An `ANSWER` counts too, since it uses the host's account. A retry or steer to the same target adds nothing. A changed target is counted first, and then the old count is given back. A message that reached no one, model included, is given back.
 - **Changed access.** `authorize` always checks access as it is now. Epochs only decide which sessions may go on, so a message held for Admit goes once its author is admitted, whatever its scope's epochs say. Each person has an epoch per project. It goes up when they are removed or leave, their role or admission changes, or approval for them is withdrawn. Each channel, General included, has one too. It goes up when its readers or agents change either way, so someone let in ends the sessions that knew what only the earlier readers might see, the host's included. 
   - An author **loses access** when they leave or are removed, are made a Viewer, stop being admitted, or can no longer read the channel.
-  - While a leave can't be checked, their sessions end and their handoffs wait: nothing is sent, and nothing is ended. If the check shows they never left, the handoffs go on.
+  - While a leave can't be checked, their sessions end and their handoffs wait: nothing is sent, and nothing is ended. If the check shows they never left, the handoffs go on. A ticket already out isn't pulled back for this: it was allowed when it went, as a queued ticket is today. If the agent takes it meanwhile, its turn runs as usual.
   - The new epoch is saved first. Then every session bound to an old one is ended, and its output is thrown away.
   - For the front line's own text, `authorize(publish)` runs before each piece of streamed text and before the final reply. If it fails, nothing more is shown, and the partial text is removed. An agent's answer is posted in the channel as today, and the room sends it only to the people who can read that channel now.
   - Once an author has lost access, nothing more is sent for their messages: no handoff, resend, steer or new attempt. What was already under way ends as section 16.4 says.
@@ -571,17 +571,18 @@ Each message has one record, `front-line/<message id>.json`. It is changed only 
 |---|---|
 | `open` | `made` by the first session with a usable line, or by Yoke at 8 s; `held` or `refused` by section 16.2 |
 | `held` | `made`, by Yoke, once every check passes: the host approves or admits, the agent starts letting them through, or the cap frees. `refused` when the host says no |
-| `made`, `refused` | Final, but for the one case below. A later line from any session is thrown away |
+| `made`, `refused` | Final, but for the two cases in the reply table. A later line from any session is thrown away |
 
 **Reply**, shown once. The 1.8-second line and streamed text go to the window only and are never saved in the thread. The final text is saved in the record, then added to the thread under the one file name `front-<message id>`. Adding it again after a crash changes nothing.
 
 | What happens | The final reply |
 |---|---|
 | The winner finishes | Its text |
-| The winner fails after `ANSWER` | The decision's one exception: it becomes a handoff to the settled target, else the lead. A fixed line replaces the partial text. No second race |
+| The winner fails after `ANSWER` | The decision changes: it becomes a handoff to the settled target, else the lead. A fixed line replaces the partial text. No second race |
 | The winner fails after `HANDOFF` | A fixed line naming the target. The handoff goes on |
 | Yoke decided | A fixed line naming the target |
 | The session is ended by changed access, and the author still passes `authorize` | Before a decision: a spare with fresh facts, inside the same 8 s. After one: as if the winner had failed |
+| The author fails `authorize` for now: a leave that can't be checked, or an approval withdrawn | The partial text goes, and a fixed line says the message waits for the host. With no final text, the decision goes back to `held`; a handoff already saved waits |
 | The author lost access | None; the partial text goes. A Viewer sees the room's own words for why a Viewer can't ask |
 | The app restarts with no final text | As if the winner had failed, or as if Yoke had decided when the decision is still `open` |
 
@@ -603,7 +604,7 @@ Each message has one record, `front-line/<message id>.json`. It is changed only 
 - **An uncertain send is never repeated.** `sending` found after a restart becomes `unconfirmed`. This keeps today's rule in `src-tauri/src/chat/front_desk.rs`, where only `Refused` is a certain no. The thread shows it's unconfirmed, and it moves on only when the agent takes it or Yoke withdraws it. Ask again withdraws it first and then saves a new handoff; if it can't be withdrawn, Yoke says so and sends nothing.
 - **Who owns the retry.** A message with this record is retried only by these rules. The timed resend and the older waiting list skip it.
 - **Ending.** A cancel or the host's no ends a handoff at once in the record, and follow-up stops. A late answer isn't shown. The same save lists what is left to do: withdraw or delete the file, which is tried until it is done, after a restart too; and tell an agent that has it to stop. That note names the message and attempt, so it means nothing once the turn is over, and it is sent once, under the rule for uncertain sends.
-- **An author who loses access.** The record is marked `last_turn`, and nothing is sent for the handoff again. If Yoke confirms the file is withdrawn, or nothing was sent, it is `ended`. If an agent has the file, or its words are in the ticket, that one turn may finish. Its answer makes it `answered`. Findings the lead hasn't been asked about, or a turn that stops with neither, make it `ended`, and the host sees what was left. If the lead has already been asked to answer from findings, that turn may finish in the same way. If Yoke can't tell yet, it looks again until it can.
+- **An author who loses access.** The record is marked `last_turn`, and nothing is sent for the handoff again. If Yoke confirms the file is withdrawn, or nothing was sent, it is `ended`. If an agent has the file, or its words are in the ticket, that one turn may finish. Its answer makes it `answered`. Findings the lead hasn't been asked about, or a turn that stops with neither, make it `ended`, and the host sees what was left. If the lead has already been asked to answer from findings, that turn may finish in the same way. The record says `lead_asked` just before the ask goes, so an ask that may have gone counts as asked, and it isn't repeated. If Yoke can't tell yet, it looks again until it can.
 
 ### 16.5 Taking, withdrawing and steering
 
@@ -691,5 +692,6 @@ Each is a test. `>` separates saved states.
 | 34 | Sam is removed, then the agent that took the handoff is replaced or interrupted | No new attempt; `ended`; the host sees it is unanswered |
 | 35 | Sam is removed while the agent's Mac can't be reached | `last_turn`; once it is back, `ended` if the file was still waiting, or that one turn may finish if it was taken |
 | 36 | A ticket holding its words is refused | `withdrawn`, then attempt 2 to the lead |
-| 37 | Sam's leave can't be checked while a handoff is `queued`; a later check shows Sam never left | Nothing sent or ended meanwhile; then it goes on |
-| 38 | Sam is removed in `findings in`, before the lead is asked, and again after | Before: `ended`, and the lead isn't asked. After: the lead's turn finishes, `answered` |
+| 37 | Sam's leave can't be checked while a handoff is `queued`; a later check shows Sam never left | No new send and nothing ended meanwhile; then it goes on. If the queued ticket runs first, it is `taken` as usual |
+| 38 | Sam is removed in `findings in`, before the lead is asked, and again after | Before: `ended`, and the lead isn't asked. After, or when the app stopped between `lead_asked` and the ask: the lead's turn may finish, `answered`; no second ask |
+| 39 | Sam's leave can't be checked, or the host withdraws Sam's approval, while the reply streams | The text goes, and the fixed line shows; `held`; a check that Sam never left, or a new approval, makes it a handoff by Yoke |
