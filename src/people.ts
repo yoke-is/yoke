@@ -45,7 +45,7 @@ function ownName(): string {
  *  left out even under a name they have since changed. */
 function sentNames(sent: { people?: unknown; viewers?: unknown } | null): string[] {
   const people: unknown[] = Array.isArray(sent?.people) ? sent.people : [];
-  const viewers: { id?: unknown; name?: unknown }[] = Array.isArray(sent?.viewers) ? sent.viewers.filter((v) => v && v.id !== state.joined?.member) : [];
+  const viewers: { id?: unknown; name?: unknown }[] = Array.isArray(sent?.viewers) ? sent.viewers.filter((v) => typeof v?.id === "string" && v.id !== state.joined?.member) : [];
   return [...people, ...viewers.map((v) => v.name)].filter((n): n is string => typeof n === "string");
 }
 

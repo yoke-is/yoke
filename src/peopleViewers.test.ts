@@ -26,7 +26,7 @@ const people = ["Ana Lee", "Mark Smith", "Sam"];
 beforeEach(() => vi.resetModules());
 
 it("offers a member the Viewers the host sends, after who may be Accountable", async () => {
-  sent = { host: "Ana Lee", people, viewers: [{ id: "m2", name: "Kim Park" }, null, "x", { id: "m5" }] };
+  sent = { host: "Ana Lee", people, viewers: [{ id: "m2", name: "Kim Park" }, null, "x", { id: "m5" }, { name: "Nobody" }] };
   expect(await listed(sam)).toEqual([["Ana", "Ana Lee"], ["Ana-Lee", "Ana Lee"], ["Sam", "Sam"], ["Mark", "Mark Smith"], ["Mark-Smith", "Mark Smith"], ["Kim", "Kim Park"], ["Kim-Park", "Kim Park"]]);
 });
 

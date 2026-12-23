@@ -4083,7 +4083,8 @@ impl HostRoom {
     /// take at most `VIEWERS_BYTES` of the frame, whatever their names' length: the rest of it is
     /// the tasks'. One that doesn't fit is skipped, so an endless name hides no one else.
     fn viewer_names(&self) -> Vec<Entry> {
-        let mut left = VIEWERS_BYTES;
+        // Each takes a comma too; the list has one bracket more than the last one's comma pays for.
+        let mut left = VIEWERS_BYTES - 1;
         (self.room.members.iter())
             .filter(|m| m.role == RoomRole::Viewer && self.let_in(&m.id))
             .map(|m| (m, m.name.trim()))
