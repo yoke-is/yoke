@@ -240,6 +240,9 @@ pub enum Event {
         at: u64,
         file: String,
         text: String,
+        /// The Concierge wrote it. Yoke's own notes are recorded as posts too, without this.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_concierge: bool,
     },
     /// One line of an @-bot exchange over Plow, recorded by the UI as it
     /// happens. `role`: "me" (the message, `id` = its own), "bot" (a reply to
@@ -744,6 +747,8 @@ fn page_references(text: &str) -> String {
     output
 }
 
+type Changed = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct Threads {
     dir: PathBuf,
     write: Mutex<()>,
@@ -768,19 +773,25 @@ pub struct Threads {
     outbox_notes: Mutex<HashSet<String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// When each project on this Mac may next have its agent activity read.
+    local_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// When each project whose swarm wasn't open may have its agent activity read again.
+    closed_swarms: Mutex<HashMap<String, std::time::Instant>>,
     /// When each thread's ended front-desk messages were last swept for reply files left behind.
     desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
     activity_errors: Mutex<HashMap<String, String>>,
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
-    sending: Mutex<HashSet<String>>,
+    sending: Mutex<HashMap<String, Arc<Going>>>,
     /// When each message (thread/id) last had a retry due that Yoke didn't send, so one held back
     /// is looked at again only every so often.
     retry_held: Mutex<HashMap<String, u64>>,
     /// Whether this process asks again on its own for unanswered messages. Only the app does: a
     /// second process polling the same thread (yoke-chat) could otherwise send the same retry.
     retrying: std::sync::atomic::AtomicBool,
+    /// Told a thread's name each time lines are saved to it (see `on_change`).
+    changed: std::sync::OnceLock<Changed>,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -802,19 +813,24 @@ impl Threads {
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
             remote_activity: Mutex::new(HashMap::new()),
+            local_activity: Mutex::new(HashMap::new()),
+            closed_swarms: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
-            sending: Mutex::new(HashSet::new()),
+            sending: Mutex::new(HashMap::new()),
             retry_held: Mutex::new(HashMap::new()),
             retrying: Default::default(),
+            changed: Default::default(),
             #[cfg(test)]
             read: Default::default(),
         }
     }
 
-    /// Send the host's message once: `send` runs only when no message `id` is in the thread yet
-    /// (a retry of a send that went answers with it), and no message with the same words to the
-    /// same project is being sent or still waits for an answer there.
+    /// Send the host's message once: `send` runs only when no message `id` is in the thread yet,
+    /// and no message with the same words to the same agent in the same `channel` (General when
+    /// `None`) went under a minute ago and still waits for an answer. Otherwise the answer is the
+    /// message that already went: a second copy is dropped and logged, never refused. One pressed
+    /// while the first is still being sent waits for it and shares its result, a failure too.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_host_once(
         &self,
@@ -823,39 +839,75 @@ impl Threads {
         cook: Option<&str>,
         text: &str,
         context: Option<&str>,
+        channel: Option<&str>,
         id: Option<&str>,
         send: impl FnOnce() -> Result<Event>,
     ) -> Result<Event> {
         let context = context.map(str::trim).unwrap_or_default();
+        let channel = channel.filter(|c| *c != crate::channels::GENERAL);
         let key = format!(
-            "{thread}\0{to}\0{}\0{}\0{context}",
+            "{thread}\0{to}\0{}\0{}\0{}\0{context}",
             cook.unwrap_or_default(),
+            channel.unwrap_or_default(),
             text.trim()
         );
-        if !self
-            .sending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone())
-        {
-            return Err(BridgeError::Refused(
-                "The same message is still being sent.".into(),
-            ));
+        let (going, first) = {
+            let mut sending = self.sending.lock().unwrap_or_else(|e| e.into_inner());
+            match sending.get(&key) {
+                Some(going) => (Arc::clone(going), false),
+                None => {
+                    let going = Arc::new(Going::default());
+                    sending.insert(key.clone(), Arc::clone(&going));
+                    (going, true)
+                }
+            }
+        };
+        if !first {
+            eprintln!("yoke: dropped a second copy of a message still being sent in {thread}");
+            return going.result();
         }
-        let _sending = Sending(&self.sending, key);
+        let mut sending = Sending {
+            all: &self.sending,
+            key,
+            going,
+            result: None,
+        };
+        let result = self.send_unless_sent(thread, to, cook, text, context, channel, id, send);
+        sending.result = Some(result.clone());
+        result
+    }
+
+    /// `send_host_once`, while no other copy is being sent.
+    #[allow(clippy::too_many_arguments)]
+    fn send_unless_sent(
+        &self,
+        thread: &str,
+        to: &str,
+        cook: Option<&str>,
+        text: &str,
+        context: &str,
+        channel: Option<&str>,
+        id: Option<&str>,
+        send: impl FnOnce() -> Result<Event>,
+    ) -> Result<Event> {
         let events = self.load(thread)?;
         if let Some(sent) = id.and_then(|id| sent_with_id(&events, id)) {
             return Ok(sent.clone());
         }
+        let placed = match self.dir.parent() {
+            Some(app) => crate::channels::view(app, thread)?.placed,
+            None => Default::default(),
+        };
         let open: HashSet<String> = self
             .open_messages(thread)?
             .into_iter()
             .map(|(id, _)| id)
+            .filter(|id| placed.get(id).map(String::as_str) == channel)
             .collect();
-        if let Some(earlier) = same_just_sent(&events, &open, to, cook, text, context, now_ms()) {
-            return Err(BridgeError::Refused(format!(
-                "The same message went less than a minute ago and is still waiting for an answer: msg-{earlier}."
-            )));
+        let same = same_just_sent(&events, &open, to, cook, text, context, now_ms());
+        if let Some(earlier) = same.and_then(|earlier| sent_with_id(&events, earlier)) {
+            eprintln!("yoke: dropped a second copy of a message that still waits for an answer in {thread}");
+            return Ok(earlier.clone());
         }
         send()
     }
@@ -979,17 +1031,17 @@ impl Threads {
             .collect())
     }
 
-    /// `history`, with the cursor a poll picks up from, so the window's first poll after it
-    /// reads only what was recorded since instead of the whole thread again.
-    pub fn history_from(&self, thread: &str) -> io::Result<Polled> {
-        let (lines, cursor, _) = self.read_lines(thread, None)?;
+    /// `history`, or only what was recorded after cursor `since`, with the cursor the next read
+    /// picks up from, so that one needn't read the whole thread again.
+    pub fn history_from(&self, thread: &str, since: Option<u64>) -> io::Result<Polled> {
+        let (lines, cursor, full) = self.read_lines(thread, since)?;
         let (lines, events) = lines.into_iter().unzip();
         Ok(Polled {
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
             cursor: Some(cursor),
-            full: true,
+            full,
             lines,
         }
         .refer_images(thread))
@@ -1062,6 +1114,13 @@ impl Threads {
         })
     }
 
+    /// Call `f` with a thread's name each time this process saves lines to it, once they can be
+    /// read. It runs while the thread is locked for writing, so it must only pass the word on. Set
+    /// once; a later call changes nothing.
+    pub fn on_change(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.changed.set(Box::new(f));
+    }
+
     fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
         check_name(thread)?;
         if events.is_empty() {
@@ -1089,6 +1148,9 @@ impl Threads {
             }
         }
         f.write_all(buf.as_bytes())?;
+        if let Some(changed) = self.changed.get() {
+            changed(thread);
+        }
         self.audit(thread, events);
         Ok(())
     }
@@ -1521,20 +1583,15 @@ impl Threads {
         } else {
             None
         };
-        // While the lead is busy, the host's message that names no agent goes to an idle
-        // researcher, so they aren't left waiting behind the lead's queue; a lead that takes it
-        // can hand it to a researcher itself. An invited person's message was admitted by the
-        // lead's autonomy, so it stays with the lead.
-        let researchers = (intake && desk.is_none() && cook.is_none() && author.role == Role::Host)
-            .then(|| front_desk::researchers(bridge, to));
-        let hand_off = researchers
-            .as_ref()
-            .is_some_and(|r| r.take.is_none() && r.any);
-        let researcher = researchers.and_then(|r| r.take);
-        let desk = desk.or_else(|| researcher.clone());
-        let label = if let Some(researcher) = researcher.as_deref() {
-            crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
-        } else if desk.is_some() {
+        // The host's message that names no agent is the lead's to answer, however busy it is. Only
+        // the lead may have a researcher look into it. An invited person's message was admitted
+        // by the lead's autonomy, so the lead isn't offered that for it.
+        let hand_off = intake
+            && desk.is_none()
+            && cook.is_none()
+            && author.role == Role::Host
+            && front_desk::has_researcher(bridge, to);
+        let label = if desk.is_some() {
             desk_label(to)
         } else if let Some(cook) = cook {
             crate::agents::check_cook(cook)?;
@@ -1550,10 +1607,8 @@ impl Threads {
                 )));
             }
             crate::agents::cook_label(bridge, to, cook)?
-        } else if to.chief.trim().is_empty() {
-            to.name.clone()
         } else {
-            to.chief.clone()
+            lead_label(to)
         };
         let cook = desk.as_deref().or(cook);
         let context = context.map(str::trim).filter(|c| !c.is_empty());
@@ -1578,8 +1633,8 @@ impl Threads {
             if text.trim().is_empty() {
                 return Err(BridgeError::Invalid("empty message".into()));
             }
-            front_desk::record_route(bridge, thread, to, desk, &id, researcher.is_some())?;
-            front_desk::desk_prompt(bridge, thread, to, &e, researcher.is_some())
+            front_desk::record_route(bridge, thread, to, desk, &id)?;
+            front_desk::desk_prompt(bridge, thread, to, &e)
                 .and_then(|prompt| bridge.send_desk_prompt(to, desk, &id, &prompt))
         } else {
             bridge.send_ticket_in_thread(
@@ -1613,6 +1668,7 @@ impl Threads {
                         crate::reply_review::URGENT_MARKER,
                         unconfirmed_note(&label)
                     ),
+                    by_concierge: false,
                 })
             }
             Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
@@ -1633,9 +1689,6 @@ impl Threads {
                     unwatched,
                     Some(id.clone()),
                 )?;
-                if researcher.is_some() {
-                    return Ok(sent);
-                }
                 let desk = desk.as_deref().unwrap_or_default();
                 let shown = crate::agents::cook_label(bridge, to, desk)
                     .unwrap_or_else(|_| desk.to_string());
@@ -1949,6 +2002,7 @@ impl Threads {
             id,
             at: now_ms(),
             text,
+            by_concierge: false,
         };
         self.append(thread, std::slice::from_ref(&event))?;
         Ok(event)
@@ -2409,6 +2463,7 @@ impl Threads {
         if self.poll_helper(bridge, &project, thread, id)? {
             return Ok(());
         }
+        self.poll_follow_up(bridge, &project, thread, id)?;
         let raw = bridge.poll_replies(&project, id)?;
         if raw.is_empty() {
             return Ok(());
@@ -2490,8 +2545,32 @@ impl Threads {
                     replies.retain(|reply| reply.text.starts_with(front_desk::RECEIPT));
                 }
             }
-            let fresh = agent::replies(&events, id, &replies)
+            let mut fresh = agent::replies(&events, id, &replies)
                 .unwrap_or_else(|| new_replies(&events, id, replies, now_ms()));
+            // What a researcher found for a message an earlier Yoke gave it leaves the message open
+            // for the lead, whom the next poll asks to answer it.
+            if let Some(researcher) = front_desk::researcher_of(bridge, id) {
+                for event in &mut fresh {
+                    if let Event::Reply {
+                        is_final,
+                        from,
+                        file,
+                        ..
+                    } = event
+                    {
+                        if *is_final {
+                            *from = Some(front_desk::owe_answer_to_earlier(
+                                bridge,
+                                &project,
+                                id,
+                                &researcher,
+                                file,
+                            )?);
+                            *is_final = false;
+                        }
+                    }
+                }
+            }
             if let Some((sender, owner)) = sent {
                 for event in &fresh {
                     if let Event::Reply { file, .. } = event {
@@ -2519,27 +2598,21 @@ impl Threads {
             self.append(thread, &fresh)?;
             fresh
         };
-        let answered = fresh
-            .iter()
-            .any(|e| matches!(e, Event::Reply { is_final: true, .. }));
-        if let Some(researcher) = answered
-            .then(|| front_desk::researcher_of(bridge, id))
-            .flatten()
-        {
-            let shown = crate::agents::cook_label(bridge, &project, &researcher)
-                .unwrap_or_else(|_| researcher.clone());
-            let note =
-                format!("While you were busy, {shown} answered msg-{id} in the project chat.");
-            if let Err(error) = bridge.send_notice(&project, crate::bridge::CHIEF_OF_STAFF, &note) {
-                eprintln!("yoke: couldn't tell the lead that {researcher} answered {id}: {error}");
-            }
-        }
         let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
         // A failed move leaves the file; it's recorded, so it won't show twice.
         if let Err(e) = bridge.ack_replies_noting(&project, id, &files, true) {
             eprintln!("yoke: moving shown replies for {id}: {e}");
         }
         failed.map_or(Ok(()), Err)
+    }
+}
+
+/// The name `project`'s lead goes by in the chat.
+fn lead_label(project: &Project) -> String {
+    if project.chief.trim().is_empty() {
+        project.name.clone()
+    } else {
+        project.chief.clone()
     }
 }
 
@@ -2581,15 +2654,47 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
     index.open(now)
 }
 
-/// Takes a message's words out of `Threads::sending` once its send is over, however it ended.
-struct Sending<'a>(&'a Mutex<HashSet<String>>, String);
+/// A message being sent: its result once there is one, for the copies that wait on it.
+#[derive(Default)]
+struct Going {
+    done: Mutex<Option<Result<Event>>>,
+    changed: std::sync::Condvar,
+}
+
+impl Going {
+    fn result(&self) -> Result<Event> {
+        let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(result) = &*done {
+                return result.clone();
+            }
+            done = self.changed.wait(done).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// The send that others of the same words wait on; however it ends, they are told and the words
+/// can go again.
+struct Sending<'a> {
+    all: &'a Mutex<HashMap<String, Arc<Going>>>,
+    key: String,
+    going: Arc<Going>,
+    result: Option<Result<Event>>,
+}
 
 impl Drop for Sending<'_> {
     fn drop(&mut self) {
-        self.0
+        self.all
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.1);
+            .remove(&self.key);
+        let result = self.result.take().unwrap_or_else(|| {
+            Err(BridgeError::Failed(
+                "the send stopped before it finished".into(),
+            ))
+        });
+        *self.going.done.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        self.going.changed.notify_all();
     }
 }
 
@@ -2924,6 +3029,7 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
             at: now,
             file: p.file,
             text: p.text,
+            by_concierge: true,
         })
         .collect()
 }
@@ -3110,32 +3216,86 @@ mod tests {
         let t = Threads::new(d.path());
         t.append("P", events).unwrap();
         let mut sends = 0;
-        let r = t.send_host_once("P", "P", None, text, None, id, || {
+        let r = t.send_host_once("P", "P", None, text, None, None, id, || {
             sends += 1;
             Ok(sent("NEW", now_ms()))
         });
         (r, sends)
     }
 
+    /// The id of the message a send answered with.
+    fn sent_id(r: Result<Event>) -> String {
+        match r.unwrap() {
+            Event::Sent { id, .. } => id,
+            other => panic!("not a sent message: {other:?}"),
+        }
+    }
+
     #[test]
     fn a_retry_under_the_same_id_answers_with_the_message_it_already_sent() {
         let (r, sends) = send_once(&[sent("FIRST", now_ms())], "hi", Some("FIRST"));
-        assert!(matches!(r, Ok(Event::Sent { id, .. }) if id == "FIRST"));
+        assert_eq!(sent_id(r), "FIRST");
         assert_eq!(sends, 0);
     }
 
     #[test]
     fn the_same_words_are_not_sent_again_while_the_first_still_waits() {
         let (r, sends) = send_once(&[sent("FIRST", now_ms())], " hi ", None);
-        assert_eq!(
-            r.unwrap_err().to_string(),
-            "The same message went less than a minute ago and is still waiting for an answer: msg-FIRST."
-        );
+        assert_eq!(sent_id(r), "FIRST");
         assert_eq!(sends, 0);
         // 59 s after it, still held back.
         let (r, sends) = send_once(&[sent("FIRST", now_ms() - 59_000)], "hi", None);
-        assert!(r.is_err(), "{r:?}");
+        assert_eq!(sent_id(r), "FIRST");
         assert_eq!(sends, 0);
+    }
+
+    #[test]
+    fn a_message_handed_to_a_researcher_twice_goes_once_without_an_error() {
+        // The lead's copy went to the researcher; the copy that names the researcher follows.
+        let mut first = sent("FIRST", now_ms());
+        if let Event::Sent { cook, .. } = &mut first {
+            *cook = Some("researcher-1".into());
+        }
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        t.append("P", &[first]).unwrap();
+        let again = t.send_host_once(
+            "P",
+            "P",
+            Some("researcher-1"),
+            "hi",
+            None,
+            None,
+            None,
+            || panic!("sent twice"),
+        );
+        assert_eq!(sent_id(again), "FIRST");
+        assert_eq!(t.load("P").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_same_words_in_another_channel_are_another_message() {
+        let d = tempfile::tempdir().unwrap();
+        let app = d.path();
+        let (design, _) = crate::channels::add(app, "P", "design", None, None, "host").unwrap();
+        let design = design.id;
+        let t = Threads::new(app);
+        t.append("P", &[sent("FIRST", now_ms())]).unwrap();
+        let send = |channel: Option<&str>, id: &str| {
+            sent_id(
+                t.send_host_once("P", "P", None, "hi", None, channel, None, || {
+                    if let Some(c) = channel {
+                        crate::channels::place(app, "P", id, c)?;
+                    }
+                    let e = sent(id, now_ms());
+                    t.append("P", std::slice::from_ref(&e))?;
+                    Ok(e)
+                }),
+            )
+        };
+        assert_eq!(send(Some(&design), "SECOND"), "SECOND");
+        assert_eq!(send(Some(&design), "THIRD"), "SECOND");
+        assert_eq!(send(None, "FOURTH"), "FIRST");
     }
 
     #[test]
@@ -3174,18 +3334,15 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
         t.append("P", &[to_cook]).unwrap();
-        let again = t.send_host_once("P", "P", Some("codex-1"), "hi", None, None, || {
+        let again = t.send_host_once("P", "P", Some("codex-1"), "hi", None, None, None, || {
             panic!("sent twice")
         });
-        assert!(again
-            .unwrap_err()
-            .to_string()
-            .starts_with("The same message went less than a minute ago"));
+        assert_eq!(sent_id(again), "FIRST");
         // A waiting copy to the lead doesn't hold back one to an agent.
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
         t.append("P", &[sent("FIRST", now_ms())]).unwrap();
-        let r = t.send_host_once("P", "P", Some("codex-1"), "hi", None, None, || {
+        let r = t.send_host_once("P", "P", Some("codex-1"), "hi", None, None, None, || {
             Ok(sent("NEW", now_ms()))
         });
         assert!(r.is_ok(), "{r:?}");
@@ -3204,34 +3361,59 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
         t.append("P", &[sent("FIRST", now_ms())]).unwrap();
-        let r = t.send_host_once("P", "P", None, "hi", Some("reply|other"), None, || {
-            Ok(sent("NEW", now_ms()))
-        });
+        let r = t.send_host_once(
+            "P",
+            "P",
+            None,
+            "hi",
+            Some("reply|other"),
+            None,
+            None,
+            || Ok(sent("NEW", now_ms())),
+        );
         assert!(r.is_ok(), "{r:?}");
     }
 
     #[test]
-    fn the_same_words_pressed_again_while_the_first_is_being_sent_send_nothing() {
-        let d = tempfile::tempdir().unwrap();
-        let t = Threads::new(d.path());
-        let mut inner = None;
-        let first = t.send_host_once("P", "P", None, "hi", None, None, || {
-            inner =
-                Some(t.send_host_once("P", "P", None, "hi", None, None, || panic!("sent twice")));
-            Ok(sent("FIRST", now_ms()))
-        });
-        assert!(first.is_ok());
-        assert_eq!(
-            inner.unwrap().unwrap_err().to_string(),
-            "The same message is still being sent."
-        );
-        // Once that send is over, the words can go again (it isn't recorded in this thread).
-        assert!(t
-            .send_host_once("P", "P", None, "hi", None, None, || Ok(sent(
-                "NEXT",
-                now_ms()
-            )))
-            .is_ok());
+    fn a_copy_pressed_while_the_first_is_being_sent_shares_its_result() {
+        let failed = BridgeError::Unreachable("imac".into());
+        for outcome in [Ok(sent("FIRST", now_ms())), Err(failed)] {
+            let d = tempfile::tempdir().unwrap();
+            let t = Threads::new(d.path());
+            let (first, second) = std::thread::scope(|s| {
+                let mut second = None;
+                let first = t.send_host_once("P", "P", None, "hi", None, None, None, || {
+                    second = Some(s.spawn(|| {
+                        t.send_host_once("P", "P", None, "hi", None, None, None, || {
+                            panic!("sent twice")
+                        })
+                    }));
+                    // Sent only once the second copy holds the first's result to wait on: the map,
+                    // the first send and the second each have one.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while t
+                        .sending
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .all(|g| Arc::strong_count(g) < 3)
+                    {
+                        assert!(std::time::Instant::now() < deadline, "no second copy waits");
+                        std::thread::yield_now();
+                    }
+                    outcome.clone()
+                });
+                (first, second.unwrap().join().unwrap())
+            });
+            let said = |r: &Result<Event>| format!("{r:?}");
+            assert_eq!(said(&first), said(&outcome));
+            assert_eq!(said(&second), said(&outcome));
+            // Once that send is over, the words can go again (it isn't recorded in this thread).
+            let next = t.send_host_once("P", "P", None, "hi", None, None, None, || {
+                Ok(sent("NEXT", now_ms()))
+            });
+            assert_eq!(sent_id(next), "NEXT");
+        }
     }
 
     #[test]
@@ -4553,7 +4735,7 @@ mod tests {
         let e = t
             .send_with(&rig.bridge, &p.id, &p, "make it blue", None, &sam)
             .unwrap();
-        // Each send reads the roster first, to see whether the lead is busy.
+        // A send can read the roster first.
         let tickets = || -> Vec<Vec<String>> {
             rig.calls()
                 .into_iter()
@@ -5009,7 +5191,7 @@ exit 5
         assert!(events.iter().any(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Not sent: only the Concierge"))));
         assert!(events
             .iter()
-            .any(|e| matches!(e, Event::Posted { text, .. } if text == "Research finished.")));
+            .any(|e| matches!(e, Event::Posted { text, by_concierge: true, .. } if text == "Research finished.")));
         assert!(outbox.join("sent/work.md").exists());
     }
 
@@ -5270,8 +5452,7 @@ exit 5
                     id: "01PLAIN".into(),
                     at: 1,
                     file: "a.md".into(),
-                    text: "No pictures here.".into(),
-                },
+                    text: "No pictures here.".into(), by_concierge: false, },
                 Event::Sent {
                     ticket: None,
                     group_id: None,
@@ -5298,7 +5479,7 @@ exit 5
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
         thread_with_images(&t);
-        let from = t.history_from("T").unwrap();
+        let from = t.history_from("T", None).unwrap();
         // The same events the window's history gets, images by reference, and the whole thread.
         assert_eq!(
             serde_json::to_value(&from.events).unwrap(),
@@ -5327,8 +5508,63 @@ exit 5
         let (events, _, full) = t.read_since("T", Some(cursor)).unwrap();
         assert_eq!((events.len(), full), (1, false));
         // A thread with no file yet: no events, and a cursor at its start.
-        let none = t.history_from("U").unwrap();
+        let none = t.history_from("U", None).unwrap();
         assert_eq!((none.events.len(), none.cursor), (0, Some(0)));
+    }
+
+    #[test]
+    fn a_saved_line_is_announced_and_read_within_a_tenth_of_a_second() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let (tell, told) = std::sync::mpsc::channel();
+        t.on_change(move |thread| tell.send(thread.to_string()).unwrap());
+        t.append("T", &[]).unwrap();
+        assert!(told.try_recv().is_err(), "nothing was saved");
+        // A long thread, as the window holds one: only the new line is read.
+        let (png, _) = thread_with_images(&t);
+        for _ in 0..200 {
+            t.append(
+                "T",
+                &[Event::Posted {
+                    id: ulid::Ulid::new().to_string(),
+                    at: 1,
+                    file: "a.md".into(),
+                    text: png.clone(),
+                    by_concierge: false,
+                }],
+            )
+            .unwrap();
+        }
+        assert!(told.try_iter().all(|thread| thread == "T"));
+        let mut cursor = t.history_from("T", None).unwrap().cursor;
+        // The quickest of a few: one can lose its turn on a busy Mac.
+        let quickest = (0..5)
+            .map(|n| {
+                let id = format!("reply{n}");
+                let saved = std::time::Instant::now();
+                t.append(
+                    "T",
+                    &[Event::Cancelled {
+                        id: id.clone(),
+                        at: 9,
+                        deleted: false,
+                    }],
+                )
+                .unwrap();
+                assert_eq!(told.try_recv().as_deref(), Ok("T"));
+                let new = t.history_from("T", cursor).unwrap();
+                let took = saved.elapsed();
+                assert_eq!((new.events.len(), new.full), (1, false));
+                assert!(matches!(&new.events[0], Event::Cancelled { id: got, .. } if *got == id));
+                cursor = new.cursor;
+                took
+            })
+            .min()
+            .unwrap();
+        assert!(
+            quickest < std::time::Duration::from_millis(100),
+            "{quickest:?}"
+        );
     }
 
     #[test]
@@ -5436,6 +5672,7 @@ exit 5
                 at: 1,
                 file: "a.md".into(),
                 text: format!("![wide]({image})"),
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -5497,6 +5734,7 @@ exit 5
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -5815,6 +6053,7 @@ exit 5
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -5860,6 +6099,7 @@ exit 5
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -6064,6 +6304,53 @@ exit 5
         assert!(t.outbox_failed("A", Some("refused")));
         assert!(!t.outbox_failed("A", None));
         assert!(t.outbox_failed("A", Some("refused")));
+    }
+
+    #[test]
+    fn an_image_in_an_agents_reply_file_is_shown_with_its_caption_after_a_restart() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let id = crate::store::new_id();
+        // As the thread file holds it, so a field added to `Sent` later needs no change here.
+        let sent = serde_json::json!({"type": "sent", "id": id, "at": now_ms(),
+            "text": "Mock up the header", "to": p.id, "label": "X"});
+        Threads::new(rig.bridge.store().dir())
+            .append("T", &[serde_json::from_value(sent).unwrap()])
+            .unwrap();
+        // A 1x1 PNG, as a researcher embeds one in its reply file.
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(
+            replies.join(format!("{id}.md")),
+            format!("Option A keeps the title.\n\n![Option A: tighter header]({png})\n"),
+        )
+        .unwrap();
+        Threads::new(rig.bridge.store().dir())
+            .poll(&rig.bridge, "T")
+            .unwrap();
+
+        // After a restart the window gets the reply with its image by reference, under its
+        // caption, and the reference gives back the bytes the agent wrote.
+        let t = Threads::new(rig.bridge.store().dir());
+        let shown = t.history("T").unwrap();
+        let text = shown
+            .iter()
+            .find_map(|e| match e {
+                Event::Reply { id: r, text, .. } if r == &id => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let reference = text
+            .strip_prefix("Option A keeps the title.\n\n![Option A: tighter header](")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("{text:?}"));
+        assert!(reference.starts_with("yoke-image:T."), "{reference}");
+        assert!(
+            reference.ends_with(&format!(".0.{}.1.1", png.len())),
+            "{reference}"
+        );
+        assert_eq!(t.image(reference).unwrap(), png);
     }
 
     #[test]

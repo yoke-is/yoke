@@ -203,7 +203,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       if (snapshot === undefined) throw { kind: 'not_ready', message: `This project hasn't sent its ${kind} to this browser yet.` };
       return snapshot;
     };
-    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify'];
+    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify', 'set_title'];
     if (server && !global.includes(cmd) && (args.id == null || args.id === server.id)) return await onServer(server, cmd, args) as T;
     switch (cmd) {
       case 'app_mode': {
@@ -354,6 +354,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'stop_state': result = { stopped: false, running: [], kitchens: [], settled: true }; break;
       case 'agent_aliases': result = []; break;
       case 'log_ui': break;
+      // The tab stays "Yoke": a browser keeps its tabs' titles in its history, past a sign-out.
+      case 'set_title': break;
       case 'notify': if (typeof window !== 'undefined') showBanner(args as WebBanner, payload => emit('attention://open', payload)); break;
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }

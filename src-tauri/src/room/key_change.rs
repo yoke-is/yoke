@@ -11,7 +11,7 @@
 //! Nothing in the app hands them over yet: until members' devices can enroll (K4) and fetch
 //! their rows, a new epoch would shut every member out of the room for good.
 
-use super::{EpochKey, HostRoom, Members, RoomRole, SecretLink};
+use super::{EpochKey, HostRoom, Member, Members, RoomRole, SecretLink};
 use crate::device::epochs::{Announcement, KeyRow};
 use crate::device::numbers::{Halt, RoomNumbers};
 use crate::device::{DeviceKey, HostChains, Vault};
@@ -52,7 +52,7 @@ impl Vault for Box<dyn Vault + Send + Sync> {
 pub enum Why {
     /// The first launch on a version with epochs: epoch 0 may be held outside the room.
     Migration,
-    /// The host removed this member.
+    /// The host removed this member, or a domain took them out.
     Remove(String),
 }
 
@@ -165,9 +165,81 @@ impl HostRoom {
             .collect()
     }
 
+    /// The relay took `member` out because the domain that let them in was closed, or no longer
+    /// holds a mailbox of theirs. For the key that is a Remove (K7): it changes, and their devices
+    /// are trusted no more. An ordinary leave does neither. The change waits for the next
+    /// `retry_key_change`, so a domain that let in many people changes the key once, not once each.
+    /// Not saved here: `on_frame` saves it with the leave itself.
+    pub(super) fn taken_out(&mut self, member: &str) {
+        if self.host_keys.is_none() {
+            return;
+        }
+        if !self.room.taken_out.iter().any(|m| m == member) {
+            self.room.taken_out.push(member.into());
+        }
+        self.room.rekey = true;
+    }
+
+    /// The relay let `member` in.
+    pub(super) fn note_listed(&mut self, member: &str) {
+        if self.host_keys.is_some() && !self.room.listed.iter().any(|m| m == member) {
+            self.room.listed.push(member.into());
+        }
+    }
+
+    /// `member` is out, and the host knows how.
+    pub(super) fn unlist(&mut self, member: &str) {
+        self.room.listed.retain(|m| m != member);
+        self.missing.retain(|(m, _)| m != member);
+    }
+
+    /// Note who the relay let in before but no longer has in its member `list`. A frame saying they
+    /// left or were taken out may still be on its way in the backlog, or have aged out of it:
+    /// `missing_are_out` settles it. Someone listed again meanwhile was out all the same, and
+    /// someone back after a removal isn't in until the host admits them.
+    pub(super) fn note_missing(&mut self, list: &[Member], now: u64) {
+        if self.host_keys.is_none() {
+            return;
+        }
+        for id in &self.room.listed {
+            let here = (list.iter()).any(|m| m.id == *id && m.admitted && !m.returning);
+            if !here && !self.missing.iter().any(|(m, _)| m == id) {
+                self.missing.push((id.clone(), now));
+            }
+        }
+        for m in list {
+            // One the host removed is there only until the relay hears of it.
+            if m.admitted && !m.returning && !self.room.revoked.contains(&m.id) {
+                self.note_listed(&m.id);
+            }
+        }
+    }
+
+    /// Those missing for `MISSING_FOR` whom no frame has taken out count as taken out by a domain:
+    /// nothing says they left by themselves.
+    fn missing_are_out(&mut self, now: u64) {
+        if self.host_keys.is_none() || self.frozen() {
+            return;
+        }
+        let out: Vec<String> = (self.missing.iter())
+            .filter(|(_, since)| now.saturating_sub(*since) >= MISSING_FOR)
+            .map(|(m, _)| m.clone())
+            .collect();
+        for id in &out {
+            self.unlist(id);
+            self.taken_out(id);
+        }
+        if !out.is_empty() {
+            self.persist();
+        }
+    }
+
     /// What the relay loop calls every minute: go on with a key change only when one is due
-    /// (under way, at migration, after a Remove, or a replaced link not yet retired).
+    /// (under way, at migration, after a Remove or a domain's take-out, or a replaced link not yet
+    /// retired).
     pub fn retry_key_change(&mut self, members: &dyn Members) -> Result<(), String> {
+        let now = crate::chat::now_ms() / 1000;
+        self.missing_are_out(now);
         let due = self.room.key_change.is_some()
             || !self.room.migrated
             || self.room.rekey
@@ -176,11 +248,11 @@ impl HostRoom {
             self.key_failed = None;
             return Ok(());
         }
-        self.drive_key_change(members, crate::chat::now_ms() / 1000)
+        self.drive_key_change(members, now)
     }
 
     /// Start or resume the key change this room needs: the migration until it is recorded, or
-    /// one after a Remove. Runs every step it can; what stopped it is in
+    /// one after a Remove or a domain's take-out. Runs every step it can; what stopped it is in
     /// [`KeyState::failed`] and it goes on from there at the next try.
     pub fn drive_key_change(&mut self, members: &dyn Members, now: u64) -> Result<(), String> {
         if self.host_keys.is_none() || self.closed {
@@ -196,7 +268,8 @@ impl HostRoom {
                 let why = match (self.room.migrated, self.room.rekey) {
                     (false, _) => Why::Migration,
                     (true, true) => {
-                        Why::Remove(self.room.revoked.last().cloned().unwrap_or_default())
+                        let out = self.room.taken_out.last().or(self.room.revoked.last());
+                        Why::Remove(out.cloned().unwrap_or_default())
                     }
                     (true, false) => {
                         self.key_failed = None;
@@ -222,8 +295,8 @@ impl HostRoom {
     }
 
     /// Record a new key change: the next epoch's key, its rows and the links to make again, with
-    /// every removed member's chain ended, in one write through the room's number (K2a). A key
-    /// change takes trust away, so a Keychain that can't be written doesn't hold it up.
+    /// the chain of every member removed or taken out ended, in one write through the room's number
+    /// (K2a). A key change takes trust away, so a Keychain that can't be written doesn't hold it up.
     fn start_key_change(&mut self, why: Why, now: u64) -> Result<(), String> {
         let Some(keys) = self.host_keys.clone() else {
             return Ok(());
@@ -233,15 +306,15 @@ impl HostRoom {
         }
         let epoch = self.key.epoch() + 1;
         let key = RoomKey::random().at(epoch);
-        let revoked = self.room.revoked.clone();
+        let out = [&self.room.revoked[..], &self.room.taken_out[..]].concat();
         let mut chains = self
             .room
             .chains
             .clone()
             .unwrap_or_else(|| HostChains::new(&self.room.room));
-        // The rows are for the chains the change stores: without the removed members.
+        // The rows are for the chains the change stores: without the members who are out.
         let mut after = chains.clone();
-        for m in &revoked {
+        for m in &out {
             after.remove_member(m);
         }
         let rows = after
@@ -266,6 +339,7 @@ impl HostRoom {
         let mut room = self.room.clone();
         room.key_change = Some(change);
         room.rekey = false;
+        room.taken_out.clear();
         room.key_missed = rows.missed;
         let changed = chains
             .change(
@@ -277,7 +351,7 @@ impl HostRoom {
                 },
                 now,
                 |c, _| {
-                    for m in &revoked {
+                    for m in &out {
                         c.remove_member(m);
                     }
                 },
@@ -305,7 +379,24 @@ impl HostRoom {
             return Ok(());
         };
         if !c.rows_stored {
-            for part in c.rows.chunks(ROWS_PER_WRITE) {
+            // The relay refuses every row of a write that has one for someone not let in there, and
+            // people leave or are taken out after the rows are made. So the list is read at each
+            // try. Whoever was taken out also has a change of their own due (`rekey`).
+            let list = members.list()?;
+            let me = self.me.as_deref();
+            let rows: Vec<KeyRow> = (c.rows.iter())
+                .filter(|r| {
+                    let to = r.body.member.as_str();
+                    me == Some(to)
+                        || (list.iter()).any(|m| m.id == to && m.admitted && !m.returning)
+                })
+                .cloned()
+                .collect();
+            // The host's own devices aren't on the list, and only its `hello` says who the host is.
+            if me.is_none() && rows.len() < c.rows.len() {
+                return Err("not connected to the relay yet".into());
+            }
+            for part in rows.chunks(ROWS_PER_WRITE) {
                 relay.put_rows(part, &host)?;
             }
             c.rows_stored = true;
@@ -346,16 +437,27 @@ impl HostRoom {
             // A link already made again in an earlier try isn't made twice.
             if let Some(was) = self.room.links.iter().find(|l| l.id == old).cloned() {
                 let ls = members.links().ok_or("This relay can't make links.")?;
-                let (id, secret, created) = ls.create_link(role)?;
-                self.room.invites.push(id.clone());
-                self.room.links.push(SecretLink {
-                    id,
-                    role,
-                    secret,
-                    created,
-                    by: was.by.clone(),
-                    by_role: was.by_role,
-                });
+                // It stops when the old one would have. One that ran out, by this Mac's clock or
+                // the relay's, is only retired. By this Mac's, without asking the relay: a link
+                // that is over mustn't hold up the change because the relay can't make another.
+                let made = match was.expires {
+                    None => Some(ls.create_link(role, None)?),
+                    Some(end) if end <= crate::chat::now_ms() => None,
+                    Some(end) => ls.create_link_until(role, end)?,
+                };
+                if let Some((id, secret, created, expires)) = made {
+                    self.room.invites.push(id.clone());
+                    self.room.links.push(SecretLink {
+                        id,
+                        role,
+                        secret,
+                        created,
+                        expires,
+                        lasts: was.lasts,
+                        by: was.by.clone(),
+                        by_role: was.by_role,
+                    });
+                }
                 // The old one leaves the list at once; retiring it at the relay is tried again
                 // until it goes, and doesn't hold up the change.
                 self.room.links.retain(|l| l.id != old);
@@ -392,6 +494,10 @@ impl HostRoom {
         }
     }
 }
+
+/// Seconds someone is missing from the relay's member list before they count as taken out: time for
+/// the backlog's frames, which come after the list is read, to say they left.
+const MISSING_FOR: u64 = 60;
 
 /// Rows the relay takes in one write (`ROWS_PER_WRITE` in relay/src/roomKeys.ts).
 const ROWS_PER_WRITE: usize = 100;
