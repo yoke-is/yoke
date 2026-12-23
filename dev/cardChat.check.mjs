@@ -270,6 +270,13 @@ async function beside(browser, engine) {
 async function needsYou(browser, engine, size) {
   const name = `${engine} ${size[0]} needs you`;
   const { page, context, errors } = await open(browser, size, CARDS.needs);
+  if (size[0] === 'slim') {
+    // As narrow as its edge can be dragged.
+    await page.locator('.drawer .task-panel-resize').focus();
+    for (let i = 0; i < 60; i++) await page.keyboard.press('ArrowRight');
+    const width = await page.locator('.drawer').evaluate((d) => d.clientWidth);
+    assert.ok(width <= 320, `${name}: the panel is slim: ${width}`);
+  }
   const answers = () => page.evaluate(() => {
     const meta = document.querySelector('.drawer .task-meta').getBoundingClientRect();
     return [...document.querySelectorAll('.drawer .unblock.needs-you button, .drawer .arci-toggle')]
@@ -287,6 +294,9 @@ async function needsYou(browser, engine, size) {
   assert.deepEqual(before.filter((b) => !after.includes(b)), [], `${name}: what was in view stays with ARCI folded: ${after}`);
   assert.ok(after.includes('ARCI'), `${name}: the heading just pressed is in view: ${after}`);
   if (out) await page.screenshot({ path: `${out}/${engine}-${size[0]}-needs-you-folded.png` });
+  await page.locator('.drawer .unblock.needs-you').getByRole('button', { name: 'Approve', exact: true }).focus();
+  const reached = await answers();
+  assert.ok(reached.includes('Approve'), `${name}: Approve can be reached with ARCI folded: ${reached}`);
   assert.deepEqual(errors, [], name);
   await context.close();
   return name;
@@ -299,7 +309,7 @@ await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
     const jobs = [
       ...SIZES.flatMap((size) => KINDS.map((kind) => () => layout(browser, engine, size, kind))),
       ...SIZES.map((size) => () => states(browser, engine, size)),
-      ...SIZES.map((size) => () => needsYou(browser, engine, size)),
+      ...[...SIZES, ['slim', 1280, 900]].map((size) => () => needsYou(browser, engine, size)),
       () => redraw(browser, engine),
       () => saved(browser, engine),
       () => beside(browser, engine),

@@ -201,8 +201,8 @@
    ARCI's heading stays in view, to open it again. A card that needs the person keeps the larger
    share: its answers stand above ARCI. */
 .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) { max-height: 40%; }
-@media (max-height: 620px) { .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped))) { max-height: 102px; } .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped))) .desc { max-height: 1.5em; } }
-@container task-drawer (max-width: 320px) { .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped))) { max-height: 102px; } .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped))) .desc { max-height: 1.5em; } }
+@media (max-height: 620px) { .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) { max-height: 102px; } .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) .desc { max-height: 1.5em; } }
+@container task-drawer (max-width: 320px) { .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) { max-height: 102px; } .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) .desc { max-height: 1.5em; } }
 .board-view .drawer .desc-more { padding: 0; border: 0; background: none; color: var(--b-muted); font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .board-view .drawer .desc-more[hidden] { display: none; }
 .board-view .drawer .task-labels { margin: 8px 0 0; }
