@@ -297,9 +297,9 @@ async fn sign_in_with(app: tauri::AppHandle, session: &Session) -> Result<Accoun
     })
     .await
     .map_err(|_| AuthError::Failed("the sign-in sheet stopped".into()).to_string())?
-    .map_err(|e| match e {
-        WebAuthError::Cancelled => AuthError::Cancelled.to_string(),
-        WebAuthError::Failed(why) => AuthError::Failed(why).to_string(),
+    .map_err(|e| {
+        eprintln!("yoke: asking iOS about https sign-in callbacks failed: {e:?}");
+        AuthError::Failed("this iPhone didn't answer Yoke, so try again".into()).to_string()
     })?;
     let attempt = Attempt::new(callback);
     let url = with(

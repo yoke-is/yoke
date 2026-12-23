@@ -9,9 +9,11 @@ fn main() {
 /// scripts/ios-project.sh leaves; the environment wins where it has one.
 fn sign_in_settings() {
     const FILE: &str = "gen/apple/sign-in.env";
-    let saved = std::fs::read_to_string(FILE).unwrap_or_default();
-    // Naming a file that isn't there would rebuild the app every time.
-    if !saved.is_empty() {
+    // An empty file is watched too: it may be filled next time. Naming a file that isn't there
+    // would rebuild the app every time.
+    let read = std::fs::read_to_string(FILE);
+    let saved = read.as_deref().unwrap_or_default();
+    if read.is_ok() {
         println!("cargo:rerun-if-changed={FILE}");
     }
     for name in [
