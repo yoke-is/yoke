@@ -1,6 +1,6 @@
 # Instant concierge: a real reply within two seconds
 
-**Status:** DROdio chose this approach on 2026-12-22 and asked for this design so Yoke can implement it.
+**Status:** DROdio chose this approach on 2026-12-22 and asked for this design so Yoke can implement it. Section 15 was added in review; where it differs from an earlier section, section 15 applies.
 **Code read at:** `yoke-is/yoke` main `18e281cec0`. Line numbers are from that commit.
 **For:** Dragon (the project lead) and the agents who build it. Section 12 is the task list to file.
 
@@ -438,7 +438,7 @@ File these under one epic, **"Instant concierge: a real reply within two seconds
 | 6 | Snapshot of facts, with no `bd` calls while someone waits | – | Medium | Builds in under 50 ms from memory |
 | 7 | Front-line instructions, decision line and the rules checked in code | 4, 6 | High | Quality set passes |
 | 8 | Saved handoffs, reusing `front_desk.rs` | 2, 7 | High | One handoff through any crash |
-| 9 | Chat display: Received, streaming reply, one live status line | 2, 3, 7 | Medium | Matches section 4; checked on Mac, web and iPhone |
+| 9 | Chat display: Received, streaming reply, one live status line | 2, 3, 7, 8 | Medium | Matches section 4; checked on Mac, web and iPhone |
 | 10 | Two spares, binding and replacement | 5, 7 | High | Binding tests pass |
 | 11 | Racing, the 1.8-second line and account switching | 10 | Medium | Forced-slow and limit tests pass |
 | 12 | Handoff follow-up at 60 s, 5 min and 15 min | 8 | Medium | No duplicate work in tests |
@@ -466,3 +466,17 @@ File these under one epic, **"Instant concierge: a real reply within two seconds
 - How streamed text reaches invited people and the iPhone. Sending only the finished front-line reply is fine at first.
 - How the snapshot picks "relevant tasks". Simple word matching is enough to start.
 - Whether the ready-to-quote facts need more entries, judged from messages that were handed off but could have been answered.
+
+## 15. Rules added in review
+
+These close gaps found when the design was checked against `AGENTS.md` and the code on main. None changes a choice in section 13.
+
+1. **Researchers find, the lead answers.** Today Yoke gives a person's message to the lead and to no researcher unless the person names one, and an invited person's message always stays with the lead (tests in `src-tauri/src/chat/front_desk.rs`). `HANDOFF researcher` changes the first part, for the host's own messages only. The researcher's findings show in the thread, and the lead gets them and owns the final answer; that answer is what marks the handoff `answered`. Invited people's messages still go to the lead. The PR that turns this on updates `AGENTS.md` and those tests.
+2. **Checks come before the model.** Admission, the Viewer role, Hold, request caps and the channel's own agent list (`channel_refusal` in `src-tauri/src/room.rs`) are checked before any words reach a front-line session. A message that is held gets a fixed line saying it waits for the host, with no model call. A handoff's target must be an agent that channel allows.
+3. **Notes don't cross channels.** The lead's "what matters now" note and the running note of direct answers are kept per project, channel and audience, like the sessions in section 6.6. Room filters can't spot private content in free text, so a leak test covers both notes.
+4. **The reply names the real target.** Replies to an agent's question, approvals, attachments and unopenable links are recognized before the model is called, and the model is told the lead gets them. If the final target still differs from the one the model chose, Yoke shows a fixed line naming the real target in place of the model's reply. So text isn't shown until the decision line has been read and checked.
+5. **AI Enabled covers the front line.** With that setting off, every front-line session ends, no spare or warm-up starts, and messages take today's path.
+6. **A second vendor before step 4.** Step 4 waits until a second vendor's adapter runs the front line, or DROdio agrees to an exception that `AGENTS.md` records.
+7. **`AGENTS.md` and the setting come first.** Task 13 lands before step 2 is turned on. Its entry lists all that is sent: the message, recent chat, people's names, task titles, agent status and the lead's note, and that an invited person's words go to the host's account. It also lists the new things Yoke does by itself: starting front-line sessions, steering the lead and asking an agent for an update.
+8. **Room for a spare.** The limit of 8 processes includes the spares. When a new conversation would leave none, the bound session idle longest is ended first.
+9. **The quality set is part of task 7.**
