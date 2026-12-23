@@ -106,11 +106,12 @@ export function supportDmPanel(): HTMLElement | null {
   // Tied to the account, so one person's unsent words never show for the next.
   const key = `${supportAccount()}:${c ? `c${c.id}` : o.to ? `to${o.to.handle}` : "finding"}`;
   // The same panel, with what is typed in it, only while it is the same conversation: found once the
-  // team list came, or made by the site on the first send to that member.
+  // team list came, or made by the site on the first send to that member, or in place of one it deleted.
   const mine = (k: string) => `${supportAccount()}:${k}`;
   // One drawn before anyone was known is the signed-in person's own once they are.
   if (drawn?.key.startsWith("null:") && supportAccount()) drawn.key = mine(drawn.key.slice("null:".length));
   const same = drawn && (drawn.key === key || drawn.key === mine("finding") && o.to !== null
+    || (o.replaced !== undefined && drawn.key === mine(`c${o.replaced}`))
     || (drawn.key === mine(`to${o.to?.handle}`) && c?.as === "user" && c.with.handle === o.to?.handle));
   if (!same) drawn = make(key, o.prefill);
   const d = drawn!;

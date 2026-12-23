@@ -82,7 +82,69 @@ describe("messages with the Yoke team", () => {
     // A later answer to this conversation in another reply goes there, not to a new one.
     app.call.mockResolvedValueOnce({ ok: true, conversation: 7, message: 4 }).mockResolvedValueOnce(page([], 3));
     await s.sendSupport("No, thanks");
-    expect(app.call).toHaveBeenCalledWith("support_dm_send", { expectedUser: "user_ada", to: null, conversation: 7, message: "No, thanks" });
+    expect(app.call).toHaveBeenCalledWith("support_dm_send", { expectedUser: "user_ada", to: DRODIO.handle, conversation: 7, message: "No, thanks" });
+  });
+
+  it("drops a conversation yoke.is deleted once the message has started a new one", async () => {
+    const s = await load();
+    app.call.mockResolvedValueOnce(page([withDrodio({ id: 1, from: "me", body: "Hey" }, { id: 2, from: "them", body: "Hi" })], 2));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    const replaced = { ...withDrodio({ id: 5, from: "me", body: "Still there?" }), id: 8 };
+    app.call.mockResolvedValueOnce({ ok: true, conversation: 8, message: 5 }).mockResolvedValueOnce(page([replaced], 5));
+    expect(await s.sendSupport("Still there?")).toBeNull();
+    expect(app.call).toHaveBeenCalledWith("support_dm_send", { expectedUser: "user_ada", to: DRODIO.handle, conversation: 7, message: "Still there?" });
+    expect(s.openConversation()).toMatchObject({ id: 8, messages: [{ body: "Still there?" }] });
+    // The old one's unread answer would open a conversation that isn't there.
+    expect(s.unreadSupportMessages()).toEqual([]);
+    // Help's Send DM finds the new one.
+    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
+    await s.writeToFounder("");
+    expect(s.supportOpen()).toMatchObject({ conversation: 8 });
+  });
+
+  it("drops it too when the panel closed, but not from another account's messages", async () => {
+    const s = await load();
+    const first = page([withDrodio({ id: 1, from: "me", body: "Hey" }, { id: 2, from: "them", body: "Hi" })], 2);
+    app.call.mockResolvedValueOnce(first);
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    const out = held();
+    app.call.mockReturnValueOnce(out.p).mockResolvedValue(page([], 2));
+    const sending = s.sendSupport("Still there?");
+    s.closeSupport();
+    out.answer({ ok: true, conversation: 8, message: 5 });
+    await sending;
+    expect(s.supportOpen()).toBeNull();
+    expect(s.unreadSupportMessages()).toEqual([]);
+
+    app.call.mockReset();
+    who.id = "user_bea";
+    app.call.mockResolvedValueOnce(first);
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    const late = held();
+    app.call.mockReturnValueOnce(late.p).mockResolvedValueOnce(first).mockResolvedValue(page([], 2));
+    const beas = s.sendSupport("Still there?");
+    who.id = "user_ada";
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    late.answer({ ok: true, conversation: 8, message: 5 });
+    await beas;
+    expect(s.supportOpen()).toMatchObject({ conversation: 7, to: null });
+    expect(s.unreadSupportMessages()).toMatchObject([{ conversation: 7 }]);
+  });
+
+  it("names nobody to write to when a member answers someone, whose conversation can't be started again", async () => {
+    const s = await load();
+    app.call.mockResolvedValueOnce({ ...page([{ id: 4, as: "member", with: { name: "Bob" }, blocked: false, messages: [{ id: 1, from: "them", body: "help?", created_at: at }] }], 1), member: "cs_00000000000000aa" });
+    await s.refreshSupport();
+    s.openSupportConversation(4);
+    const gone = "This conversation isn't on yoke.is any more, so nothing can be sent in it.";
+    app.call.mockRejectedValueOnce({ kind: "account", message: gone });
+    expect(await s.sendSupport("Try this")).toBe(gone);
+    expect(app.call).toHaveBeenLastCalledWith("support_dm_send", { expectedUser: "user_ada", to: null, conversation: 4, message: "Try this" });
+    expect(s.openConversation()?.messages).toHaveLength(1);
   });
 
   it("says why when the team can't be found, and when it has no one", async () => {

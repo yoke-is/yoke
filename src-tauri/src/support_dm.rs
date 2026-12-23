@@ -24,6 +24,7 @@ const FULL: &str =
 const TOO_LONG: &str = "That message is too long: 4,000 characters at most.";
 const BLOCKED: &str = "This person isn't taking your messages.";
 const NO_ONE: &str = "That person can't be reached here any more.";
+const GONE: &str = "This conversation isn't on yoke.is any more, so nothing can be sent in it.";
 const SELF: &str = "That's you: Yoke can't send you a message from yourself.";
 
 /// The caller's conversations with their messages after `after`, as the site lists them.
@@ -49,6 +50,27 @@ pub fn list_as(
 /// The members of the group, by handle and name.
 pub fn team(base: &str, token: &str) -> Result<serde_json::Value, String> {
     read(base, token, "/api/support/team")
+}
+
+/// Answer in `conversation`, else write to the member `to`. The site can have deleted the
+/// conversation since the window read it (an admin did, or the yearly purge): it stored nothing
+/// then, so the message starts a new one with `to`, when there is a member to write to.
+pub fn send(
+    base: &str,
+    token: &str,
+    conversation: Option<u64>,
+    to: Option<&str>,
+    message: &str,
+) -> Result<serde_json::Value, String> {
+    match (conversation, to) {
+        (Some(id), Some(to)) => match reply(base, token, id, message) {
+            Err(e) if e == GONE => write(base, token, to, message),
+            answer => answer,
+        },
+        (Some(id), None) => reply(base, token, id, message),
+        (None, Some(to)) => write(base, token, to, message),
+        (None, None) => Err("Pick who to write to.".into()),
+    }
 }
 
 /// Write `message` to the member `to` (a `cs_` handle), starting or carrying on that conversation.
@@ -136,7 +158,8 @@ fn sent(answer: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value
             (401, _) => SIGN_IN_AGAIN,
             (400, Some("self")) => SELF,
             (403, Some("blocked")) => BLOCKED,
-            (404, Some("no_member" | "not_found")) => NO_ONE,
+            (404, Some("no_member")) => NO_ONE,
+            (404, Some("not_found")) => GONE,
             (409, Some("account_messages_full")) => FULL,
             (413, _) => TOO_LONG,
             (429, _) => TOO_MANY,
@@ -163,40 +186,51 @@ mod tests {
 
     /// A one-request site answering `code` with `body`; the head and body it got come back.
     fn serve(code: &str, body: &str) -> (String, mpsc::Receiver<(String, Vec<u8>)>) {
+        serve_each(&[(code, body)])
+    }
+
+    /// [`serve`] for one request after another, each with its own answer.
+    fn serve_each(answers: &[(&str, &str)]) -> (String, mpsc::Receiver<(String, Vec<u8>)>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let response = format!(
-            "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
+        let responses: Vec<String> = (answers.iter())
+            .map(|(code, body)| {
+                format!(
+                    "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            })
+            .collect();
         let (tx, rx) = mpsc::channel();
-        // one-shot: answers one request
+        // one-shot: ends with its last answer
         std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut request = Vec::new();
-            let mut chunk = [0; 4096];
-            let (head, sent) = loop {
-                let n = socket.read(&mut chunk).unwrap();
-                assert!(n > 0, "the client closed before finishing its request");
-                request.extend_from_slice(&chunk[..n]);
-                let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
-                    continue;
+            for response in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0; 4096];
+                let (head, sent) = loop {
+                    let n = socket.read(&mut chunk).unwrap();
+                    assert!(n > 0, "the client closed before finishing its request");
+                    request.extend_from_slice(&chunk[..n]);
+                    let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8(request[..end + 4].to_vec()).unwrap();
+                    let length = head
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: ")?.parse().ok())
+                        .unwrap_or(0usize);
+                    if request.len() >= end + 4 + length {
+                        break (head, request[end + 4..].to_vec());
+                    }
                 };
-                let head = String::from_utf8(request[..end + 4].to_vec()).unwrap();
-                let length = head
-                    .to_ascii_lowercase()
-                    .lines()
-                    .find_map(|l| l.strip_prefix("content-length: ")?.parse().ok())
-                    .unwrap_or(0usize);
-                if request.len() >= end + 4 + length {
-                    break (head, request[end + 4..].to_vec());
-                }
-            };
-            tx.send((head, sent)).unwrap();
-            socket.write_all(response.as_bytes()).unwrap();
+                tx.send((head, sent)).unwrap();
+                socket.write_all(response.as_bytes()).unwrap();
+            }
         });
         (base, rx)
     }
@@ -281,6 +315,44 @@ mod tests {
             .unwrap()
             .0
             .starts_with("DELETE /api/support/messages/7/block HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn a_reply_to_a_deleted_conversation_starts_a_new_one_with_the_same_person() {
+        let gone = ("404 Not Found", r#"{"error":"not_found"}"#);
+        let new = ("200 OK", r#"{"ok":true,"conversation":8,"message":20}"#);
+        let (base, got) = serve_each(&[gone, new]);
+        let answer = send(&base, "t", Some(7), Some(ADA), "Still there?").unwrap();
+        assert_eq!(answer["conversation"], 8);
+        let path = |head: String| head.split(" HTTP").next().unwrap().to_string();
+        assert_eq!(
+            path(got.recv().unwrap().0),
+            "POST /api/support/messages/7".to_string()
+        );
+        let (head, body) = got.recv().unwrap();
+        assert_eq!(path(head), "POST /api/support/messages");
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "to": ADA, "message": "Still there?" })
+        );
+
+        // The person left the team, which took the conversation with them.
+        let left = ("404 Not Found", r#"{"error":"no_member"}"#);
+        let (base, _got) = serve_each(&[gone, left]);
+        let e = send(&base, "t", Some(7), Some(ADA), "hi").unwrap_err();
+        assert_eq!(e, NO_ONE);
+        // A member can't start one with a person who wrote to them.
+        let (base, got) = serve_each(&[gone]);
+        let e = send(&base, "t", Some(7), None, "hi").unwrap_err();
+        assert_eq!(e, GONE);
+        got.recv().unwrap();
+        // Any other refusal may still have the conversation, so nothing is sent again.
+        let (base, got) = serve_each(&[("403 Forbidden", r#"{"error":"blocked"}"#), new]);
+        let e = send(&base, "t", Some(7), Some(ADA), "hi").unwrap_err();
+        assert_eq!(e, BLOCKED);
+        got.recv().unwrap();
+        assert!(got.try_recv().is_err());
     }
 
     #[test]
