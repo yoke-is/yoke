@@ -188,7 +188,7 @@ pub(super) fn only_people(
 ) -> bool {
     let shown = || {
         let mac = bridge.host_author().name;
-        crate::room::shared_host(crate::auth::known_person(), &mac).name
+        crate::room::shared_host(crate::auth::last_known_person(), &mac).name
     };
     only_people_by(bridge, project, text, context, author, shown)
 }

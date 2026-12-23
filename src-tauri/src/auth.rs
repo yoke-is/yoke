@@ -1091,7 +1091,7 @@ pub fn person() -> Result<Option<Person>, AuthError> {
 
 /// Who is signed in, if this launch has read it already: never the Keychain or a request, nor a
 /// wait for a sign-in call under way.
-pub fn known_person() -> Option<Person> {
+pub fn last_known_person() -> Option<Person> {
     KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
@@ -2615,30 +2615,20 @@ pub(crate) mod tests {
         });
         holding.recv().unwrap();
         let asked = Instant::now();
-        known_person();
+        last_known_person();
         assert!(asked.elapsed() < Duration::from_secs(1));
         sign_in.join().unwrap();
     }
 
     #[test]
     fn who_is_signed_in_is_kept_after_each_call_and_dropped_on_sign_out() {
-        let nowhere = Config {
-            issuer: "http://127.0.0.1:9".into(),
-            client_id: "client_yoke".into(),
-        };
-        let mut auth = Auth::new(nowhere, Box::new(Mem::default()));
+        let (mut auth, _) = one_org((200, "{}"));
         let known = Mutex::new(None);
-        let person = Person {
-            user_id: "user_1".into(),
-            name: "Dana Test".into(),
-            email: String::new(),
-            photo: None,
-            org: None,
-            org_name: None,
-        };
-        noting(&mut auth, &known, |a| a.person = Some(person.clone()));
-        assert_eq!(*known.lock().unwrap(), Some(person));
-        noting(&mut auth, &known, |a| a.sign_out()).unwrap();
+        let person = noting(&mut auth, &known, |a| a.person()).unwrap();
+        assert_eq!(person.as_ref().unwrap().name, "Jane Doe");
+        assert_eq!(*known.lock().unwrap(), person);
+        // Signed out here even when Clerk, as this fake does, refuses the revoke.
+        let _ = noting(&mut auth, &known, |a| a.sign_out());
         assert_eq!(*known.lock().unwrap(), None);
     }
 }
