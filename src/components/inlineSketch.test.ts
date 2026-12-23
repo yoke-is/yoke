@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { stopped } from "../stopSignal";
 import { afterEach, expect, it, vi } from "vitest";
-import { openInlineSketch, inlineSketch, dropSketches, hasSketchDrafts, type SketchDraft, type SketchIO } from "./inlineSketch";
+import { openInlineSketch, inlineSketch, dropSketches, hasSketchDrafts, type SketchDraft, type SketchHistory, type SketchHistoryItem, type SketchIO } from "./inlineSketch";
 import type { CanvasScene } from "../canvas/adapter";
 const scene=(id:string)=>JSON.stringify({type:"excalidraw",elements:[{id}],files:{}});
 const flush=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
@@ -12,7 +12,10 @@ function rig(saved:SketchDraft|null=null){
  const open=async()=>{openInlineSketch("p1",io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);return root;};
  return{io,open,mount,destroy,edit:(id:string)=>{current=scene(id);change({text:current,empty:false});}};
 }
-afterEach(()=>{dropSketches(new Set());document.body.replaceChildren();document.querySelectorAll("dialog").forEach(d=>d.remove());vi.useRealTimers();});
+// happy-dom draws nothing: what shows at any point, for the expanded sketch to ask. An open <dialog> is
+// over everything.
+let shown:Element|null=null;let asked:number[]=[];document.elementFromPoint=(x,y)=>{asked=[x,y];return shown??document.querySelector("dialog[open]");};
+afterEach(()=>{shown=null;dropSketches(new Set());document.body.replaceChildren();document.querySelectorAll("dialog").forEach(d=>d.remove());vi.useRealTimers();});
 it("reopens a disk draft and preserves its editor and note when hidden",async()=>{
  const r=rig({scene:scene("saved"),note:"Move the heading"});const root=await r.open();
  expect(r.mount.mock.calls[0][1]).toBe(scene("saved"));expect(root.querySelector("input")!.value).toBe("Move the heading");
@@ -60,7 +63,151 @@ it("acknowledges a staged sketch when Stop wins before draft cleanup",async()=>{
  expect(r.io.attach).toHaveBeenCalledTimes(1);expect(root.textContent).toContain("Sketch attached");expect(root.textContent).toContain("Stopped");
  running=true;root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();expect(r.io.attach).toHaveBeenCalledTimes(1);
 });
+it("expands the same sketch over the window and collapses it back, drawing and note kept",async()=>{
+ const r=rig({scene:scene("saved"),note:"Bigger logo"});const root=await r.open();
+ const expander=()=>root.querySelector<HTMLButtonElement>(".sketch-expand")!;
+ expect(expander().getAttribute("aria-label")).toBe("Expand sketch to the whole window");
+ expander().click();
+ expect(root.classList.contains("expanded")).toBe(true);expect(inlineSketch("p1")).toBe(root);
+ expect(root.getAttribute("role")).toBe("dialog");expect(root.getAttribute("aria-modal")).toBe("true");
+ expect(expander().getAttribute("aria-label")).toBe("Collapse sketch back above the message box");
+ expander().click();
+ expect(root.classList.contains("expanded")).toBe(false);expect(root.hasAttribute("role")).toBe(false);expect(root.hasAttribute("aria-modal")).toBe(false);
+ expect(r.mount).toHaveBeenCalledTimes(1);expect(r.destroy).not.toHaveBeenCalled();expect(root.querySelector("input")!.value).toBe("Bigger logo");
+});
+it("Escape collapses an expanded sketch, except on the drawing, where the canvas keeps it",async()=>{
+ const r=rig();const root=await r.open();const outside=vi.fn();window.addEventListener("keydown",outside);
+ const note=root.querySelector("input")!;
+ note.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));expect(outside).toHaveBeenCalledTimes(1);
+ root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ note.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,isComposing:true}));expect(root.classList.contains("expanded")).toBe(true);
+ root.querySelector(".inline-sketch-editor")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+ expect(root.classList.contains("expanded")).toBe(true);
+ root.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+ expect(root.classList.contains("expanded")).toBe(false);expect(outside).toHaveBeenCalledTimes(3);
+ expect(document.activeElement).toBe(root.querySelector(".sketch-expand"));
+ window.removeEventListener("keydown",outside);
+});
+it("while expanded, the snapshot button keeps its focus and hands over the drawing without collapsing it",async()=>{
+ const r=rig();const exportScene=vi.fn(async(_scene:string)=>new Blob(["picture"]));
+ r.io.adapter=async()=>({mount:r.mount,preview:exportScene});const root=await r.open();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ r.edit("first");const snapshot=root.querySelector<HTMLButtonElement>(".sketch-snapshot")!;
+ // The focus trap's focusin listener runs on focus(), so a trap that pulled focus to the expander fails here.
+ snapshot.focus();expect(document.activeElement).toBe(snapshot);snapshot.click();r.edit("later");expect(document.activeElement).toBe(snapshot);
+ const [draft,png]=vi.mocked(r.io.snapshot).mock.calls[0];expect(draft).toEqual({scene:scene("first"),note:""});
+ await png();expect(exportScene).toHaveBeenCalledWith(scene("first"));
+ expect(root.classList.contains("expanded")).toBe(true);expect(root.getAttribute("aria-modal")).toBe("true");
+});
+it("Keep draft while expanded reopens the sketch inline",async()=>{
+ const r=rig();let root=await r.open();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ [...root.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="Keep draft")!.click();
+ root=await r.open();expect(root.classList.contains("expanded")).toBe(false);
+});
+it("expanding takes the focus and the caret out of the message box it covers, and leaves the note's focus alone",async()=>{
+ const r=rig();const root=await r.open();const box=document.createElement("div");box.contentEditable="true";box.tabIndex=0;box.textContent="draft";document.body.append(box);
+ const expander=root.querySelector<HTMLButtonElement>(".sketch-expand")!;
+ // A click on a button doesn't focus it in WebKit, so the box still has the focus when expanding.
+ box.focus();getSelection()!.selectAllChildren(box);expander.click();
+ expect(document.activeElement).toBe(expander);expect(getSelection()!.rangeCount).toBe(0);
+ expander.click();const note=root.querySelector("input")!;note.focus();expander.click();expect(document.activeElement).toBe(note);
+ // Expanded by the keyboard, the expander has the focus already but the box can still have the caret.
+ expander.click();expander.focus();getSelection()!.selectAllChildren(box);expander.click();expect(getSelection()!.rangeCount).toBe(0);
+});
+it("while expanded, focus that lands behind the sketch comes back to it; collapsed or destroyed, it doesn't",async()=>{
+ const r=rig();const root=await r.open();const behind=document.createElement("button");document.body.append(behind);
+ const expander=root.querySelector<HTMLButtonElement>(".sketch-expand")!;
+ behind.focus();expect(document.activeElement).toBe(behind);behind.blur();
+ expander.click();behind.focus();expect(document.activeElement).toBe(expander);
+ expander.click();behind.focus();expect(document.activeElement).toBe(behind);behind.blur();
+ // An overlay keeps the focus when it is what shows there, not when the sketch covers it too.
+ const overlay=document.createElement("div");const cancel=document.createElement("button");overlay.append(cancel);document.body.append(overlay);
+ expander.click();shown=root;cancel.focus();expect(document.activeElement).toBe(expander);
+ shown=overlay;cancel.focus();expect(document.activeElement).toBe(cancel);cancel.blur();
+ // Asked at the control's middle, or at the nearest edge when it is off the window (1024 by 768 here).
+ const at=(...r:[number,number,number,number])=>{cancel.getBoundingClientRect=()=>new DOMRect(...r);cancel.focus();cancel.blur();return asked;};
+ expect(at(100,200,40,20)).toEqual([120,210]);expect(at(2000,-500,40,20)).toEqual([1023,0]);expect(at(-90,900,40,20)).toEqual([0,767]);shown=null;
+ dropSketches(new Set());behind.focus();expect(document.activeElement).toBe(behind);
+});
 
+function withHistory(r:ReturnType<typeof rig>,items:SketchHistoryItem[]=[]){
+ const scenes=new Map<string,string>(items.map(i=>[i.id,scene(`kept-${i.id}`)]));let next=0;
+ const history:SketchHistory={list:vi.fn(async()=>items.map(i=>({...i}))),scene:vi.fn(async(id:string)=>scenes.get(id)!),
+  keep:vi.fn(async(keep,_thumb)=>{const id=keep.id??`new-${++next}`;scenes.set(id,keep.scene);items=[{id,name:keep.name,kind:keep.kind,at:1,thumb:"data:image/png;base64,AA=="},...items.filter(i=>i.id!==id)];return{id};})};
+ r.io.history=history;return history;
+}
+const press=(root:HTMLElement,text:string)=>[...root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent===text)!.click();
+const strip=(root:HTMLElement)=>[...root.querySelectorAll(".sketch-history-item")].map(b=>b.textContent);
+it("keeps a draft in the history with its name, and keeping it again updates that entry",async()=>{
+ const r=rig();const history=withHistory(r);let root=await r.open();r.edit("logo");
+ root.querySelector("input")!.value="Bigger logo";press(root,"Keep draft");await flush();
+ expect(history.keep).toHaveBeenCalledTimes(1);expect(vi.mocked(history.keep).mock.calls[0][0]).toEqual({id:null,name:"Bigger logo",kind:"draft",scene:scene("logo")});
+ expect(vi.mocked(r.io.save).mock.calls.at(-1)![0]).toEqual({scene:scene("logo"),note:"Bigger logo",entry:"new-1"});
+ root=await r.open();expect(strip(root)).toEqual(["Bigger logoDraft"]);expect(root.querySelector(".sketch-history-item")!.getAttribute("aria-current")).toBe("true");
+ r.edit("logo-left");press(root,"Keep draft");await flush();
+ expect(vi.mocked(history.keep).mock.calls[1][0]).toEqual({id:"new-1",name:"Bigger logo",kind:"draft",scene:scene("logo-left")});
+});
+it("keeps a draft reopened from disk as the entry it was kept as",async()=>{
+ const r=rig({scene:scene("saved"),note:"Move the heading",entry:"old-1"});const history=withHistory(r,[{id:"old-1",name:"Move the heading",kind:"draft",at:1,thumb:null}]);
+ const root=await r.open();r.edit("saved-2");press(root,"Keep draft");await flush();
+ expect(vi.mocked(history.keep).mock.calls[0][0].id).toBe("old-1");
+});
+it("shows past sketches by name under the panel, and clicking one opens it after keeping the current one",async()=>{
+ const r=rig();const history=withHistory(r,[{id:"a1",name:"Red button",kind:"attached",at:2,thumb:"data:image/png;base64,AA=="},{id:"d1",name:"",kind:"draft",at:1,thumb:null}]);
+ const root=await r.open();expect(strip(root)).toEqual(["Red buttonAttached","Untitled sketchDraft"]);
+ expect(root.querySelector(".sketch-history img")!.getAttribute("src")).toBe("data:image/png;base64,AA==");
+ r.edit("current");root.querySelector<HTMLButtonElement>('[aria-label="Open draft sketch Untitled sketch"]')!.click();await flush();
+ expect(vi.mocked(history.keep).mock.calls[0][0]).toEqual({id:null,name:"",kind:"draft",scene:scene("current")});
+ expect(history.scene).toHaveBeenCalledWith("d1");expect(r.destroy).toHaveBeenCalledTimes(1);expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("kept-d1"));
+ expect(vi.mocked(r.io.save).mock.calls.at(-1)![0]).toEqual({scene:scene("kept-d1"),note:"",entry:"d1"});
+ expect(strip(root)).toEqual(["Untitled sketchDraft","Red buttonAttached","Untitled sketchDraft"]);
+ expect([...root.querySelectorAll(".sketch-history-item")].map(b=>b.getAttribute("aria-current"))).toEqual([null,null,"true"]);
+ root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Red button"]')!.click();await flush();
+ expect(root.querySelector("input")!.value).toBe("Red button");expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("kept-a1"));
+ // What was sent stays as it was: the reopened copy is a new draft.
+ expect(vi.mocked(r.io.save).mock.calls.at(-1)![0]).toEqual({scene:scene("kept-a1"),note:"Red button"});
+ // Switching away from sketches opened and left unchanged keeps no copies of them.
+ root.querySelector<HTMLButtonElement>('[aria-label="Open draft sketch Untitled sketch"]')!.click();await flush();
+ expect(history.keep).toHaveBeenCalledTimes(1);expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("current"));
+});
+it("opening a kept sketch while expanded keeps the keyboard in the sketch, so Escape still collapses it",async()=>{
+ const r=rig();withHistory(r,[{id:"d1",name:"Logo",kind:"draft",at:1,thumb:null}]);const root=await r.open();
+ root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ const item=root.querySelector<HTMLButtonElement>('[aria-label="Open draft sketch Logo"]')!;item.focus();item.click();await flush();
+ expect(root.querySelector("input")!.value).toBe("Logo");expect(item.isConnected).toBe(false);
+ expect(root.contains(document.activeElement)).toBe(true);
+ document.activeElement!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+ expect(root.classList.contains("expanded")).toBe(false);
+});
+it("keeps edits made while the sketch to open is still being read",async()=>{
+ const r=rig();const history=withHistory(r,[{id:"d1",name:"Logo",kind:"draft",at:1,thumb:null}]);let read:(s:string)=>void=()=>{};
+ history.scene=vi.fn(()=>new Promise<string>(resolve=>{read=resolve;}));
+ const root=await r.open();r.edit("first");root.querySelector<HTMLButtonElement>('[aria-label="Open draft sketch Logo"]')!.click();await flush();
+ expect(vi.mocked(history.keep).mock.calls[0][0].scene).toBe(scene("first"));
+ r.edit("second");read(scene("logo"));await flush();
+ expect(vi.mocked(history.keep).mock.calls[1][0]).toEqual({id:"new-1",name:"",kind:"draft",scene:scene("second")});
+ expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("logo"));
+});
+it("records an attached sketch in the history as the draft entry it was kept as",async()=>{
+ const r=rig({scene:scene("saved"),note:"Move the heading",entry:"old-1"});const history=withHistory(r,[{id:"old-1",name:"Move the heading",kind:"draft",at:1,thumb:null}]);
+ const root=await r.open();root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();
+ expect(r.io.attach).toHaveBeenCalledTimes(1);
+ expect(vi.mocked(history.keep).mock.calls[0][0]).toEqual({id:"old-1",name:"Move the heading",kind:"attached",scene:scene("saved")});
+ expect(inlineSketch("p1")).toBeNull();
+});
+it("keeps a draft restored from disk into its entry before switching, since it may hold later edits",async()=>{
+ const r=rig({scene:scene("later"),note:"Logo",entry:"d1"});const history=withHistory(r,[{id:"d1",name:"Logo",kind:"draft",at:2,thumb:null},{id:"a1",name:"Button",kind:"attached",at:1,thumb:null}]);
+ const root=await r.open();root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Button"]')!.click();await flush();
+ expect(history.keep).toHaveBeenCalledTimes(1);expect(vi.mocked(history.keep).mock.calls[0][0]).toEqual({id:"d1",name:"Logo",kind:"draft",scene:scene("later")});
+ expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("kept-a1"));
+});
+it("a sketch reopened from the history can be added to the Library as it was reopened",async()=>{
+ const r=rig();withHistory(r,[{id:"a1",name:"Red button",kind:"attached",at:2,thumb:null}]);
+ const root=await r.open();const snapshot=root.querySelector<HTMLButtonElement>(".sketch-snapshot")!;
+ expect(snapshot.disabled).toBe(true);
+ root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Red button"]')!.click();await flush();
+ expect(snapshot.disabled).toBe(false);snapshot.click();
+ expect(vi.mocked(r.io.snapshot).mock.calls[0][0]).toEqual({scene:scene("kept-a1"),note:"Red button"});
+});
 const discardX=(root:HTMLElement)=>root.querySelector<HTMLButtonElement>('button.sketch-discard[aria-label="Discard sketch"]')!;
 const dialogButton=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>("dialog.confirm-dialog button")].find(b=>b.textContent===label)!;
 it("closes an untouched sketch from the header X without asking, and deletes its draft",async()=>{
@@ -75,6 +222,14 @@ it("asks once before discarding a drawing, and Cancel keeps it",async()=>{
  expect(inlineSketch("p1")).toBe(root);expect(vi.mocked(r.io.save).mock.calls.some(([draft])=>draft===null)).toBe(false);
  discardX(root).click();dialogButton("Discard sketch").click();await flush();
  expect(inlineSketch("p1")).toBeNull();expect(vi.mocked(r.io.save).mock.calls.at(-1)).toEqual([null]);expect(hasSketchDrafts()).toBe(false);
+});
+it("discards an expanded sketch: the question keeps its focus, Cancel leaves the sketch expanded, and focus is free afterwards",async()=>{
+ const r=rig();const root=await r.open();r.edit("stroke");root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ discardX(root).click();expect(document.activeElement).toBe(dialogButton("Cancel"));
+ dialogButton("Cancel").click();await flush();
+ expect(root.classList.contains("expanded")).toBe(true);expect(document.activeElement).toBe(discardX(root));
+ discardX(root).click();dialogButton("Discard sketch").click();await flush();expect(inlineSketch("p1")).toBeNull();
+ const behind=document.createElement("button");document.body.append(behind);behind.focus();expect(document.activeElement).toBe(behind);
 });
 it("asks before discarding a saved draft that failed to open",async()=>{
  const r=rig({scene:scene("saved"),note:""});r.io.load=vi.fn(async()=>{throw Error("unreadable");});const root=await r.open();
@@ -138,4 +293,16 @@ it("keeps an edit made just before the X when the delete then fails",async()=>{
  await vi.advanceTimersByTimeAsync(0);await flush();
  expect(vi.mocked(r.io.save).mock.calls).toEqual([[null],[{scene:scene("just before"),note:""}]]);
  expect(root.textContent).toContain("Couldn't delete this sketch's saved draft.");
+});
+it("a discard's question says a copy kept in the sketch history stays, and only when there is one",async()=>{
+ const detail=()=>document.querySelector("dialog.confirm-dialog p")!.textContent;
+ // Reopened from disk as a draft kept in the history.
+ const kept=rig({scene:scene("saved"),note:"Move the heading",entry:"h1"});const root=await kept.open();
+ discardX(root).click();
+ expect(detail()).toBe("Its drawing and note are deleted from this Mac. The copy kept in your sketches below stays.");
+ document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-cancel")!.click();
+ dropSketches(new Set());
+ const fresh=rig({scene:scene("saved"),note:"Move the heading"});const other=await fresh.open();
+ discardX(other).click();
+ expect(detail()).toBe("Its drawing and note are deleted from this Mac.");
 });

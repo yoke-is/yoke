@@ -70,7 +70,7 @@ pub trait Server {
 }
 
 /// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
-/// status but named none), or none when it couldn't be asked.
+/// status but named none), or none when it couldn't be asked or its answer couldn't be read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: Option<String>,
@@ -81,7 +81,10 @@ impl Refusal {
     /// Whether the server may have done what was asked all the same: no answer came, or none Yoke
     /// could read.
     pub(crate) fn maybe_done(&self) -> bool {
-        self.code.is_none() && [NO_ANSWER, UNSURE].iter().any(|s| self.why.starts_with(s))
+        self.code.is_none()
+            && [NO_ANSWER, UNSURE, UNREAD_WRITE]
+                .iter()
+                .any(|s| self.why.starts_with(s))
     }
 }
 
@@ -101,6 +104,10 @@ const NO_ANSWER: &str = "Yoke can't reach the project server";
 /// How a refusal starts when an answer came that doesn't say whether an earlier send was taken.
 const UNSURE: &str = "The project server may have done that already";
 
+/// The refusal of a write whose answer couldn't be read.
+const UNREAD_WRITE: &str =
+    "Yoke couldn't read the project server's answer, so it can't tell whether that change was made.";
+
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
     url: String,
@@ -113,6 +120,17 @@ impl Project {
             url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
             token,
         }
+    }
+}
+
+/// What the person is told when the server answered and its answer couldn't be read. A write may
+/// have been made, so these words don't say it failed; a caller that shows them may put its own
+/// words first (the Board's "Couldn't change …").
+fn unreadable(method: &str) -> &'static str {
+    if method == "GET" {
+        "Yoke couldn't read the project server's answer. Try again in a moment."
+    } else {
+        UNREAD_WRITE
     }
 }
 
@@ -152,13 +170,10 @@ impl Server for Project {
             let failed = match answer {
                 Ok(r) => {
                     return r.into_json().map_err(|e| {
-                        if writes {
-                            unsure(&format!("Yoke couldn't read its answer: {e}"))
-                        } else {
-                            unasked(format!(
-                                "Yoke couldn't read the project server's answer: {e}"
-                            ))
-                        }
+                        crate::applog::write(&format!(
+                            "the project server's answer to {method} {path} couldn't be read: {e}"
+                        ));
+                        unasked(unreadable(method).into())
                     })
                 }
                 Err(ureq::Error::Status(401, _)) if sent => {
