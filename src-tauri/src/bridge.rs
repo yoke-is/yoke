@@ -59,10 +59,6 @@ pub enum BridgeError {
     Unconfirmed(String),
 }
 
-/// Why a cancel didn't go, when the message's file can't be removed from the waiting folder.
-pub const NOT_WITHDRAWN: &str =
-    "Yoke couldn't take that message back from the agent, so it isn't cancelled. Try again.";
-
 impl std::fmt::Display for BridgeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -87,6 +83,10 @@ impl From<std::io::Error> for BridgeError {
         BridgeError::Store(e.to_string())
     }
 }
+
+/// Why a cancel didn't go, when the message's file can't be removed from the waiting folder.
+pub const NOT_WITHDRAWN: &str =
+    "Yoke couldn't take that message back from the agent, so it isn't cancelled. Try again.";
 
 pub type Result<T> = std::result::Result<T, BridgeError>;
 
