@@ -627,10 +627,18 @@ mod tests {
                 "Thanks".into(),
             )
         };
-        for id in ["own", "own#0", "quoting", "quoting#0", "about-own"] {
+        for id in [
+            "own",
+            "own#0",
+            "quoting",
+            "quoting#0",
+            "about-own",
+            "thread-own",
+            "thread-quoting",
+        ] {
             assert_eq!(share(id).err().as_deref(), Some(MESSAGE_PRIVATE), "{id}");
         }
-        for id in ["plain", "plain#0", "about-plain"] {
+        for id in ["plain", "plain#0", "about-plain", "thread-plain"] {
             assert_eq!(share(id).unwrap().text, "Thanks", "{id}");
         }
         // A thread that can't be read may hold a private one.

@@ -140,8 +140,10 @@ pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> boo
 }
 
 /// Whether message `key` of the thread `events` stays with the host (`host_only`): a message's id,
-/// with "#" and the reply's place for an answer to it, as the window names a row.
+/// with "#" and the reply's place for an answer to it, as the window names a row, or with "thread-"
+/// before it for the thread under it (`threadLinkId` in src/threadLogic.ts).
 pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
+    let key = key.strip_prefix("thread-").unwrap_or(key);
     let id = key.split('#').next().unwrap_or_default();
     let ids = private_ids(events);
     ids.contains(id)
