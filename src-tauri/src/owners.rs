@@ -460,6 +460,7 @@ mod tests {
             name: name.into(),
             email: email.into(),
             photo: None,
+            ring: None,
             org: None,
             org_name: None,
         }

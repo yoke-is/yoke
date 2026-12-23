@@ -1326,10 +1326,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "stop_all",
     "stop_state",
     "stop_suspended_kitchens",
-    // The signed-in person's own name and photo, changed only when they press Save.
+    // The signed-in person's own name, photo and colour, changed only when they press Save.
     "auth_remove_photo",
     "auth_set_name",
     "auth_set_photo",
+    "auth_set_ring",
     "claude_pointer_offer",
     "front_desks",
     "has_beads",

@@ -604,8 +604,8 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     state.joined?.host_id,
     // The viewer's own colour, on mentions of them.
     ownRing(),
-    // The other people's names and photos, on their messages to the host.
-    isGuestIn(p.id) ? null : (roomMembers(p) ?? []).map((m) => [m.id, m.name, m.photo ?? null]),
+    // The other people's names, photos and colours, on their messages to the host.
+    isGuestIn(p.id) ? null : (roomMembers(p) ?? []).map((m) => [m.id, m.name, m.photo ?? null, m.ring ?? null]),
     !!photoAt(state.joined?.host?.photo),
   ]);
 }

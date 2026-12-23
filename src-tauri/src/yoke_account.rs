@@ -1,19 +1,23 @@
-//! A person's Yoke account through the relay: their own name and photo, which Clerk keeps, and
+//! A person's Yoke account through the relay: their own name, photo and colour, which Clerk keeps, and
 //! deleting it (`DELETE /api/account`). To delete, the relay purges their Memory at Sparkle first
 //! and deletes their Clerk user only once that worked. Every failure is told in fixed words:
 //! nothing the relay or its upstreams said is shown.
 use std::time::Duration;
 
-/// A person's own name and photo, as Clerk keeps them.
+/// A person's own name, photo and colour, as Clerk keeps them.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Profile {
     /// Empty when they never set one.
     pub name: String,
     /// Where their photo is, when they have one.
     pub photo: Option<String>,
+    /// The colour of their ring (`src/ringChoice.ts`), when they chose one. A relay from before
+    /// colours never says.
+    #[serde(default)]
+    pub ring: Option<String>,
 }
 
-/// The name and photo of the person `token` belongs to.
+/// The name, photo and colour of the person `token` belongs to.
 pub fn profile(base: &str, token: &str) -> Result<Profile, String> {
     kept(
         request("GET", base, "/api/account", token)?.call(),
@@ -31,6 +35,15 @@ pub fn set_name(base: &str, token: &str, name: &str) -> Result<Profile, String> 
     kept(
         ask.send_json(serde_json::json!({ "name": name })),
         NAME_REFUSED,
+    )
+}
+
+/// Save `ring` as the person's colour. The relay says which ones may be chosen.
+pub fn set_ring(base: &str, token: &str, ring: &str) -> Result<Profile, String> {
+    let ask = request("PATCH", base, "/api/account", token)?;
+    kept(
+        ask.send_json(serde_json::json!({ "ring": ring })),
+        RING_REFUSED,
     )
 }
 
@@ -101,6 +114,7 @@ const NOT_READ: &str = "Yoke couldn't read that project. Try again.";
 /// A project's whole Board comes in one answer.
 const READ_MAX_BYTES: u64 = 256 * 1024 * 1024;
 const NAME_REFUSED: &str = "That name wasn't accepted. Try another.";
+const RING_REFUSED: &str = "That color wasn't accepted. Try another.";
 const PHOTO_REFUSED: &str = "That picture wasn't accepted. Try another.";
 const UNREACHABLE: &str =
     "Yoke couldn't reach its account service. Check your connection and try again.";
@@ -418,6 +432,7 @@ mod tests {
             for e in [
                 profile(base, "at"),
                 set_name(base, "at", "Ada"),
+                set_ring(base, "at", "#7c3aed"),
                 set_photo(base, "at", JPEG),
                 remove_photo(base, "at"),
             ] {
@@ -432,6 +447,7 @@ mod tests {
         let p = Profile {
             name: name.into(),
             photo: photo.map(str::to_string),
+            ring: None,
         };
         let body = serde_json::json!({"name": name, "photo": photo}).to_string();
         (p, body)
@@ -475,6 +491,27 @@ mod tests {
                 "{typed:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_colour_is_sent_alone_and_read_back() {
+        let kept = r##"{"name":"Ada","photo":null,"ring":"#7c3aed"}"##;
+        let (base, got) = serve("200 OK", kept);
+        let p = set_ring(&base, "at-123", "#7c3aed").unwrap();
+        assert_eq!(p.ring.as_deref(), Some("#7c3aed"));
+        let (head, body) = got.recv().unwrap();
+        assert!(
+            head.starts_with("PATCH /api/account HTTP/1.1\r\n"),
+            "{head}"
+        );
+        let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sent, serde_json::json!({"ring": "#7c3aed"}));
+        // A relay from before colours takes it for a bad name.
+        let (base, _got) = serve("400 Bad Request", r#"{"error":"bad_name"}"#);
+        assert_eq!(
+            set_ring(&base, "at", "#7c3aed"),
+            Err(RING_REFUSED.to_string())
+        );
     }
 
     #[test]

@@ -63,7 +63,7 @@ export function projectPeople(p: Project): Person[] {
   if (isGuestIn(p.id)) {
     const room = state.joined;
     if (!room || room.room !== p.id) return [];
-    const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo, ring: ringFor({ id: room.host_id, name: room.host.name }) }] : [];
+    const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo, ring: ringFor({ ...room.host, id: room.host_id }) }] : [];
     return [...host, { name: room.name, self: true, ring: ownRing() }, ...roomNames(p).map((name) => ({ name }))];
   }
   const members = admittedMembers(p).map((m) => ({ id: m.id, name: m.name, photo: m.photo, ring: ringFor(m) }));

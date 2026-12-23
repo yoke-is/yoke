@@ -294,6 +294,22 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     return person ?? who;
   }
 
+  /** Keep `ring` as the person's colour, as `setName` keeps a name. */
+  async function setRing(expected: string, ring: unknown) {
+    await mustBe(expected);
+    const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "PATCH", headers: { authorization: `Bearer ${await getAccessToken()}`, "content-type": "application/json" }, body: JSON.stringify({ ring }) });
+    if (!r.ok) throw fail("account", r.status === 429 ? "Too many changes just now. Try again in a minute." : "Your color couldn't be changed. Try another.");
+    return withRing(expected, await r.json().catch(() => null));
+  }
+
+  /** The tab's person with the colour the relay says they chose. */
+  async function withRing(expected: string, kept: unknown) {
+    const who = await whoIs();
+    if (!who || who.user_id !== expected) throw fail("account", ACCOUNT_CHANGED);
+    const ring = (kept as { ring?: unknown } | null)?.ring;
+    return (person = { ...who, ring: typeof ring === "string" ? ring : null });
+  }
+
   /** The `auth_*` commands, as the desktop app answers them. */
   async function answer(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
     switch (cmd) {
@@ -304,6 +320,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       case "auth_cancel_sign_in": return;
       case "auth_sign_out": await signOut(); return;
       case "auth_delete_account": return deleteAccount(String(args.expectedUser), args.erases);
+      case "auth_set_ring": return setRing(String(args.expectedUser), args.ring);
       case "auth_set_name": return setName(String(args.expectedUser), args.name);
       case "auth_projects": return ((await read(String(args.expectedUser), "/api/account/projects")) as { projects: unknown }).projects;
       case "auth_project_read": {
@@ -312,6 +329,9 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
         // A relay from before the project server kept memories has none, and answers 404.
         return read(String(args.expectedUser), `/api/projects/${project}/${part}${part === "events" ? `?since=${Number(args.since)}` : ""}`, part === "memories" ? { memories: [] } : undefined);
       }
+      // Their profile, as the desktop app reads it here. The browser doesn't show their own photo.
+      case "auth_photo": await withRing(String(args.expectedUser), await read(String(args.expectedUser), "/api/account"));
+      // falls through
       default: throw fail("not_in_browser", "This isn't available in the browser. Use Yoke for Mac.");
     }
   }

@@ -1,12 +1,15 @@
 // The signed-in person's own photo, and the Edit profile dialog the account menu opens. Clerk
-// keeps the name and the photo; nothing changes, or leaves this Mac, until Save.
+// keeps the name, the photo and the colour; nothing changes, or leaves this Mac, until Save.
 
 import { call, render } from "./app";
 import { closeX } from "./components/closeX";
 import { toast } from "./components/toast";
 import { button, focusKeyed, h } from "./dom";
 import { centredSquare } from "./photoLogic";
+import { ownRing } from "./ownRing";
 import { avatar, picture, type Picture } from "./photos";
+import { ringRefusal } from "./ringChoice";
+import { RING_COLOURS } from "./ringLogic";
 import { accountFailure, personEdited, rereadPerson, shownName, signedInPerson, type Person } from "./signin";
 import { stop } from "./stop";
 
@@ -20,9 +23,20 @@ const FILE_MAX = 50_000_000;
 /** The signed-in person's photo, read once for each sign-in. */
 let own: { user: string; picture: Picture } | null = null;
 
+/** Read `user`'s profile: gives their photo, and leaves their colour on the signed-in person. */
+async function readProfile(user: string): Promise<string | null> {
+  try {
+    return await call<string | null>("auth_photo", { expectedUser: user });
+  } finally {
+    // The colour came with the address, even when the photo itself couldn't be read.
+    const now = await call<Person | null>("auth_person").catch(() => null);
+    if (now?.user_id === user) personEdited(now);
+  }
+}
+
 function ownPicture(): Picture | null {
   const user = signedInPerson()?.user_id;
-  if (own?.user !== user) own = user ? { user, picture: picture(async () => call<string | null>("auth_photo", { expectedUser: user })) } : null;
+  if (own?.user !== user) own = user ? { user, picture: picture(() => readProfile(user)) } : null;
   return own?.picture ?? null;
 }
 
@@ -39,6 +53,8 @@ interface Draft {
   file: HTMLInputElement;
   /** The picture to save, null to remove the one there is, undefined to leave it alone. */
   photo: string | null | undefined;
+  /** The colour to save, undefined to leave it alone. */
+  ring: string | undefined;
   busy: "opening" | "saving" | null;
   error: string | null;
 }
@@ -52,7 +68,7 @@ export function openProfile() {
   if (!p || draft) return;
   const name = h("input", { type: "text", maxlength: String(NAME_MAX), autocomplete: "off", spellcheck: "false" });
   const file = h("input", { type: "file", accept: "image/*", hidden: "", "aria-hidden": "true" });
-  const d: Draft = { owner: p.user_id, before: shownName(p), name, file, photo: undefined, busy: null, error: null };
+  const d: Draft = { owner: p.user_id, before: shownName(p), name, file, photo: undefined, ring: undefined, busy: null, error: null };
   name.value = d.before;
   focusKeyed(name, NAME);
   file.addEventListener("change", () => void choose(d));
@@ -140,6 +156,10 @@ async function save(d: Draft) {
       // Saved: if the name is refused, the next Save sends only that.
       d.photo = undefined;
     }
+    if (d.ring !== undefined) {
+      personEdited(await edit("auth_set_ring", { ring: d.ring }));
+      d.ring = undefined;
+    }
     if (typed !== d.before) {
       const after = await edit("auth_set_name", { name: typed });
       personEdited(after);
@@ -154,6 +174,47 @@ async function save(d: Draft) {
   d.busy = null;
   if (d.error) render();
   else close();
+}
+
+/** What each of the starting colours is called. */
+const RING_NAMES: Record<(typeof RING_COLOURS)[number], string> = {
+  "#7c3aed": "Purple",
+  "#0284c7": "Blue",
+  "#c026d3": "Magenta",
+  "#92400e": "Brown",
+  "#475569": "Gray",
+  "#be185d": "Pink",
+  "#4338ca": "Indigo",
+};
+
+const REFUSED = {
+  green: "Green is for agents, so it's easy to tell who said what. Choose another color.",
+  pale: "That color is too pale to see. Choose a darker one.",
+};
+
+function chooseRing(d: Draft, ring: string) {
+  if (d.busy) return;
+  const why = ringRefusal(ring);
+  d.error = why && REFUSED[why];
+  if (!why) d.ring = ring;
+  render();
+}
+
+/** The colours to pick from, and any other. */
+function ringPicker(d: Draft, now: string): HTMLElement {
+  const preset = (RING_COLOURS as readonly string[]).includes(now);
+  const swatches = RING_COLOURS.map((c) => {
+    const pick = focusKeyed(h("input", { type: "radio", name: "profile-ring", value: c, "aria-label": RING_NAMES[c], title: RING_NAMES[c], style: `--ring: ${c}` }), `profile:ring:${c}`, NAME);
+    pick.checked = c === now;
+    pick.disabled = !!d.busy;
+    pick.addEventListener("change", () => chooseRing(d, c));
+    return pick;
+  });
+  const other = focusKeyed(h("input", { type: "color", "aria-label": "Another color", title: "Another color", class: preset ? "" : "chosen" }), "profile:ring:other", NAME);
+  other.value = now;
+  other.disabled = !!d.busy;
+  other.addEventListener("change", () => chooseRing(d, other.value));
+  return h("fieldset", { class: "profile-ring" }, h("legend", {}, "Color"), h("div", {}, ...swatches, h("label", {}, other, "Other")));
 }
 
 /** The Edit profile dialog, while it is open. */
@@ -185,13 +246,15 @@ export function profileOverlay(): HTMLElement | null {
   for (const b of [choosePhoto, remove, go]) if (b) b.disabled = !!d.busy;
   cancel.disabled = d.busy === "saving";
   d.name.readOnly = d.busy === "saving";
+  const ring = d.ring ?? ownRing();
   const form = h(
     "form",
     {},
-    h("div", { class: "profile-photo" }, avatar(d.name.value.trim() || d.before, shown), choosePhoto, remove, d.file),
+    h("div", { class: "profile-photo" }, avatar(d.name.value.trim() || d.before, shown, ring), choosePhoto, remove, d.file),
     unread ? alert(stop.state?.stopped ? "Your photo isn't loaded while everything is stopped." : "Your photo couldn't be loaded.") : null,
     h("label", { class: "profile-name" }, h("span", {}, "Name"), d.name),
-    h("p", { class: "help" }, "People in projects you share or join see your name and photo."),
+    ringPicker(d, ring),
+    h("p", { class: "help" }, "People in projects you share or join see your name, photo and color."),
     d.error ? alert(d.error) : null,
     h("div", { class: "actions" }, cancel, go),
   );

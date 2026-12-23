@@ -336,6 +336,28 @@ describe("commands", () => {
   });
 });
 
+describe("the person's color", () => {
+  it("is kept on the account through the relay, and the tab's person carries it", async () => {
+    const s = setup();
+    await signIn(s);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ name: "Ana Lima", photo: null, ring: "#7c3aed" }));
+    expect(await s.auth.answer("auth_set_ring", { expectedUser: "user_1", ring: "#7c3aed" })).toMatchObject({ user_id: "user_1", ring: "#7c3aed" });
+    const patch = s.c.fetch.mock.calls.find(([u, init]) => u === "https://relay.test/api/account" && init?.method === "PATCH")!;
+    expect(patch[1]).toMatchObject({ body: JSON.stringify({ ring: "#7c3aed" }) });
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ error: "bad_ring" }, { status: 400 }));
+    await expect(s.auth.answer("auth_set_ring", { expectedUser: "user_1", ring: "#2a8f52" })).rejects.toMatchObject({ kind: "account", message: "Your color couldn't be changed. Try another." });
+    expect(await s.auth.answer("auth_person")).toMatchObject({ ring: "#7c3aed" });
+  });
+
+  it("is read with their profile, though the browser has no photo to show", async () => {
+    const s = setup();
+    await signIn(s);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ name: "Ana Lima", photo: "https://img.clerk.com/a", ring: "#0284c7" }));
+    await expect(s.auth.answer("auth_photo", { expectedUser: "user_1" })).rejects.toMatchObject({ kind: "not_in_browser" });
+    expect(await s.auth.answer("auth_person")).toMatchObject({ name: "Ana Lima", ring: "#0284c7" });
+  });
+});
+
 describe("auth_set_name", () => {
   it("keeps the name on the account through the relay, and the tab's person carries it", async () => {
     const s = setup();

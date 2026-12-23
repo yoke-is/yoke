@@ -124,7 +124,7 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
     "div",
     { class: "room" },
     controls,
-    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photo(host.photo), null, ringFor({ id: state.joined?.host_id, name: host.name })), ` ${host.name} · Owner · runs this project`) : null,
+    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photo(host.photo), null, ringFor({ ...host, id: state.joined?.host_id })), ` ${host.name} · Owner · runs this project`) : null,
     ...(people ?? [])
       .filter((m) => m.id !== me)
       .map((m) => {

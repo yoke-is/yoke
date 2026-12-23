@@ -83,6 +83,9 @@ pub struct Frame {
     /// A relay `member` frame: where the member's photo is, when they have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo: Option<String>,
+    /// A relay `member` frame: the colour they chose, when they have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring: Option<String>,
     /// A relay `member` frame's role for the new member, from the invite they redeemed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<RoomRole>,
@@ -240,6 +243,10 @@ pub struct Member {
     /// Where their photo is, when they have one, as the relay last said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo: Option<String>,
+    /// The colour they chose, when they have, as the relay last said. The window checks it before
+    /// drawing it (`src/ringChoice.ts`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring: Option<String>,
     /// Set by the host's own Admit (D13), or by the relay's word only where the host's own act
     /// stands behind it: a live link of theirs (`link_admits`) or an email invite (`by` an address).
     #[serde(default)]
@@ -265,6 +272,8 @@ pub struct LeftDomain {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring: Option<String>,
     pub domain: String,
 }
 
@@ -2131,7 +2140,7 @@ impl HostRoom {
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
                     self.room.left_domain.retain(|l| l.id != *id);
-                    self.joined(id, name, f.photo.clone(), role);
+                    self.joined(id, name, (f.photo.clone(), f.ring.clone()), role);
                     // An email invite or a sharing domain is made only by the project's creator,
                     // on the project server, which lets its address's owner, or someone with a
                     // verified mailbox at the domain, in with no Admit. Neither carries a room key.
@@ -4171,7 +4180,7 @@ impl HostRoom {
             if (m.returning || unrecorded) && fresh {
                 self.came_back(&m.id);
             }
-            self.joined(&m.id, &m.name, m.photo, m.role);
+            self.joined(&m.id, &m.name, (m.photo, m.ring), m.role);
             if fresh && !m.admitted {
                 if let Some(x) = self.room.members.iter_mut().find(|x| x.id == m.id) {
                     x.admitted = false;
@@ -4652,8 +4661,14 @@ impl HostRoom {
     }
 
     /// A member the relay reports, unadmitted until the host admits them. Reported again, they
-    /// keep their place under the name, photo and role the relay now gives.
-    fn joined(&mut self, id: &str, name: &str, photo: Option<String>, role: RoomRole) {
+    /// keep their place under the name, photo, colour and role the relay now gives.
+    fn joined(
+        &mut self,
+        id: &str,
+        name: &str,
+        (photo, ring): (Option<String>, Option<String>),
+        role: RoomRole,
+    ) {
         if self.room.revoked.iter().any(|r| r == id) {
             return;
         }
@@ -4663,6 +4678,7 @@ impl HostRoom {
             Some(x) => {
                 old = Some((std::mem::replace(&mut x.name, name.clone()), x.admitted));
                 x.photo = photo;
+                x.ring = ring;
                 // More power than the host admitted them with: a link meant for someone
                 // else, perhaps. They wait for Admit again.
                 if role.rank() > x.role.rank() {
@@ -4674,6 +4690,7 @@ impl HostRoom {
                 id: id.into(),
                 name: name.clone(),
                 photo,
+                ring,
                 admitted: false,
                 role,
                 returning: false,
@@ -5612,6 +5629,7 @@ impl HostRoom {
             id: m.id,
             name: m.name,
             photo: m.photo,
+            ring: m.ring,
             domain: domain.into(),
         });
         let over = self.room.left_domain.len().saturating_sub(LEFT_DOMAIN_KEPT);
@@ -6889,6 +6907,9 @@ pub struct SharedHost {
     /// Where their photo is, when they have one.
     #[serde(default)]
     pub photo: Option<String>,
+    /// The colour they chose, when they have.
+    #[serde(default)]
+    pub ring: Option<String>,
     /// Their account id, which stays on the host's Mac: never sent, so a guest's copy has none
     /// and only the host's can match an agent's owner to them.
     #[serde(skip)]
@@ -6925,18 +6946,26 @@ fn holds_address(name: &str) -> bool {
     })
 }
 
-/// The name and photo in the host's profile while they are signed in, else the name of the Mac's
+/// The name, photo and colour in the host's profile while they are signed in, else the name of the Mac's
 /// account (`mac`). What Yoke records stays under the Mac's: tasks and picks are matched by it.
 fn shared_host(signed_in: Option<crate::auth::Person>, mac: &str) -> SharedHost {
-    let (name, photo, user) = signed_in
-        .map(|p| (crate::chat::display_name(&p.name), p.photo, Some(p.user_id)))
+    let (name, photo, ring, user) = signed_in
+        .map(|p| {
+            let name = crate::chat::display_name(&p.name);
+            (name, p.photo, p.ring, Some(p.user_id))
+        })
         .unwrap_or_default();
     let name = if name.is_empty() || holds_address(&name) {
         mac.into()
     } else {
         name
     };
-    SharedHost { name, photo, user }
+    SharedHost {
+        name,
+        photo,
+        ring,
+        user,
+    }
 }
 
 /// How an Owner's agent's kind (`OWNER_RUNTIMES`) reads.
@@ -9119,6 +9148,7 @@ pub(crate) mod tests {
         SharedHost {
             name: "DROdio".into(),
             photo: Some("https://img.clerk.com/dan".into()),
+            ring: Some("#7c3aed".into()),
             user: Some("user_1".into()),
         }
     }
@@ -9131,13 +9161,15 @@ pub(crate) mod tests {
             name: name.into(),
             email: "dan@example.com".into(),
             photo: host.photo.clone(),
+            ring: host.ring.clone(),
             org: None,
             org_name: None,
         };
         assert_eq!(shared_host(Some(signed_in("DROdio")), "Dan Rodio"), host);
         // Someone who never set a name goes by the Mac's, never by their email.
-        let by_mac = |photo, user: Option<&str>| SharedHost {
+        let by_mac = |photo: Option<String>, user: Option<&str>| SharedHost {
             name: "Dan Rodio".into(),
+            ring: photo.as_ref().and(host.ring.clone()),
             photo,
             user: user.map(Into::into),
         };
@@ -9165,7 +9197,7 @@ pub(crate) mod tests {
             agents: vec![],
         };
         let sent = shared_agents(st, "", &BTreeMap::new(), &host);
-        let shown = serde_json::json!({"name": "DROdio", "photo": host.photo});
+        let shown = serde_json::json!({"name": "DROdio", "photo": host.photo, "ring": "#7c3aed"});
         assert_eq!(sent["host"], shown);
     }
 
@@ -11319,6 +11351,7 @@ pub(crate) mod tests {
                 id: "m8".into(),
                 name: "Ada".into(),
                 photo: None,
+                ring: None,
                 domain: "ibm.com".into()
             }]
         );
@@ -11460,7 +11493,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_members_photo_follows_what_the_relay_last_said_and_is_kept_with_the_room() {
+    fn a_members_photo_and_colour_follow_what_the_relay_last_said_and_are_kept_with_the_room() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
@@ -11477,12 +11510,18 @@ pub(crate) mod tests {
         let ada = Some("https://img.clerk.com/a".to_string());
         let seq = h.room.last_seq;
         assert_eq!(
-            told(&mut h, seq + 1, r#","photo":"https://img.clerk.com/a""#),
+            told(
+                &mut h,
+                seq + 1,
+                r##","photo":"https://img.clerk.com/a","ring":"#7c3aed""##
+            ),
             ada
         );
+        assert_eq!(h.room.members[0].ring.as_deref(), Some("#7c3aed"));
         let saved = std::fs::read_to_string(path(d.path(), "P")).unwrap();
-        assert!(saved.contains("https://img.clerk.com/a"));
+        assert!(saved.contains("https://img.clerk.com/a") && saved.contains("#7c3aed"));
         assert_eq!(told(&mut h, seq + 2, ""), None, "a removed photo is gone");
+        assert_eq!(h.room.members[0].ring, None);
         // The relay's list, read after each connect, says the same.
         let listed = |photo: &str| -> Vec<Member> {
             serde_json::from_str(&format!(
@@ -11492,10 +11531,14 @@ pub(crate) mod tests {
         };
         h.merge(listed(r#""https://img.clerk.com/a""#));
         assert_eq!(h.room.members[0].photo, ada);
-        h.merge(listed("null"));
+        let mut list = listed("null");
+        list[0].ring = Some("#0284c7".into());
+        h.merge(list);
         assert_eq!(h.room.members[0].photo, None);
+        assert_eq!(h.room.members[0].ring.as_deref(), Some("#0284c7"));
         // A room or a host's answer from before photos reads as having none.
         let old: Member = serde_json::from_str(r#"{"id":"m1","name":"Sam"}"#).unwrap();
+        assert!(!serde_json::to_string(&old).unwrap().contains("ring"));
         assert_eq!(old.photo, None);
         assert!(!serde_json::to_string(&old).unwrap().contains("photo"));
     }
@@ -13409,7 +13452,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
-        h.joined("user_ana", "Ana", None, RoomRole::Owner);
+        h.joined("user_ana", "Ana", (None, None), RoomRole::Owner);
         // Ana, an Owner, makes the Viewer link and later revokes it; the host makes Collaborator's.
         h.link_by(
             RoomRole::Viewer,
@@ -13517,7 +13560,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
-        h.joined("user_ana", "Ana", None, RoomRole::Owner);
+        h.joined("user_ana", "Ana", (None, None), RoomRole::Owner);
         h.keyless_invite_by("i1", "s", Maker::Owner("user_ana".into()));
         h.keyless_invite("i2", "s");
         relay.held.borrow_mut().extend([
@@ -14448,7 +14491,7 @@ pub(crate) mod tests {
     fn a_moved_room_keeps_its_key_and_members_and_none_of_the_old_invites() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
-        h.joined("user_a", "Ana", None, RoomRole::Owner);
+        h.joined("user_a", "Ana", (None, None), RoomRole::Owner);
         h.room.invites.push("old-invite".into());
         h.room.last_seq = 40;
         let r = h.room.moved_to(

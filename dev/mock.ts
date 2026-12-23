@@ -779,7 +779,7 @@ const bead = (b: Record<string, unknown>) => ({
 
 // `?noname`: the person never set a name, so their email's first part stands in for it.
 const MOCK_PERSON = { user_id: "user_mock", name: params.has("noname") ? "" : params.has("firstsignin") ? "DROdio" : "Ana Lee", email: params.has("noname") ? "drodio@example.com" : "ana@example.com", org: params.has("noteam") ? null : "org_mock", org_name: params.has("noteam") ? null : params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
-let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
+let person: (typeof MOCK_PERSON & { ring?: string }) | null = params.has("signedin") ? MOCK_PERSON : null;
 /** The signed-in person's photo: `?ownphoto` starts with one. */
 let ownPhoto = params.has("ownphoto") ? mockFace(5) : null;
 let inviteTaken = false;
@@ -1718,10 +1718,12 @@ mockIPC(async (cmd, args) => {
       return ownPhoto;
     case "auth_set_name":
     case "auth_set_photo":
+    case "auth_set_ring":
     case "auth_remove_photo":
       await new Promise((r) => setTimeout(r, 400));
       if (a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       if (cmd === "auth_set_name") person = { ...person!, name: String(a.name) };
+      else if (cmd === "auth_set_ring") person = { ...person!, ring: String(a.ring) };
       else ownPhoto = cmd === "auth_set_photo" ? `data:image/jpeg;base64,${a.jpeg}` : null;
       return person;
     case "person_photo":
