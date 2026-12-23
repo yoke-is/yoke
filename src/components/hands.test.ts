@@ -10,6 +10,8 @@ vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => v
 const marks = vi.hoisted(() => new Map<string, Map<string, { epic: boolean }>>());
 vi.mock("../chat", () => ({ chat: { beadIds: new Map(), beadMarks: marks } }));
 vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
+const arrival = vi.hoisted(() => ({ leaveInboxFor: vi.fn() }));
+vi.mock("./inboxArrival", () => arrival);
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
@@ -134,6 +136,21 @@ it("leaves the Inbox for the prompt's project chat before its live view", async 
   await hands.refreshHands(true); draw(hands);
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Approve once")!.click();
   expect([app.setMode.mock.lastCall?.[0], app.select.mock.lastCall?.[0], app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "p", "chat"]);
+});
+it("notes the project an item's task or an agent's live choice opens, while the Inbox is still the page", async () => {
+  const { beadChip } = await import("./beadChip");
+  const hands = await import("./hands");
+  live.open.set("p", [{ id: "cut-off" }]);
+  app.call.mockResolvedValue(snap([{ ...item, source: "task/p/t-1" }]));
+  await hands.refreshHands(true); draw(hands);
+  const task = () => vi.mocked(beadChip).mock.lastCall![2]!.beforeOpen!();
+  const choice = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Approve once")!.click();
+  for (const open of [task, choice]) {
+    arrival.leaveInboxFor.mockReset(); app.setMode.mockReset();
+    open();
+    expect(arrival.leaveInboxFor.mock.calls).toEqual([["p"]]);
+    expect(arrival.leaveInboxFor.mock.invocationCallOrder[0]).toBeLessThan(app.setMode.mock.invocationCallOrder[0]);
+  }
 });
 it("rejects a stale read started while completion is being saved", async () => {
   const hands = await import("./hands");

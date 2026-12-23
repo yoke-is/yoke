@@ -26,6 +26,8 @@ const channels = vi.hoisted(() => ({
   showChannel: vi.fn(),
 }));
 vi.mock("./channelsPanel", () => channels);
+const arrival = vi.hoisted(() => ({ leaveInboxFor: vi.fn() }));
+vi.mock("./inboxArrival", () => arrival);
 
 const detail: BeadDetail = {
   bead: { id: "yoke-9", title: "Merge the release", status: "open", priority: 1, issue_type: "task", labels: ["needs-you"], assignee: "vale", dependencies: [] } as unknown as BeadDetail["bead"],
@@ -33,6 +35,7 @@ const detail: BeadDetail = {
 };
 
 beforeEach(() => {
+  arrival.leaveInboxFor.mockReset();
   app.call.mockReset();
   app.render.mockReset();
   app.select.mockReset();
@@ -296,6 +299,9 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
   expect(app.select).toHaveBeenCalledWith("p");
   expect(inboxCardOverlay()).toBeNull();
+  // The chat it opens names its project, noted while the Inbox was still the page.
+  expect(arrival.leaveInboxFor).toHaveBeenCalledWith("p");
+  expect(arrival.leaveInboxFor.mock.invocationCallOrder[0]).toBeLessThan(app.setMode.mock.invocationCallOrder[0]);
   expect(discuss).not.toHaveBeenCalled();
   el.remove();
 

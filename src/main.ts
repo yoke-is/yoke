@@ -42,6 +42,7 @@ import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chat
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
+import { arrivalBar } from "./components/inboxArrival";
 import { dmPanel } from "./components/dmPanel";
 import { clearForSupport, supportDmPanel } from "./components/supportDmPanel";
 import { offerSupportDm, startSupportPolling } from "./supportDm";
@@ -338,7 +339,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   }
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
-    compact ? bar : nav, compact ? nav : bar, main, panel, thread, taskPanel,
+    compact ? bar : nav, compact ? nav : bar, arrivalBar(p), main, panel, thread, taskPanel,
     settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side ? paneHandle("panel") : null), liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
