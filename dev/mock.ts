@@ -1147,6 +1147,10 @@ function headerSize(data: string): string {
   }
   return "";
 }
+/** Where an event is in the thread, for an image's reference: its index, or the `line` it was
+ *  seeded with. The app's own thread file only grows, so a place there never changes; a check that
+ *  puts an event in the middle seeds each with its line. */
+const lineOf = (e: ChatEvent, at: number) => (e as { line?: number }).line ?? at;
 /** The events at `from` on in thread `id` as the window gets them: each image a reference
  *  (`yoke-image:<thread>.<index>.<n>.<length>[.<width>.<height>]`), as chat.rs's
  *  `refer_images` sends them. */
@@ -1155,7 +1159,7 @@ function referImages(id: string, events: ChatEvent[], from = 0): ChatEvent[] {
     let n = 0;
     const refer = (text: string) => text.split("\n").map((line) => {
       const m = IMAGE_LINE.exec(line.trim());
-      return m ? `![${m[1]}](yoke-image:${id}.${from + i}.${n++}.${m[2].length}${headerSize(m[2])})` : line;
+      return m ? `![${m[1]}](yoke-image:${id}.${lineOf(e, from + i)}.${n++}.${m[2].length}${headerSize(m[2])})` : line;
     }).join("\n");
     const x = { ...e } as ChatEvent & { text?: string; context?: string };
     if (typeof x.text === "string") x.text = refer(x.text);
@@ -1166,7 +1170,7 @@ function referImages(id: string, events: ChatEvent[], from = 0): ChatEvent[] {
 /** The data URL a reference stands for. */
 function referredImage(reference: string): string {
   const [id, at, n] = reference.replace(/^yoke-image:/, "").split(".");
-  const e = thread(id)[Number(at)] as (ChatEvent & { text?: string; context?: string }) | undefined;
+  const e = thread(id).find((e, i) => lineOf(e, i) === Number(at)) as (ChatEvent & { text?: string; context?: string }) | undefined;
   const images = [e?.text, e?.context].flatMap((t) => (t ?? "").split("\n").map((l) => IMAGE_LINE.exec(l.trim())?.[2]).filter((d): d is string => !!d));
   const data = images[Number(n)];
   if (!data) throw { kind: "not_found", message: "That image is no longer in this thread." };
