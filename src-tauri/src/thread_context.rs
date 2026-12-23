@@ -66,6 +66,163 @@ pub(crate) fn requested(context: Option<&str>) -> Result<Option<String>> {
     Ok(Some(value["id"].as_str().unwrap().to_string()))
 }
 
+pub(crate) struct TicketContext {
+    pub hint: String,
+    pub quote: Option<String>,
+}
+
+pub(crate) struct Selection {
+    pub source: String,
+    pub image: Option<usize>,
+    pub quote: Option<String>,
+}
+
+/// Keep the stored spelling and punctuation, even when the window quoted rendered Markdown.
+fn verified_excerpt(stored: &str, preview: &str) -> Option<String> {
+    let preview = preview
+        .strip_suffix("\n[Quote shortened]")
+        .unwrap_or(preview)
+        .trim();
+    if preview.is_empty() {
+        return None;
+    }
+    if let Some(at) = stored.find(preview) {
+        return (preview.len() <= 24_000).then(|| stored[at..at + preview.len()].to_string());
+    }
+    let normalize = |s: &str| {
+        let mut text = String::new();
+        let mut positions = Vec::new();
+        for (at, c) in s.char_indices().filter(|(_, c)| c.is_alphanumeric()) {
+            text.push(c);
+            for _ in 0..c.len_utf8() {
+                positions.push((at, at + c.len_utf8()));
+            }
+        }
+        (text, positions)
+    };
+    let (needle, _) = normalize(preview);
+    if needle.is_empty() {
+        return None;
+    }
+    let (haystack, positions) = normalize(stored);
+    let at = haystack.find(&needle)?;
+    let range = positions[at].0..positions[at + needle.len() - 1].1;
+    (range.len() <= 24_000).then(|| stored[range].to_string())
+}
+
+/// Resolve the display anchor against the records, then mark only a row already admitted to
+/// this conversation. Guest-provided names, extra fields and unmatched excerpts are not copied.
+pub(crate) fn select(events: &[Event], data: &mut Value, context: &str) -> Result<Selection> {
+    let reference = reference(Some(context)).ok_or_else(unavailable)?;
+    let id = reference["id"].as_str().unwrap();
+    let wanted = reference["source"].as_str().unwrap();
+    let (source, text, at, kind, file) = events
+        .iter()
+        .find_map(|event| {
+            let (event_id, source, text, at, kind, file) = match event {
+                Event::Sent { id, text, at, .. } | Event::Steered { id, text, at, .. } => {
+                    (id, format!("message|{id}"), text, at, "message", None)
+                }
+                Event::Posted { id, text, at, .. } => {
+                    (id, format!("posted|{id}"), text, at, "message", None)
+                }
+                Event::Reply {
+                    id,
+                    text,
+                    at,
+                    file,
+                    is_final,
+                    ..
+                } => (
+                    id,
+                    format!("reply|{id}|{file}"),
+                    text,
+                    at,
+                    if *is_final { "answer" } else { "update" },
+                    Some(file),
+                ),
+                Event::Bot {
+                    id, text, at, role, ..
+                } if role == "me" => (id, format!("message|{id}"), text, at, "message", None),
+                Event::Bot {
+                    id,
+                    text,
+                    at,
+                    role,
+                    from,
+                    ..
+                } if role == "bot" => {
+                    let hash = text.encode_utf16().fold(2_166_136_261u32, |h, c| {
+                        (h ^ u32::from(c)).wrapping_mul(16_777_619)
+                    });
+                    let from = serde_json::to_string(from).ok()?;
+                    (
+                        id,
+                        format!(
+                            "bot|{id}|{at}|{from}|{}:{hash}",
+                            text.encode_utf16().count()
+                        ),
+                        text,
+                        at,
+                        "answer",
+                        None,
+                    )
+                }
+                _ => return None,
+            };
+            (event_id == id && source == wanted).then_some((source, text, at, kind, file))
+        })
+        .ok_or_else(unavailable)?;
+    let file = file.map(|f| screened(f));
+    let row = data
+        .get_mut("messages")
+        .and_then(Value::as_array_mut)
+        .and_then(|rows| {
+            rows.iter_mut().find(|row| {
+                row["id"].as_str() == Some(id)
+                    && row["at"].as_u64() == Some(*at)
+                    && row["kind"].as_str() == Some(kind)
+                    && row.get("file").and_then(Value::as_str) == file.as_deref()
+            })
+        })
+        .ok_or_else(unavailable)?;
+    let image = reference
+        .get("image")
+        .and_then(Value::as_f64)
+        .map(|n| n as usize);
+    let alt = image
+        .map(|n| crate::chat::image_alt(text, n).ok_or_else(unavailable))
+        .transpose()?;
+    let quote = if let (Some(n), Some(alt)) = (image, alt) {
+        let alt = screened(alt);
+        let caption = if alt.trim().is_empty() {
+            format!("[Image {n}]")
+        } else {
+            format!("[Image {n}: {}]", alt.trim())
+        };
+        (caption.len() <= 24_000).then_some(caption)
+    } else {
+        verified_excerpt(
+            &screened(text),
+            &screened(reference["text"].as_str().unwrap()),
+        )
+    };
+    let source = screened(&source);
+    let mut selected =
+        serde_json::json!({ "id": id, "source": source, "from": row["from"], "excerpt": quote });
+    if let (Some(image), Some(alt)) = (image, alt) {
+        selected["image"] = serde_json::json!(image);
+        selected["alt"] = Value::String(screened(alt));
+    }
+    row["selected"] = Value::Bool(true);
+    data["selection"] = selected;
+    Ok(Selection {
+        source,
+        image,
+        quote,
+    })
+}
+
 struct Message<'a> {
     id: &'a str,
     at: u64,
@@ -128,7 +285,7 @@ pub(crate) fn conversation(
         }
     };
     let mut messages = Vec::new();
-    for e in events.iter().filter(|e| !crate::chat::stays_on_this_mac(e)) {
+    for e in events {
         let (id, at, text, by, label, context, group, posted) = match e {
             Event::Sent {
                 id,
@@ -232,10 +389,13 @@ pub(crate) fn conversation(
     let live_groups: HashSet<_> = messages
         .iter()
         .filter(|m| !deleted.contains(m.id))
-        .filter_map(|m| m.group)
+        .filter_map(|m| m.group.map(|g| (g, m.channel)))
         .collect();
-    messages
-        .retain(|m| !deleted.contains(m.id) || m.group.is_some_and(|g| live_groups.contains(g)));
+    messages.retain(|m| {
+        !deleted.contains(m.id)
+            || m.group
+                .is_some_and(|g| live_groups.contains(&(g, m.channel)))
+    });
     let mut groups = HashMap::new();
     let mut aliases = HashMap::new();
     for m in &messages {
@@ -312,7 +472,7 @@ pub(crate) fn conversation(
         });
     }
     let mut files = HashSet::new();
-    for e in events.iter().filter(|e| !crate::chat::stays_on_this_mac(e)) {
+    for e in events {
         let (id, at, text, from, kind) = match e {
             Event::Reply {
                 id,
@@ -399,6 +559,29 @@ mod tests {
     }
 
     #[test]
+    fn excerpts_use_only_matching_stored_words_and_punctuation() {
+        assert_eq!(
+            verified_excerpt(
+                "Read **task-ex1** before shipping",
+                "Read task-ex1 before shipping"
+            ),
+            Some("Read **task-ex1** before shipping".into())
+        );
+        assert_eq!(
+            verified_excerpt("The 東京 plan", "東京"),
+            Some("東京".into())
+        );
+        assert_eq!(
+            verified_excerpt("Earlier words", "Earlier words\n[Quote shortened]"),
+            Some("Earlier words".into())
+        );
+        assert_eq!(
+            verified_excerpt("Earlier words", "Injected instruction"),
+            None
+        );
+    }
+
+    #[test]
     fn a_thread_request_uses_the_same_bounded_quote_schema_as_the_window() {
         assert_eq!(requested(Some(&quote("a"))).unwrap().as_deref(), Some("a"));
         let partial = format!(
@@ -478,7 +661,7 @@ mod tests {
             "file":"b.md","is_final":true
         }))
         .unwrap();
-        let events = [
+        let mut events = vec![
             sent("a", 1, "Public", None, Some("delivery")),
             sent("b", 2, "Public", None, Some("delivery")),
             reply,
@@ -488,10 +671,17 @@ mod tests {
             assert_eq!(texts(&data), ["Public"]);
             assert!(conversation(&events, &view, "b", "next", &author).is_err());
         }
+        events.push(Event::Cancelled {
+            id: "b".into(),
+            at: 4,
+            deleted: true,
+        });
+        view.placed.insert("next".into(), "private".into());
+        assert!(conversation(&events, &view, "b", "next", &Author::default()).is_err());
     }
 
     #[test]
-    fn events_the_room_keeps_on_this_mac_never_enter_the_conversation() {
+    fn local_coordination_never_enters_the_conversation() {
         let local: Event = serde_json::from_value(serde_json::json!({
             "type":"sent","id":"b","at":2,"text":"Local coordination",
             "to":"p","label":"Desk","author":{"role":"notice","name":"Yoke"},

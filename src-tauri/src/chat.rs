@@ -461,6 +461,15 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
     found
 }
 
+/// The selected picture's label, using the same top-level image numbering as the window.
+pub(crate) fn image_alt(text: &str, number: usize) -> Option<&str> {
+    let image = shown_images(text)
+        .into_iter()
+        .filter(|image| image.data.len() <= 6 * 1024 * 1024)
+        .nth(number.checked_sub(1)?)?;
+    Some(&text[image.alt])
+}
+
 /// The texts of an event the window draws, in the order image references number them.
 fn texts(e: &Event) -> Vec<&String> {
     match e {
