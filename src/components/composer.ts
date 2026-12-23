@@ -765,10 +765,11 @@ export function replyTo(p: Project, ref: ReplyReference, channel = currentChanne
   const from = openThread(p.id)?.root;
   if (openThreadOf(p, ref.id)) {
     const root = openThread(p.id)!.root;
-    if (ref.image !== undefined || from === root || !ref.source.startsWith("message|")) {
-      chooseReply(heldAt(p.id, root), ref);
-      if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
-    }
+    const held = heldAt(p.id, root);
+    if (ref.image !== undefined || from === root || !ref.source.startsWith("message|")) chooseReply(held, ref);
+    // The press replaces what an earlier one left chosen there.
+    else clearReply(held);
+    if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
     aim = { project: p.id, at: Infinity };
     setView("chat");
     if (built) aimBox(built);

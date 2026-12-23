@@ -268,6 +268,26 @@ describe("the thread panel", () => {
     expect(await send("@Lee ready?")).toMatchObject({ id: "o", source: "posted|o", thread: true });
   });
 
+  it("lets Reply on a person's message in the channel take the place of an agent's words chosen before", async () => {
+    const { chat, draw, to } = await start();
+    chat.threads.set("p", [...events, { type: "posted", id: "o", at: 6, file: "o.md", text: "Shall I ship it?" },
+      sent("q", 7, "Not yet?", { author: { id: "g", name: "Lee", role: "guest" }, context: encodeReply({ id: "o", source: "posted|o", from: "AD", text: "Shall I ship it?" }) })] as never);
+    const { replyTo } = await import("./composer");
+    draw();
+    document.querySelector<HTMLButtonElement>("[data-msg='o#0'] .message-reply")!.click();
+    draw();
+    await flush();
+    await to(null);
+    replyTo(p as never, { id: "q", source: "message|q", from: "Lee", text: "Not yet?" });
+    draw();
+    await flush();
+    expect(document.querySelector(".thread-panel .composer-wrap")!.textContent).not.toContain("Shall I ship it?");
+    write("@Lee soon");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(decodeReply(sends()[0].context)).toMatchObject({ source: "posted|o", thread: true });
+  });
+
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {
     const { draw, to } = await start();
     const pick = async (key: string) => {
