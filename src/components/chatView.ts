@@ -29,6 +29,7 @@ import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { STILL, whenStill } from "../scrollStill";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
+import { environments } from "../registryLogic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
@@ -1902,6 +1903,8 @@ function facts(p: Project): HTMLElement {
       ...(isGuestIn(p.id) ? [] : [
         h("dt", {}, "Project ID"),
         h("dd", {}, h("code", { class: "project-id" }, p.id), " ", copyButton(() => p.id, "Copy the project ID")),
+        h("dt", {}, "Environment"),
+        h("dd", {}, environments[p.storage?.environment ?? "local"]),
         h("dt", {}, "Local web"),
         h("dd", {}, localWeb(p)),
       ]),

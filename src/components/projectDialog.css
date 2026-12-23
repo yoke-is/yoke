@@ -1,0 +1,21 @@
+.project-dialog {
+  margin: auto; width: min(460px, calc(100vw - 28px)); box-sizing: border-box;
+  max-height: calc(100dvh - 32px); overflow: auto; padding: 22px;
+  border: 1px solid var(--line); border-radius: 10px; color: var(--ink);
+  background: var(--white); line-height: 1.45; overflow-wrap: anywhere;
+  box-shadow: 0 20px 80px #15140f30;
+}
+.project-dialog::backdrop { background: #15140f45; }
+/* Not what is drawn over the dialog: an Ask window or a picture opens inside it (topLayer in modal.ts). */
+.project-dialog h2:not(:where(.yk-pop *, .image-scrim *)) { font-size: 18px; margin: 0 32px 12px 0; }
+.project-dialog p:not(:where(.yk-pop *, .image-scrim *)) { color: var(--muted); margin: 8px 0 12px; }
+.project-dialog p:empty:not(:where(.yk-pop *, .image-scrim *)) { display: none; }
+.project-dialog-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.project-dialog-actions button { font: inherit; padding: 7px 12px; border-radius: 6px; background: var(--ink); color: var(--white); }
+.project-dialog-actions .primary { background: var(--amber); color: var(--ink); }
+.project-dialog input[type="password"] { box-sizing: border-box; display: block; width: 100%; margin-top: 5px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+.project-dialog .project-dialog-actions { align-items: center; }
+.project-dialog select:not(:where(.yk-pop *, .image-scrim *)), .project-storage > label select { font: inherit; border: 1px solid var(--line); background: var(--white); color: var(--ink); padding: 6px 8px; border-radius: 6px; }
+.project-storage > label { display: flex; align-items: center; gap: 8px; }
+.board-tracker .btn { margin-left: auto; padding: 4px 10px; font-size: 12px; }
+.memory .board-tracker { flex-wrap: wrap; padding-inline: 0; }

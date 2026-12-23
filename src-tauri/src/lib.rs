@@ -382,7 +382,6 @@ const HOST_ONLY: &[&str] = &[
     "phone_pair",
     "phone_unpair",
     "point_claude_md",
-    "project_registry",
     "reading_answer",
     "reading_retry",
     "reading_undo",
@@ -421,7 +420,6 @@ const HOST_ONLY: &[&str] = &[
     "set_bot_alias",
     "set_chief",
     "set_default_instructions",
-    "set_environment",
     "set_front_desk",
     "set_improving",
     "set_plow_home",
@@ -787,27 +785,6 @@ async fn change_memory_provider(
         Ok(b.store().with_memory(&id, provider, || {
             storage::change_memory(b.store(), &id, choice)
         })?)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn set_environment(
-    b: State<'_, Bridge>,
-    id: String,
-    environment: storage::Environment,
-) -> R<()> {
-    blocking(&b, move |b| {
-        Ok(b.store().change_storage(
-            &id,
-            |plan| {
-                Ok(storage::Plan {
-                    environment,
-                    ..plan
-                })
-            },
-            |_, save| Ok(save()?),
-        )?)
     })
     .await
 }
@@ -1674,28 +1651,6 @@ async fn add_project(
             &name,
             storage.unwrap_or_default(),
         )?)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn project_registry(
-    b: State<'_, Bridge>,
-    r: RoomsState<'_>,
-    id: String,
-    edit: Option<registry::Edit>,
-) -> R<registry::View> {
-    let rooms = Arc::clone(r.inner());
-    blocking(&b, move |b| {
-        let (registry, previous) = b.store().registry(&id, edit)?;
-        let (room, online, supported) = rooms.registry_status(&id);
-        Ok(registry::View {
-            registry,
-            previous,
-            room,
-            online,
-            supported,
-        })
     })
     .await
 }
@@ -9772,12 +9727,10 @@ pub fn run() {
             list_projects,
             add_project,
             change_memory_provider,
-            set_environment,
             open_local_web,
             sync_project_tasks,
             change_task_tracker,
             ensure_project_swarms,
-            project_registry,
             rename_project,
             set_chief,
             front_desks,

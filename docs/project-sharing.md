@@ -10,13 +10,13 @@ New invite links include the project and offered role in the address, as in `/jo
 
 ## Project details
 
-When a project is shared, Yoke sends the people invited to it, and its agents' tickets, the project's ID, the GitHub repositories listed for it and which storage it uses ([project storage](project-storage.md)). The repository list starts empty, so sharing a folder never publishes its Git remotes. JSONL stays on the host Mac even when chat is also archived.
+When a project is shared, Yoke sends the people invited to it, and its agents' tickets, the project's ID, the GitHub repositories listed for it and which storage it uses ([project storage](project-storage.md)). The repository list is empty unless one was saved in an earlier version, so sharing a folder never publishes its Git remotes. JSONL stays on the host Mac even when chat is also archived.
 
 Share the project through **Invite people**. Opening the same checkout separately creates a separate Yoke project. The host finds the project's ID under **Project details** in its chat, with a button to copy it. The ID identifies the host's project and scopes storage; a matching name or GitHub repository alone doesn't confirm two people are in the same project.
 
-The host’s Yoke includes project details in new agent tickets. Guests send work to that same swarm. **Copy for an agent** gives a separate assistant the IDs, repos and provider names for comparison. The copy does not join a room or grant access to GitHub or a storage provider. Use your own authorized accounts.
+The host’s Yoke includes project details in new agent tickets. Guests send work to that same swarm.
 
-The host saves repository edits and their history in `projects.json`. A shared project publishes the latest record at the next room sync. The relay keeps one encrypted record per room until replaced or the room is deleted. Admitted members, including Viewers, can receive it when the host is offline. A disconnected app can show a saved copy. Reopen the registry to refresh it. Removing a member stops future access but cannot recall copies they already received.
+Yoke has no control for the repository list. One saved in an earlier version stays in the host's `projects.json` and is still sent. A shared project publishes the latest record at the next room sync. The relay keeps one encrypted record per room until replaced or the room is deleted. Admitted members, including Viewers, can receive it when the host is offline. A disconnected app can show a saved copy. Removing a member stops future access but cannot recall copies they already received.
 
 An older host or relay may provide no registry. Update the relay and host, then reconnect. Local projects still have a registry on the host. Yoke has no public directory of projects.
 

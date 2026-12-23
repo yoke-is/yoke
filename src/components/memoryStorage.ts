@@ -4,7 +4,7 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { closeX } from "./closeX";
-import "./projectRegistry.css";
+import "./projectDialog.css";
 
 export function memoryStorage(p: Project, change: (apply: () => Promise<void>) => Promise<void>) {
   if (browserGuest || isGuestIn(p.id)) return null;
@@ -12,7 +12,7 @@ export function memoryStorage(p: Project, change: (apply: () => Promise<void>) =
   const label = { beads: "Beads", markdown: "Markdown", postgres: "Postgres", memorystack: "Self-hosted MemoryStack", memorycloud: "Memory Stack" }[current];
   const manage = () => {
     const cloud = current === "memorycloud";
-    const modal = h("dialog", { class:"project-registry", "aria-label":"Project memory" });
+    const modal = h("dialog", { class:"project-dialog", "aria-label":"Project memory" });
     const status = h("p", { role:"status" });
     const key = h("input", {type:"password", autocomplete:"off", spellcheck:"false", "aria-label":"Memory Stack API key"});
     const confirm = button(cloud ? "Use local memories" : "Connect Memory Stack", async () => {
@@ -36,7 +36,7 @@ export function memoryStorage(p: Project, change: (apply: () => Promise<void>) =
         "Memory Stack receives the key, text and priority in a dedicated project on memory-stack.com. Existing memories stay in place. Your API key stays in macOS Keychain."),
       cloud ? source : h("label", {}, "Memory Stack API key", key),
       h("p", {}, `Memory Stack project · yoke-${p.id}`),
-      h("div", { class:"registry-actions" }, confirm, button("Open Memory Stack", () => {
+      h("div", { class:"project-dialog-actions" }, confirm, button("Open Memory Stack", () => {
         void call("open_url", {url:"https://memory-stack.com/app#today"}).catch(() => { status.textContent = "Open memory-stack.com and choose Settings → API Keys."; });
       })), status);
     modal.addEventListener("close", () => {key.value=""; modal.remove();});

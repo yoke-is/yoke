@@ -762,6 +762,23 @@ it("shows the project's ID with a copy button and opens Local web from project f
   expect(app.call).toHaveBeenCalledWith("open_local_web", { id: "01PROJECTID", plow: false });
 });
 
+it("shows the project's saved environment in project facts to its host", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const environment = (id: string, storage?: object) => {
+    const project = { ...p, id, storage };
+    app.state.projects = [project]; app.state.beads.set(id, true);
+    chat.threads.set(id, []);
+    const terms = [...chatView(project as never).querySelectorAll(".facts dt")];
+    return terms.find((dt) => dt.textContent === "Environment")?.nextElementSibling?.textContent;
+  };
+  const providers = { tasks: "beads", memories: "beads", chat: "jsonl" };
+  app.state.role = "host";
+  expect(environment("01STAGING", { ...providers, environment: "staging" })).toBe("Staging");
+  expect(environment("01PROD", { ...providers, environment: "prod" })).toBe("Prod");
+  expect(environment("01UNLABELED")).toBe("Local (dev)");
+});
+
 it("keeps missing task-database setup visible in project facts", async () => {
   const { chatView } = await import("./threadTestHelpers");
   const { chat } = await import("../chat");

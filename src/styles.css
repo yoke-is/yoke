@@ -917,7 +917,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* A regular button is black; amber (.primary) only calls one out, and red (.danger) deletes. Buttons with
    a rule of their own keep to the same three (dev/buttonColours.check.mjs). */
 .btn { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; background: var(--ink); color: var(--white); }
-:is(.btn, .lib-btn, .approve, .hands-list > li > button, .card-chat-box button, .card-chat-foot button, .registry-actions button):disabled { opacity: 0.55; }
+:is(.btn, .lib-btn, .approve, .hands-list > li > button, .card-chat-box button, .card-chat-foot button, .project-dialog-actions button):disabled { opacity: 0.55; }
 .btn.danger { background: var(--danger); }
 /* Ink on amber is about 11:1 contrast. */
 .btn.primary { background: var(--amber); color: var(--ink); }

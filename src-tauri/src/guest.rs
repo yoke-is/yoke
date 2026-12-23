@@ -6730,16 +6730,11 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
-        let (registry, _) = bridge
-            .store()
-            .registry(
-                &own.id,
-                Some(crate::registry::Edit {
-                    revision: 0,
-                    repositories: vec![format!("team/{project}"), format!("team/{project}-docs")],
-                }),
-            )
-            .unwrap();
+        bridge.store().save_repositories(
+            &own.id,
+            &[&format!("team/{project}"), &format!("team/{project}-docs")],
+        );
+        let registry = bridge.store().registry(&own.id).unwrap();
         tell("registry", &serde_json::to_string(&registry).unwrap());
         std::fs::write(
             tools.path().join("list.json"),

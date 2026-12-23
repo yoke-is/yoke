@@ -934,12 +934,8 @@ const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo &
 let hostsToo = false;
 /** Sam's messages the host hasn't approved yet (`held`). */
 const guestOutbox: { id: string; text: string; context?: string; channel?: string; at: number; ack: { status: "held" } }[] = [];
-const repoHistory = new Map<string, string[][]>();
-const mockRegistry = (id: string) => {
-  const edits = repoHistory.get(id) ?? [];
-  return { project_id: id, revision: edits.length, repositories: edits.at(-1) ?? ["team/app", "team/api"],
-    storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } };
-};
+const mockRegistry = (id: string) => ({ project_id: id, revision: 0, repositories: ["team/app", "team/api"],
+  storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } });
 let rejoined = false;
 /** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
 const guestHires: { id: string; name: string; state: "waiting" }[] = [];
@@ -1868,10 +1864,9 @@ mockIPC(async (cmd, args) => {
       if (joined && firstRun) return [shared(p[0].id)];
       return joined ? [...p, shared(INVITED)] : p;
     }
-    case "set_environment":
     case "change_memory_provider": {
       const storage = mockRegistry(a.id).storage;
-      const change = cmd === "set_environment" ? { environment: a.environment } : { memories: (a.choice as unknown as {provider:string}).provider };
+      const change = { memories: (a.choice as unknown as {provider:string}).provider };
       save(load().map(p => p.id === a.id ? { ...p, storage: { ...storage, ...change } as Project["storage"] } : p));
       return null;
     }
@@ -1901,15 +1896,6 @@ mockIPC(async (cmd, args) => {
       if (a.host === "local")
         actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own swarm in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
       return p;
-    }
-    case "project_registry": {
-      const history = repoHistory.get(a.id) ?? [];
-      if (a.edit) {
-        history.push((a.edit as unknown as { repositories: string[] }).repositories.filter(Boolean));
-        repoHistory.set(a.id, history);
-      }
-      return { registry: mockRegistry(a.id), previous: history.length ? history.at(-2) ?? ["team/app","team/api"] : null,
-        room: rooms.has(a.id) ? "0123456789abcdef0123456789abcdef" : null, online: rooms.has(a.id), supported: true };
     }
     case "rename_project": {
       save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle, folder: a.folder ?? p.folder } : p)));

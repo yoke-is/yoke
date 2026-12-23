@@ -583,59 +583,38 @@ impl Store {
         apply(old, &|| self.save_projects_file(&file))
     }
 
-    // The change log, current list and undo target are one atomic write.
-    pub(crate) fn registry(
-        &self,
-        id: &str,
-        edit: Option<crate::registry::Edit>,
-    ) -> io::Result<(crate::registry::Registry, Option<Vec<String>>)> {
-        use crate::registry::{repositories, Change, Registry};
+    pub(crate) fn registry(&self, id: &str) -> io::Result<crate::registry::Registry> {
+        use crate::registry::{repositories, Registry};
         let _guard = self.lock();
-        let mut file = self.load_projects_file()?.ok_or_else(|| not_found(id))?;
+        let file = self.load_projects_file()?.ok_or_else(|| not_found(id))?;
         if !file.projects.iter().any(|p| p.id == id) {
             return Err(not_found(id));
         }
-        let history = file.repo_history.entry(id.to_owned()).or_default();
-        let mut current = match history.last() {
-            Some(c) => repositories(&c.repositories)?,
-            None => Vec::new(),
-        };
-        let mut changed = false;
-        if let Some(edit) = edit {
-            if edit.revision != history.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "The repository list changed. Reopen the registry and try again.",
-                ));
-            }
-            let next = repositories(&edit.repositories)?;
-            if next != current {
-                current = next;
-                history.push(Change {
-                    at: crate::chat::now_ms(),
-                    repositories: current.clone(),
-                });
-                changed = true;
-            }
-        }
-        let revision = history.len();
-        let previous = match revision {
-            0 => None,
-            1 => Some(Vec::new()),
-            n => Some(repositories(&history[n - 2].repositories)?),
-        };
-        if changed {
-            self.save_projects_file(&file)?;
-        }
-        Ok((
-            Registry {
-                project_id: id.into(),
-                repositories: current,
-                storage: file.storage.get(id).copied().unwrap_or_default(),
-                revision,
+        let history = file.repo_history.get(id).map_or(&[][..], Vec::as_slice);
+        Ok(Registry {
+            project_id: id.into(),
+            repositories: match history.last() {
+                Some(c) => repositories(&c.repositories)?,
+                None => Vec::new(),
             },
-            previous,
-        ))
+            storage: file.storage.get(id).copied().unwrap_or_default(),
+            revision: history.len(),
+        })
+    }
+
+    /// A repository list as an earlier version saved it: this one only reads them.
+    #[cfg(test)]
+    pub(crate) fn save_repositories(&self, id: &str, repositories: &[&str]) {
+        let _guard = self.lock();
+        let mut file = self.load_projects_file().unwrap().unwrap();
+        file.repo_history
+            .entry(id.to_owned())
+            .or_default()
+            .push(crate::registry::Change {
+                at: 1,
+                repositories: repositories.iter().map(|r| r.to_string()).collect(),
+            });
+        self.save_projects_file(&file).unwrap();
     }
 
     pub(crate) fn add_with_storage(

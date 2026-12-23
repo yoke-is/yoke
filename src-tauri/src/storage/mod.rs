@@ -295,7 +295,7 @@ fn linear_tasks(scope: &str) -> String {
 
 pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Brief> {
     let id = &project.id;
-    let (registry, _) = store.registry(id, None)?;
+    let registry = store.registry(id)?;
     let plan = registry.storage;
     let tasks = match plan.tasks {
         Tasks::Beads => None,

@@ -6782,10 +6782,9 @@ impl Sous for AppSous<'_> {
     fn registry(&self) -> Option<crate::registry::Registry> {
         self.bridge
             .store()
-            .registry(&self.project, None)
+            .registry(&self.project)
             .map_err(|e| eprintln!("yoke: reading the project registry: {e}"))
             .ok()
-            .map(|(r, _)| r)
     }
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;

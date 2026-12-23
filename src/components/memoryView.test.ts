@@ -496,7 +496,7 @@ describe("the Memory view", () => {
       [...editor.querySelectorAll("button")].find(b => b.textContent === "Save")!.click();
       await flush();
       [...el.querySelectorAll("button")].find(b => b.textContent === "Connect Memory Stack")!.click();
-      const dialog = document.querySelector("dialog.project-registry")!;
+      const dialog = document.querySelector("dialog.project-dialog")!;
       dialog.querySelector("input")!.value = "fixture";
       dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
       await flush();
@@ -751,7 +751,7 @@ describe("the Memory view", () => {
       expect(heldLists).toHaveLength(1);
       leaveMemory();
       [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
-      const dialog = document.querySelector("dialog.project-registry")!;
+      const dialog = document.querySelector("dialog.project-dialog")!;
       dialog.querySelector("input")!.value = "fixture";
       dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
       await flush();
@@ -1644,7 +1644,7 @@ describe("Memory left open while the account changes", () => {
     const el = await drawn();
     expect(memoryBlocksRestart()).toBe(false);
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
-    const dialog = document.querySelector("dialog.project-registry")!;
+    const dialog = document.querySelector("dialog.project-dialog")!;
     dialog.querySelector("input")!.value = "fixture";
     dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
     await flush(); await flush();
@@ -1754,7 +1754,7 @@ describe("Memory left open while the account changes", () => {
     let release!: () => void;
     holdForget = new Promise<void>((done) => { release = done; });
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
-    const dialog = document.querySelector("dialog.project-registry")!;
+    const dialog = document.querySelector("dialog.project-dialog")!;
     dialog.querySelector("input")!.value = "fixture";
     dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
     await flush();
@@ -1773,7 +1773,7 @@ describe("Memory left open while the account changes", () => {
     account = null;
     const el = await drawn();
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
-    const dialog = document.querySelector("dialog.project-registry")!;
+    const dialog = document.querySelector("dialog.project-dialog")!;
     dialog.querySelector("input")!.value = "fixture";
     dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
     await flush(); await flush();
