@@ -66,6 +66,12 @@ describe("status lights", () => {
     const had = [chat.beadNeedsYou.has("p"), chat.threads.has("p")];
     expect(had).toEqual([false, false]);
     expect(unread(busy, true)).toEqual(["task", "question"]);
+    chat.beadNeedsYou.set("p", new Set());
+    chat.threads.set("p", []);
+    expect(unread(busy, true)).toEqual([]);
+    expect(unread({ kind: "failed", message: "no answer" }, true)).toEqual(["agent", "unreachable", "question"]);
+    chat.beadNeedsYou.delete("p");
+    chat.threads.delete("p");
   });
 
   it("names each thing that makes a row red, where its words only count them", () => {

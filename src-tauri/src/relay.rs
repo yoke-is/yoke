@@ -1478,8 +1478,14 @@ pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, chang
     let before = lock().answers();
     match members.join_requests() {
         Ok(list) => {
-            let first = lock().join_read_ok();
-            if lock().set_requests(list, before) || first {
+            let all = members.all_requests_read();
+            // Under one lock, so nobody reads "all listed" beside a list that isn't in yet.
+            let tell = {
+                let mut h = lock();
+                let first = h.join_read_ok(all);
+                h.set_requests(list, before) || first
+            };
+            if tell {
                 changed();
             }
         }
@@ -2024,7 +2030,7 @@ mod tests {
         assert!(!room.join_read_failed(), "one failure is only counted");
         assert!(room.join_read_failed(), "the second in a row is told");
         assert!(room.join_read_failed());
-        room.join_read_ok();
+        room.join_read_ok(true);
         assert!(
             !room.join_read_failed(),
             "a read that went through starts the count again"
@@ -2161,6 +2167,13 @@ mod tests {
         let changed = || told.set(told.get() + 1);
         // The first list tells the window even when nobody asked: until then it can't know that.
         assert!(!room.lock().unwrap().requests_read());
+        let partly = Asking {
+            partly: true,
+            ..Default::default()
+        };
+        poll_requests(&room, &partly, &changed);
+        assert!(!room.lock().unwrap().requests_read(), "only one room's");
+        assert_eq!(told.get(), 0);
         poll_requests(&room, &Asking::default(), &changed);
         assert!(room.lock().unwrap().requests_read());
         assert_eq!(told.get(), 1);

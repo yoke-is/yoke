@@ -1153,6 +1153,11 @@ pub trait Members {
     fn join_requests(&self) -> Result<Vec<JoinRequest>, String> {
         Ok(Vec::new())
     }
+    /// Whether the last `join_requests` that went through held every request, not only those of the
+    /// rooms that answered.
+    fn all_requests_read(&self) -> bool {
+        true
+    }
     /// Set where `member`'s request to join stands.
     fn set_join_request(&self, _member: &str, _status: JoinStatus) -> Result<(), String> {
         Err(NO_JOIN_REQUESTS.into())
@@ -5777,10 +5782,11 @@ impl HostRoom {
         self.join_read_failures >= 2
     }
 
-    /// A read of the requests to join went through: true for the first since the room opened.
-    pub fn join_read_ok(&mut self) -> bool {
+    /// A read of the requests to join went through, `all` of them or only one room's: true for the
+    /// first of them all since the room opened.
+    pub fn join_read_ok(&mut self, all: bool) -> bool {
         self.join_read_failures = 0;
-        !std::mem::replace(&mut self.requests_read, true)
+        all && !std::mem::replace(&mut self.requests_read, true)
     }
 
     /// Whether the requests to join have been read since the room opened: none listed before then
@@ -14081,6 +14087,8 @@ pub(crate) mod tests {
     pub(crate) struct Asking {
         pub members: Vec<Member>,
         pub requests: Vec<JoinRequest>,
+        /// The links room's requests couldn't be read.
+        pub partly: bool,
         pub marked: RefCell<Vec<(String, JoinStatus)>>,
         pub dropped: RefCell<Vec<String>>,
         pub refuse_marks: bool,
@@ -14109,6 +14117,9 @@ pub(crate) mod tests {
         }
         fn join_requests(&self) -> Result<Vec<JoinRequest>, String> {
             Ok(self.requests.clone())
+        }
+        fn all_requests_read(&self) -> bool {
+            !self.partly
         }
         fn set_join_request(&self, member: &str, status: JoinStatus) -> Result<(), String> {
             if self.refuse_marks {

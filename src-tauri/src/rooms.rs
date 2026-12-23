@@ -1749,6 +1749,9 @@ impl room::Members for JoinRooms {
         }
         Ok(all)
     }
+    fn all_requests_read(&self) -> bool {
+        self.links_room().is_none() || self.seen().failures == 0
+    }
     /// Answered in the project room; in the links room when the project room has no such request,
     /// and there as well when both have one, so it can't come back from there. That second answer
     /// failing is only logged: the project room's copy, which the host sees, was answered.
@@ -2838,6 +2841,7 @@ mod tests {
 
         // No links room yet: the project room's requests alone.
         let listed = members.join_requests().unwrap();
+        assert!(members.all_requests_read());
         assert_eq!(
             listed.iter().map(|r| r.member.as_str()).collect::<Vec<_>>(),
             ["user_both"]
@@ -2858,6 +2862,7 @@ mod tests {
             1,
             "one failed read of the links room is counted"
         );
+        assert!(!members.all_requests_read());
         links_down.store(false, Ordering::SeqCst);
         let listed = members.join_requests().unwrap();
         assert_eq!(
@@ -2873,6 +2878,7 @@ mod tests {
             0,
             "a read that went through starts the count again"
         );
+        assert!(members.all_requests_read());
         let before = h.answers();
         assert!(h.set_requests(listed, before));
 

@@ -78,7 +78,8 @@ export function unreadFacts(p: Project, whole: boolean): Set<string> {
     ...(answered || unreachable(p, st) ? [] : ["unreachable"]),
     ...joinersUnread(p),
     ...(whole && !chat.beadNeedsYou.has(p.id) ? ["task"] : []),
-    ...(whole && !chat.threads.has(p.id) ? ["question"] : []),
+    // Which questions wait turns on which agents can be asked, too.
+    ...(whole && !(answered && chat.threads.has(p.id)) ? ["question"] : []),
   ]);
 }
 
