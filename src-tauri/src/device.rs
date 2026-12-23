@@ -409,6 +409,12 @@ struct Logged {
     number: u64,
 }
 
+impl Logged {
+    fn revokes(&self, id: &str) -> bool {
+        matches!(&self.counted, Counted::Revoke { revoked, .. } if revoked.iter().any(|r| r == id))
+    }
+}
+
 /// One member's chain in a room, as the host's room file keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberChain {
@@ -558,14 +564,15 @@ impl HostChains {
 
     /// The countersignature `s` got before, for a device that sends it again because the first was
     /// lost on the way: unsigned while it waits for the Keychain, and None once a device it added
-    /// is revoked, or one it revoked was admitted again.
+    /// was revoked, even if that is back since, or one it revoked was admitted again.
     fn counted_before(&mut self, host: &DeviceKey, s: &Statement) -> Option<Countersign> {
         let mc = self.members.get(&s.body.member)?;
         let hash = s.hash();
-        let l = (mc.log.iter()).find(|l| l.statement.as_deref() == Some(hash.as_str()))?;
+        let at = (mc.log.iter()).position(|l| l.statement.as_deref() == Some(hash.as_str()))?;
+        let (l, since) = (&mc.log[at], &mc.log[at + 1..]);
         let revoked = |id: &String| mc.devices.get(id).is_some_and(|r| r.revoked.is_some());
         let stands = match &l.counted {
-            Counted::Add { device, .. } => !revoked(&device.id()),
+            Counted::Add { device, .. } => !since.iter().any(|l| l.revokes(&device.id())),
             Counted::Revoke { revoked: ids, .. } => ids.iter().all(revoked),
             Counted::Decline { .. } => true,
         };

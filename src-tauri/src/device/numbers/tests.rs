@@ -433,3 +433,33 @@ fn a_removed_members_waiting_addition_is_never_countersigned() {
         .collect();
     assert_eq!(to, ["user_bo"]);
 }
+
+#[test]
+fn an_addition_from_before_a_revocation_is_not_countersigned_again_once_the_device_is_back() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    let s = adds(&h, &a, &b);
+    take(&mut h, &host, &n, &disk, &kc, &s);
+    h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+        h.host_revoke(host, ANN, &b.id(), vec![], 6).unwrap()
+    })
+    .unwrap();
+    // The host lets b back in, and the Keychain hasn't recorded that yet.
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    let again = take(&mut h, &host, &n, &disk, &kc, &s);
+    assert_eq!(again.value, Err(Refusal::AlreadyInChain));
+    assert!(again.released.is_empty());
+    // Nor once it has: b's countersignature is the one for its return.
+    kc.no_write.store(false, SeqCst);
+    h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    assert_eq!(h.accept(&host, s), Err(Refusal::AlreadyInChain));
+}

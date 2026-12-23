@@ -217,9 +217,7 @@ impl HostChains {
     /// The newest addition of device `id` that waits for nothing, since its last revocation.
     fn released_addition<'a>(&self, mc: &'a MemberChain, id: &str) -> Option<&'a Logged> {
         (mc.log.iter().rev())
-            .take_while(
-                |l| !matches!(&l.counted, Counted::Revoke { revoked, .. } if revoked.iter().any(|r| r == id)),
-            )
+            .take_while(|l| !l.revokes(id))
             .find(|l| {
                 matches!(&l.counted, Counted::Add { device, .. } if device.id() == id)
                     && !self.waits(l.number)
