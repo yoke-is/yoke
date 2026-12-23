@@ -27,6 +27,18 @@
 .inline-sketch-name:hover:not(:disabled), .inline-sketch-name:focus { border-color: var(--rule, #dedbd2); background: var(--white, #fff); cursor: text; }
 .inline-sketch-name:focus::placeholder, .inline-sketch.naming .inline-sketch-name::placeholder { opacity: .55; }
 .inline-sketch.naming .inline-sketch-name { border-color: var(--amber, #FFB200); }
+.inline-sketch .sketch-expand { display: inline-flex; align-items: center; justify-content: center; padding: 5px 7px; }
+/* Over the whole window: the editor takes every row the header, note and footer leave. */
+.inline-sketch.expanded { position: fixed; inset: 0; z-index: 60; margin: 0; border: 0; border-radius: 0; padding: 14px 18px; display: flex; flex-direction: column; }
+.inline-sketch.expanded > .inline-sketch-editor { flex: 1; height: auto; min-height: 0; }
+/* At the top the toast would sit over the canvas's tool row; at the bottom of the canvas, between its
+   bottom-left and bottom-right controls, it covers only drawing space. The offset clears the note and
+   footer under the canvas, which take a second footer row below 700px (dev/sketchSnapshotExpanded.check.mjs). */
+body:has(.inline-sketch.expanded) > .toast { top: auto; bottom: 120px; }
+@media (max-width: 700px) { body:has(.inline-sketch.expanded) > .toast { bottom: 160px; } }
+/* Kept sketches take a row of their own under the footer, about 135px. */
+body:has(.inline-sketch.expanded > .sketch-history:not([hidden])) > .toast { bottom: 255px; }
+@media (max-width: 700px) { body:has(.inline-sketch.expanded > .sketch-history:not([hidden])) > .toast { bottom: 295px; } }
 /* Excalidraw stacks its canvases and toolbars with z-indexes of its own; isolating the editor keeps
    them inside it, so the composer's @ menu, drawn later over the sketch, stays on top. */
 .inline-sketch-editor { isolation: isolate; }

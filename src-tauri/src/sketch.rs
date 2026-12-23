@@ -20,6 +20,10 @@ pub struct Draft {
     /// What the person called the sketch; drafts kept before sketches had names have none.
     #[serde(default)]
     pub name: String,
+    /// The chat channel the sketch was drawn in. A draft kept before channels were saved with it
+    /// has none, and Send asks where it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// The sketch history entry this draft was kept as, so keeping it again updates that entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
@@ -76,6 +80,15 @@ pub fn draft(
         if value.name.len() > 400 {
             return Err(BridgeError::Invalid(
                 "Keep the sketch name under 400 bytes.".into(),
+            ));
+        }
+        if value
+            .channel
+            .as_ref()
+            .is_some_and(|c| c.is_empty() || c.len() > 200)
+        {
+            return Err(BridgeError::Invalid(
+                "That sketch's channel couldn't be read.".into(),
             ));
         }
         crate::store::write_json(&path, &value)?;
@@ -280,6 +293,7 @@ mod tests {
             scene: SCENE.into(),
             note: "Move the heading".into(),
             name: "Wider header".into(),
+            channel: Some("c1".into()),
             entry: Some("01JF0000000000000000000000".into()),
         };
         draft(root.path(), "project-a", Some(value.clone()), false).unwrap();
@@ -322,10 +336,29 @@ mod tests {
             scene: SCENE.into(),
             note: String::new(),
             name: "x".repeat(401),
+            channel: None,
             entry: None,
         };
         assert!(draft(root.path(), "project-a", Some(value), false).is_err());
         assert_eq!(draft(root.path(), "project-a", None, false).unwrap(), None);
+    }
+
+    #[test]
+    fn a_draft_kept_before_channels_were_saved_reopens_with_none() {
+        let root = tempfile::tempdir().unwrap();
+        let path = directory(root.path())
+            .unwrap()
+            .join(format!("draft-{}.json", crate::canvas::scene_sha("p")));
+        let old = serde_json::json!({ "scene": SCENE, "note": "Move the heading" });
+        fs::write(&path, old.to_string()).unwrap();
+        let saved = draft(root.path(), "p", None, false).unwrap().unwrap();
+        assert_eq!(saved.channel, None);
+        assert_eq!(saved.note, "Move the heading");
+        let unnamed = Draft {
+            channel: Some(String::new()),
+            ..saved
+        };
+        assert!(draft(root.path(), "p", Some(unnamed), false).is_err());
     }
 
     #[test]
