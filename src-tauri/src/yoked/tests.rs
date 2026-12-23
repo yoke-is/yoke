@@ -3412,6 +3412,83 @@ fn a_project_unfollowed_and_followed_again_before_the_node_looked_is_attached_at
     up.join().unwrap();
 }
 
+/// Follow a project, keep its event 9, have `leave` end the following, and follow it again: the
+/// node asks for what came after 9, and what it is sent then is kept once.
+fn followed_again_goes_on_after_what_it_kept(leave: impl Fn(&mut Client, &mut ServerSide, &str)) {
+    let home = tempfile::tempdir().unwrap();
+    let a = "a".repeat(32);
+    let (n, mut c, mut ws, quit, up) = following(
+        home.path(),
+        &[&a],
+        (Duration::from_secs(4), Duration::from_secs(60)),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let event = |seq: u64| json!({"type": "event", "project": a, "seq": seq, "kind": "chat"});
+    post(&mut ws, event(4));
+    post(&mut ws, event(9));
+    wait_for("event 9 kept", &|| {
+        n.shared.lock().follow.projects.get(&a) == Some(&9)
+    });
+    leave(&mut c, &mut ws, &a);
+    wait_for("the project no longer followed", &|| {
+        let s = n.shared.lock();
+        !s.follow.projects.contains_key(&a) && s.uplink["projects"] == json!({})
+    });
+
+    let r = c.ask("again", "node.follow", json!({ "projects": [a] }));
+    assert_eq!(body(&r)["projects"][&a], 9, "{r:?}");
+    let attach = loop {
+        let f = answered(&mut ws);
+        if f["type"] != "detach" {
+            break f;
+        }
+    };
+    assert_eq!(
+        attach,
+        json!({"type": "attach", "project": a, "since": 9}),
+        "it asks only for what came after the last event it kept"
+    );
+    post(&mut ws, event(12));
+    wait_for("event 12 kept", &|| {
+        n.shared.lock().follow.projects.get(&a) == Some(&12)
+    });
+    let kept = fs::read_to_string(n.dir.join("projects").join(format!("{a}.jsonl"))).unwrap();
+    let kept: Vec<u64> = (kept.lines())
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["seq"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(kept, [4, 9, 12]);
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+#[test]
+fn a_project_the_server_detached_goes_on_after_what_it_kept_when_followed_again() {
+    for reason in ["not_member", "no_project"] {
+        followed_again_goes_on_after_what_it_kept(|_, ws, a| {
+            post(
+                ws,
+                json!({"type": "detached", "project": a, "reason": reason}),
+            )
+        });
+    }
+}
+
+#[test]
+fn a_project_unfollowed_goes_on_after_what_it_kept_when_followed_again() {
+    followed_again_goes_on_after_what_it_kept(|c, _, _| {
+        let r = c.ask("leave", "node.follow", json!({"projects": []}));
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+    });
+}
+
 #[test]
 fn an_unread_detach_for_a_project_not_attached_doesnt_lengthen_its_wait() {
     let home = tempfile::tempdir().unwrap();
@@ -5051,23 +5128,21 @@ fn a_stop_goes_by_what_another_stop_recorded_meanwhile() {
 
 #[test]
 fn global_stop_names_the_agents_it_didnt_end() {
-    let said = |stopped, still: &[&str], may: &[&str]| {
-        super::stopped_text("Suspended 1 kitchens.".into(), stopped, still, may)
-    };
+    let said =
+        |stopped, left: &[&str]| super::stopped_text("Suspended 1 kitchens.".into(), stopped, left);
     assert_eq!(
-        said(2, &[], &[]),
+        said(2, &[]),
         (true, "Suspended 1 kitchens. Stopped 2 agents.".into())
     );
     assert_eq!(
-        said(1, &["Atlas", "Birch"], &["Cedar"]),
+        said(1, &["Atlas", "Birch"]),
         (
             false,
-            "Suspended 1 kitchens. Still running: Atlas, Birch. May still be running: Cedar."
-                .into()
+            "Suspended 1 kitchens. May still be running: Atlas, Birch.".into()
         )
     );
     assert_eq!(
-        super::stopped_text(String::new(), 0, &[], &["Cedar"]),
+        super::stopped_text(String::new(), 0, &["Cedar"]),
         (false, "May still be running: Cedar.".into())
     );
 }

@@ -20,7 +20,7 @@ const MATCHED = '"only the host can update agent requests":';
 /** Rust that writes only what agents read, where the host's say is what counts, and a test rig. */
 const AGENTS = /src-tauri\/src\/(preamble|unblocker|reply_review|agent_transport|instructions|roundtrip)\.rs$|\/tests?(\/|\.rs$)|_tests?\.rs$/;
 /** A log line, or one inside a ticket to an agent. */
-const LOG_OR_AGENT = /eprintln|"yoke: |not the host|approval from the host|\(the host\)|"only the host can update/;
+const LOG_OR_AGENT = /eprintln|"yoke: |not the host|approval from the host|\(the host\)|"only the host can update|the host's merge threshold/;
 /** Rust without its test modules, each message wrapped over lines joined on its first line. */
 const rust = (text: string) => text
   .replace(/^#\[cfg\(test\)\]\n(?:#\[.*\n)*(?:pub(?:\(crate\))? )?mod \w+ \{\n[\s\S]*?^\}$/gm, (m) => m.replace(/[^\n]/g, ""))
