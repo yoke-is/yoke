@@ -3,7 +3,10 @@ import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddres
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
-import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
+import {
+  DEVICE_CHAIN_TABLE, EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, chainRows, declineRevocation, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch,
+  readChainRows, readEpochs, readKeyRows, writeChainRows, writeKeyRows,
+} from "./roomKeys";
 import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type NodeWork, type Page } from "./projectLog";
 import type { Lease } from "./leases";
 import type { NodeHub } from "./nodes";
@@ -166,6 +169,9 @@ export interface Frame {
   left?: true;
   /** On a `member` frame with `left`: the domain that let them in, where they no longer hold a verified mailbox. */
   left_domain?: string;
+  /** On a `member` frame with `left`: the creator closed the domain that let them in, which takes them out as
+   *  Remove does, so the host's app changes the room's key as after one. */
+  taken_out?: true;
   /** On a `member` frame for someone who just redeemed one: how they came in, so the host's app
    *  needn't guess which kind of invite it was. */
   by?: "link" | "reusable" | "address" | "domain";
@@ -339,6 +345,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
+    this.sql.exec(DEVICE_CHAIN_TABLE);
     this.sql.exec(ADDRESS_INVITES_TABLE);
     this.sql.exec(DOMAINS_TABLE);
     const table = this.has("SELECT 1 FROM frames LIMIT 0");
@@ -464,6 +471,7 @@ export class Room extends DurableObject<RoomEnv> {
       ${JOIN_REQUESTS_TABLE};
       ${ROOM_KEYS_TABLE};
       ${EPOCHS_TABLE};
+      ${DEVICE_CHAIN_TABLE};
       ${ADDRESS_INVITES_TABLE};
       ${DOMAINS_TABLE};
     `);
@@ -978,7 +986,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
     if (pathname === "/leave" && method === "POST") return this.leave(request);
     if (pathname === "/profile-changed" && method === "POST") return this.profileChanged(request);
-    if (pathname === "/keys" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
+    if (pathname === "/keys" || pathname === "/chain" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
 
     // Everything below is the host's alone: the room's creator, not any org admin.
     const caller = await this.caller(request);
@@ -987,9 +995,8 @@ export class Room extends DurableObject<RoomEnv> {
 
     if (pathname === "/" && method === "DELETE") {
       // This room holds the only live copy of a project that moved here, so a Mac that doesn't know
-      // that can't erase it. Once account deletion has erased the log, there is nothing to keep.
-      const holds = this.meta("tasks_on_server") && !this.meta("shares_closed");
-      if (holds && new URL(request.url).searchParams.get("erase") !== "project") return error("tasks_on_server", 409);
+      // that can't erase it.
+      if (this.holdsProject() && new URL(request.url).searchParams.get("erase") !== "project") return error("tasks_on_server", 409);
       return this.destroy();
     }
     const control = this.meta("kind") === "control";
@@ -1124,10 +1131,14 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 204 });
   }
 
-  /** Ends someone's membership and everything the room held of it. The addresses whose invites it
-   *  ended, for `unnote`, or null when they had no membership. */
-  private takeOut(member: string, code: number, reason: string): string[] | null {
+  /** Ends someone's membership and everything the room held of it, their device chain too unless
+   *  `chain` keeps it (a leave). The addresses whose invites it ended, for `unnote`, or null when
+   *  they had no membership. */
+  private takeOut(member: string, code: number, reason: string, chain: "keep" | "forget" = "forget"): string[] | null {
     const had = this.access(member);
+    // The chain here, before the membership check: one kept from a leave still ends at a removal
+    // that comes after it.
+    if (chain === "forget") forgetMemberKeys(this.sql, member, "forget");
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
     const ended = this.sql.exec<{ address: string }>(
@@ -1136,8 +1147,9 @@ export class Room extends DurableObject<RoomEnv> {
     ).toArray();
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     forgetMemberKeys(this.sql, member);
+    // The host's app may not have read yet how they went before.
     this.sql.exec(
-      "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
+      "DELETE FROM frames WHERE json_extract(frame, '$.left') IS NULL AND (json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1)",
       member,
     );
     // Every socket of theirs, including one already closing whose client withholds the close reply.
@@ -1257,7 +1269,9 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
-      const ended = this.takeOut(caller.user, 4001, "unauthorized");
+      // Their chain stays (K7). Deleting their account later doesn't reach a room they left, which
+      // drops off their project list, so it stays then too until a removal.
+      const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.unnote(ended ?? []);
       await this.schedule();
@@ -1317,6 +1331,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (route === "POST /import/finish") return this.finishImport(author, id, fields);
     if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, canWrite));
+    const message = /^DELETE \/messages\/([\w-]+)$/.exec(route);
+    if (message) return this.log.once(author, id, () => this.log.deleteMessage(author, message[1], fields));
     if (route === "POST /requests/stop") return this.log.once(author, id, () => this.log.stopRequests(author, fields));
     const request = /^PATCH \/requests\/([\w-]+)$/.exec(route);
     if (request) return this.log.once(author, id, () => this.log.setRequest(author, request[1], fields));
@@ -1501,7 +1517,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
       const gone = this.takeOut(member, 4003, "revoked");
       // The host's People list drops them, as a leave tells it.
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, taken_out: true });
       return gone ?? [];
     });
     this.log.domain({ user }, domain, null, through.length);
@@ -1525,10 +1541,12 @@ export class Room extends DurableObject<RoomEnv> {
     return this.letIn(member, person, { id: `domain:${checked.domain}`, role: open.role }, "domain", checked.domain);
   }
 
-  /** A member let in by a domain no longer holds a verified mailbox there: out, as the domain's removal
-   *  takes them, and the host is told why. */
+  /** A member let in by a domain no longer holds a verified mailbox there: out, as a leave takes them,
+   *  and the host is told why. */
   private async leftDomain(member: string, domain: string): Promise<void> {
-    const ended = this.takeOut(member, 4003, "revoked");
+    // Not a removal: they come back with no Admit once the address is verified again, so their
+    // chain stays as a leave's does (K7).
+    const ended = this.takeOut(member, 4003, "revoked", "keep");
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, left_domain: domain });
     await this.unnote(ended ?? []);
     await this.schedule();
@@ -1556,6 +1574,17 @@ export class Room extends DurableObject<RoomEnv> {
       // A note left behind grants nothing, and one missing costs a line in a list, never access.
       console.error("noting a domain's project failed:", e);
     }
+  }
+
+  /** This room as its creator's list of rooms shows it: its name and `on_server` while it holds the
+   *  only live copy of its project, which a plain delete refuses. Null for any other room. */
+  keptOnServer(user: string): { name: string | null; on_server: true } | null {
+    return this.meta("owner") === user && this.holdsProject() ? { name: this.meta("name") ?? null, on_server: true } : null;
+  }
+
+  /** Once account deletion has erased the log, there is nothing to keep. */
+  private holdsProject(): boolean {
+    return !!this.meta("tasks_on_server") && !this.meta("shares_closed");
   }
 
   /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,
@@ -1741,18 +1770,18 @@ export class Room extends DurableObject<RoomEnv> {
     post(ws, JSON.stringify({ type: att.log === "live" ? "live" : "more", seq }));
   }
 
-  /** Key rows (`/keys`) and epoch announcements (`/epochs`, `/epochs/:epoch`) of a project room, for
-   *  its host and admitted members. Who may write what is in `roomKeys.ts`. */
+  /** Key rows (`/keys`), device chains (`/chain`) and epoch announcements (`/epochs`, `/epochs/:epoch`)
+   *  of a project room, for its host and admitted members. Who may write what is in `roomKeys.ts`. */
   private async keys(request: Request, pathname: string): Promise<Response> {
     if (this.meta("kind") !== "project") return error("not_found", 404);
     const method = request.method;
     const epochPath = /^\/epochs\/(\d{1,10})$/.exec(pathname);
-    const allowed = pathname === "/keys" ? ["GET", "PUT"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
+    const allowed = pathname === "/keys" ? ["GET", "PUT"] : pathname === "/chain" ? ["GET", "PUT", "DELETE"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
     if (!allowed) return error("not_found", 404);
     if (!allowed.includes(method)) return error("method_not_allowed", 405);
     const caller = await this.caller(request);
     if (caller instanceof Response) return caller;
-    const read = method === "PUT" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
+    const read = method === "PUT" || method === "DELETE" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
     if (read instanceof Response) return read;
     // No await from here on, so a Remove that landed while Clerk answered or the body was read counts.
     const owner = this.meta("owner");
@@ -1772,6 +1801,28 @@ export class Room extends DurableObject<RoomEnv> {
       if (put === "created") return new Response(null, { status: 201 });
       if (put === "same") return new Response(null, { status: 204 });
       return error(put === "taken" ? "epoch_taken" : "too_many_epochs", 409);
+    }
+    if (pathname === "/chain") {
+      if (method === "GET") {
+        const member = url.searchParams.get("member") ?? undefined;
+        if (member !== undefined && !isMember(member)) return error("bad_query", 400);
+        // A member reads only their own chain; the host reads any.
+        if (!isHost && member !== undefined && member !== caller.user) return error("not_yours", 403);
+        return json({ rows: readChainRows(this.sql, isHost ? member : caller.user) });
+      }
+      if (method === "DELETE") {
+        if (!isHost) return error("host_only", 403);
+        const declined = declineRevocation(this.sql, read?.body);
+        if (declined === null) return error("bad_revocation", 400);
+        return declined ? new Response(null, { status: 204 }) : error("no_revocation", 404);
+      }
+      const rows = chainRows(read?.body);
+      if (!rows) return error("bad_rows", 400);
+      const written = writeChainRows(this.ctx.storage, caller.user, isHost, rows, admitted);
+      if (written === "ok") return new Response(null, { status: 204 });
+      if (written === "not_yours") return error("not_yours", 403);
+      const why = { not_member: "no_member", no_device: "no_device", row_held: "row_held", revoked: "chain_revoked", too_many: "too_many_rows" } as const;
+      return error(why[written], 409);
     }
     if (method === "GET") {
       const member = url.searchParams.get("member") ?? undefined;
@@ -1984,7 +2035,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     this.openLog()?.forget(member);
-    this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1", member);
+    // Not how they went before, as in `takeOut`.
+    this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.left') IS NULL AND (json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1)", member);
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, 4001, "unauthorized");
     }
