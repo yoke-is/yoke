@@ -624,6 +624,21 @@ describe("sendMessage", () => {
     } finally { app.call.mockReset(); }
   });
 
+  it("shows one message and no error when a second copy to the same agent was dropped", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    setupFanout();
+    const first = { type: "sent", id: "fan-one", at: 1, text: "hi", to: fanHome.id, cook: "dragon", label: "dragon" };
+    try {
+      // The core answers a dropped copy with the message that already went.
+      chat.threads.delete(fanHome.id);
+      app.call.mockImplementation(async (cmd: string) => (cmd === "chat_send" ? first : null));
+      expect(await sendMessage(fanHome as never, "@Dragon and @AP, can you check?")).toBe(true);
+      expect(app.call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(2);
+      expect(chat.sendError.get(fanHome.id)).toBeUndefined();
+      expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-one"]);
+    } finally { app.call.mockReset(); }
+  });
+
   it("answers a Plow alias or a bare @agent in the composer and sends nothing to the swarm for it", async () => {
     const { chat, draftRecipients, sendMessage } = await import("./chat");
     setupFanout();
@@ -875,5 +890,18 @@ describe("tellConcierge", () => {
     } finally {
       app.call.mockReset();
     }
+  });
+});
+
+describe("a host's message to its own project's lead", () => {
+  it("reads the swarm again once it is sent, so the waiting line can say where it waits", async () => {
+    const { sendToLead } = await import("./chat");
+    const p = { id: "own", name: "Own", kitchen: { host: "local", name: "k" } };
+    app.call.mockReset();
+    app.refreshProject.mockReset();
+    app.call.mockImplementation(async (cmd: string) => (cmd === "chat_send" ? { type: "sent", id: "m1", at: Date.now(), text: "hi", to: "own", label: "Concierge" } : null));
+    expect(await sendToLead(p as never, "Is the relay up?")).toBe(true);
+    expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ id: "own", to: "own" }));
+    expect(app.refreshProject).toHaveBeenCalledWith("own");
   });
 });

@@ -82,7 +82,7 @@ describe("Ask again", () => {
     // The same message, still the only one: nothing new was sent.
     const after = m.draw();
     expect(after.querySelectorAll("[data-msg]").length).toBe(1);
-    expect(lines(after, "m1")).toEqual(["Asked again at 2:05 PM", "Waiting for Dragon, who is busy, 3 s"]);
+    expect(lines(after, "m1")).toEqual(["Asked again at 2:05 PM", "Dragon has it and is busy, 3 s"]);
     expect(after.querySelector(".asked-again")!.getAttribute("title")).toBe("Dragon still had it, so it was reminded of it");
     vi.useRealTimers();
   });
@@ -130,21 +130,21 @@ describe("Ask again", () => {
 
   it("says plainly after five of Yoke's own tries that there is no answer, above the wait, and offers the press", async () => {
     const four = await retried(4, 1000);
-    expect(lines(four.draw(), "m1")).toEqual(["Retry 4 of 13 at 2:07 PM", "Waiting for Dragon, who is busy, 1 s"]);
+    expect(lines(four.draw(), "m1")).toEqual(["Retry 4 of 13 at 2:07 PM", "Dragon has it and is busy, 1 s"]);
 
     // The gaps grow past ten minutes: the wait, and its Cancel, last as long as Yoke keeps asking.
     const late = (await retried(5, 10 * MINUTE)).draw();
-    expect(lines(late, "m1")).toEqual([told, "Waiting for Dragon, who is busy, 10 min 0 s"]);
+    expect(lines(late, "m1")).toEqual([told, "Dragon has it and is busy, 10 min 0 s"]);
     expect(late.querySelector(".working .cancel")).not.toBeNull();
 
     const m = await retried(5, 1000);
     const el = m.draw();
-    expect(lines(el, "m1")).toEqual([told, "Waiting for Dragon, who is busy, 1 s"]);
+    expect(lines(el, "m1")).toEqual([told, "Dragon has it and is busy, 1 s"]);
     // The message can still be taken back.
     expect(el.querySelector(".working .cancel")).not.toBeNull();
     [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!.click();
     await vi.waitFor(() => expect(answer).not.toBeNull());
-    expect(lines(m.draw(), "m1")).toEqual(["Asking again…", "Waiting for Dragon, who is busy, 1 s"]);
+    expect(lines(m.draw(), "m1")).toEqual(["Asking again…", "Dragon has it and is busy, 1 s"]);
     vi.useRealTimers();
   });
 
@@ -220,9 +220,9 @@ describe("Ask again", () => {
   it("only says it is still trying while Yoke goes on asking by itself, however long that takes", async () => {
     // Five tries in; one reminder waiting two hours behind a busy agent's work; one that joined a queued message.
     for (const [n, after, want] of [
-      [5, 1000, ["Still trying: retry 5 of 13 at 2:07 PM", "Waiting for Dragon, who is busy, 1 s"]],
-      [1, 120 * MINUTE, ["Still trying: retry 1 of 13 at 2:07 PM", "Waiting for Dragon, who is busy, 2 h 0 min"]],
-      [0, 120 * MINUTE, ["Waiting for Dragon, who is busy, 2 h 0 min"]],
+      [5, 1000, ["Still trying: retry 5 of 13 at 2:07 PM", "Dragon has it and is busy, 1 s"]],
+      [1, 120 * MINUTE, ["Still trying: retry 1 of 13 at 2:07 PM", "Dragon has it and is busy, 2 h 0 min"]],
+      [0, 120 * MINUTE, ["Dragon has it and is busy, 2 h 0 min"]],
     ] as const) {
       const m = await retried(n, after);
       if (!n) m.chat.threads.set("p", m.chat.threads.get("p")!.slice(0, 1));
@@ -244,8 +244,8 @@ describe("Ask again", () => {
 
   it("doesn't say that no answer came before Yoke has said whether it goes on asking", async () => {
     for (const [n, after, want] of [
-      [5, 1000, ["Retry 5 of 13 at 2:07 PM", "Waiting for Dragon, who is busy, 1 s"]],
-      [0, 120 * MINUTE, ["Waiting for Dragon, who is busy, 2 h 0 min"]],
+      [5, 1000, ["Retry 5 of 13 at 2:07 PM", "Dragon has it and is busy, 1 s"]],
+      [0, 120 * MINUTE, ["Dragon has it and is busy, 2 h 0 min"]],
     ] as const) {
       const m = await retried(n, after);
       if (!n) m.chat.threads.set("p", m.chat.threads.get("p")!.slice(0, 1));
@@ -269,7 +269,7 @@ describe("Ask again", () => {
     m.chat.atPrompt.set("p", new Set(["m1"]));
     expect(lines(m.draw(), "m1")).toEqual(["Still trying: retry 5 of 13 at 2:07 PM", "Waiting for Dragon, who is stopped at a prompt, 20 min 0 s"]);
     m.chat.atPrompt.set("p", new Set());
-    expect(lines(m.draw(), "m1")[1]).toBe("Waiting for Dragon, who is busy, 20 min 0 s");
+    expect(lines(m.draw(), "m1")[1]).toBe("Dragon has it and is busy, 20 min 0 s");
     vi.useRealTimers();
   });
 
@@ -288,7 +288,7 @@ describe("Ask again", () => {
   it("says Yoke has stopped after its last try, and a day after the message when tries came late", async () => {
     const last = await retried(13, 1000);
     // Its answer is looked for until the day is over, and it can still be taken back till then.
-    expect(lines(last.draw(), "m1")).toEqual(["Dragon hadn't answered when Yoke stopped asking. It asked again 13 times.Ask again", "Waiting for Dragon, who is busy, 1 s"]);
+    expect(lines(last.draw(), "m1")).toEqual(["Dragon hadn't answered when Yoke stopped asking. It asked again 13 times.Ask again", "Dragon has it and is busy, 1 s"]);
     expect(last.draw().querySelector(".working .cancel")).not.toBeNull();
     const day = 24 * 60 * MINUTE;
     const before = await retried(5, day - 311_000);
