@@ -1,6 +1,5 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { requestContext } from "../replyLogic";
-import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
@@ -601,7 +600,6 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         h("span", { class: "inbox-who" }, i.who),
         h("span", { class: "inbox-text" }, inboxLine(i.text, [...names(now), ...handlesIn(i.project)])),
         i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
-        i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
         h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
       ], () => {
         // Said inside an Inbox card: it is answered there, as the main chat doesn't show it.
