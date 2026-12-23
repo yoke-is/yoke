@@ -57,7 +57,12 @@ try {
   assert.deepEqual(await seen(at, 0), round, 'the demo in view goes through its notes once');
   assert.equal((await box(item(0).locator('.demo-words'))).y, top, 'nothing under it moves');
   assert.equal(await at(1), `1 of ${total}`, 'the one further down has not started');
-  await item(1).scrollIntoViewIfNeeded();
+  // A fifth of it at the bottom of the notes is not yet the reader getting to it.
+  await item(1).locator('.demo-picture').evaluate((el) => {
+    const notes = el.closest('.notes'), picture = el.getBoundingClientRect();
+    notes.scrollTop += picture.top + picture.height / 5 - notes.getBoundingClientRect().bottom;
+  });
+  assert.deepEqual(await seen(at, 1), [`1 of ${total}`], 'nor does it start with a fifth of it in view');
   await item(1).locator('.demo-picture').evaluate((el) => el.scrollIntoView({ block: 'center' }));
   assert.deepEqual(await seen(at, 1), round, 'it plays once the reader gets to it');
   await item(0).locator('.demo-picture').evaluate((el) => el.scrollIntoView({ block: 'center' }));

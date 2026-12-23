@@ -308,8 +308,8 @@ describe("a capture's step cards", () => {
   });
 
   describe("in the notes, before anything is enlarged", () => {
-    /** Brings the watched picture into view, by default all of it. */
-    let scrollTo: (inView?: boolean) => void;
+    /** Brings that much of the watched picture into view. */
+    let scrollTo: (inView?: number) => void;
     let watched: Element | undefined;
     const inline = () => {
       const li = document.querySelector<HTMLElement>(".has-demo")!;
@@ -330,8 +330,8 @@ describe("a capture's step cards", () => {
       vi.useFakeTimers();
       watched = undefined;
       vi.stubGlobal("IntersectionObserver", class {
-        constructor(private seen: (e: { isIntersecting: boolean }[]) => void) {
-          scrollTo = (isIntersecting = true) => { if (watched) this.seen([{ isIntersecting }]); };
+        constructor(private seen: (e: { isIntersecting: boolean; intersectionRatio: number }[]) => void) {
+          scrollTo = (intersectionRatio = 1) => { if (watched) this.seen([{ isIntersecting: intersectionRatio > 0, intersectionRatio }]); };
         }
         observe(el: Element) { watched = el; }
         disconnect() { watched = undefined; }
@@ -345,8 +345,10 @@ describe("a capture's step cards", () => {
       const { at } = show();
       expect(after(at, 3)).toEqual(["1 of 3", "1 of 3", "1 of 3"]);
       expect(watched?.className).toBe("demo-picture");
-      scrollTo(false);
+      scrollTo(0);
       expect(after(at, 1)).toEqual(["1 of 3"]);
+      scrollTo(0.2);
+      expect(after(at, 2), "a sliver of it isn't in view").toEqual(["1 of 3", "1 of 3"]);
       scrollTo();
       expect(after(at, 6)).toEqual(["2 of 3", "3 of 3", "1 of 3", "1 of 3", "1 of 3", "1 of 3"]);
       scrollTo();

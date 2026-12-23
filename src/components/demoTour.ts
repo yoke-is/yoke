@@ -103,7 +103,8 @@ export function demoTour(stage: HTMLElement, picture: HTMLElement, steps: readon
       }, STEP_MS);
     };
     watcher = new IntersectionObserver((seen) => {
-      if (!seen.some((e) => e.isIntersecting)) return;
+      // The first call comes at once, whatever is in view, and any sliver counts as intersecting.
+      if (!seen.some((e) => e.intersectionRatio >= IN_VIEW)) return;
       watcher?.disconnect();
       note.setAttribute("aria-live", "off");
       wait();
