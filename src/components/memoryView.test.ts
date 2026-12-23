@@ -18,6 +18,8 @@ let restoreFails = false;
 let holdForget: Promise<void> | null = null;
 /** When set, each memory_save waits here until the test lets it finish. */
 let gated: (() => void)[] | null = null;
+/** When set, each memories_list has read the list already and waits here for the test to let it answer, or fail. */
+let heldLists: ((fails?: boolean) => void)[] | null = null;
 type Said = { by: string; at: number; message: string | null } | null;
 let saved: { key: string; text: string; priority: number | null; said: Said }[] = [
   { key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1, said: { by: "Lena Ortiz", at: 1_000, message: "m1" } },
@@ -68,7 +70,8 @@ vi.mock("../app", () => ({
     if (cmd === "memories_list") {
       const read = saved;
       if (holdList) await holdList;
-      if (listFails) throw { kind: "failed", message: "bd is busy" };
+      const fails = heldLists ? await new Promise<boolean | undefined>((done) => heldLists!.push(done)) : listFails;
+      if (fails) throw { kind: "failed", message: "bd is busy" };
       return read;
     }
     if (cmd === "memory_save") {
@@ -112,6 +115,7 @@ vi.mock("../app", () => ({
 
 const { focusMemory, memoryView, memoryViewSwitch, resetMemory, leaveMemory, memoryBlocksRestart } = await import("./memoryView");
 const p: Project = { id: "p1", name: "Search", folder: "/x", kitchen: { host: "local", name: "search" } };
+const { savedMemory, savedMemoryList } = await import("./memoryView");
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const moment = (id: string, kind: string, text: string, key: string, at: number, human?: string | null, message?: string) => ({ id, kind, title: null, text, speaker: { key, name: key.split(":")[1] }, at, turn_ids: [], human, message });
 
@@ -959,6 +963,348 @@ describe("the Memory view", () => {
     } finally {
       gated = null;
     }
+  });
+
+  describe("a list read that started before a save", () => {
+    const row = () => memoryView(p).querySelector('.mem-history [data-id="mem:never-idle"]')?.textContent;
+    const pill = () => savedMemoryList("p1")?.find((m) => m.key === "never-idle")?.text;
+    const before = saved;
+    /** Leave Memory and open it again on the memory, so a read of the list starts and is held. */
+    const reopen = () => {
+      leaveMemory();
+      focusMemory("never-idle");
+      return memoryView(p);
+    };
+    const saveIn = async (el: HTMLElement, text: string) => {
+      const editor = el.querySelector<HTMLElement>('.mem-edit[data-id="mem:never-idle"]')!;
+      editor.querySelector("textarea")!.value = text;
+      [...editor.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+      await flush();
+    };
+    const answer = async (at: number, fails?: boolean) => {
+      heldLists![at](fails);
+      await flush();
+    };
+    afterEach(() => { heldLists = null; saved = before; });
+
+    it("doesn't put the old text back when it lands last", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      await saveIn(el, "Newly saved");
+      expect(heldLists).toHaveLength(2);
+      await answer(1);
+      expect(row()).toContain("Newly saved");
+      await answer(0);
+      expect(row()).toContain("Newly saved");
+      expect(pill()).toBe("Newly saved");
+    });
+
+    it("doesn't put the old text back while Memory is reading again", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      await saveIn(el, "Newly saved");
+      await answer(1);
+      reopen();
+      await flush();
+      await answer(0);
+      expect(heldLists).toHaveLength(3);
+      expect(row()).toContain("Newly saved");
+    });
+
+    it("keeps the note that the list shown is from before the save", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      await saveIn(el, "Newly saved");
+      await answer(1, true);
+      const note = "Saved, but couldn't reload the list: bd is busy";
+      expect(memoryView(p).textContent).toContain(note);
+      await answer(0);
+      expect(memoryView(p).textContent).toContain(note);
+    });
+
+    it("is still shown, with that note, when it is newer than the list on screen", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      saved = saved.map((m) => (m.key === "never-idle" ? { ...m, text: "Changed by an agent" } : m));
+      reopen();
+      await flush();
+      await answer(0, true);
+      expect(row()).toContain("No agent is idle");
+      await saveIn(el, "Newly saved");
+      await answer(2, true);
+      expect(row()).toContain("No agent is idle");
+      await answer(1);
+      expect(row()).toContain("Changed by an agent");
+      expect(memoryView(p).textContent).toContain("Saved, but couldn't reload the list: bd is busy");
+    });
+
+    it("lets the saved list in when a later read of it failed", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      reopen();
+      await flush();
+      await answer(1, true);
+      await answer(0);
+      expect(row()).toContain("Newly saved");
+    });
+
+    it("says nothing of a failed reload once a later read has the saved text", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      reopen();
+      await flush();
+      await answer(1);
+      await answer(0, true);
+      expect(row()).toContain("Newly saved");
+      expect(memoryView(p).textContent).not.toContain("couldn't reload the list");
+    });
+
+    it("stays out when it is the one a later read overtook", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      saved = saved.map((m) => (m.key === "never-idle" ? { ...m, text: "Changed by an agent" } : m));
+      reopen();
+      await flush();
+      await answer(1);
+      await answer(0);
+      expect(row()).toContain("Changed by an agent");
+      expect(pill()).toBe("Changed by an agent");
+    });
+
+    describe("from a memory's pill, clicked while another memory is being saved", () => {
+      /** The page's list is from before an agent saved brand-new; its pill's read (0) starts before the save's reload (1). */
+      const clicked = async () => {
+        memory = { state: "no_key" };
+        const el = (focusMemory("never-idle"), await drawn());
+        gated = [];
+        heldLists = [];
+        await saveIn(el, "Newly saved");
+        saved = [...saved, { key: "brand-new", text: "Just saved by an agent", priority: null, said: null }];
+        leaveMemory();
+        focusMemory("brand-new");
+        memoryView(p);
+        await flush();
+        gated[0]();
+        await flush();
+        expect(heldLists).toHaveLength(2);
+      };
+      const page = () => memoryView(p).textContent;
+      afterEach(() => { gated = null; });
+
+      it("opens the memory clicked", async () => {
+        await clicked();
+        await answer(0);
+        expect(page()).not.toContain("Nothing is saved as mem:brand-new");
+        await answer(1);
+        expect(memoryView(p).querySelector(".mem-history .on")?.getAttribute("data-id")).toBe("mem:brand-new");
+        expect(row()).toContain("Newly saved");
+      });
+
+      it.each([[[0, 1]], [[1, 0]]])("shows it, with the note, when the save's reload fails (answers in order %j)", async (order) => {
+        await clicked();
+        for (const at of order) await answer(at, at === 1);
+        expect(page()).toContain("Just saved by an agent");
+        expect(page()).toContain("Saved, but couldn't reload the list: bd is busy");
+      });
+    });
+
+    it("keeps the note through a reopening whose own read fails", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      await saveIn(el, "Newly saved");
+      await answer(1, true);
+      reopen();
+      await flush();
+      await answer(2, true);
+      await answer(0);
+      expect(row()).toContain("No agent is idle");
+      expect(memoryView(p).textContent).toContain("Saved, but couldn't reload the list: bd is busy");
+    });
+
+    it("keeps the saved text, not the old one, and says the last read failed, after a reopening whose own read fails", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      await saveIn(el, "Newly saved");
+      await answer(1);
+      reopen();
+      await flush();
+      await answer(2, true);
+      expect(row()).toContain("Newly saved");
+      await answer(0);
+      expect(row()).toContain("Newly saved");
+      expect(memoryView(p).textContent).toContain("Couldn't refresh saved memories: bd is busy");
+    });
+
+    it("leaves the saved text on screen when it fails", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      await saveIn(el, "Newly saved");
+      await answer(1);
+      await answer(0, true);
+      expect(row()).toContain("Newly saved");
+      expect(memoryView(p).textContent).not.toContain("Couldn't refresh saved memories");
+    });
+
+    it("stays out of chat pills when storage was switched meanwhile", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      expect(heldLists).toHaveLength(1);
+      leaveMemory();
+      [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
+      const dialog = document.querySelector("dialog.project-registry")!;
+      dialog.querySelector("input")!.value = "fixture";
+      dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+      await flush();
+      expect(calls.some(([c]) => c === "change_memory_provider")).toBe(true);
+      await answer(0);
+      expect(savedMemoryList("p1")).toBeUndefined();
+    });
+
+    it("gives chat pills no list in a project the person was invited to", async () => {
+      const { state } = await import("../app");
+      (state as { role: string }).role = "guest";
+      try {
+        memory = { state: "ready", moments: [] };
+        await drawn();
+        expect(savedMemoryList("p1")).toBeUndefined();
+      } finally {
+        (state as { role: string }).role = "host";
+      }
+    });
+
+    it("drops the note once a read from after the save lands", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      await answer(0, true);
+      reopen();
+      await flush();
+      expect(memoryView(p).textContent).toContain("couldn't reload the list");
+      await answer(1);
+      expect(row()).toContain("Newly saved");
+      expect(memoryView(p).textContent).not.toContain("couldn't reload the list");
+    });
+
+    const agentSaves = () => { saved = [...saved, { key: "brand-new", text: "Just saved by an agent", priority: null, said: null }]; };
+    /** Ask for a memory the pills haven't got, once they may read again. */
+    const askPill = () => {
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      try { expect(savedMemory("p1", "not-there")).toBeUndefined(); } finally { vi.restoreAllMocks(); }
+    };
+
+    it("leaves chat pills a newer list when the save's reload lands after it", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      agentSaves();
+      askPill();
+      await answer(1);
+      await answer(0);
+      expect(savedMemoryList("p1")?.some((m) => m.key === "brand-new")).toBe(true);
+    });
+
+    it("still reaches chat pills when the save's reload failed", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      agentSaves();
+      askPill();
+      await saveIn(el, "Newly saved");
+      await answer(1, true);
+      await answer(0);
+      expect(savedMemoryList("p1")?.some((m) => m.key === "brand-new")).toBe(true);
+    });
+
+    it("doesn't put the old text back in chat pills", async () => {
+      memory = { state: "no_key" };
+      focusMemory("never-idle");
+      const el = await drawn();
+      heldLists = [];
+      askPill();
+      await saveIn(el, "Newly saved");
+      expect(heldLists).toHaveLength(2);
+      await answer(1);
+      await answer(0);
+      expect(pill()).toBe("Newly saved");
+    });
+
+    it("shows the saved text on the page when a later pill read lands first", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      askPill();
+      await answer(1);
+      await answer(0);
+      expect(row()).toContain("Newly saved");
+    });
+
+    it("leaves chat pills the saved text when a later pill read fails", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      askPill();
+      expect(heldLists).toHaveLength(2);
+      await answer(0);
+      await answer(1, true);
+      expect(pill()).toBe("Newly saved");
+    });
+
+    it("still reaches chat pills when a later pill read has already failed", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      askPill();
+      await answer(1, true);
+      await answer(0);
+      expect(pill()).toBe("Newly saved");
+    });
+
+    it("leaves chat pills the saved text when it fails last", async () => {
+      memory = { state: "no_key" };
+      focusMemory("never-idle");
+      const el = await drawn();
+      heldLists = [];
+      askPill();
+      await saveIn(el, "Newly saved");
+      await answer(1);
+      await answer(0, true);
+      expect(pill()).toBe("Newly saved");
+    });
   });
 
   it("says so when a pill names a memory the project doesn't have", async () => {

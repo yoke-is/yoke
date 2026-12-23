@@ -1118,6 +1118,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("deploy_note_save", "write the deployment note"),
     ("fleet_read", "read your Macs' agents"),
     ("guest_canvas_ask", "send a canvas to agents"),
+    ("idea_create", "add an idea"),
+    ("idea_reopen", "reopen an idea"),
+    ("idea_set_aside", "set an idea aside"),
+    ("idea_undo", "undo a change to an idea"),
     ("install_knightwatch", "install Knightwatch"),
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
@@ -1165,11 +1169,12 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_link_revoke", "manage sharing"),
     ("guest_links", "manage sharing"),
     ("guest_members", "manage sharing"),
+    ("guest_offer_agent", "offer an agent"),
+    ("guest_withdraw_agent", "withdraw an agent"),
     ("item_share_create", "share an item"),
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
-    ("linear_destinations", "load Linear teams and projects"),
     ("machine_pair", "pair a Mac with Yoke's node"),
     ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
@@ -1292,9 +1297,12 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "node_agent_stop",
     // Reads the node's list of its agents; it starts nothing, not even the node.
     "node_agents",
+    "own_agents_here",
     // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
     "bd_mirror_seen",
     "site_deploy_state",
+    // Reads one document in the project's folder; it starts nothing.
+    "document_read",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",
     "products",
@@ -1341,6 +1349,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "claude_pointer_offer",
     "front_desks",
     "has_beads",
+    "ideas_list",
     "kitchen_status",
     "kitchens_overview",
     "list_kitchens",
@@ -1354,6 +1363,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_project",
     "set_badge",
     "set_chief",
+    "set_title",
     "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
     "chat_cancel",
@@ -3441,12 +3451,16 @@ mod tests {
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
         assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
+        for cmd in ["idea_create", "idea_reopen", "idea_set_aside", "idea_undo"] {
+            assert!(refused(cmd).is_some(), "{cmd}");
+        }
         for cmd in ["product_links", "product_link_make", "product_link_remove"] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
         for cmd in [
             "chat_history",
             "beads_list",
+            "ideas_list",
             "stop_state",
             "resume_all",
             "voice_stop",

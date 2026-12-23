@@ -730,10 +730,11 @@ fn has_ready_work(beads: &[Bead]) -> bool {
     })
 }
 
-/// Whether nothing above or below `b` among `beads` keeps it from an agent: it isn't held for one
-/// reading, and it has no open child, since what is left of a split task is in its children.
+/// Whether nothing above or below `b` among `beads` keeps it from an agent, nor `b` being an idea,
+/// which is for people to think over: it isn't held for one reading, and it has no open child, since what is left of a split task is in its children.
 pub(crate) fn clear_to_take(b: &Bead, beads: &[Bead]) -> bool {
-    !held_for_one_reading(b, beads)
+    !crate::ideas::is_idea(b)
+        && !held_for_one_reading(b, beads)
         && !beads
             .iter()
             .any(|c| c.status != "closed" && c.parent.as_deref() == Some(b.id.as_str()))
@@ -1507,6 +1508,65 @@ fn memory_server(
         return Ok(None);
     }
     moved_to(b, project, servers)
+}
+
+/// Adds an open task called `title`, described by `words`, that carries `labels` from the start, so
+/// no reader sees it without them. Returns its id. An add that may have happened without saying so
+/// is `Unconfirmed`: asking again could add a second.
+pub(crate) fn add_labelled(
+    b: &KitchenBridge,
+    project: &Project,
+    title: &str,
+    words: &str,
+    labels: &[&str],
+    actor: &str,
+) -> Result<String> {
+    reaching(b, |moved| {
+        add_labelled_with(b, project, title, words, labels, actor, moved)
+    })
+}
+
+fn add_labelled_with(
+    b: &KitchenBridge,
+    project: &Project,
+    title: &str,
+    words: &str,
+    labels: &[&str],
+    actor: &str,
+    moved: &Moved,
+) -> Result<String> {
+    if TaskStore::for_project(b.store(), &project.id)?.is_some() {
+        return Err(BridgeError::Refused(
+            "Yoke can't add ideas where this project keeps its tasks.".into(),
+        ));
+    }
+    if let Some(server) = moved_to(b, project, moved.servers)? {
+        let id = project_tasks::board::add_labelled(server.as_ref(), title, words, labels)?;
+        (moved.catch_up)(project);
+        return Ok(id);
+    }
+    // `=` keeps text that starts with `-` the flag's value.
+    let args = [
+        "create",
+        &format!("--title={title}"),
+        &format!("--description={words}"),
+        "--type",
+        "task",
+        "--labels",
+        &labels.join(","),
+        "--silent",
+        "--actor",
+        actor,
+    ];
+    let said = bd(b, project, &args).map_err(|e| match e {
+        BridgeError::Timeout(why) | BridgeError::Unreachable(why) => BridgeError::Unconfirmed(why),
+        e => e,
+    })?;
+    // A notice may come before the id, which is the last line.
+    let id = said.trim().lines().last().unwrap_or_default().trim();
+    check_bead_id(id)
+        .map_err(|_| BridgeError::Unconfirmed("bd didn't say what it added".into()))?;
+    Ok(id.to_string())
 }
 
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
@@ -4152,6 +4212,47 @@ mod tests {
         assert_eq!(task["labels"], serde_json::json!(["ui", "ux"]));
         assert_eq!(task["metadata"], serde_json::json!({ "team": "x" }));
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_labelled_task_in_a_moved_project_is_made_on_its_server_with_its_labels() {
+        let (rig, p, server) = on_server(true);
+        let servers = the(&server);
+        let add = || {
+            let moved = reach(&servers);
+            add_labelled_with(
+                &rig.bridge,
+                &p,
+                "Pocket",
+                "Words",
+                &["yoke:idea", "discussion"],
+                "Pat",
+                &moved,
+            )
+        };
+        let id = add().unwrap();
+        let made = server.task(&id);
+        assert_eq!(made["title"], "Pocket");
+        assert_eq!(made["description"], "Words");
+        assert_eq!(
+            made["labels"],
+            serde_json::json!(["yoke:idea", "discussion"])
+        );
+        server.refuse("viewer");
+        assert!(matches!(add(), Err(BridgeError::Refused(_))));
+        assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn an_add_that_may_have_happened_is_unconfirmed() {
+        let (rig, p, _) = on_server(false);
+        let add = || add_labelled(&rig.bridge, &p, "Pocket", "", &["yoke:idea"], "Pat");
+        rig.kitchen_cases("  create) echo 'note: syncing'; echo p-9 ;;");
+        assert_eq!(add().unwrap(), "p-9");
+        rig.kitchen_cases("  create) echo 'all done here' ;;");
+        assert!(matches!(add(), Err(BridgeError::Unconfirmed(_))));
+        rig.kitchen_cases("  create) echo no >&2; exit 1 ;;");
+        assert!(matches!(add(), Err(BridgeError::Failed(_))));
     }
 
     #[test]
