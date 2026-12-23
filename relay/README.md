@@ -176,12 +176,12 @@ midnight UTC. Three rules keep that from happening again:
   ([spending limits](https://developers.cloudflare.com/billing/manage/spend-management/)). Use a
   [budget alert](https://developers.cloudflare.com/billing/manage/budget-alerts/), which emails and
   stops nothing.
-- **Bound what staging can read or spend in its own code and settings**, as the row-read tests above
-  and `SPEECH_MONTHLY_CHARS` in `wrangler.toml` do.
+- **Keep staging cheap in its own code and settings.** The row-read tests above keep each tested
+  operation small, and `SPEECH_MONTHLY_CHARS` in `wrangler.toml` caps speech for a month. Nothing
+  caps staging's total reads, so only the budget alert shows a runaway loop.
 
-On Workers Paid a separate account for staging would protect production from no daily cap, so there
-isn't one. Think again if production needs a spending limit, or if staging's use starts to cost
-real money.
+Workers Paid has no daily cap for staging to use up, so staging doesn't have an account of its own.
+Think again if production needs a spending limit, or if staging's use starts to cost real money.
 
 ## Identity (Clerk)
 
