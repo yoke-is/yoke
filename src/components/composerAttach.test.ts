@@ -377,6 +377,8 @@ it("keeps a sketch already in progress instead of replacing it with a picture to
   await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}));await flush();
   expect(initial).toEqual([saved]);
   expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
+  // The sketch covers the note above the message box, so it says it too.
+  expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")!.textContent).toContain("Attach or clear the sketch you started first");
  }finally{at.resetAttachments();}
 });
 
@@ -390,6 +392,8 @@ it("keeps a saved sketch it couldn't read rather than annotating over it",async(
   expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
   expect(initial).toEqual([]);
   expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
+  // The sketch covers the note above the message box, so it says it too.
+  expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")!.textContent).toContain("Attach or clear the sketch you started first");
  }finally{at.resetAttachments();}
 });
 

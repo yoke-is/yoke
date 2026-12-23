@@ -285,6 +285,11 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         const from = sketchedIn.get(p.id) ?? channel;
         return channelGone(p.id, from) ? null : `#${channelName(p.id, from)}`;
       },
+      problem: () => {
+        const note = notes.get(p.id);
+        return note?.kind === "error" ? note.text : null;
+      },
+      closed: () => document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus(),
       running: () => connectionsRunning(),
       attach: async (draft, png) => {
         if (viewing(p.id)) throw new Error("Viewers can't attach sketches.");

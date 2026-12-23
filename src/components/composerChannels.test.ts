@@ -894,6 +894,35 @@ describe("content written in more than one channel, or after the chat moved", ()
     expect(asks()).toBe("");
   });
 
+  it("a sketch whose channel goes while it is open names no channel, and Attach moves the chat nowhere", async () => {
+    const { useCanvasAdapter } = await import("./attachments");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
+    let change: (value: { text: string; empty: boolean }) => void = () => {};
+    useCanvasAdapter(async () => ({
+      mount: (_host, _initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }),
+      preview: async () => new Blob(["picture"]),
+    }));
+    const started = (await import("./channelsPanel")).currentChannel("p");
+    document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();
+    await flush();
+    change({ text: scene, empty: false });
+    expect(document.querySelector(".sketch-place")!.textContent).toBe("for #secret");
+    jump("m9");
+    app.state.joined = view([general]);
+    draw();
+    const { currentChannel } = await import("./channelsPanel");
+    const shown = currentChannel("p");
+    expect(shown).not.toBe(started);
+    expect(document.querySelector(".sketch-place")!.textContent).toBe("");
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".inline-sketch")).toBeNull());
+    expect(currentChannel("p")).toBe(shown);
+    expect(asks()).toContain("secret is gone");
+    expect(document.activeElement).toBe(box());
+  });
+
   it("⌥Enter steers nobody once the channel is gone", async () => {
     type("@dragon our secret");
     app.state.joined = view([general]);

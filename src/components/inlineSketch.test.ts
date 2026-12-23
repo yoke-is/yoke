@@ -113,7 +113,21 @@ it("opens over the whole window, a kept draft too, and takes the keyboard from t
 it("says which channel it is for, and nothing when nobody knows",async()=>{
  const r=rig();let place:string|null="#launch";r.io.place=()=>place;const root=await r.openFull();
  expect(root.querySelector("header")!.textContent).toContain("Sketch a changefor #launch");
- place=null;openInlineSketch("p1",r.io);expect(root.querySelector(".sketch-place")!.textContent).toBe("");
+ // Renamed, then gone, while the sketch is open: the next draw says so.
+ place="#ship";inlineSketch("p1");expect(root.querySelector(".sketch-place")!.textContent).toBe("for #ship");
+ place=null;inlineSketch("p1");expect(root.querySelector(".sketch-place")!.textContent).toBe("");
+});
+it("hands the keyboard on when it closes, unless the person has moved it",async()=>{
+ const r=rig();const box=document.createElement("textarea");r.io.closed=vi.fn(()=>box.focus());
+ r.io.changed=vi.fn(()=>{if(!inlineSketch("p1"))document.querySelector(".inline-sketch")?.remove();});
+ const keep=(root:HTMLElement)=>[...root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Keep draft")!;
+ let root=await r.openFull();document.body.append(box);r.edit("first");keep(root).click();expect(document.activeElement).toBe(box);
+ box.blur();root=await r.openFull();document.body.append(box);root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();
+ expect(inlineSketch("p1")).toBeNull();expect(document.activeElement).toBe(box);
+ box.blur();root=await r.openFull();document.body.append(box);discardX(root).click();await flush();
+ expect(inlineSketch("p1")).toBeNull();expect(document.activeElement).toBe(box);
+ root=await r.openFull();const other=document.createElement("input");document.body.append(other);root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();other.focus();
+ vi.mocked(r.io.closed).mockClear();keep(root).click();expect(r.io.closed).not.toHaveBeenCalled();expect(document.activeElement).toBe(other);
 });
 it("goes back to where it started once attached and closed, and not while later edits keep it open",async()=>{
  const r=rig();r.io.attached=vi.fn();let finish:(png:Blob)=>void=()=>{};
