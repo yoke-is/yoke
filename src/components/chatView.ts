@@ -59,7 +59,7 @@ import { factsIn, togglePersonPanel } from "./personPanel";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, repliesLabel, summarize, threadsIn, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { answersInThread, groupTurns, repliesLabel, summarize, threadContext, threadsIn, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -321,6 +321,13 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   }
   const events = chat.threads.get(p.id) ?? [];
   return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
+}
+
+/** The whole conversation in the open channel, regardless of what has been drawn on screen. */
+export function contextForThread(p: Project, root: string) {
+  const { groups, threads } = channelThreads(p);
+  const first = groups.find(([t]) => t.id === root);
+  return first ? threadContext([first, ...(threads.under.get(root) ?? [])]) : undefined;
 }
 
 /** Mockup A's centred column: the thread, then the composer. */

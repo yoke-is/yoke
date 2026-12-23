@@ -71,6 +71,7 @@ describe("the thread panel", () => {
     line.click();
     await flush();
     expect(inPanel()).toEqual(["a", "a#0", "b", "b#0"]);
+    expect(document.activeElement).toBe(box());
     expect(document.querySelector(".thread-panel .thread-count")!.textContent).toBe("3 replies");
     expect([...document.querySelectorAll<HTMLElement>(".thread [data-msg]")].map((m) => m.dataset.msg)).toEqual(["a", "z"]);
   });
@@ -111,6 +112,12 @@ describe("the thread panel", () => {
     await flush();
     expect(sends().map((s) => s.text)).toEqual(["Make it blue"]);
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "b", source: "reply|b|b.md" });
+    expect(sends()[0].context).toContain("Which logo?");
+    expect(sends()[0].context).toContain("This one.");
+    expect(sends()[0].context).toContain("Nice");
+    expect(sends()[0].context).toContain("Thanks.");
+    expect(sends()[0].context).not.toContain("Something else");
+    expect(sends()[0].context).not.toContain(png);
     expect(box().value).toBe("");
     await to(null);
     expect(box().value).toBe("for the channel");
@@ -147,6 +154,23 @@ describe("the thread panel", () => {
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "z", source: "message|z" });
   });
 
+  it("keeps a reply placed in another channel out of the agent's thread context", async () => {
+    await start();
+    const { contextForThread } = await import("./chatView");
+    Object.assign(app.state, { role: "guest", joined: { room: "p", member: "sam", name: "Sam", access: "collaborator", outbox: [], channels: {
+      channels: [{ id: "general", name: "General", at: 0 }, { id: "private", name: "Private", at: 1 }], placed: { b: "private" },
+    } } });
+    try {
+      const context = JSON.stringify(contextForThread(p as never, "a"));
+      expect(context).toContain("Which logo?");
+      expect(context).not.toContain("Nice");
+      expect(context).not.toContain("Thanks.");
+      expect(contextForThread(p as never, "b")).toBeUndefined();
+    } finally {
+      Object.assign(app.state, { role: "host", joined: undefined });
+    }
+  });
+
   it("gives its place to a side panel opened after it, and closes when its message goes", async () => {
     const { chat, draw, to, openThread, setBeside } = await start();
     await to("a");
@@ -176,6 +200,7 @@ describe("the thread panel", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md" });
+    expect(sends()[0].context).toContain("From another agent.");
   });
 
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {

@@ -63,18 +63,21 @@ async function run(engine) {
     assert.ok(Math.abs(p.x + p.width - 1280) <= 1 && p.x > m.x && p.x < m.x + m.width, `laid over the right of the chat (${JSON.stringify({ p, m })})`);
     assert.equal(await panel.locator('.reply-quote').count(), 0, 'no quote of what is right above');
     await box(panel).waitFor();
+    await page.waitForFunction(() => document.activeElement?.closest('.thread-panel .vc-text'));
     await page.waitForFunction(() => !document.querySelector('.thread-panel .vc-text')?.textContent?.includes('channel'));
     assert.equal(await box(page.locator('main')).count(), 0, 'one message box, in the thread');
     await shot('thread');
 
     // A reply stays in the thread, and the channel's own words come back.
-    await box(panel).fill('And on the monthly plan?');
+    await page.keyboard.type('And on the monthly plan?');
     await box(panel).press('Enter');
     await panel.locator('.bubble', { hasText: 'And on the monthly plan?' }).waitFor();
     assert.equal(await channel.locator('.bubble', { hasText: 'monthly plan' }).count(), 0, 'not in the channel');
     await page.waitForFunction(() => /[56] replies/.test(document.querySelector('.thread .thread-bar[data-thread="a"]').textContent));
     const sent = await page.evaluate(async (id) => (await import('/src/chat.ts')).chat.threads.get(id).find((e) => e.text === 'And on the monthly plan?'), ID);
     assert.match(sent.context, /"id":"c","source":"reply\|c\|/, 'it answers the newest answer');
+    const conversation = JSON.parse(sent.context.split('\n')[1]).thread;
+    assert.deepEqual(conversation.map((m) => m.text), [events[0].text, events[2].text, events[3].text, events[4].text, events[5].text], 'the agent receives all earlier messages in this conversation');
     await box(panel).fill('Half written');
     await page.keyboard.press('Escape');
     await panel.waitFor({ state: 'detached' });
@@ -96,6 +99,27 @@ async function run(engine) {
     // A link to a reply opens its thread there.
     await page.evaluate(async (id) => (await import('/src/components/chatView.ts')).showInChat(id, 'd#0'), ID);
     await panel.locator('[data-msg="d#0"].shown').waitFor();
+
+    // A long conversation opens at its newest message, ready to keep writing.
+    const long = Array.from({ length: 30 }, (_, n) => [
+      ask(`long${n}`, 20 + n / 2, `Earlier detail ${n}. ${'The launch plan has many moving parts. '.repeat(12)}`, { context: quote('a', 'message|a', 'You', events[0].text) }),
+      answer(`long${n}`, 20.25 + n / 2, `Detail ${n} is in the plan. What would you like to change?`),
+    ]).flat();
+    await page.evaluate(async ([id, events]) => {
+      (await import('/src/chat.ts')).chat.threads.set(id, events);
+      (await import('/src/threadOpen.ts')).setThread(id, 'a');
+      (await import('/src/app.ts')).render();
+    }, [ID, [...events, ...long]]);
+    await page.waitForFunction(() => document.activeElement?.closest('.thread-panel .vc-text'));
+    await page.waitForFunction(() => {
+      const list = document.querySelector('.thread-list');
+      return list && list.scrollHeight > list.clientHeight * 3 && Math.abs(list.scrollHeight - list.clientHeight - list.scrollTop) < 2;
+    });
+    await shot('long-thread');
+    const list = panel.locator('.thread-list');
+    await list.evaluate((el) => { el.scrollTop = 100; });
+    await page.evaluate(async () => (await import('/src/app.ts')).render());
+    assert.ok(Math.abs(await list.evaluate((el) => el.scrollTop) - 100) < 2, 'redraw does not pull a reader back to the newest message');
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {

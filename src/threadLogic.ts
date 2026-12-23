@@ -1,8 +1,8 @@
 // Reply threads, worked out from what each message quotes. A message that answers another carries a
-// quote of it (replyLogic.ts), so nothing else is stored: an older quoted reply is in a thread too.
-import { decodeReply } from "./replyLogic";
+// quote of it (replyLogic.ts), so no separate thread record is stored: an older quoted reply is in a thread too.
+import { decodeReply, quoteText, type ThreadContextMessage } from "./replyLogic";
 import { isHelpTurn } from "./help";
-import type { Author, Turn } from "./thread";
+import { authorName, type Author, type Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
@@ -67,6 +67,21 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
 
 /** Whether what answers `t` goes in its thread: not Help's, nor the one reply a posted message is. */
 export const answersInThread = (t: Turn): boolean => !t.posted && !isHelpTurn(t);
+
+/** Read the conversation, without nesting earlier quotes or copying binary image bodies. The
+ *  caller supplies only the groups visible in this channel and belonging to this thread. */
+export function threadContext(groups: readonly TurnGroup[]): ThreadContextMessage[] {
+  const messages: { at: number; from: string; text: string }[] = [];
+  for (const group of groups) {
+    const [first] = group;
+    if (!first.posted) messages.push({ at: first.at, from: authorName(first.author), text: quoteText(first.text) });
+    for (const t of group) for (const r of t.replies) {
+      if (!r.isFinal || r.note) continue;
+      messages.push({ at: r.at, from: r.from || t.label || "Concierge", text: quoteText(r.text) });
+    }
+  }
+  return messages.sort((a, b) => a.at - b.at).map(({ from, text }) => ({ from, text }));
+}
 
 export type Participant = { person: Author } | { agent: string; turn: Turn };
 export interface ThreadSummary {

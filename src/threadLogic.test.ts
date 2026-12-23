@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
-import { groupTurns, repliesLabel, summarize, threadsIn } from "./threadLogic";
+import { groupTurns, repliesLabel, summarize, threadContext, threadsIn } from "./threadLogic";
 
 const sam = { role: "guest" as const, id: "m1", name: "Sam" };
 const sent = (id: string, at: number, over: object = {}) => ({ type: "sent", id, at, text: id, to: "p", label: "AD", ...over });
@@ -15,6 +15,18 @@ function threads(...events: object[]) {
 const under = (t: ReturnType<typeof threads>) => Object.fromEntries([...t.under].map(([root, groups]) => [root, groups.map(([first]) => first.id)]));
 
 describe("threads", () => {
+  it("quotes every earlier message in order, without nested contexts, progress or another thread", () => {
+    const long = "An early detail. ".repeat(700);
+    const t = threads(sent("a", 1, { text: long }), said("a", 2, false), said("a", 3),
+      sent("b", 4, { ...of("a"), text: "Follow-up", author: sam }), sent("z", 5), said("b", 6));
+    expect(threadContext([t.groups[0], ...t.under.get("a")!])).toEqual([
+      { from: "Owner", text: long },
+      { from: "AD", text: "ok" },
+      { from: "Sam", text: "Follow-up" },
+      { from: "AD", text: "ok" },
+    ]);
+  });
+
   it("puts a reply to a reply in the first message's thread", () => {
     const t = threads(sent("a", 1), sent("b", 2, of("a")), sent("c", 3, of("b")), sent("d", 4));
     expect(under(t)).toEqual({ a: ["b", "c"] });
