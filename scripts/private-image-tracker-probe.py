@@ -125,6 +125,8 @@ def main():
     repo.mkdir()
     run(repo, ["git", "init", "-b", "main"])
     tracker(repo, "init", "--prefix", "probe", "--skip-hooks", "--skip-agents", "--non-interactive")
+    metadata = json.loads((repo / ".beads" / "metadata.json").read_text())
+    check("the isolated tracker uses embedded Dolt", metadata.get("dolt_mode") == "embedded")
     first = json.loads(tracker(repo, "create", "Synthetic marker", "--type", "task", "--json").stdout)["id"]
     run(repo, ["git", "worktree", "add", "-b", "peer", str(peer)])
     check("worktree finds the original shared tracker", ids(peer) == {first})
