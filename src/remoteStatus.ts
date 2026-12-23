@@ -42,6 +42,8 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
     if (st.kind === "restarting" || st.kind === "restart_failed") return null;
     // The host said so: an invited person has no Mac to check.
     if (st.kind === "agents_closed") return null;
+    // Not a problem to check: a joined project's agents are still on their way to this browser.
+    if (st.kind === "not_ready") return null;
     if (st.kind === "unreachable") {
       if (/host key verification failed|remote host identification has changed|no .+ host key is known|possible dns spoofing|couldn't confirm that the Mac answering/i.test(st.message)) return { label: "Mac identity unverified", action: `Verify the identity of ${where} before reconnecting.`, help: "identity", ...(HAS_CODE.test(st.message) ? { detail: problemDetail(p.kitchen.host, st.message) } : {}) };
       if (/(?:permission denied|operation not permitted)\s*\(os error (?:1|13)\)/i.test(st.message)) return { label: "Local access needs attention", action: "Check SSH setup on this Mac.", help: "local" };

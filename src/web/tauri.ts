@@ -343,7 +343,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       // A first look records the boundary; later alerts wait until the person is at this tab.
       case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? [...((room.record.beads as any).changes ?? []), ...((room.record.beads as any).added ?? [])] : null; break;
       case 'kitchen_status': {
-        const sent = need(requested?.agents, 'agent activity') as { closed?: boolean; owner_agents?: unknown };
+        const sent = need(requested?.agents, 'list of agents') as { closed?: boolean; owner_agents?: unknown };
         // Views read an empty list as every agent having left, so none running is said by its kind.
         result = sent.closed ? { kind: 'agents_closed', message: "This project's agents aren't running right now.", owner_agents: sent.owner_agents ?? [] } : sent;
         break;
