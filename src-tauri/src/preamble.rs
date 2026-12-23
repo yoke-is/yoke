@@ -47,6 +47,9 @@ pub struct Scope {
     /// The message's author was invited as an Owner and let in
     /// ([`crate::room::is_admitted_owner`]): what a merge for them takes depends on it.
     pub owner: bool,
+    /// The agents' Mac has the file `keep_busy::PULL_LINE` runs, so the preamble names it instead
+    /// of spelling out the 6.5 KB command in it.
+    pub next_task_script: bool,
 }
 
 /// A project's share of the agents, from the split the person set in the sidebar.
@@ -766,6 +769,7 @@ fn scope(id: &str) -> Scope {
         waiting: None,
         hand_off: false,
         owner: false,
+        next_task_script: true,
     }
 }
 
@@ -1006,6 +1010,11 @@ pub fn render_with_risks(
     let (head, tail) = template
         .split_once("{{text}}")
         .expect("template has {{text}}");
+    let next_task = if project.next_task_script {
+        crate::keep_busy::PULL_LINE.to_string()
+    } else {
+        pull_next()
+    };
     let agent_names = include_str!("../agent-names.txt")
         .lines()
         .collect::<Vec<_>>()
@@ -1033,7 +1042,7 @@ pub fn render_with_risks(
             ("risks", &risks),
             ("act", &act),
             ("work_order", WORK_ORDER),
-            ("pull_next", &pull_next()),
+            ("pull_next", &next_task),
             ("room_ok", ROOM_OK),
             (
                 "keep_busy",
@@ -2939,10 +2948,6 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             t.contains("a 10-minute timeout or run it in the background, and let it finish"),
             "the step allows for the room check's retries and a slow tracker"
         );
-        assert!(
-            t.contains(&pull_next()),
-            "the preamble carries the pull command"
-        );
         assert!(t.contains("You route\n  only the judgment calls."));
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
@@ -2950,8 +2955,15 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             "(never needs-you, needs-access, risk:very-high, one-reading, discussion, blocked or stalled;"
         ));
         assert!(
-            t.contains(&format!("`{}`", pull_next())),
+            t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
             "one code span, so the agent copies it whole"
+        );
+        let mut s = scope("P");
+        s.next_task_script = false;
+        let t = render_with("01J", &s, &host("Pat"), "", "x", 0);
+        assert!(
+            t.contains(&format!("`{}`", pull_next())),
+            "a Mac without the script gets the command itself"
         );
     }
 
@@ -3200,6 +3212,8 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;
+        // Measured with the next-task script in place. Until Yoke has written it to a Mac,
+        // tickets there are about 6.5 KB longer.
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
         let mut s = scope("P");
         let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
@@ -3230,6 +3244,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
+        println!("host preamble: {plain} of {PLAIN} bytes; every section on: {loaded} of {LOADED}");
         let fix = "Put long text in a file Yoke writes and name the file instead.";
         assert!(
             plain <= PLAIN,
