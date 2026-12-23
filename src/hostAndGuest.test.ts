@@ -118,6 +118,13 @@ async function open(name: string) {
   row(name).querySelector<HTMLButtonElement>(".proj")!.click();
   await waitFor(() => expect(texts(".agents .name")).toContain(name === "Harbor" ? "gull" : "comet"));
 }
+/** Opens `name` and the thread of its first message, where the answers are. */
+async function openAnswers(name: string) {
+  await open(name);
+  await waitFor(() => expect(root().querySelector(".thread .thread-bar")).not.toBeNull());
+  root().querySelector<HTMLButtonElement>(".thread .thread-bar")!.click();
+  await waitFor(() => expect(root().querySelector(".thread-panel [data-msg]")).not.toBeNull());
+}
 /** The system hands Yoke an invite link. */
 async function openLink(link: string) {
   opened = link;
@@ -237,7 +244,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   });
 
   it("keeps joined Owner controls separate from its own projects' tools", async () => {
-    await open("Rocket");
+    await openAnswers("Rocket");
     expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
     expect(texts(".thread .msg.them .who b")).toContain("Lena Ortiz");
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
@@ -256,7 +263,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   });
 
   it("is still the host of its own", async () => {
-    await open("Harbor");
+    await openAnswers("Harbor");
     expect(texts(".app-bar .meta")).toEqual(["Concierge"]);
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
@@ -266,46 +273,46 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   });
 
   it("shows a picture from its own thread, and never one the shared project's messages name", async () => {
-    const picture = (name: string) => root().querySelector<HTMLImageElement>(`.thread .message-image img[alt="${name}"]`)!;
-    await open("Harbor");
+    const picture = (name: string) => root().querySelector<HTMLImageElement>(`.thread-panel .message-image img[alt="${name}"]`)!;
+    await openAnswers("Harbor");
     await waitFor(() => expect(picture("Pier").getAttribute("src")).toBe(PNG));
-    await open("Rocket");
+    await openAnswers("Rocket");
     await waitFor(() => expect(picture("Yours (couldn't load)")).not.toBeNull());
     expect(picture("Yours (couldn't load)").getAttribute("src")).toBeNull();
     expect(asked.filter((a) => a.cmd === "chat_image").map((a) => a.args)).toEqual([{ id: "own", reference: pier }]);
   });
 
   it("never loads a page on the other host's machine from its own", async () => {
-    const load = () => buttons(".thread").find(named("Load live page"))!;
-    await open("Harbor");
+    const load = () => buttons(".thread-panel").find(named("Load live page"))!;
+    await openAnswers("Harbor");
     expect(load().disabled).toBe(false);
-    await open("Rocket");
+    await openAnswers("Rocket");
     expect(load().disabled).toBe(true);
   });
 
   it("sends what is written in each project only there", async () => {
-    await open("Rocket");
+    await openAnswers("Rocket");
     expect(await say("@Harbor hello")).toMatchObject({ id: ROOM, to: ROOM, text: "@Harbor hello" });
     expect(await say("@comet hello")).toMatchObject({ id: ROOM, to: ROOM, cook: "comet" });
-    await open("Harbor");
+    await openAnswers("Harbor");
     expect(await say("@Rocket hello")).toMatchObject({ id: "own", to: "own", text: "@Rocket hello" });
   });
 
   it("doesn't send what is said in the shared project on a pause until the person turns that on there", async () => {
     const autoSend = () => root().querySelector(".composer-wrap [role=switch]")!.getAttribute("aria-checked");
-    await open("Harbor");
+    await openAnswers("Harbor");
     expect(autoSend()).toBe("true");
-    await open("Rocket");
+    await openAnswers("Rocket");
     expect(autoSend()).toBe("false");
     root().querySelector<HTMLElement>(".composer-wrap [role=switch]")!.click();
     expect(autoSend()).toBe("true");
     root().querySelector<HTMLElement>(".composer-wrap [role=switch]")!.click();
-    await open("Harbor");
+    await openAnswers("Harbor");
     expect(autoSend()).toBe("true");
   });
 
   it("counts what is new in the shared project while its own is open", async () => {
-    await open("Harbor");
+    await openAnswers("Harbor");
     expect(row("Rocket").querySelector(".unread-badge")).toBeNull();
     threads[ROOM].push({ type: "sent", id: "r3", at: Date.now(), text: "Shall we launch?", to: ROOM, label: "Concierge", author: lena });
     listeners.get("guest-changed")!({ payload: null });
@@ -314,7 +321,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   });
 
   it("never asks this Mac's own tools about the shared project", async () => {
-    await open("Rocket");
+    await openAnswers("Rocket");
     const app = await import("./app");
     for (const view of ["board", "library", "memory", "deploy", "shipped", "chat"] as const) {
       app.setView(view);
@@ -331,7 +338,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   });
 
   it("opens the project when its own invite is opened again, and says what to do about another", async () => {
-    await open("Harbor");
+    await openAnswers("Harbor");
     await openLink(LINK);
     await waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
     expect(document.querySelector(".toast")?.textContent).toContain("You're already in Rocket. Yoke opened it.");
@@ -347,7 +354,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   it("has both projects at the next launch", async () => {
     await launch();
     expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
-    await open("Rocket");
+    await openAnswers("Rocket");
     expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
   });
 
@@ -384,7 +391,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     more.push({ ...own, id: "buoy", name: "Buoy" });
     try {
       await app.loadProjects();
-      await open("Rocket");
+      await openAnswers("Rocket");
       press("main", "Leave project…");
       press("main", "Leave project");
       row("Harbor").querySelector<HTMLButtonElement>(".proj")!.click();

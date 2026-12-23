@@ -60,10 +60,10 @@ async function open(engine, query, waiting) {
   page.setDefaultTimeout(60_000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await seedThread(page, waiting);
+  await seedThread(page, waiting, { answered: true });
   await page.goto(`${process.env.YOKE_MOCK_URL}?${query}&signedin=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
-  await page.locator('.thread [data-msg="q149"]').waitFor({ state: 'attached' });
+  await page.locator('.thread [data-msg="q149#0"]').waitFor({ state: 'attached' });
   return { browser, page, errors };
 }
 

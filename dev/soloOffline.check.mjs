@@ -126,7 +126,7 @@ try {
       await page.keyboard.press('Enter');
       await see(page.locator('.msg.me .bubble', { hasText: 'what is left on the build' }), 'the sent message');
       // The mock's agent answers a moment later, through the same chat files.
-      await see(page.locator('.msg:not(.me)', { hasText: 'You said' }).first(), "the agent's answer", 15_000);
+      await see(page.locator('.thread .thread-bar', { hasText: '1 reply' }).first(), "the agent's answer", 15_000);
     });
     await flow('board', async () => {
       await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));

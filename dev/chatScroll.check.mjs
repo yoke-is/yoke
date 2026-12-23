@@ -55,13 +55,13 @@ try {
     polls: async () => afterPolls(2),
     'a new post': async () => { const id = `post${++n}`; await record({ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: 'A post while you read.' }); await page.locator(`.thread [data-msg^="${id}#"]`).waitFor({ state: 'attached' }); },
     'a picture': async () => { const id = `pic${++n}`; await record({ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: `![shot](data:image/png;base64,${PNG})` }); await page.locator(`.thread [data-msg^="${id}#"] img`).waitFor({ state: 'attached' }); },
-    'a late note on an older turn': async () => { const text = `Late note ${++n}`; await record({ type: 'reply', id: 'q148', at: Date.now(), file: `q148.${n}.md`, seq: n, is_final: false, text }); await page.locator('.thread', { hasText: text }).waitFor({ state: 'attached' }); },
+    'a late note on an older turn': async () => { const id = `q${148 - 2 * ++n}`; await record({ type: 'reply', id, at: Date.now(), file: `${id}.1.md`, seq: 1, is_final: false, text: 'Late note' }); await page.locator(`.thread .thread-bar[data-thread="${id}"]`).waitFor({ state: 'attached' }); },
   };
   let waiting = 0;
   const finalReply = async () => {
     const id = ['wait1', 'wait2'][waiting++];
     await record({ type: 'reply', id, at: Date.now(), file: `${id}.md`, seq: null, is_final: true, text: ['One', 'Two', 'Three'].map((w) => `${w} paragraph of the answer to ${id}.`).join('\n\n') });
-    await page.getByText(`Three paragraph of the answer to ${id}.`, { exact: true }).waitFor({ state: 'attached' });
+    await page.locator(`.thread .thread-bar[data-thread="${id}"]`).waitFor({ state: 'attached' });
   };
 
   for (const [where, up] of [['far up', 1500], ['a little up', 30]]) {
@@ -104,7 +104,7 @@ try {
       await Promise.resolve();
     }
     // Drawn once the page has heard where the reader is.
-    const drawn = () => t.textContent.includes('Streaming progress 3');
+    const drawn = () => !!t.querySelector('.thread-bar[data-thread="wait4"]');
     for (const from = performance.now(); !drawn() && performance.now() - from < 2000;) await new Promise(requestAnimationFrame);
     return { before, after: t.scrollTop, text: drawn() };
   }, ID);
@@ -117,7 +117,7 @@ try {
     type: 'reply', id: 'wait4', at: Date.now(), file: 'wait4.md', seq: null, is_final: true,
     text: Array.from({ length: 12 }, (_, i) => `Final streaming answer, paragraph ${i + 1}.`).join('\n\n'),
   });
-  await page.getByText('Final streaming answer, paragraph 12.', { exact: true }).waitFor({ state: 'attached' });
+  await page.locator('.thread .thread-bar[data-thread="wait4"]', { hasText: '1 reply' }).waitFor({ state: 'attached' });
   await settled('after the final reply');
   const still = await place();
   assert.equal(still.text, reading.text);

@@ -33,13 +33,15 @@ try {
   await page.locator('.thread .msg', { hasText: said }).first().waitFor({ timeout: 90_000 });
   const mine = await page.locator('.thread .msg', { hasText: said }).count();
   console.log(`speaking sent the transcript (${mine} message)`);
-  // The mock's agent answers by quoting what it was told.
-  await page.locator('.thread .msg', { hasText: 'You said:' }).first().waitFor({ timeout: 60_000 });
+  // The mock's agent answers by quoting what it was told, in the message's thread.
+  await page.locator('main.chat .thread-bar').last().waitFor({ timeout: 60_000 });
+  await page.locator('main.chat .thread-bar').last().click();
+  await page.locator('.thread-panel .msg', { hasText: 'You said:' }).first().waitFor({ timeout: 60_000 });
   console.log('a text reply arrived');
   // Reading a reply aloud started within a few seconds of it arriving.
   await page.waitForTimeout(8000);
   await page.screenshot({ path: join(out, `chat-${tag}.png`) });
-  await page.locator('.composer-wrap').screenshot({ path: join(out, `composer-${tag}.png`) });
+  await page.locator('.thread-panel .composer-wrap').screenshot({ path: join(out, `composer-${tag}.png`) });
 
   const tts = await page.evaluate(() => (window.__tts ?? []).map((x) => x[0]));
   const controls = await page.evaluate(() => ({
