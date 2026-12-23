@@ -1,6 +1,6 @@
 // One vertical line between the chat and the Agents panel: the prompt rail's line sits on the chat's
 // edge and the panel draws no divider of its own. The line is gone by the top of the rail's lowest
-// mark (a red one for a question waiting on you included), which stands below it on its own; below
+// mark near the end of the chat (a red one for a question waiting on you included), which stands below it on its own; below
 // that, after a white gap, the panel's bottom shade fades up in the same column, reaching left under
 // the line, with no line of its own, and the two never meet.
 //   python3 scripts/check-ui.py [--base origin/main] -- node dev/chatPanelLine.check.mjs [OUT_DIR]
@@ -37,6 +37,7 @@ try {
         // The marks that show at rest: the current prompt's dot and the answer bars.
         marks: [...document.querySelectorAll('.rail-line i.cur, .rail-answer')].map((m) => { const b = m.getBoundingClientRect(); const mid = b.y + b.height / 2, half = m.classList.contains('rail-answer') ? 1.5 : b.height / 2; return [mid - half, mid + half]; }),
         composerTop: box('.composer-wrap').y,
+        chatEnd: box('.thread').bottom,
         mainBottom: box('main.chat').bottom,
         panelInner: box('aside.panel').x + 24,
         // The whole list fits, so its end is in view and nothing below needs a shade.
@@ -73,8 +74,11 @@ try {
     assert.ok(upper < 240, `${width}x${height}: the line shows up the thread (${upper})`);
     assert.ok(fading - upper > 8, `${width}x${height}: the line doesn't fade out at its end (${upper} up the thread, ${fading} at its end)`);
     const lowest = Math.max(...g.marks.map(([t]) => t));
-    assert.ok(g.end <= lowest + 0.5, `${width}x${height}: the line runs ${g.end - lowest}px past the top of the rail's lowest mark`);
-    assert.ok(g.end <= g.composerTop, `${width}x${height}: the line runs beside the message box`);
+    // A mark far up a chat that ends early doesn't stop the line (dev/railShortChat.check.mjs).
+    if (g.chatEnd - lowest <= 72) {
+      assert.ok(g.end <= lowest + 0.5, `${width}x${height}: the line runs ${g.end - lowest}px past the top of the rail's lowest mark`);
+      assert.ok(g.end <= g.composerTop, `${width}x${height}: the line runs beside the message box`);
+    } else assert.ok(g.end >= g.chatEnd, `${width}x${height}: the line stops ${g.chatEnd - g.end}px above the end of the chat`);
     // Down the line's column from the line's end to the bottom, past the marks: white space, then the
     // shade darkening steadily to the bottom edge. A step darker than the row below is a drawn line.
     const onMark = (y) => g.marks.some(([t, b]) => y >= t - 3 && y <= b + 3);
