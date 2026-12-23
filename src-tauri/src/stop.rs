@@ -1254,6 +1254,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_people",
     "channel_remove",
     "channels_list",
+    "thread_rename",
     // An answer to two asks is saved while stopped; its message to the Concierge waits for Resume.
     "reading_answer",
     "reading_undo",

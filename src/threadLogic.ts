@@ -1,6 +1,6 @@
 // Reply threads, worked out from what each message quotes. A message that answers another carries a
 // quote of it (replyLogic.ts), so nothing else is stored: an older quoted reply is in a thread too.
-import { decodeReply } from "./replyLogic";
+import { decodeReply, quoteText } from "./replyLogic";
 import { isHelpTurn } from "./help";
 import type { Author, ChatEvent, Turn } from "./thread";
 
@@ -128,6 +128,36 @@ export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   }
   return ids;
 }
+
+/** The longest a thread's name is shown, and the most the host can type (`MAX_THREAD_NAME` in channels.rs). */
+export const THREAD_NAME_MAX = 60;
+const NAMED = /^[ \t]*<!-- yoke:thread-name (.+?) -->[ \t]*$/m;
+/** A block of code, where the mark is only an example. */
+const CODE = /`{3}[\s\S]*?(?:`{3}|$)|~~~[\s\S]*?(?:~~~|$)/g;
+
+/** `text` on one line, in at most `THREAD_NAME_MAX` characters, cut after a whole word if it can be. */
+function short(text: string): string {
+  const line = text.replace(/[\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu, " ").replace(/\s+/g, " ").trim();
+  const chars = [...line];
+  if (chars.length <= THREAD_NAME_MAX) return line;
+  const cut = chars.slice(0, THREAD_NAME_MAX - 1).join("");
+  return `${cut.replace(/\s+\S*$/, "") || cut}…`;
+}
+
+/** The name the thread under `root` got from its answers: the first one that gave it any, so a later
+ *  answer never renames what someone is reading. An answer only the host may see gives none, since
+ *  the name goes where the thread does. */
+export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string): string {
+  for (const e of events) {
+    if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || privateIds(events).has(e.id)) continue;
+    const name = short(quoteText(NAMED.exec(e.text.replace(CODE, "code"))?.[1] ?? ""));
+    if (name) return name;
+  }
+  return "";
+}
+
+/** What a thread is called until it has a name: the first words of its first message. */
+export const firstWords = (text: string): string => short(quoteText(text).split("\n").find((line) => line.trim()) ?? "") || "Thread";
 
 /** When a message in a shared thread was written, with the zone, since anyone may read it. */
 export const threadTime = (at: number): string =>

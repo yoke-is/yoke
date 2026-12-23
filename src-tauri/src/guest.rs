@@ -2565,7 +2565,10 @@ impl GuestRoom {
             host: self.shared_host(),
             host_id: self.j.host.clone(),
             channels: self.j.shared.as_ref().map(|s| GuestChannels {
-                view: crate::channels::view_from(&s.channels, self.placed()),
+                view: crate::channels::View {
+                    threads: s.threads.clone(),
+                    ..crate::channels::view_from(&s.channels, self.placed())
+                },
                 names: s.names.clone(),
             }),
             hires: (self.asks.iter())
@@ -11739,6 +11742,40 @@ pub(crate) mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_member_is_handed_the_names_of_threads_only_in_channels_they_can_read() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "M2", &plans).unwrap();
+        let name =
+            |m: &str, n: &str| crate::channels::name_thread(&host_dir, "P", m, n, "Dan").unwrap();
+        name("M1", "Checkout crash");
+        name("M2", "Letting Kim go");
+        let mut seq = 0;
+        let mut hear = |h: &mut HostRoom| {
+            for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            let shared = g.j.shared.clone().unwrap().threads;
+            let shown = g.view(Instant::now()).channels.unwrap().view.threads;
+            assert_eq!(shared, shown);
+            shared.into_iter().collect::<Vec<_>>()
+        };
+        let named = |m: &str, n: &str| (m.to_string(), n.to_string());
+        assert_eq!(hear(&mut h), [named("M1", "Checkout crash")]);
+
+        // A new name reaches them with nothing new said, and so does taking it off.
+        name("M1", "Card payments");
+        assert_eq!(hear(&mut h), [named("M1", "Card payments")]);
+        name("M1", "");
+        assert_eq!(hear(&mut h), []);
+
+        let both = Some(vec!["m1".to_string(), "m2".to_string()]);
+        crate::channels::set_people(&host_dir, "P", &plans, both, "Dan").unwrap();
+        assert_eq!(hear(&mut h), [named("M2", "Letting Kim go")]);
     }
 
     #[test]

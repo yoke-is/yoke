@@ -12,7 +12,7 @@ export const SEALED_KEPT = 50;
 const SEALED_CHARS = 1 << 20;
 const READS_EVERY = 6 * 60 * 60 * 1000;
 
-export interface SharedChannels { channels: Channel[]; names: Record<string, string>; placed: Record<string, string> }
+export interface SharedChannels { channels: Channel[]; names: Record<string, string>; placed: Record<string, string>; threads?: Record<string, string> }
 
 const isMap = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const isWords = (x: unknown): x is string[] => Array.isArray(x) && x.every(v => typeof v === 'string');
@@ -33,8 +33,8 @@ export function takeHandout(record: RoomRecord, host: string, body: string): boo
   if (shared == null) delete record.shared;
   else {
     if (!isMap(shared) || !Array.isArray(shared.channels) || !shared.channels.every(isChannel)
-      || !isNames(shared.names ?? {}) || !isNames(shared.placed ?? {})) return false;
-    record.shared = { channels: shared.channels, names: (shared.names ?? {}) as Record<string, string>, placed: (shared.placed ?? {}) as Record<string, string> };
+      || !isNames(shared.names ?? {}) || !isNames(shared.placed ?? {}) || !isNames(shared.threads ?? {})) return false;
+    record.shared = { channels: shared.channels, names: (shared.names ?? {}) as Record<string, string>, placed: (shared.placed ?? {}) as Record<string, string>, ...(shared.threads ? { threads: shared.threads as Record<string, string> } : {}) };
   }
   record.channel_keys = said.keys;
   record.sealed = (record.sealed ?? []).filter(kept => !openPrivate(record, kept));
@@ -83,7 +83,7 @@ function placed(record: RoomRecord): Record<string, string> {
 /** The channels as the window draws them; null until the host's app shares them, as an older one never does. */
 export function channelsView(record: RoomRecord): (ChannelsView & { names: Record<string, string> }) | null {
   const { shared } = record;
-  return shared ? { channels: [...ONLY_GENERAL.channels, ...shared.channels], placed: placed(record), names: shared.names } : null;
+  return shared ? { channels: [...ONLY_GENERAL.channels, ...shared.channels], placed: placed(record), names: shared.names, ...(shared.threads ? { threads: shared.threads } : {}) } : null;
 }
 
 /** The thread's events in order. What was said in a channel this person can't read any more is left

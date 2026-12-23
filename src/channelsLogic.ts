@@ -19,6 +19,8 @@ export interface ChannelsView {
   placed: Record<string, string>;
   /** The channels on the project's server, where a private one can't be opened to everyone again. */
   on_server?: string[];
+  /** The names the host gave threads, by the message each hangs from. */
+  threads?: Record<string, string>;
 }
 
 /** A project before its channels are read: General alone. */
@@ -37,9 +39,11 @@ export function readChannels(x: unknown): ChannelsView | null {
       ...(Array.isArray(people) ? { people: people.filter((a): a is string => typeof a === "string") } : {}),
     }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
-  const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
+  const words = (map: object) => Object.fromEntries(Object.entries(map).filter((e): e is [string, string] => typeof e[1] === "string"));
+  const placed = words(v.placed);
+  const threads = words(typeof v.threads === "object" && v.threads ? v.threads : {});
   const there = Array.isArray(v.on_server) ? v.on_server.filter((c): c is string => typeof c === "string") : [];
-  return { channels, placed, ...(there.length ? { on_server: there } : {}) };
+  return { channels, placed, ...(there.length ? { on_server: there } : {}), ...(Object.keys(threads).length ? { threads } : {}) };
 }
 
 /** The channel a message is in: the one it was sent in, or General. Something posted unasked, and
@@ -133,7 +137,7 @@ export function guestChannels(
   const placed = { ...view.placed };
   for (const m of v.outbox) if (m.channel) placed[m.id] = m.channel;
   const people = Object.entries(v.channels?.names ?? {}).map(([id, label]) => ({ id, label }));
-  return { view: { channels, placed }, people: [{ id: HOST_HERE, label: v.host?.name.trim() || "the host" }, ...people] };
+  return { view: { ...view, channels, placed }, people: [{ id: HOST_HERE, label: v.host?.name.trim() || "the host" }, ...people] };
 }
 /** The host among a channel's people, whom its own list leaves out. */
 const HOST_HERE = "host";

@@ -984,6 +984,15 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 @media (max-height: 540px) { .thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 24px; } }
 .thread-box-slot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .thread-panel .thread-list:focus-visible { outline-offset: -2px; }
+.thread-name { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 24px; }
+.thread-name input { flex: 1; min-width: 0; box-sizing: border-box; height: 28px; margin: -2px 0 -2px -7px; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); font: 600 16px/1.2 var(--text); }
+.thread-name input:focus-visible { outline-offset: -2px; }
+.thread-rename { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
+.thread-rename[hidden] { display: none; }
+.thread-rename:is(:hover, :focus-visible) { color: var(--ink); background: rgba(21, 20, 15, .06); }
+.thread-rename .icon { width: 14px; height: 14px; }
+.thread-name-note { margin-top: 4px; color: var(--muted); font-size: 12.5px; }
+.thread-name-note:empty { display: none; }
 .thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
 .thread-count::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
 .thread-count[hidden] { display: none; }

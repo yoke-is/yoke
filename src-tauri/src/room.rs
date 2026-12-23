@@ -6178,6 +6178,7 @@ impl HostRoom {
             .map(|(message, channel)| (message.clone(), channel.clone()))
             .collect();
         crate::dm::SharedChannels {
+            threads: crate::channels::threads_shared(view, &channels),
             channels,
             names,
             placed,

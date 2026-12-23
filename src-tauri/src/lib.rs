@@ -263,6 +263,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "thread_rename",
     "worker_authorize",
     "worker_contact",
     "worker_contact_undo",
@@ -3487,6 +3488,27 @@ async fn channel_agents(
         let author = b.host_author().name;
         let (view, before) =
             project_channels::set_agents(b.store().dir(), &id, server, &channel, agents, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
+    })
+    .await
+}
+
+/// Name the thread under message `message` of project `id` (blank: as its answers name it). Logged;
+/// its Undo is this again with the `before` it answers.
+#[tauri::command]
+async fn thread_rename(
+    b: State<'_, Bridge>,
+    id: String,
+    message: String,
+    name: String,
+) -> R<serde_json::Value> {
+    if !is_message_id(&message) {
+        return Err(BridgeError::Invalid("That thread is gone.".into()).into());
+    }
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let author = b.host_author().name;
+        let (view, before) = channels::name_thread(b.store().dir(), &id, &message, &name, &author)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -9967,6 +9989,7 @@ pub fn run() {
             channel_agents,
             channel_people,
             channel_remove,
+            thread_rename,
             jobs_start_over,
             jobs_status,
             jobs_accept,

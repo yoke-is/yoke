@@ -763,7 +763,7 @@ if (params.has("leads")) {
 const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEntries([...jobChanges].map(([k, v]) => [k, v.length])) });
 /** Each project's channels, as `src-tauri/src/channels.rs` keeps them: the added ones and where each message was sent. */
 type MockChannel = { id: string; name: string; at: number; agents?: string[]; people?: string[] };
-const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string> }>();
+const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string>; threads?: Record<string, string> }>();
 const mockChannels = (project: string) => {
   let saved = channelStore.get(project);
   if (!saved) channelStore.set(project, saved = { channels: [], placed: {} });
@@ -771,13 +771,14 @@ const mockChannels = (project: string) => {
 };
 const channelsView = (project: string) => {
   const saved = mockChannels(project);
-  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed } };
+  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed }, ...(saved.threads ? { threads: { ...saved.threads } } : {}) };
 };
 /** The channels the host's app shares with an invited person (`shared_with` in channels.rs): never one they aren't in. */
 const channelsForGuest = (project: string) => {
-  const { channels, placed } = channelsView(project);
+  const { channels, placed, threads } = channelsView(project);
   const open = channels.filter((c) => !(c as MockChannel).people || (c as MockChannel).people!.includes("user_sam"));
-  return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" } };
+  return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" },
+    threads: Object.fromEntries(Object.entries(threads ?? {}).filter(([m]) => !placed[m] || open.some((o) => o.id === placed[m]))) };
 };
 /** Takes the guest Sam out of a channel, or removes it when `people` is null, as the host does while Sam writes. */
 (window as unknown as { __closeChannel: (project: string, channel: string, people: string[] | null) => void }).__closeChannel = (project, channel, people) => {
@@ -2234,6 +2235,17 @@ mockIPC(async (cmd, args) => {
       const before = c.agents ?? null;
       if (agents) c.agents = [...new Set(agents)];
       else delete c.agents;
+      return { view: channelsView(a.id), before };
+    }
+    // As channels.rs's name_thread: blank takes the name off; `before` is for Undo.
+    case "thread_rename": {
+      const { message, name: typed } = args as { message: string; name: string };
+      const name = typed.trim().split(/\s+/).join(" ");
+      if ([...name].length > 60) throw { kind: "invalid", message: "A thread's name can be at most 60 characters." };
+      const names = (mockChannels(a.id).threads ??= {});
+      const before = names[message] ?? null;
+      if (name) names[message] = name;
+      else delete names[message];
       return { view: channelsView(a.id), before };
     }
     case "channel_remove": {

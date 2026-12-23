@@ -47,6 +47,7 @@ describe("channels", () => {
 
   it("reads only a channel list that has General", () => {
     expect(readChannels(view)).toEqual(view);
+    expect(readChannels({ ...view, threads: { m1: "Launch date", m2: 3 } })).toEqual({ ...view, threads: { m1: "Launch date" } });
     expect(readChannels(undefined)).toBeNull();
     expect(readChannels({})).toBeNull();
     expect(readChannels({ channels: [launch], placed: {} })).toBeNull();

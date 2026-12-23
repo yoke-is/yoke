@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
-import { groupTurns, repliesLabel, summarize, threadsIn } from "./threadLogic";
+import { firstWords, groupTurns, nameFromAnswers, repliesLabel, summarize, threadsIn } from "./threadLogic";
 
 const sam = { role: "guest" as const, id: "m1", name: "Sam" };
 const sent = (id: string, at: number, over: object = {}) => ({ type: "sent", id, at, text: id, to: "p", label: "AD", ...over });
@@ -36,6 +36,44 @@ describe("threads", () => {
   it("answers any copy of a message sent to several agents in one thread", () => {
     const t = threads(sent("a", 1, { group_id: "g", cook: "x" }), sent("b", 1, { group_id: "g", cook: "y" }), sent("c", 2, of("b")));
     expect(under(t)).toEqual({ a: ["c"] });
+  });
+});
+
+describe("a thread's name", () => {
+  const named = (id: string, at: number, text: string, over: object = {}) => ({ ...said(id, at), text, ...over });
+  const mark = (name: string) => `Done.\n\n<!-- yoke:thread-name ${name} -->`;
+  const name = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a");
+
+  it("is the first one an answer in it gives, whatever later ones say", () => {
+    const first = [sent("a", 1), named("a", 2, "No name here."), sent("b", 3, of("a")), named("b", 4, mark("Checkout crash"))];
+    expect(name(...first)).toBe("Checkout crash");
+    expect(name(...first, sent("c", 5, of("b")), named("c", 6, mark("Card payments")))).toBe("Checkout crash");
+  });
+
+  it("comes only from a finished answer in that thread", () => {
+    expect(name(sent("a", 1), named("a", 2, mark("Still working"), { is_final: false }))).toBe("");
+    expect(name(sent("a", 1), sent("z", 2), named("z", 3, mark("Another thread")))).toBe("");
+  });
+
+  it("never comes from an answer only the host may see", () => {
+    const secret = sent("i", 3, { ...of("a"), text: "<!-- yoke:imessage quoted -->\nPrivate words" });
+    expect(name(sent("a", 1), secret, named("i", 4, mark("Private plan")))).toBe("");
+    expect(name(sent("a", 1), secret, named("i", 4, mark("Private plan")), named("a", 5, mark("Launch date")))).toBe("Launch date");
+  });
+
+  it("isn't read from code, which only shows how the mark is written", () => {
+    expect(name(sent("a", 1), named("a", 2, "```\n<!-- yoke:thread-name Example -->\n```"))).toBe("");
+  });
+
+  it("is one plain line, cut after a whole word when it is long", () => {
+    expect(name(sent("a", 1), named("a", 2, mark("  **Card**   `payments`\u202e ")))).toBe("Card payments");
+    expect(name(sent("a", 1), named("a", 2, mark("Why the checkout page crashes for people who pay with an old card")))).toBe("Why the checkout page crashes for people who pay with an…");
+    expect([...name(sent("a", 1), named("a", 2, mark("x".repeat(80))))]).toHaveLength(60);
+  });
+
+  it("is the first words of the first message until there is one", () => {
+    expect(firstWords("\n**Ship** the page?\nIt is ready.")).toBe("Ship the page?");
+    expect(firstWords("")).toBe("Thread");
   });
 });
 
