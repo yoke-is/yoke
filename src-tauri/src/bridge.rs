@@ -5464,6 +5464,7 @@ case "$1" in
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
+      *) if [ -e {dir}/hire-refused ]; then cat {dir}/hire-refused >&2; exit 1; fi ;;
     esac ;;
   # A `kitchen-move` file (and no earlier `move` case) makes it a kitchen with `move --account`.
   move) case "$*" in

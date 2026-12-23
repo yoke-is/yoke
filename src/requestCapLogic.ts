@@ -24,5 +24,5 @@ export function limitToSave(text: string, none: boolean): { per_day: number | nu
 export function capLine(v: RequestCapView): string {
   if (v.per_day === null) return "No limit: this project's agents take any number of requests from other people.";
   const n = v.per_day;
-  return `Each of this project's agents on your own Claude or Codex sign-in takes ${n} ${n === 1 ? "request" : "requests"} a day from other people. Past that, a request waits, saying why, until the next day or until you raise or turn off this limit.`;
+  return `Each of this project's agents on your own Claude or Codex sign-in, or run by Hermes, takes ${n} ${n === 1 ? "request" : "requests"} a day from other people. Past that, a request waits, saying why, until the next day or until you raise or turn off this limit.`;
 }

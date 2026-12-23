@@ -2314,6 +2314,16 @@ mod tests {
                 "Finch"
             ]
         );
+        let refused = rig.dir.path().join("hire-refused");
+        std::fs::write(&refused, "ERR_KITCHEN Hermes has no model provider set up. Run `hermes setup`, then hire again\n").unwrap();
+        assert_eq!(
+            hire_t(&rig, &p, "Wren", &folder, "hermes", None).unwrap(),
+            Hire::Problem {
+                message: "Hermes has no model provider on this Mac. To choose one, run this in Terminal on this Mac, then click Add again.".into(),
+                commands: vec!["hermes setup"],
+                setup: None,
+            }
+        );
     }
 
     #[test]

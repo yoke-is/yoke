@@ -22,7 +22,7 @@ describe("limitToSave", () => {
 describe("capLine", () => {
   it("says what applies now", () => {
     expect(capLine({ per_day: 50, changes: 1, can_undo: true })).toBe(
-      "Each of this project's agents on your own Claude or Codex sign-in takes 50 requests a day from other people. Past that, a request waits, saying why, until the next day or until you raise or turn off this limit.",
+      "Each of this project's agents on your own Claude or Codex sign-in, or run by Hermes, takes 50 requests a day from other people. Past that, a request waits, saying why, until the next day or until you raise or turn off this limit.",
     );
     expect(capLine({ per_day: 1, changes: 1, can_undo: true })).toContain("takes 1 request a day");
     expect(capLine({ per_day: null, changes: 0, can_undo: false })).toBe(

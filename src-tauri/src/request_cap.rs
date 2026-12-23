@@ -259,9 +259,10 @@ pub fn today() -> String {
 }
 
 /// Whether an agent run by `backend` (`claude`, `codex`, as its kitchen says) is on a personal
-/// subscription sign-in. One whose backend isn't known counts as one, so the limit holds.
+/// subscription sign-in. Hermes counts as one, as `hermes setup` may have chosen one and Yoke
+/// can't tell, and so does an agent whose backend isn't known, so the limit holds.
 pub fn on_subscription(backend: Option<&str>) -> bool {
-    backend.is_none_or(|b| matches!(b, "claude" | "codex"))
+    backend.is_none_or(|b| matches!(b, "claude" | "codex" | "hermes"))
 }
 
 /// What the host and the sender read at the limit.
@@ -424,6 +425,7 @@ mod tests {
     fn only_a_backend_known_not_to_be_a_subscription_is_left_out() {
         assert!(on_subscription(Some("claude")));
         assert!(on_subscription(Some("codex")));
+        assert!(on_subscription(Some("hermes")));
         assert!(on_subscription(None));
         assert!(!on_subscription(Some("grok")));
     }
