@@ -29,7 +29,7 @@ try {
   await page.keyboard.press('Escape');
 
   await open('Launch');
-  await page.locator('header.app-bar button[aria-label="Add agents"]').click();
+  await page.locator('aside.panel .panel-add-agent').click();
   const dialog = page.locator('.dialog[aria-label="Add agents to Yoke"]');
   await dialog.locator('button.type-tile', { hasText: 'Codex' }).click();
   await dialog.locator('input[name="cook"]').fill('helper');

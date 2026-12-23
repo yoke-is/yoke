@@ -582,7 +582,7 @@ describe("sendMessage", () => {
       expect(await refused("@grok")).toEqual([false, "Say something after @grok."]);
       expect(await refused("@grok hi", "> picked")).toEqual([false, "A selection goes to a Concierge, not @grok. Ask @grok from the chat."]);
       const asked = cmds.length;
-      expect(await refused("@grokky hi")).toEqual([false, "@grokky isn't set up yet. Add its Plow chat with Add agents in the toolbar."]);
+      expect(await refused("@grokky hi")).toEqual([false, "@grokky isn't set up yet. Add its Plow chat with Add agents in the Agents panel."]);
       expect(cmds.slice(asked)).toEqual(["get_settings"]);
       expect(await refused("@ph-1")).toEqual([false, "Say something after @ph-1."]);
       expect(cmds).not.toContain("chat_send");

@@ -494,7 +494,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   if (isBotRoute(targets)) {
     const [t] = targets;
     chat.sendError.delete(p.id);
-    if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
+    if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the Agents panel.`);
     else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
     // Its lines are kept in General, for everyone in the project.
     else if (inChannel !== GENERAL) chat.sendError.set(p.id, `@${t.alias} answers in General, where everyone in the project reads it. To ask it, choose General first; this was written for ${channelName(p.id, inChannel)}.`);

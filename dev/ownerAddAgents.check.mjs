@@ -18,7 +18,7 @@ const open = async (q) => {
 };
 try {
   const owner = await open("?mode=guest&access=owner&silent=1&update=none");
-  const add = owner.locator('header.app-bar button[aria-label="Add agents"]');
+  const add = owner.locator('aside.panel .panel-add-agent');
   await add.waitFor();
   if (await add.isDisabled()) throw new Error("an Owner guest's Add agents is disabled");
   await add.click();
@@ -37,7 +37,8 @@ try {
   await owner.close();
 
   const collaborator = await open("?mode=guest&access=collaborator&silent=1&update=none");
-  const theirs = await collaborator.locator('header.app-bar button[aria-label="Add agents"]').count();
+  await collaborator.locator("aside.panel > .panel-head").waitFor();
+  const theirs = await collaborator.locator('aside.panel .panel-add-agent').count();
   console.log("collaborator Add agents buttons:", theirs);
   if (theirs !== 0) throw new Error("a Collaborator has Add agents");
   await collaborator.close();
