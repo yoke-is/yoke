@@ -40,6 +40,20 @@ it("holds a request until the agent's owner takes it, once, and says when it is 
   expect(await listed(p, ada)).toMatchObject([{ id, state: "done" }]);
 });
 
+it("lets the agent's owner alone cancel a request once it is taken", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const id = await ask(p, ada, bo);
+  await set(p, bo, id, "taken");
+  expect((await set(p, ada, id, "cancelled")).body).toEqual({ error: "request_taken" });
+  expect((await set(p, bo, id, "cancelled")).status).toBe(200);
+  expect(await listed(p, ada)).toMatchObject([{ id, state: "cancelled" }]);
+  expect((await set(p, bo, id, "done")).body).toEqual({ error: "request_cancelled" });
+  const done = await ask(p, ada, bo);
+  for (const state of ["taken", "done"]) await set(p, bo, done, state);
+  expect((await set(p, bo, done, "cancelled")).body).toEqual({ error: "request_done" });
+});
+
 it("expires a request after 7 days by itself, and tells whoever sent it", async () => {
   const p = await project();
   const [ada, bo] = [await p.member("ada"), await p.member("bo")];

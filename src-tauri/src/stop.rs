@@ -1189,6 +1189,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
     ("room_link", "invite someone"),
+    // Renewing a link that ran out lets people in again.
+    ("room_link_lasts", "invite someone"),
     ("room_move", "move a project's sharing"),
     ("screenshot_take", "take a screenshot"),
     ("set_environment", "change the project environment"),

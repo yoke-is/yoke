@@ -46,6 +46,8 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/sign-up?__clerk_status=verified",
     "https://yoke.is/signed-in",
     "https://yoke.is/signed-in?code=x",
+    "https://yoke.is/signed-in/iphone?code=x&state=y",
+    "https://yoke.is/.well-known/apple-app-site-association",
     "https://yoke.is/auth-logo.svg",
     "https://yoke.is/api/account/projects",
   ])("sends %s to the relay", (url) => {
@@ -61,6 +63,7 @@ describe("production routes on yoke.is", () => {
     expect(routed("https://yoke.is/apix")).toBe(false);
     expect(routed("https://yoke.is/signin")).toBe(false);
     expect(routed("https://yoke.is/auth-logo.png")).toBe(false);
+    expect(routed("https://yoke.is/.well-known/security.txt")).toBe(false);
   });
 
   it("reserves the /api/credits prefix for the relay, which answers unknown paths with 404", () => {

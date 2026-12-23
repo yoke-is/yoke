@@ -5,9 +5,10 @@ import { plainWords, type Project } from "../logic";
 import { RESTART_FAILED, RESTART_STARTING, type Restart } from "../kitchenRestartLogic";
 
 /** The agents panel's note while Yoke starts a project's agents again, or after it couldn't: plain
- *  words, a Try again, and kitchen's own error only under Details. */
-export function restartNote(p: Project, r: Restart): HTMLElement {
-  if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, RESTART_STARTING);
+ *  words, a Try again, and kitchen's own error only under Details. `says` words it for agents that
+ *  aren't the panel's own project's. */
+export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : RESTART_FAILED): HTMLElement {
+  if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, says);
   const retry = withContext(
     button("Try again", () => void tryAgain(p), "btn restart-retry"),
     controlContext(`Start ${p.name}'s agents again`, p),
@@ -15,7 +16,7 @@ export function restartNote(p: Project, r: Restart): HTMLElement {
   return h(
     "div",
     { class: "note restart-failed", role: "alert" },
-    h("p", {}, RESTART_FAILED),
+    h("p", {}, says),
     retry,
     h("details", { class: "restart-details" }, h("summary", {}, "Details"), h("p", {}, r.details)),
   );
