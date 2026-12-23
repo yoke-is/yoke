@@ -129,11 +129,28 @@ export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   return ids;
 }
 
+/** When a message in a shared thread was written, with the zone, since anyone may read it. */
+export const threadTime = (at: number): string =>
+  new Date(at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+
+/** `text` with nothing left open that would take in the messages after it: a code block, or one of
+ *  Yoke's marks, whose words the link leaves out to the end (`shared_text` in item_share_snapshots.rs). */
+function closed(text: string): string {
+  const words = text.replace(/<!--\s*yoke:[\s\S]*$/, "").trim();
+  let fence = "";
+  for (const line of words.split("\n")) {
+    const run = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!run) continue;
+    if (!fence) fence = run[1];
+    else if (run[1].startsWith(fence) && !run[2].trim()) fence = "";
+  }
+  return fence ? `${words}\n${fence}` : words;
+}
+
 /** A thread as its link's page reads it: every message in turn, under who wrote it and when. The
- *  first says only when, as the link's title names its author. */
+ *  link's title says that of the first, so its card starts with the first's words. */
 export function threadText(rows: readonly { who: string; at: number; text: string }[]): string {
-  const when = (at: number) => new Date(at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
-  return rows.map((r, i) => `${i ? `**${r.who}** · ` : ""}${when(r.at)}\n\n${r.text.trim()}`).join("\n\n---\n\n");
+  return rows.map((r, i) => `${i ? `**${r.who}** · ${threadTime(r.at)}\n\n` : ""}${closed(r.text)}`).join("\n\n---\n\n");
 }
 
 export const repliesLabel = (n: number): string => (n ? `${n} ${n === 1 ? "reply" : "replies"}` : "See progress");

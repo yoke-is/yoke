@@ -95,16 +95,27 @@ describe("the thread panel", () => {
       expect(link(), "kept across redraws").toBe(button);
       button.click();
       const { text, ...target } = open.mock.calls[0][0] as { text: string };
-      expect(target).toEqual({ project: "p", kind: "message", id: "thread-a", title: "Thread started by Owner", author: "Owner" });
+      expect(target).toEqual({ project: "p", kind: "message", id: "thread-a", title: expect.stringMatching(/^Thread started by Owner, .*\d:\d\d/), author: "Owner" });
       const when = "[^*\\n]*\\d:\\d\\d[^\\n]*";
-      const said = [`${when}\n\nWhich logo\\?`, `\\*\\*AD\\*\\* · ${when}\n\nThis one\\.\n\n\\[Image: Logo\\]`, `\\*\\*Owner\\*\\* · ${when}\n\nNice`, `\\*\\*AD\\*\\* · ${when}\n\nThanks\\.`];
+      const said = [`Which logo\\?`, `\\*\\*AD\\*\\* · ${when}\n\nThis one\\.\n\n\\[Image: Logo\\]`, `\\*\\*Owner\\*\\* · ${when}\n\nNice`, `\\*\\*AD\\*\\* · ${when}\n\nThanks\\.`];
       expect(text).toMatch(new RegExp(`^${said.join("\n\n---\n\n")}$`));
+    });
+
+    it("keeps the first message first, and what one leaves open away from the next", async () => {
+      const { open } = await shared([
+        sent("a", 50, "The question"), ...["Run:\n```\nnpm test", "Done <!-- yoke:ticket", "The end"].map((text, i) => ({ ...answer("a", 2 + i, text), file: `a-${i}.md` })),
+      ]);
+      link()!.click();
+      const { text } = open.mock.calls[0][0] as { text: string };
+      expect(text).toMatch(/^The question\n\n---\n/);
+      expect(text).toContain("npm test\n```\n\n---");
+      expect(text).toMatch(/Done\n\n---\n\n[^\n]*\n\nThe end$/);
     });
 
     it("leaves out what only the host may see, and what answers it", async () => {
       const { open } = await shared([
         ...events,
-        sent("i", 6, "<!-- yoke:imessage quoted -->\nPrivate words", quoting("a")), answer("i", 7, "Private answer"),
+        sent("i", 6, "<!-- yoke:imessage quoted Private: this names or quotes the host's iMessage. -->\nPrivate words", quoting("a")), answer("i", 7, "Private answer"),
         sent("j", 8, "On the private one", quoting("i")), answer("j", 9, "More of it"),
         sent("k", 10, "For everyone", quoting("a")),
       ]);

@@ -59,7 +59,7 @@ import { factsIn, togglePersonPanel } from "./personPanel";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -689,10 +689,10 @@ export function threadSecretLink(p: Project, root: string): HTMLButtonElement | 
         if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)) });
       }
     }
-    // Stable, so what came first stays first when two came at once.
-    rows.sort((a, b) => a.at - b.at);
-    const author = rows[0]?.who ?? "";
-    return { kind: "message", id: threadLinkId(root), title: `Thread started by ${author}`, author, text: threadText(rows) };
+    // The first stays first, whatever the clocks of those who answered it say.
+    const [top, ...rest] = rows;
+    if (!top) return { kind: "message", id: threadLinkId(root), title: "Thread", text: "" };
+    return { kind: "message", id: threadLinkId(root), title: `Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]) };
   }) : null;
 }
 
