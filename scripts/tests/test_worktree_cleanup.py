@@ -776,12 +776,15 @@ class ProjectTest(unittest.TestCase):
         mine = path / "src-tauri" / ".yoke-cleanup-mine"
         target.rename(mine)
         manifest = self.home / "m.jsonl"
-        other = {"worktree": str(path), "artifact": "src-tauri/target", "action": "removing", "inode": 1}
-        ended = {**other, "inode": mine.stat().st_ino}
+        number, made = cleanup.identity(mine)
+        other = {"worktree": str(path), "artifact": "src-tauri/target", "action": "removing", "identity": [1, made]}
+        ended = {**other, "identity": [number, made]}
         for lines in ("", "not json\n[]\n", json.dumps(other) + "\n",
+                      json.dumps({**other, "identity": [number, 5.0]}) + "\n",
+                      json.dumps({**other, "identity": None}) + "\n",
                       json.dumps(ended) + "\n" + json.dumps({**other, "action": "removed"}) + "\n",
                       json.dumps(ended) + "\n" + json.dumps({**ended, "action": "put-back"}) + "\n",
-                      json.dumps({**other, "worktree": "/else", "inode": mine.stat().st_ino}) + "\n"):
+                      json.dumps({**other, "worktree": "/else", "identity": [number, made]}) + "\n"):
             manifest.write_text(lines)
             self.look()
             self.assertTrue((mine / "big").exists())

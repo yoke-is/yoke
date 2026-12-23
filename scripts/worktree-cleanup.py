@@ -513,7 +513,7 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                                 reader._quarantine = None
                         # Written first: a run cut off here still says what it was removing.
                         try:
-                            record(manifest, {**item, "action": "removing", "head": tree["head"], "inode": info["inode"][1], "at": int(time.time())})
+                            record(manifest, {**item, "action": "removing", "head": tree["head"], "identity": identity(artifact), "at": int(time.time())})
                         except OSError as error:
                             item["reason"] = report["stopped"] = f"the manifest can't be written: {error}"
                             report["items"].append(item)
@@ -576,9 +576,15 @@ def end_cleanly():
         signal.signal(one, lambda *_: sys.exit(1))
 
 
+def identity(folder):
+    """A folder's number and when it was made. A rename keeps both, and a folder given the same number
+    later was made later. Not its disk's number, which can change when the Mac restarts."""
+    info = os.lstat(folder)
+    return [info.st_ino, getattr(info, "st_birthtime", None)]  # only macOS and BSD tell the time
+
+
 def claims(manifest):
-    """(worktree, artifact) to the number of the folder set aside there and not heard of since, which
-    a rename keeps. A claim whose end is known is over: the number may go to someone's new folder."""
+    """(worktree, artifact) to the identity of the folder set aside there and not heard of since."""
     found = {}
     with contextlib.suppress(FileNotFoundError), open(manifest, encoding="utf-8", errors="replace") as lines:
         for line in lines:
@@ -587,7 +593,7 @@ def claims(manifest):
                 if isinstance(row, dict):
                     key = str(row.get("worktree")), str(row.get("artifact"))
                     if row.get("action") == "removing":
-                        found[key] = row.get("inode")
+                        found[key] = row.get("identity")
                     else:
                         found.pop(key, None)
     return found
@@ -606,13 +612,12 @@ def put_back(repo, manifest):
             for left in artifact.parent.glob(".yoke-cleanup-*"):
                 if left.is_symlink() or artifact.parent.is_symlink() or not left.is_dir() or os.path.lexists(artifact):
                     continue
-                inode = left.stat().st_ino
-                if claimed.get((tree["path"], name)) != inode:
+                if claimed.get((tree["path"], name)) != identity(left):
                     continue
                 (left / MADE_BY[name]).touch()
                 left.rename(artifact)
                 # Written last: it ends the claim, without which the folder couldn't be put back.
-                record(manifest, {"worktree": tree["path"], "artifact": name, "action": "put-back", "inode": inode, "at": int(time.time())})
+                record(manifest, {"worktree": tree["path"], "artifact": name, "action": "put-back", "at": int(time.time())})
 
 
 def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None):
