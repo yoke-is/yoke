@@ -7,7 +7,6 @@ import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/ad
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
-import { channelGone, channelName, showChannel } from "./channelsPanel";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
@@ -19,6 +18,7 @@ import { currentChannel, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
+import { channelGone, channelName, showChannel } from "./channelsPanel";
 
 const files = new Map<string, DraftAttachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
