@@ -1,128 +1,177 @@
-# Yoke's own KnightWatch reviewer
+# KnightWatch as a Yoke service
 
 ## Goal
-The host asked for Yoke to run its own KnightWatch on yoke-is/yoke instead of the pooled one
-(msg-01MAG7Z5SHC9DH0CVBWVE6MKC3, msg-01MAG7ZRT2FJH4AGJQABESQZ22). It starts on one of our own
-Macs, with no hosted service, no new spend and no GitHub App. It is done when that Mac has reviewed
-one pull request and the verdict is on the pull request, naming the commit it was at.
+The host asked for our own KnightWatch instead of the pooled one (msg-01MAG7Z5SHC9DH0CVBWVE6MKC3,
+msg-01MAG7ZRT2FJH4AGJQABESQZ22), then for it to run on Yoke's server, as a service that people who
+download Yoke can use and pay for with Yoke credits (msg-01MAGCKR4EJ77V4MV8V8X1YAT2). This replaces
+the earlier plan, which ran it on one of our Macs.
 
-## What exists (read at KnightWatch v0.1.0-8 and yoke e358789d2)
-- KnightWatch (`plow-pbc/knightwatch-reviewer`, Apache 2.0) comes in two forms. The **fleet** is a
-  Linux host with Docker, a container per model account and timers that poll for pull requests: that
-  is the pooled reviewer. The **CLI** is one binary that reviews one pull request on request, with
-  the fleet's prompts.
-- Yoke installs and runs the CLI already, pinned to v0.1.0-4, and never lets it post
-  (`src-tauri/src/knightwatch_setup.rs`, `knightwatch_runner.rs`).
-- #1007, a draft, would post through a GitHub App.
+A person turns on reviews for a GitHub repository, sees the most a review can cost, and asks for one.
+Yoke's server reviews that commit, posts one comment and charges their credits.
 
-## Decision: the CLI, by hand first
-| | CLI on one Mac | Fleet on a Linux host |
+This is a plan. Nothing here is built, hosted, bought or switched on until the host says yes to the
+list at the end.
+
+## Three facts that shape it
+1. **A review costs dollars, not cents, and nobody has measured it.** A full review is up to 19 Codex
+   runs, most of them on OpenAI's dearest model. My estimate is $2 to $36 (below).
+2. **Credits can't be bought yet.** A credit is $0.01 and a new account gets 100, once
+   (`relay/README.md`, Credit accounts). That is $1, less than one review. Selling credits is a
+   separate decision already with the host, and other people can't use this service before it.
+3. **It must run on API keys.** OpenAI says to use an API key for programmatic Codex runs
+   ([Codex authentication](https://developers.openai.com/codex/auth)), and one person's subscription
+   can't serve other people. So every review is new spend.
+
+## What we run
+KnightWatch (`plow-pbc/knightwatch-reviewer`, Apache 2.0, read at v0.1.0-8) comes in two forms. The
+**CLI** needs `kitchen` and a Claude Code lead. The **fleet** runs the same prompts from one Python
+program, `lib/pipeline.py REPO_DIR RUN_DIR`, which starts `codex exec` for each step, at most four at
+a time, and needs neither. We run that program, at a pinned version, in our own image, and write the
+part that prepares `RUN_DIR` (the diff, the comments). We leave out the fleet's timers, lock files,
+account folders and posting: our service does those jobs.
+
+Model vendors sell pull request review themselves. We build no reviewer, only the place to run one, and
+step 1 compares it with a vendor's own review on the same pull requests. If that is as good, we stop.
+
+## Shape
+```
+GitHub App ──▶ review Worker ──▶ one instance per person or team ──▶ one sandbox per review
+                                   settings, queue, payer              checkout, pipeline.py, codex
+                                        │                                   │ no keys, no open internet
+                                   credit account                     outbound handler ──▶ model API, GitHub
+```
+- **A Worker of its own**, in the Cloudflare account the relay is in, not code added to the relay: a
+  fault here must not reach rooms. It binds to the relay's credit accounts.
+- **One instance per person or team**: a Durable Object for each GitHub account that installs the
+  App. It holds that account's repositories, who pays, the queue and past results. None can read
+  another's. It costs nothing while idle, unlike a machine per team.
+- **One sandbox per review**: a Cloudflare Container with a new random name, no snapshot, and one hour
+  at most. It is destroyed when the review ends, whatever the result.
+
+### Keeping a review's code harmless
+A pull request's code and text are untrusted, a teammate's included. KnightWatch runs Codex with its own
+sandbox off, so ours is the only wall. Cloudflare's advice is that code can use
+[everything placed in its sandbox](https://developers.cloudflare.com/sandbox/concepts/security/), so:
+- **No key goes in.** Internet access stays off. An outbound handler in the Worker adds each credential
+  after a request has left the sandbox.
+- **Two ways out only:** the model API, for the models and calls the pipeline uses, and GitHub, to
+  read the one repository under review with a token for it alone. All else is refused.
+- **Posting happens outside.** The sandbox returns text. The Worker checks its format and size, removes
+  anything shaped like a key, and posts it.
+- **The pull request's code isn't run** in the first version. The fleet's `just test` step stays off.
+
+A pull request can still try to talk the reviewer into approving it. So a verdict is advice.
+
+### Pull requests from forks
+The sandbox makes it safe to review one. It doesn't make it free: on a public repository, a stranger
+could spend the payer's credits by opening pull requests. So a fork's pull request is reviewed only
+when someone with write access asks, each time.
+
+This covers reviews on the server only. The reviewer that Yoke runs on a person's Mac has no sandbox,
+so its own refusal of forks (yoke-f8m9o.2, #2705) is still needed.
+
+## Asking for a review and posting it
+1. Someone with write access asks, from Yoke or by a comment on the pull request. Automatic review of
+   every push comes later, and stays off until the payer turns it on.
+2. The instance reads the pull request's head, `H`, and its base branch, and holds the credits.
+3. The sandbox checks out `H` and runs the pipeline.
+4. The Worker reads the pull request again. If the head and base branch are unchanged, it posts one
+   comment naming `H`. If not, it posts nothing, and the result shows in Yoke as out of date.
+
+A verdict counts for `H` and no other commit. A push needs a new review; main moving on doesn't.
+
+Each review and post is a line in the payer's history, with its cost. Undo deletes the comment. Stop
+in Yoke ends the payer's running reviews and starts none until Resume.
+
+### Posting as Yoke
+The GitHub App exists: `yoke-knightwatch`, owned by yoke-is, made on 2026-12-16 for #1007. It can
+already read code and write to pull requests. It has no webhook events, and signed-out visitors can't
+read it through GitHub's API, so it looks private: only yoke-is can install it. The service needs events
+for pull requests and comments, and later a
+[public App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private),
+so that others can install it. Its key lives in the Worker only, so #1007, which puts one on each Mac,
+should close.
+
+Installing the App doesn't prove who is asking in Yoke. Before a Yoke account can use an installation
+or pay for it, that person signs in with GitHub and the Worker checks that they can administer it.
+
+### Not a required check
+The merge queue tests a new commit and waits for each required check on that commit. This service
+reviews the pull request's head, so a required check would never arrive. It would also stop all merging
+whenever the service, or the payer's credits, ran out. `ci-gate` stays the only required check.
+
+## What it costs
+**Hosting is small.** At [Cloudflare's prices](https://developers.cloudflare.com/containers/platform/pricing/),
+a `standard-2` sandbox (1 CPU, 6 GiB, 12 GB) fully busy for 10 minutes costs about $0.02, and for the
+one-hour limit $0.13. A thousand 10-minute reviews a month is about $22, on top of the $5 a month plan.
+
+**The model is nearly all of it.** These use
+[OpenAI's prices](https://developers.openai.com/api/docs/pricing) on 2026-12-22 and **assumed** token
+counts, since no record of a real review's tokens was found:
+
+| | Under 20 changed lines, 8 steps | 200 lines or more, 19 steps |
 |---|---|---|
-| New machine or service | None | A host, Docker, timers |
-| Model accounts | The Mac's own sign-ins | One per container |
-| Starts a review | A person or an agent asks | Polls every pull request |
-| Posts as | The Mac's `gh` sign-in | An account of its own |
+| Assumed for each step | 300,000 tokens in, 85% cached; 8,000 out | 1,000,000 in, 90% cached; 15,000 out |
+| KnightWatch's models (`gpt-6.3-astra`, security on `gpt-6.2-sol`) | about $6 | about $36 |
+| `gpt-6.2-sol` for every step | about $2 | about $9 |
 
-The fleet's one gain is volume, which we don't want yet. Reviewing every pull request here would
-need many more model accounts. We don't fork: we run the published binary at a pinned
-version, and a new version is a reviewed change of the pin.
+New input is priced as a cache write ($10 and $2.50 a million). A retry adds to this.
 
-Model vendors sell pull request review themselves, and will likely keep improving it. So we build no
-reviewer: this runs one that exists, on subscriptions we have, with this repository's `REVIEW.md` as
-its rules. Step 1's findings are the test. If a vendor's own review does as well, we stop there.
+### The credit price
+Proposed: **twice what the review's model use cost us**, in credits, so $1 of model use is 200 credits.
+That is the "price is twice the cost" rule drafted for paid voices. On the estimates above it is 350
+to 1,900 credits a review on `gpt-6.2-sol`, and 1,300 to 7,200 on KnightWatch's models. Step 1 replaces
+these with measured numbers before anyone is charged.
 
-## Where it runs
-On a Mac that has all of these:
-- Kitchen as a numbered release, 29 or newer. The CLI refuses a local build (`kitchen 0.1.0
-  (local)`), though Yoke's own setup check accepts one.
-- `gh`, Claude Code and Codex signed in.
-- Claude Code trusting `~/.knightwatch`. A person answers that prompt once; an agent never does.
-- Room for one more short-lived swarm: a review opens its own, with a Claude Code lead and about 18
-  Codex steps, and closes it when done. KnightWatch gives 4 to 7 minutes as usual, and stops at an hour.
+### Metering, as Memory does it
+Memory holds credits before any use, takes the count from the provider, then charges that and returns
+the rest (`relay/src/credits.ts`). A review does the same:
+1. **Hold** the review's maximum, shown to the person first. Too few credits: nothing starts.
+2. **Count** in the outbound handler, from the usage in each model reply. The sandbox never reports its
+   own usage. A call that could pass what is left of the hold is refused, and the review ends.
+3. **Settle once**, under the review's own id, so a retry can't charge twice. Then release the rest.
 
-- No copy of the CLI installed by Yoke (`tools/knightwatch/` in Yoke's data folder). Without one Yoke
-  starts no reviews. With one, and setup complete, it queues **every** open pull request of each
-  project set to Automatic, the default, forks included.
+A review with no verdict is free, unless the payer stopped it: then they pay for what it used. We pay
+for our own failures and for a reply that is cut off before its usage arrives.
 
-The binary goes in `~/.knightwatch/bin/v0.1.0-8/`, checked against the release's `SHA256SUMS`, and
-never in Yoke's own tools folder.
+Memory's code allows one hold at a time for each person. Reviews need several, so this adds a hold of
+its own beside it. Credits belong to a person, and there is no team balance: a team's instance names
+one person who agreed to pay, and pauses if they leave.
 
-## Which model account pays
-The Mac's own sign-ins: Codex for every review step, Claude Code for the lead. Both must be
-subscriptions, never billed per use. The review's swarm can give its agents another environment or
-account folder than the shell that starts it. So before each run, from that same shell with every
-`KITCHEN_` variable but `KITCHEN_HOME` unset, make an empty folder under `~/.knightwatch/` and do there
-what the CLI does (`cli/src/kitchen.rs`, `playbook.md`): `kitchen open --detach`, whose lead is Claude
-Code, then `kitchen hire probe --role reviewer --backend codex`. Have both report the following from
-where they run (names and yes or no, never a value), then close that swarm by its id:
-- The account folder in use (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or the default) is the one we mean.
-- `codex login status` says ChatGPT. Neither `OPENAI_API_KEY` nor `CODEX_API_KEY` is set, and Codex's
-  config names no `model_provider`.
-- `claude auth status --json` says `authMethod: claude.ai`, `apiProvider: firstParty` and a
-  `subscriptionType`. None of `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK` or
-  `CLAUDE_CODE_USE_VERTEX` is set, there or in Claude Code's settings, and those name no `apiKeyHelper`.
-- Extra usage is off for both accounts, or the host has said yes to it.
+**Our own limit:** a daily ceiling on model spend across all instances, in the Worker and at the
+provider. At the ceiling new reviews wait, and say why.
 
-The first run records each account's usage before and after, and which other agents were using the
-account meanwhile, since their use is in the number too. Any wider use is decided from that. A review
-that runs out of usage ends without a verdict and posts nothing.
+## What leaves the Mac
+Today a project's code stays on the Mac. This service reads code from GitHub, on our server, and sends
+parts of it to OpenAI. That is a new hosted piece and a new kind of data, and AGENTS.md says both need a
+person's approval first. The screen that turns it on says so in those words, for each repository.
 
-## How the verdict ties to the commit
-1. Read the pull request's head, SHA `H`, its base branch's name
-   (`baseRefName`) and `isCrossRepository`, which must be false.
-2. Run `knightwatch review pr URL --no-post`. The CLI checks out the head it finds, and gives no
-   verdict if the head or that name changed before it finished.
-3. Check that its JSON says `head_sha: H`. Read the review's `comment.md`, which names the commit:
-   this repository is public, so nothing private to the Mac may be in it.
-4. Check that the head and the base branch's name are still the same, then post that file by its full
-   path: `gh pr comment URL --body-file REVIEW_FOLDER/comment.md`.
+We keep the pull request, commit, verdict, cost and who asked. The checkout, prompts and working files go
+with the sandbox. OpenAI keeps what it is sent for as long as our account's settings there say, which
+the screen states too. Removing the App or deleting the account deletes the instance.
 
-The CLI is never left to post. Without `--no-post` it would start a new review, and post it unread, if
-the head had just moved. A push right after step 4's check does no harm: the comment names `H`. If the
-head or the base branch's name changed earlier, nothing is posted and the review is run again.
-
-A verdict counts for `H` and no other commit. A push, a merge of main included, needs a new one.
-Main moving on by itself doesn't: the merge queue tests the pull request on top of the newest main.
-
-## What it may review
-Pull requests from branches of yoke-is/yoke, never from a fork: step 1 above refuses those. The CLI
-has no sandbox. Its agents read the pull request's text and code on our Mac, and are only told not to
-write. `--guidance`, which runs the pull request's code, isn't used. Neither is `knightwatch merge`:
-pull requests land through the merge queue.
-
-It never posts `/srosro-review` or any other trigger for the pooled reviewer.
-
-## Why it is not a required check
-The merge queue tests a new commit, made from main, the pull requests ahead and this one, and waits
-for each required check to report **on that commit**. KnightWatch reviews a pull request's head and
-leaves a comment. It reports nothing on the queue's commit, so a required KnightWatch check would
-never arrive and every pull request would wait until the queue dropped it.
-
-It could be required only after all of these:
-- A job in the merge queue's own run finds the verdict for the pull request's head and reports on the
-  queue's commit.
-- The verdict comes from an identity that nobody else can post as. A comment from a shared sign-in
-  proves nothing.
-- Someone decides what happens when the Mac is asleep or out of usage. A required check that waits
-  for one Mac stops all merging.
-
-Until then the verdict is advice. `ci-gate` stays the only required check, and the review by hand in
-AGENTS.md still decides.
+The pull request that builds this also edits three AGENTS.md rules it would otherwise break: the "What
+leaves the Mac" list, "Yoke doesn't call model APIs", and "No feature may work with only one vendor",
+because every KnightWatch step runs on OpenAI's models. The Mac's own reviewer stays for people who
+want to use their own sign-ins and pay no credits.
 
 ## Steps
-1. **One review by hand** (yoke-f8m9o.1). Pick a small, open, low-risk pull request that waits for
-   nothing. Follow the steps above, then record on the task: the pull request, `H`, the verdict, how
-   long it took, usage before and after, and which findings were right. Undo: delete the comment, that
-   review's folder under `~/.knightwatch/repos/` and `~/.knightwatch/bin/v0.1.0-8/`. Other saved
-   reviews stay.
-2. **On request from Yoke.** First Yoke refuses pull requests from forks, both the ones it queues and
-   the ones a person asks for (yoke-f8m9o.2). Then set the project to On request, move Yoke's pin to
-   the version we ran, make its setup check refuse what the CLI refuses, and let a person choose to
-   post a finished review. Each post gets a log line and an Undo.
-3. **An identity of its own.** #1007's GitHub App, so that a verdict can be told from any other
-   comment. Installing an App needs the host's yes.
-
-The rest of steps 2 and 3 gets tasks once step 1 shows that the reviews are worth their usage.
+Each one stops if the one before doesn't earn it.
+1. **Measure.** After yes 1 and 2: the image and sandbox on staging, run by hand on five of our own
+   pull requests, once with each model choice, posting nothing. Record tokens, cost, time and which
+   findings were right, beside a vendor's own review of the same five. It ends with real prices.
+2. **Our repository.** After yes 3: on request on yoke-is/yoke, posted by the App. Yoke pays.
+3. **Credits.** After yes 4: the hold, count and settle above, charged to our own accounts first.
+4. **Other people.** After yes 5: the public App, turning it on from the Deploy tab, automatic review.
 
 ## Needs the host's yes
-Any spend, a new model account, a hosted machine, the GitHub App, or making the check required.
+| | What | Cost | Before step |
+|---|---|---|---|
+| 1 | A new hosted service that reads code from GitHub on Yoke's server and sends it to OpenAI | About $0.02 a review; about $22 for a thousand a month | 1 |
+| 2 | An OpenAI API account for it, paid by Yoke | Up to $100 for step 1, then stop | 1 |
+| 3 | Turning on the existing GitHub App's events, using it on yoke-is/yoke, and a monthly limit for our own reviews | Set from step 1's numbers | 2 |
+| 4 | The price: twice our model cost, in credits, with the maximum shown first | 200 credits for each $1 of model use | 3 |
+| 5 | Opening it to other people: a public App, a daily ceiling on our spend, and credits people can buy | The ceiling, set from step 1's numbers | 4 |
+
+No new App needs creating. Calling a paid service KnightWatch needs its authors' agreement: their
+licence covers the code, not the name.
