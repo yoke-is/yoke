@@ -1782,12 +1782,18 @@ fn stopped(st: &crate::stop::StopState) -> serde_json::Value {
             })
             .collect()
     };
-    serde_json::json!({
-        "settled": st.settled,
+    let mut report = serde_json::json!({
+        // Of the swarms alone: what else the stop waits for is in `finishing`, which a phone from
+        // before it doesn't read.
+        "settled": st.swept,
         "checked": st.checked && st.kitchens_problem.is_none(),
         "stopping": with(&|r| r == Outcome::Pending),
         "not_stopped": with(&|r| matches!(r, Outcome::Running | Outcome::Unreachable)),
-    })
+    });
+    if !st.finishing.is_empty() {
+        report["finishing"] = st.finishing.clone().into();
+    }
+    report
 }
 
 /// Carry out a stop the phone asked for, outside the control room's lock (the stop halts it),
@@ -2800,6 +2806,25 @@ mod tests {
             serde_json::json!([{"name": "c", "host": "slow"}])
         );
         assert_eq!(r["not_stopped"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_queue_jump_the_stop_waits_for_is_named_and_not_blamed_on_the_swarms() {
+        let d = tempfile::tempdir().unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        stop.set_kitchens(swarms(&[(crate::store::LOCAL, "a")], None));
+        let _jump = stop.under_way(crate::merge_queue::MOVE);
+        let (c, got) = phone_stop(d.path(), &stop, Duration::from_millis(300));
+        assert_eq!(
+            report(&c, &got),
+            serde_json::json!({
+                "settled": true,
+                "checked": true,
+                "stopping": [],
+                "not_stopped": [],
+                "finishing": [crate::merge_queue::MOVE],
+            })
+        );
     }
 
     /// Like `relay_once`, but once an ack arrives it resets the socket, as a dropped

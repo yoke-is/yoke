@@ -201,8 +201,8 @@
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
-//   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
-//                       node: this Mac's node hasn't confirmed Stop)
+//   stopped[=unreadable|node|jump]  everything is stopped (by the key, or by an unreadable record;
+//                       node: this Mac's node hasn't confirmed Stop; jump: it waits for a queue jump)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
@@ -694,6 +694,7 @@ let mockStop: {
   running: string[];
   kitchens: MockKitchen[];
   settled: boolean;
+  finishing?: string[];
   checked: boolean;
   saved: boolean;
   global_key: boolean;
@@ -706,7 +707,8 @@ let mockStop: {
   by: params.has("stopped") ? (params.get("stopped") === "unreadable" ? "unreadable" : "key") : undefined,
   running: ["Terminals"],
   kitchens: params.has("stopped") && params.get("stopped") !== "unreadable" ? stoppedKitchens(params.get("stopped")) : [],
-  settled: true,
+  settled: params.get("stopped") !== "jump",
+  finishing: params.get("stopped") === "jump" ? ["a pull request's move to the front of the merge queue"] : undefined,
   checked: params.get("stopped") !== "unreadable",
   node_unconfirmed: params.get("stopped") === "node",
   saved: true,

@@ -142,6 +142,8 @@ pub struct Asker {
     pub member: Option<String>,
 }
 
+/// What Stop says it waits for while a jump is on.
+pub const MOVE: &str = "a pull request's move to the front of the merge queue";
 /// Why someone let in who isn't an Owner can't move a pull request.
 pub const OWNERS_ONLY: &str = "Your role in this project can see the merge queue, not change it";
 /// What a window says when the project's Yoke predates sharing its merge queue.
@@ -312,7 +314,7 @@ impl Queues {
         let stop = self.stop.get().ok_or(NOT_READY)?;
         // Before the first look at Stop, and until the move ends: no jump goes on after a Stop has
         // finished.
-        let under_way = stop.under_way();
+        let under_way = stop.under_way(MOVE);
         if stop.is_stopped() {
             return Err(STOPPED.into());
         }

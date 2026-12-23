@@ -69,9 +69,20 @@ async function shared(access, buttons) {
   assert.deepEqual(errors, []);
 }
 
+// Everything stopped while a move was on: the red bar says what it waits for, and Resume waits too.
+async function stopped() {
+  const { page, errors, shot } = await open("queue=1&stopped=jump");
+  const bar = page.locator(".stop-bar");
+  await bar.getByText("Not everything stopped").waitFor();
+  await bar.getByText("Stop is waiting for a pull request's move to the front of the merge queue to end. You can Resume after that.").waitFor();
+  assert.ok(await bar.getByRole("button", { name: "Resume" }).isDisabled());
+  await shot("host-stopped");
+  assert.deepEqual(errors, []);
+}
+
 try {
   await Promise.all([
-    host(), outcome("refused", "#129 wasn't moved. It has new commits"), outcome("out", "#129 is out of the merge queue"),
+    host(), stopped(), outcome("refused", "#129 wasn't moved. It has new commits"), outcome("out", "#129 is out of the merge queue"),
     shared("owner", 2), shared("collaborator", 0), shared("viewer", 0), shared("lead", 0),
   ]);
   console.log("Deploy: the merge queue, Jump queue, Undo and its outcomes, and who gets the button passed.");

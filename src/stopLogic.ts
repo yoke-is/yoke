@@ -21,8 +21,10 @@ export interface StopState {
   running: string[];
   /** Each project kitchen and where the stop left it. */
   kitchens?: KitchenStop[];
-  /** Local cleanup is complete and every kitchen has answered: Resume may run. */
+  /** Local cleanup is complete, every kitchen has answered and nothing is finishing: Resume may run. */
   settled?: boolean;
+  /** Work that had begun and can't be called back, which Stop waits for. */
+  finishing?: string[];
   /** A pass over the project kitchens has finished during this stop. */
   checked?: boolean;
   /** Why the project kitchens couldn't be found. */
@@ -98,6 +100,11 @@ export function stopTitle(s: StopState): string {
 /** The bar's line for this Mac's node while it hasn't taken Stop. Yoke asks again by itself. */
 export function nodeUnconfirmed(s: StopState): string | null {
   return s.stopped && s.node_unconfirmed ? "Agents on this Mac's node may still run: it hasn't confirmed Stop yet. Yoke keeps asking." : null;
+}
+
+/** The bar's line for work that had begun before Stop, which Resume waits for. */
+export function stopWaitsFor(s: StopState): string | null {
+  return s.stopped && s.finishing?.length ? `Stop is waiting for ${listed(s.finishing)} to end. You can Resume after that.` : null;
 }
 
 /** One kitchen's line on the bar. */

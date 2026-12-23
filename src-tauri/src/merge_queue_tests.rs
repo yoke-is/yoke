@@ -441,8 +441,13 @@ fn only_a_queued_pull_request_behind_another_can_jump() {
 fn a_stop_ends_the_wait_even_when_resumed_before_it_would_have_gone() {
     let k = kitchen(&[1, 3], 300);
     k.jump(3).unwrap();
+    let other = k.stop.under_way("a test");
     k.stop.stop("test");
-    assert!(k.stop.resume(&[]).is_err(), "Stop still waits for the jump");
+    assert!(
+        k.stop.resume(&[]).is_err(),
+        "it waits for what is under way"
+    );
+    drop(other);
     until("Stop finished", || k.stop.state().settled);
     let j = k.queues.with(&k.at, |b| b.jump.clone()).unwrap();
     assert_eq!((j.step, j.why.as_deref()), (Step::Refused, Some(STOPPED)));
@@ -484,7 +489,9 @@ fn a_stop_just_after_the_last_check_isnt_finished_until_the_move_is() {
                 stop.stop("test");
             }
             if stop.is_stopped() {
-                seen.lock().unwrap().push(stop.state().settled);
+                let st = stop.state();
+                assert_eq!(st.finishing, [MOVE]);
+                seen.lock().unwrap().push(st.settled);
             }
             inner(args)
         });
