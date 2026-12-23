@@ -7,6 +7,7 @@ import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
 import { isGuestIn, joinedIn } from "./role";
 import { roomMembers } from "./room";
+import { hidePanels, putSettingsBehind } from "./settingsFront";
 
 const POLL_MS = 5000;
 
@@ -39,6 +40,8 @@ export function dmDeleted(project: string, other: string): boolean {
 
 export function openDm(project: string, other: string): void {
   open = { project, with: other };
+  putSettingsBehind(project);
+  hidePanels(project, "log", "person");
   void readThread();
   render();
 }

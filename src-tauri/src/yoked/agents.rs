@@ -458,11 +458,17 @@ impl Agents {
     /// the node isn't waiting on (it ran from before a restart, or outlived a failed Stop) is left
     /// out only once a listing shows nothing of it runs and its own pid has ended; when the
     /// listing fails, or is empty, which a real one can't be (it would hold the node), it still
-    /// counts. The caller holds the node's lock, so an agent started meanwhile is already
+    /// counts. An unconfirmed one, which may have been spawned before the node stopped, counts the
+    /// same way by the tag its processes carry; one saved with no tag never does, as its bare id
+    /// may be another node's agent. The caller holds the node's lock, so an agent started meanwhile is already
     /// `starting`. Known limit: a pid taken by another process whose start can't be read keeps
     /// the agent's place.
     pub fn live(&self) -> Vec<&Agent> {
-        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let unsure = |a: &Agent| a.life == Life::Unconfirmed && a.tag.is_some();
+        let any = self
+            .by_id
+            .values()
+            .any(|a| a.life == Life::Running || unsure(a));
         let procs = if any {
             (self.listed)().filter(|p| !p.is_empty())
         } else {
@@ -475,7 +481,10 @@ impl Agents {
                 Life::Running => procs
                     .as_ref()
                     .is_none_or(|p| a.runs(p) || a.leader_may_run()),
-                _ => false,
+                Life::Unconfirmed => {
+                    unsure(a) && procs.as_ref().is_none_or(|p| tree::tagged_runs(p, a.tag()))
+                }
+                Life::Exited | Life::Stopped => false,
             })
             .collect()
     }
