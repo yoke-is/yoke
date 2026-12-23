@@ -3,8 +3,8 @@
 //!
 //! GitHub has no call that moves a queued pull request. It is taken out and added back with
 //! `jump`, so a failure in between can leave it out of the queue. `act` therefore checks everything
-//! first, keeps a record on disk before it takes anything out, and always says where the pull
-//! request ended up. Nothing goes to GitHub until `WAIT` has passed without an Undo or a Stop.
+//! first, keeps a record on disk before it takes anything out, and says where the pull request ended
+//! up, or that it couldn't confirm it. Nothing goes to GitHub until `WAIT` has passed without an Undo or a Stop.
 //!
 //! Reads and moves are slow, so they run on their own threads; `Queues::view` answers at once with
 //! what is known, which also lets a shared project's room ask while it is locked.
