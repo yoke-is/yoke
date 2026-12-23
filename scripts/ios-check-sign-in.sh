@@ -24,6 +24,8 @@ name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist" 
 [ -n "$name" ] && [ -f "$app/$name" ] || fail "$app has no executable to check"
 # The app drops slashes at the issuer's end.
 while [ "${issuer%/}" != "$issuer" ]; do issuer="${issuer%/}"; done
+# An id of 8 characters or so can be compiled into instructions, where this wouldn't find it and
+# would refuse a good build. Clerk's are 16.
 holds() { LC_ALL=C grep -aqF -- "$1" "$app/$name"; }
 holds "$issuer" || fail "$app wasn't built with YOKE_CLERK_ISSUER ($issuer): sign-in would say it isn't set up"
 holds "$client" || fail "$app wasn't built with YOKE_CLERK_CLIENT_ID ($client): sign-in would say it isn't set up"

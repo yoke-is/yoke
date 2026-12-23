@@ -41,6 +41,7 @@ check "an empty issuer" 1 "YOKE_CLERK_ISSUER is empty" "" "$client"
 check "no issuer" 1 "YOKE_CLERK_ISSUER is empty" - "$client"
 check "an issuer without https" 1 "YOKE_CLERK_ISSUER isn't an https:// address" "http://clerk.example.test" "$client"
 check "an issuer with no host" 1 "YOKE_CLERK_ISSUER isn't an https:// address" "https://" "$client"
+check "an issuer with a path" 1 "YOKE_CLERK_ISSUER isn't an https:// address" "$issuer/v1" "$client"
 check "a client id with a space in it" 1 "YOKE_CLERK_CLIENT_ID isn't a client id" "$issuer" "AbCd 1234"
 check "a client id with a line end after it" 1 "YOKE_CLERK_CLIENT_ID isn't a client id" "$issuer" "$client"$'\n '
 
