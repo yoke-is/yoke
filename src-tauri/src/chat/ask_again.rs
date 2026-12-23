@@ -669,7 +669,7 @@ mod tests {
                 body: "Fix the login page".into(),
                 resent: false,
                 first: false,
-                copied: false,
+                copy: crate::waiting::Copied::No,
             },
         )
         .unwrap();
@@ -695,7 +695,7 @@ mod tests {
                         body: "Fix the login page".into(),
                         resent: false,
                         first: true,
-                        copied: false,
+                        copy: crate::waiting::Copied::No,
                     },
                 )
                 .unwrap();

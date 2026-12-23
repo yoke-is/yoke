@@ -481,7 +481,7 @@ impl Threads {
         unanswered: &HashSet<String>,
         now: u64,
     ) {
-        use crate::waiting::{self, Next};
+        use crate::waiting::{self, Copied, Next};
         let dir = bridge.store().dir();
         let kept = waiting::in_thread(dir, thread);
         if kept.is_empty() || crate::remote_recovery::running(bridge).is_err() {
@@ -546,11 +546,11 @@ impl Threads {
             if !waiting::is_kept(dir, e) {
                 continue;
             }
-            if e.own_ticket() && queued && shown && !e.copied {
+            if e.own_ticket() && queued && shown && e.copy != Copied::Yes {
                 bridge.copy_waiting(&k, e);
-            } else if e.resent && e.copied && !queued {
+            } else if e.resent && e.copy != Copied::No && !queued {
                 match bridge.delete_waiting(&k, e) {
-                    Ok(()) => drop(waiting::set_copied(dir, e, false)),
+                    Ok(()) => drop(waiting::set_copied(dir, e, Copied::No)),
                     Err(err) => {
                         note(e, &format!("its copy stays: {err}"));
                         continue;
@@ -576,6 +576,14 @@ impl Threads {
                     let _ = waiting::forget(dir, e);
                 }
                 Next::Resend => {
+                    // Held until it is kept as its new ticket, so a cancel or Ask again never
+                    // falls between. One going on now is left to finish: the next pass sees it.
+                    let Ok(_active) = self.agent_enter(thread, &e.id) else {
+                        continue;
+                    };
+                    if !waiting::is_kept(dir, e) {
+                        continue;
+                    }
                     // Its file goes first, so the agent never has two copies to answer.
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(
@@ -2299,14 +2307,19 @@ pub(crate) mod tests {
     /// Runs `during` while the poll's next call to the swarm that `on` (a shell test of the
     /// script it sends, in file `$in`) picks is held there.
     fn while_settling(s: &Swarm, on: &str, during: impl FnOnce()) {
+        while_settling_at(s, now_ms(), on, during);
+    }
+
+    /// [`while_settling`] for a poll at `at`.
+    fn while_settling_at(s: &Swarm, at: u64, on: &str, during: impl FnOnce()) {
         let dir = s.rig.dir.path();
         let d = dir.display();
         let ssh = fs::read_to_string(dir.join("ssh")).unwrap();
-        let held = ssh.replacen("shift\n", &format!("shift\nin={d}/in.$$; cat > $in; if {on} && [ ! -e {d}/go ]; then touch {d}/held; while [ ! -e {d}/go ]; do sleep 0.05; done; fi; exec < $in\n"), 1);
+        let held = ssh.replacen("shift\n", &format!("shift\nin={d}/in.$$; cat > $in; if {on} && mkdir {d}/held 2>/dev/null; then while [ ! -e {d}/go ]; do sleep 0.05; done; fi; exec < $in\n"), 1);
         assert_ne!(held, ssh);
         fs::write(dir.join("ssh"), held).unwrap();
         std::thread::scope(|scope| {
-            let poll = scope.spawn(|| settle(s, now_ms()));
+            let poll = scope.spawn(|| settle(s, at));
             let from = std::time::Instant::now();
             while !dir.join("held").exists() {
                 assert!(from.elapsed().as_secs() < 20, "never held");
@@ -2326,7 +2339,13 @@ pub(crate) mod tests {
         let s = Swarm::on("box");
         first_sent(&s, "m1", "queued");
         settle(&s, now_ms());
-        assert!(waiting_file_of(&s, "m1").exists());
+        let file = waiting_file_of(&s, "m1");
+        assert!(file.exists());
+        // The swarm takes the notice only when the file is gone.
+        s.rig.kitchen_cases(&format!(
+            "  ticket) if [ -e '{}' ]; then echo still there >&2; exit 1; fi; exit 99 ;;",
+            file.display()
+        ));
         s.threads
             .cancel(&s.rig.bridge, &s.project.id, "m1")
             .unwrap();
@@ -2363,6 +2382,97 @@ pub(crate) mod tests {
             .cancel(&s.rig.bridge, &s.project.id, "m2")
             .unwrap_err();
         assert!(kept(&s).contains(&"m2".to_string()));
+        // Still there for the turn it is to be answered in.
+        assert!(fs::read_to_string(waiting_file(&s))
+            .unwrap()
+            .contains("second"));
+    }
+
+    /// `two_sent`'s second message, about to go again: the ticket it joined ended without it.
+    /// Returns when it goes.
+    fn about_to_go_again(s: &Swarm) -> u64 {
+        two_sent(s);
+        s.message("m2", "t1");
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
+        s.says(
+            &[("sous", idle())],
+            &[("t1", "sous", "completed"), ("t2", "sous", "queued")],
+        );
+        let now = now_ms();
+        settle(s, now);
+        now + 2 * MINUTE
+    }
+
+    #[test]
+    fn a_message_being_sent_again_is_cancelled_only_once_that_is_done() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        let cancel = || s.threads.cancel(&s.rig.bridge, &s.project.id, "m2");
+        while_settling_at(&s, at, "grep -q '^rm -f.*waiting' $in", || {
+            let refused = cancel().unwrap_err().to_string();
+            assert!(refused.contains("being sent again"), "{refused}");
+        });
+        // It went once, and the cancel that follows is the last word on it.
+        assert_eq!(tickets_sent(&s).len(), 2);
+        cancel().unwrap();
+        settle(&s, at + 2 * MINUTE);
+        let sent = tickets_sent(&s);
+        assert_eq!(sent.len(), 3);
+        assert!(sent[2].contains("Message m2 is cancelled"));
+        assert!(!kept(&s).contains(&"m2".to_string()));
+        assert!(!waiting_file(&s).exists());
+    }
+
+    #[test]
+    fn a_message_being_cancelled_or_asked_again_is_not_sent_again_beside_that() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        let held = s.threads.agent_enter(&s.project.id, "m2").unwrap();
+        settle(&s, at);
+        assert_eq!(tickets_sent(&s).len(), 1);
+        assert!(waiting_file(&s).exists());
+        drop(held);
+        settle(&s, at);
+        assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
+    #[test]
+    fn a_copy_that_couldnt_be_written_is_written_by_the_next_poll() {
+        let s = Swarm::on("box");
+        first_sent(&s, "m1", "queued");
+        // A file where the folder goes.
+        let folder = crate::waiting::folder(&s.project.id, "sous");
+        let folder = s.rig.dir.path().join(folder);
+        fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        fs::write(&folder, "").unwrap();
+        settle(&s, now_ms());
+        assert!(!waiting_file_of(&s, "m1").exists());
+        fs::remove_file(&folder).unwrap();
+        settle(&s, now_ms());
+        assert!(waiting_file_of(&s, "m1").exists());
+    }
+
+    #[test]
+    fn a_copy_that_a_failed_cancel_left_goes_once_its_ticket_starts() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        settle(&s, at);
+        settle(&s, at);
+        let file = waiting_file(&s);
+        assert!(file.exists());
+        // Its Mac takes neither the delete nor the notice.
+        s.rig.kitchen_cases("  ticket) echo no >&2; exit 1 ;;");
+        let folder = file.parent().unwrap();
+        let may = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        may(0o500);
+        let cancelled = s.threads.cancel(&s.rig.bridge, &s.project.id, "m2");
+        may(0o700);
+        cancelled.unwrap_err();
+        assert!(file.exists());
+        s.says(&[("sous", idle())], &[("t2", "sous", "completed")]);
+        settle(&s, at + MINUTE);
+        assert!(!file.exists());
     }
 
     #[test]

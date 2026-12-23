@@ -54,9 +54,21 @@ pub struct Entry {
     /// never sent again from here, and its ticket is followed as any message's is.
     #[serde(default)]
     pub first: bool,
-    /// A copy of it was written while its own ticket waits, so it isn't written again.
+    /// Its copy in the folder, while its own ticket waits.
     #[serde(default)]
-    pub copied: bool,
+    pub copy: Copied,
+}
+
+/// Whether a message that is a ticket of its own has a copy in the folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Copied {
+    #[default]
+    No,
+    /// A write or a delete of it wasn't confirmed: there may be a file, so it is still to be
+    /// written, and still to be deleted.
+    Maybe,
+    Yes,
 }
 
 impl Entry {
@@ -161,10 +173,10 @@ pub fn take(dir: &Path, id: &str) -> io::Result<Option<Entry>> {
 }
 
 /// Records whether `entry` has a copy in the folder. False when it isn't what is kept any more.
-pub fn set_copied(dir: &Path, entry: &Entry, copied: bool) -> io::Result<bool> {
+pub fn set_copied(dir: &Path, entry: &Entry, copy: Copied) -> io::Result<bool> {
     change(dir, |s| {
         let kept = s.entries.iter_mut().find(|e| e.is(entry));
-        kept.map(|e| e.copied = copied).is_some()
+        kept.map(|e| e.copy = copy).is_some()
     })
 }
 
@@ -292,7 +304,7 @@ mod tests {
             body: format!("body of {id}"),
             resent: false,
             first: false,
-            copied: false,
+            copy: Copied::No,
         }
     }
 
