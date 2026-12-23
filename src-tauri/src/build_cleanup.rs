@@ -364,9 +364,13 @@ fn clean(
                     i.worktree == worktree
                         && (i.action != "removed" || FOLDERS.contains(&i.artifact.as_str()))
                 };
-                match r.items.iter().flatten().all(asked) {
-                    true => Ok(r),
-                    false => Err(NoReport::Lost("the report is about another folder".into())),
+                let mut items = r.items.iter().flatten().peekable();
+                if items.peek().is_none() && r.stopped.is_none() && r.failed.is_empty() {
+                    Err(NoReport::Lost("the report names no folder".into()))
+                } else if !items.all(asked) {
+                    Err(NoReport::Lost("the report is about another folder".into()))
+                } else {
+                    Ok(r)
                 }
             });
         let removed = match removed {
@@ -728,6 +732,7 @@ mod tests {
             (Err("timed out".to_string()), Some("/a")),
             (Ok("not a report".into()), Some("/a")),
             (Ok(r#"{"mode":"apply"}"#.into()), Some("/a")),
+            (Ok(r#"{"mode":"apply","items":[]}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"apply","items":[{"worktree":"/b","artifact":"node_modules","action":"removed"}]}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"src","action":"removed"}]}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"dry-run","items":[]}"#.into()), Some("/a")),

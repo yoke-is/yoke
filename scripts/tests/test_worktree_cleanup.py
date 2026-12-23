@@ -832,6 +832,13 @@ class ProjectTest(unittest.TestCase):
             self.assertTrue((mine / "big").exists())
             self.assertFalse(target.exists())
 
+    def test_a_worktree_gone_since_the_look_is_said_to_be(self):
+        path = self.worktree("done", "app-a1b")
+        self.git("worktree", "remove", "--force", str(path))
+        self.worktree("other", "app-open")
+        report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(report["items"], [{"worktree": str(path), "action": "skip", "reason": "nothing to clear there any more"}])
+
     def test_two_runs_at_once_on_one_mac_are_refused(self):
         self.worktree("done", "app-a1b")
         with cleanup.alone(), self.assertRaisesRegex(RuntimeError, "already"):

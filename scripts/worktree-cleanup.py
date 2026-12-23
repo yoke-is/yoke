@@ -646,6 +646,9 @@ def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None
                 report.update({key: part[key] for key in ("free_bytes", "stopped") if key in part})
             if "stopped" in part or most < 1:
                 break
+    if apply and not report["items"] and not report["failed"] and "stopped" not in report:
+        # Said, so an answer that names nothing can only be a broken one.
+        report["items"].append({"worktree": only, "action": "skip", "reason": "nothing to clear there any more"})
     return report
 
 
