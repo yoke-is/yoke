@@ -1355,7 +1355,9 @@ pub fn last_comments_in(
     let out = wanted
         .iter()
         .filter_map(|(id, count)| match times.tasks.get(*id) {
-            Some((seen, at)) if seen == count => Some(((*id).clone(), Some(at.clone()?))),
+            // Read, and no comment has a time: nothing to add, and reading again wouldn't help.
+            Some((seen, None)) if seen == count => None,
+            Some((seen, at)) if seen == count => Some(((*id).clone(), at.clone())),
             _ => Some(((*id).clone(), None)),
         })
         .collect();
@@ -3034,11 +3036,17 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let root = rig.dir.path();
         let p = commented(&rig, crate::store::LOCAL);
-        let ids: Vec<String> = (0..3).map(|n| format!("p-{n}")).collect();
-        set_comments(root, &[1, 1, 0], "first");
+        let ids: Vec<String> = (0..4).map(|n| format!("p-{n}")).collect();
+        let undated = || {
+            let file = root.join("comments-p-3.json");
+            std::fs::write(file, r#"[{"author":"a","text":"x"}]"#).unwrap()
+        };
+        set_comments(root, &[1, 1, 0, 1], "first");
+        undated();
         last_comments(&rig.bridge, &p, &ids).unwrap();
 
-        set_comments(root, &[2, 1, 0], "second");
+        set_comments(root, &[2, 1, 0, 1], "second");
+        undated();
         let file = root.join("comments-p-0.json");
         let said = std::fs::read(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
@@ -3046,6 +3054,10 @@ mod tests {
         assert_eq!(times["p-0"], None, "it has comments that couldn't be read");
         assert_eq!(times["p-1"].as_deref(), Some("2026-12-17T01:01:00Z"));
         assert!(!times.contains_key("p-2"), "it has none");
+        assert!(
+            !times.contains_key("p-3"),
+            "read, but its comment has no time"
+        );
 
         // The same list: only the task that failed is read again.
         std::fs::write(&file, said).unwrap();

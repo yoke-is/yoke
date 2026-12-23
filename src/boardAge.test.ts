@@ -359,7 +359,8 @@ describe("reading comment times", () => {
       expect(age(el, "t-1")).toBeNull();
       expect(age(el, "t-2")).toBe("Last update 9 days ago");
       await poll();
-      expect(age(el, "t-1"), "nor after a second failed read").toBeNull();
+      expect(shown(el), "nor after a second failed read").toEqual(["t-1", "t-2"]);
+      expect(age(el, "t-1")).toBeNull();
       store.answers = { "t-1": ago(HOUR) };
       await poll();
       expect(shown(el)).toEqual(["t-2"]);
