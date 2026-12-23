@@ -3,7 +3,9 @@
 //! running, a task in progress or an open pull request is not, however long it has been idle, and
 //! nor is one for which any of those can't be read. The swarm's lead is told of each retirement.
 
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -102,8 +104,18 @@ fn numbers(text: &str) -> Vec<u64> {
         .collect()
 }
 
-/// The pull requests `cook` has named in the project's chat since it joined.
+/// The pull requests `cook` has named in the project's chat since it joined, its answers to people
+/// included.
 fn named(history: &[Event], cook: &str) -> Vec<u64> {
+    let asked: HashSet<&str> = history
+        .iter()
+        .filter_map(|e| match e {
+            Event::Sent {
+                id, cook: Some(to), ..
+            } if to == cook => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
     let mut named = Vec::new();
     for e in history.iter().rev() {
         match e {
@@ -113,6 +125,9 @@ fn named(history: &[Event], cook: &str) -> Vec<u64> {
                 ..
             } if to.name == cook => break,
             Event::AgentChat { from, text, .. } if from.name == cook => named.extend(numbers(text)),
+            Event::Reply { id, text, .. } if asked.contains(id.as_str()) => {
+                named.extend(numbers(text))
+            }
             _ => {}
         }
     }
@@ -122,28 +137,68 @@ fn named(history: &[Event], cook: &str) -> Vec<u64> {
 /// How long another Mac's Board is waited for.
 const AWAY_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long another Mac's Board counts as read, under the shortest wait so that a task its agent
+/// took before going idle shows; and how long one that couldn't be read is left alone.
+const AWAY_FRESH: Duration = Duration::from_secs(60);
+const AWAY_RETRY: Duration = Duration::from_secs(5 * 60);
+
+/// A Board, None when it can't be read. Another Mac's is kept for a moment, so a look at each of
+/// several agents doesn't wait on the same Mac again.
+fn board(b: &KitchenBridge, p: &Project, timeout: Option<Duration>) -> Option<Vec<Bead>> {
+    type Read = (Instant, Option<Vec<Bead>>);
+    static AWAY: Mutex<Option<HashMap<String, Read>>> = Mutex::new(None);
+    // A poisoned lock still holds whole entries: each is written in one insert.
+    let lock = || AWAY.lock().unwrap_or_else(|e| e.into_inner());
+    if !p.is_local() {
+        if let Some((at, read)) = lock().get_or_insert_default().get(&p.id) {
+            // One the agent works from is tried again each time.
+            let fresh = match (read, timeout) {
+                (Some(_), _) => AWAY_FRESH,
+                (None, Some(_)) => AWAY_RETRY,
+                (None, None) => Duration::ZERO,
+            };
+            if at.elapsed() < fresh {
+                return read.clone();
+            }
+        }
+    }
+    let read = match timeout {
+        Some(timeout) => beads::list_within(b, p, timeout),
+        None => beads::list(b, p),
+    };
+    let read = match read {
+        Ok(board) => Some(board),
+        Err(BridgeError::Failed(why) | BridgeError::Parse(why))
+            if why.contains("no beads database") =>
+        {
+            Some(Vec::new())
+        }
+        Err(e) => {
+            let why = format!("Reading {}'s Board to see who is finished: {e}", p.name);
+            crate::applog::write(&why);
+            None
+        }
+    };
+    if !p.is_local() {
+        let kept = (Instant::now(), read.clone());
+        lock().get_or_insert_default().insert(p.id.clone(), kept);
+    }
+    read
+}
+
 /// The unfinished tasks `names` has on every Board Yoke knows, since an agent may work from
 /// another project's. None when one on the agent's own Mac, where its tracker is, can't be read.
 fn tasks(b: &KitchenBridge, project: &Project, names: &Names) -> Option<Vec<Bead>> {
     let all = b.store().load_projects().ok()?.unwrap_or_default();
-    let others = all.iter().filter(|p| p.id != project.id);
+    // One with no folder has no Board.
+    let others = (all.iter()).filter(|p| p.id != project.id && !p.folder.is_empty());
     let mut mine = Vec::new();
     for p in std::iter::once(project).chain(others) {
         let here = p.kitchen.host == project.kitchen.host;
-        let read = if here {
-            beads::list(b, p)
-        } else {
-            beads::list_within(b, p, AWAY_TIMEOUT)
-        };
-        let board = match read {
-            Ok(board) => board,
-            Err(BridgeError::Failed(why) | BridgeError::Parse(why))
-                if why.contains("no beads database") =>
-            {
-                continue
-            }
-            Err(_) if here => return None,
-            Err(_) => continue,
+        let board = match board(b, p, (!here).then_some(AWAY_TIMEOUT)) {
+            Some(board) => board,
+            None if here => return None,
+            None => continue,
         };
         mine.extend(board.into_iter().filter(|t| {
             t.status != "closed"
@@ -386,6 +441,10 @@ mod tests {
                 resend_of: None,
                 thread: None,
             };
+            self.write(serde_json::to_value(&event).unwrap());
+        }
+
+        fn write(&self, event: serde_json::Value) {
             let dir = self.rig.bridge.store().dir().join("threads");
             std::fs::create_dir_all(&dir).unwrap();
             let mut log = std::fs::File::options()
@@ -393,7 +452,7 @@ mod tests {
                 .append(true)
                 .open(dir.join(format!("{}.jsonl", self.project.id)))
                 .unwrap();
-            writeln!(log, "{}", serde_json::to_string(&event).unwrap()).unwrap();
+            writeln!(log, "{event}").unwrap();
         }
     }
 
@@ -496,6 +555,43 @@ mod tests {
         );
         std::fs::write(other.join(".beads/touched"), "").unwrap();
         s.kept();
+    }
+
+    #[test]
+    fn another_macs_board_counts_when_it_can_be_read_and_is_read_once_for_several_looks() {
+        // One out of reach, and a project with no folder, hold nobody back.
+        let s = Swarm::new(EMPTY);
+        s.rig.project("down", "k", "/work");
+        s.rig.project(LOCAL, "chef", "");
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+
+        let s = Swarm::new(EMPTY);
+        let far = s.rig.dir.path().join("far");
+        std::fs::create_dir_all(&far).unwrap();
+        s.rig.project("box", "k", far.to_str().unwrap());
+        let theirs = task("far-run", "in_progress", "imac-ph-74").replace("\\n", " ");
+        s.rig.kitchen_cases(&format!(
+            "  list) case \"$PWD\" in */far) echo x >> reads; echo '[{theirs}]' ;; *) exit 99 ;; esac ;;"
+        ));
+        s.kept();
+        assert_eq!(std::fs::read_to_string(far.join("reads")).unwrap(), "x\n");
+    }
+
+    #[test]
+    fn a_pull_request_named_in_an_answer_to_a_person_keeps_the_agent() {
+        for (cook, look) in [("ph-74", Look::Waiting), ("qa-ph-74", Look::Retired)] {
+            let s = Swarm::new(EMPTY);
+            s.open_pr(12, "fix-map");
+            s.write(
+                serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "Fix the map",
+                "to": s.project.id, "label": cook, "cook": cook, "ticket": "t0"}),
+            );
+            s.write(
+                serde_json::json!({"type": "reply", "id": "m1", "at": 2, "file": "m1.md",
+                "seq": null, "is_final": true, "text": "PR #12 is up."}),
+            );
+            assert_eq!(s.look(WAITS[1]), look, "{cook}");
+        }
     }
 
     #[test]

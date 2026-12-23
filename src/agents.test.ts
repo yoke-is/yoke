@@ -12,7 +12,7 @@ const app = {
     published.push([id, st]);
     app.state.status.set(id, st);
   },
-  state: { role: "host", loaded: true, projects: [] as { id: string; name?: string; kitchen: { host: string } }[], status: new Map() },
+  state: { role: "host", loaded: true, loadError: null as string | null, projects: [] as { id: string; name?: string; kitchen: { host: string } }[], status: new Map() },
 };
 vi.mock("./app", () => app);
 
@@ -153,7 +153,11 @@ describe("auto-retire sweep", () => {
     app.state.projects = [];
     app.state.loaded = false;
     await sweepIdle(0);
+    // A list that failed to load counts as loaded, and is empty.
     app.state.loaded = true;
+    app.state.loadError = "can't read projects.json";
+    await sweepIdle(1);
+    app.state.loadError = null;
     app.state.projects = [{ id: "here", name: "Here", kitchen: { host: "local" } }, { id: "away", name: "Away", kitchen: { host: "imac" } }];
     for (let t = 60_000; t <= 180 * 60_000; t += 60_000) await sweepIdle(t);
     app.state.projects.push({ id: "later", name: "Later", kitchen: { host: "local" } });

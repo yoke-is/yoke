@@ -110,28 +110,29 @@ fn run_in(bridge: &KitchenBridge, project: &Project, argv: &[&str]) -> Result<Ou
     bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
 }
 
-/// The GitHub repository the project's folder is, if it is one.
-fn own_repo(bridge: &KitchenBridge, project: &Project) -> Result<Option<String>, BridgeError> {
+/// What git says the origin of the project's folder is.
+fn own_origin(bridge: &KitchenBridge, project: &Project) -> Result<Output, BridgeError> {
     let argv = ["/usr/bin/git", "remote", "get-url", "origin"];
-    Ok(origin_repo(&run_in(bridge, project, &argv)?.stdout).ok())
+    run_in(bridge, project, &argv)
 }
 
-/// The GitHub repositories cloned inside the project's folder.
-fn cloned_inside(bridge: &KitchenBridge, project: &Project) -> Result<Vec<String>, BridgeError> {
-    let clones = run_in(
+/// The origins of the repositories cloned inside the project's folder, one a line. It fails when
+/// git does, other than on a clone with no origin (its exit 1).
+fn inner_origins(bridge: &KitchenBridge, project: &Project) -> Result<Output, BridgeError> {
+    run_in(
         bridge,
         project,
         &[
             "/bin/sh",
             "-c",
-            r#"for c in */.git/config; do /usr/bin/git config -f "$c" remote.origin.url; done"#,
+            r#"for c in */.git/config; do [ ! -e "$c" ] || /usr/bin/git config -f "$c" remote.origin.url || [ $? -eq 1 ] || exit 1; done"#,
         ],
-    )?;
-    Ok(clones
-        .stdout
-        .lines()
-        .filter_map(|origin| origin_repo(origin).ok())
-        .collect())
+    )
+}
+
+fn github_repos(origins: &Output) -> Vec<String> {
+    let origins = origins.stdout.lines();
+    origins.filter_map(|o| origin_repo(o).ok()).collect()
 }
 
 /// An open pull request, as `gh pr list --json number,headRefName` reports it.
@@ -156,10 +157,26 @@ pub fn open_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<OpenPr>,
     Ok(open)
 }
 
-/// The project folder's own GitHub repository and the ones cloned inside it, each once.
+/// The project folder's own GitHub repository and the ones cloned inside it, each once. An error
+/// when git can't say, which isn't the same as there being none.
 fn repos_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<String>, BridgeError> {
-    let mut repos = cloned_inside(bridge, project)?;
-    repos.extend(own_repo(bridge, project)?);
+    let (own, inner) = (
+        own_origin(bridge, project)?,
+        inner_origins(bridge, project)?,
+    );
+    let none = |o: &Output| {
+        ["not a git repository", "No such remote"]
+            .iter()
+            .any(|said| o.stderr.contains(said))
+    };
+    if let Some(failed) = [&own, &inner]
+        .into_iter()
+        .find(|o| !o.success() && !none(o))
+    {
+        return Err(BridgeError::Failed(failed.stderr.trim().into()));
+    }
+    let mut repos = github_repos(&inner);
+    repos.extend(github_repos(&own));
     repos.sort_by_key(|r| r.to_lowercase());
     repos.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     Ok(repos)
@@ -216,15 +233,12 @@ fn repo_in_project(
     let project = bridge
         .store()
         .get_project(id.ok_or_else(|| BridgeError::Invalid("No project repository".into()))?)?;
-    if let Some(own) = own_repo(bridge, &project)? {
-        return resolve_repo(reference, Some(&own));
-    }
-    pick(
-        reference,
-        &project.folder,
-        &cloned_inside(bridge, &project)?,
-    )
-    .ok_or_else(|| BridgeError::Invalid("No GitHub origin for this project".into()))
+    let none = match origin_repo(&own_origin(bridge, &project)?.stdout) {
+        Ok(origin) => return resolve_repo(reference, Some(&origin)),
+        Err(none) => none,
+    };
+    let inside = github_repos(&inner_origins(bridge, &project)?);
+    pick(reference, &project.folder, &inside).ok_or(none)
 }
 
 fn repo_for(
@@ -545,6 +559,31 @@ mod tests {
         }
         let away = rig.project("down", "k", "/");
         assert!(repos_in(&rig.bridge, &away).is_err());
+        // Nothing to list isn't a failure: no repository, or one with no origin, clones included.
+        let bare = tempfile::tempdir().unwrap();
+        for dir in ["yoke", "yoke/clone"] {
+            let dir = bare.path().join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let project = rig.project(LOCAL, "k", bare.path().join("yoke").to_str().unwrap());
+            assert!(repos_in(&rig.bridge, &project).unwrap().is_empty());
+            let git = std::process::Command::new("/usr/bin/git")
+                .args(["init", "-q", dir.to_str().unwrap()])
+                .status();
+            assert!(git.unwrap().success());
+            assert!(repos_in(&rig.bridge, &project).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_git_that_fails_isnt_read_as_a_project_with_no_repository() {
+        let rig = Rig::new();
+        for broken in ["", "clone"] {
+            let dir = folder_with(&[(broken, "https://github.com/team/app.git")]);
+            let config = dir.path().join("yoke").join(broken).join(".git/config");
+            std::fs::write(config, "[remote \"origin\nurl").unwrap();
+            let project = rig.project(LOCAL, "k", dir.path().join("yoke").to_str().unwrap());
+            assert!(repos_in(&rig.bridge, &project).is_err(), "{broken}");
+        }
     }
 
     #[test]

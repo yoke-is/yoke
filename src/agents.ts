@@ -122,8 +122,8 @@ let sweeping = false;
 export async function sweepIdle(now = Date.now()) {
   if (sweeping || state.role !== "host") return;
   sweeping = true;
-  // A list that never loaded would record that no project opted in.
-  if (state.loaded) optIn(autoRetire, ownProjects());
+  // A list that failed to load would record that no project opted in.
+  if (state.loaded && !state.loadError) optIn(autoRetire, ownProjects());
   const said: string[] = [];
   // When each idle clock started is on screen (the retire countdown); when it was last seen isn't.
   const onScreen = () => JSON.stringify([ownProjects().map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since]), [...(autoRetire.staffed ?? [])]]);
