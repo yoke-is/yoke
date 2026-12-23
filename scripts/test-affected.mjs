@@ -283,8 +283,11 @@ function main() {
   const say = (name, tests, total) => console.log(`${name}: ${tests === "all" ? `all ${total}` : `${tests.length} of ${total}${values.list && tests.length ? `: ${tests.join(" ")}` : ""}`}`);
   console.log(`${changed.length} ${changed.length === 1 ? "file" : "files"} changed since ${values.base} (${from.slice(0, 8)}). Tests that use ${changed.length === 1 ? "it" : "them"}, directly or through one other file:`);
   say("UI test files", ui, here(files.filter(isUiTest)).length);
-  say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
-  say("Script tests", shell, here(files.filter(isShellTest)).length);
+  if (values.ui) console.log("Only the UI tests (--ui): the Rust, script and relay tests that use it aren't looked at.");
+  else {
+    say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
+    say("Script tests", shell, here(files.filter(isShellTest)).length);
+  }
   if (picked.voice.length) console.log(`Rust modules in the voice build: ${picked.voice.join(" ")}`);
   for (const args of integration) console.log(`Rust integration tests: ${args.join(" ")}`);
   if (picked.relay) console.log("Relay: all of its tests");
@@ -320,7 +323,7 @@ function main() {
     const kept = mkdtempSync(join(tmpdir(), "test-affected-"));
     const command = ["npm", "--silent", "test", ...args];
     console.log(`\n$ ${[...command.slice(0, 10), ...(command.length > 10 ? [`… ${command.length - 10} more`] : [])].join(" ")}`);
-    const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit" });
+    const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit", env: process.stdout.isTTY ? { FORCE_COLOR: "1", ...process.env } : process.env });
     const timedOut = r.status !== 0 && existsSync(join(kept, "log")) && onlyWorkerTimedOut(readFileSync(join(kept, "log"), "utf8"));
     rmSync(kept, { recursive: true, force: true });
     if (!timedOut) return void (r.status !== 0 && failed.push("UI tests"));
@@ -346,7 +349,7 @@ function main() {
   // Every Rust test in the usual build includes its integration tests.
   for (const args of integration) if (picked.rust !== "all" || args[1] !== usual[1]) cargo("Rust integration tests", args);
   if (picked.voice.length) cargo("voice build's tests", ["--lib", "--features", "voice,dev-tools"], rustFilters(picked.voice, read));
-  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : `\nEverything picked passed${picked.untested.length ? `, but no test was found for: ${picked.untested.join(" ")}` : "."}`);
+  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : `\n${values.ui ? "The UI tests picked passed; --ui runs no others" : "Everything picked passed"}${picked.untested.length ? `, but no test was found for: ${picked.untested.join(" ")}` : "."}`);
   // Said again here: the Rust tests' output may have pushed it out of sight.
   for (const text of [...new Set(flakes), ...advice]) console.log(text);
   return failed.length ? 1 : 0;

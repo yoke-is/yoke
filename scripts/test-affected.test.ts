@@ -294,6 +294,11 @@ describe("on a real checkout", () => {
     expect(bad.status).toBe(1);
     expect(bad.stdout).toContain("\nFailed: UI tests\n");
     expect(bad.stdout).not.toContain("cargo: test");
+    write(dir, { "package.json": '{"scripts":{"test":"echo ui:"}}' });
+    const good = run("--ui");
+    expect(good.status).toBe(0);
+    expect(good.stdout).toContain("\nThe UI tests picked passed; --ui runs no others");
+    expect(good.stdout).not.toContain("Rust modules:");
   }, 60_000);
 
   it("doesn't take a node_modules link to a file for installed packages", () => {
