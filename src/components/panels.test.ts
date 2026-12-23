@@ -1106,6 +1106,16 @@ describe("remote agents", () => {
     expect(agentsPanel(ph as never).querySelector(".remote-problem")?.textContent).toContain("Mac unreachable");
   });
 
+  it("says a joined project's agents haven't come yet, not that its Mac has a problem", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    app.state.role = "guest";
+    app.state.status.set("ph", { kind: "not_ready", message: "This project hasn't sent its list of agents to this browser yet." });
+    const panel = agentsPanel(ph as never);
+    expect(panel.querySelector(".remote-problem")).toBeNull();
+    expect(panel.querySelector(".note")?.textContent).toBe("This project hasn't sent its list of agents to this browser yet.");
+    expect(panel.textContent).not.toMatch(/unavailable|Not seen yet|Check Yoke/);
+  });
+
   it("names the chat to write in when another Mac's agents' thread is paused", async () => {
     const { chat } = await import("../chat");
     (await import("../stopSignal")).observeStop(false);
