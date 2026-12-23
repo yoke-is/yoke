@@ -2193,6 +2193,7 @@ impl KitchenBridge {
             first: false,
             copy: crate::waiting::Copied::No,
             moved: false,
+            released: false,
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2236,6 +2237,7 @@ impl KitchenBridge {
                 first: true,
                 copy: crate::waiting::Copied::No,
                 moved: false,
+                released: false,
             },
         );
         if let Err(e) = kept {

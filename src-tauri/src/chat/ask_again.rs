@@ -114,9 +114,7 @@ impl Threads {
             return;
         };
         for (id, to, retry) in due {
-            if unanswered.contains(&to)
-                || crate::waiting::ticket_of(bridge.store().dir(), &id).is_some()
-            {
+            if unanswered.contains(&to) || crate::waiting::sends(bridge.store().dir(), &id) {
                 continue;
             }
             let key = format!("{thread}/{id}");
@@ -706,6 +704,7 @@ mod tests {
                 first: false,
                 copy: crate::waiting::Copied::No,
                 moved: false,
+                released: false,
             },
         )
         .unwrap();
@@ -733,6 +732,7 @@ mod tests {
                         first: true,
                         copy: crate::waiting::Copied::No,
                         moved: false,
+                        released: false,
                     },
                 )
                 .unwrap();

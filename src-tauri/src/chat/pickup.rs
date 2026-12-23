@@ -663,7 +663,16 @@ impl Threads {
                     let _ = waiting::forget(dir, e);
                 }
                 // Only this says which agent has it, for a note, a cancel or Ask again.
-                Next::Release if e.moved && now.saturating_sub(e.at) < POLL_FOR_MS => continue,
+                Next::Release if e.moved && now.saturating_sub(e.at) < POLL_FOR_MS => {
+                    if !e.released {
+                        let released = waiting::Entry {
+                            released: true,
+                            ..e.clone()
+                        };
+                        let _ = waiting::keep(dir, released);
+                    }
+                    continue;
+                }
                 Next::Release => {
                     let _ = waiting::forget(dir, e);
                 }
@@ -3196,5 +3205,59 @@ pub(crate) mod tests {
             notes.len() == 1 && notes[0].contains("eng-2 has left the swarm"),
             "{notes:?}"
         );
+    }
+
+    #[test]
+    fn a_joined_message_whose_replacement_failed_is_retried_there_on_its_own() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        let team = [("eng-2", idle())];
+        s.says(&team, &[("t1", "eng", "completed")]);
+        s.threads.ask_again_on_its_own();
+        let retry = |at| {
+            let nobody = HashSet::new();
+            (s.threads).retry_unanswered(&s.rig.bridge, &s.project.id, &nobody, at);
+        };
+        let now = now_ms();
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        assert_eq!(sent_again(&s).len(), 1);
+        let t2 = |status| {
+            s.says(
+                &team,
+                &[("t1", "eng", "completed"), ("t2", "eng-2", status)],
+            )
+        };
+        // Not beside the ticket it has.
+        t2("queued");
+        retry(now + 2 * MINUTE);
+        assert_eq!(sent_again(&s).len(), 1);
+        t2("failed");
+        settle(&s, now + 3 * MINUTE);
+        settle(&s, now + 4 * MINUTE);
+        retry(now + 5 * MINUTE);
+        let again = sent_again(&s);
+        assert_eq!(again.len(), 2, "{again:?}");
+        assert_eq!(again[1].0, "eng-2");
+    }
+
+    #[test]
+    fn a_joined_message_whose_agent_came_back_is_sent_again_as_any_other() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        s.says(&[("sous", idle())], &[("t1", "eng", "queued")]);
+        s.looks(270, 600);
+        assert_eq!(left_notes(&s), 1);
+        s.says(&[("eng", idle())], &[("t1", "eng", "delivered")]);
+        s.look(630);
+        assert!(s.notes().last().unwrap().contains("has now picked up"));
+        // Its turn ends without an answer to the message that joined it.
+        s.says(&[("eng", idle())], &[("t1", "eng", "completed")]);
+        let now = now_ms();
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        assert_eq!(sent_again(&s).len(), 1);
+        assert!(kept(&s).contains(&"m2".to_string()));
     }
 }

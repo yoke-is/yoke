@@ -60,6 +60,9 @@ pub struct Entry {
     /// It went again to the agent that replaced the one it was sent to, which `agent` now names.
     #[serde(default)]
     pub moved: bool,
+    /// A moved one whose own ticket is over: kept only to say which agent has it.
+    #[serde(default)]
+    pub released: bool,
 }
 
 /// Whether a message that is a ticket of its own has a copy in the folder.
@@ -233,6 +236,11 @@ pub fn ticket_of(dir: &Path, id: &str) -> Option<String> {
     kept(dir, id).filter(|e| !e.first).map(|e| e.ticket)
 }
 
+/// Whether message `id` is this list's to send again, rather than its own ticket's or Ask again's.
+pub fn sends(dir: &Path, id: &str) -> bool {
+    kept(dir, id).is_some_and(|e| !e.first && !e.released)
+}
+
 /// `agent`'s waiting folder, relative to the home folder of its Mac.
 pub fn folder(project: &str, agent: &str) -> String {
     format!("{DIR}/{project}/{agent}")
@@ -323,6 +331,7 @@ mod tests {
             first: false,
             copy: Copied::No,
             moved: false,
+            released: false,
         }
     }
 
