@@ -228,27 +228,46 @@ fn is_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The latest production deployment when the repository records deployments, else its latest
-/// published release. Recent deployments with no production one among them, or a production one
-/// that didn't succeed, leave it unknown: the release says nothing of what is deployed.
+/// Whether a repository has any deployment, and its latest 30 to production, each with its newest
+/// status. GitHub matches the environment's name in any capitals. Asking for that environment
+/// alone keeps a run of staging deployments from pushing it out of the 30.
+const DEPLOYMENTS: &str = r#"query($owner:String!,$name:String!){repository(owner:$owner,name:$name){any:deployments{totalCount} production:deployments(environments:["production"],first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{commitOid latestStatus{state}}}}}"#;
+
+/// What a repository shipped last: its newest production deployment that GitHub still marks a
+/// success, since a failed or unfinished one leaves the one before it live, and one that was
+/// replaced or rolled back is marked inactive. Only a repository with no deployment anywhere is
+/// known by its latest published release: beside deployments, a release says nothing of what is
+/// deployed, so without a successful production one, or when the read fails, it is unknown.
 fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
-    let latest = gh(&api(
-        format!("repos/{repo}/deployments?per_page=30"),
-        r#"if length == 0 then null else ([.[] | select(.environment | ascii_downcase == "production")][0] | if . then {sha, id} else {} end) end"#,
-    ))?;
-    let latest: serde_json::Value = serde_json::from_str(latest.trim()).ok()?;
-    if let (Some(sha), Some(id)) = (latest["sha"].as_str(), latest["id"].as_u64()) {
-        let state = gh(&api(
-            format!("repos/{repo}/deployments/{id}/statuses?per_page=1"),
-            ".[0].state",
-        ))?;
-        return (is_sha(sha) && state.trim() == "success").then(|| Point {
+    let (owner, name) = repo.split_once('/')?;
+    let answer = gh(&[
+        "api".into(),
+        "--hostname".into(),
+        "github.com".into(),
+        "graphql".into(),
+        "-f".into(),
+        format!("query={DEPLOYMENTS}"),
+        "-f".into(),
+        format!("owner={owner}"),
+        "-f".into(),
+        format!("name={name}"),
+    ])?;
+    let answer: serde_json::Value = serde_json::from_str(&answer).ok()?;
+    let found = &answer["data"]["repository"];
+    let production = found["production"]["nodes"].as_array()?;
+    if found["any"]["totalCount"].as_u64()? > 0 {
+        let live = production
+            .iter()
+            .position(|d| d["latestStatus"]["state"] == "SUCCESS")?;
+        let sha = production[live]["commitOid"].as_str()?;
+        let words = match live {
+            0 => "the latest production deployment",
+            _ => "the latest successful production deployment",
+        };
+        return is_sha(sha).then(|| Point {
             at: sha.into(),
-            words: "the latest production deployment".into(),
+            words: words.into(),
         });
-    }
-    if !latest.is_null() {
-        return None;
     }
     let tag = gh(&api(format!("repos/{repo}/releases/latest"), ".tag_name"))?;
     let tag = tag.trim();
@@ -534,7 +553,42 @@ mod tests {
         "pr view 7",
         r#"{"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"}}"#,
     );
-    const NO_DEPLOYS: (&str, &str) = ("deployments?per_page", "null");
+    /// GitHub's answer for a repository with no deployment anywhere.
+    const NO_DEPLOYS: (&str, &str) = (
+        "deployments(environments",
+        r#"{"data":{"repository":{"any":{"totalCount":0},"production":{"nodes":[]}}}}"#,
+    );
+
+    /// GitHub's answer with `any` deployments in all, and these to production, newest first: each
+    /// one's commit, as a digit repeated, and its newest status.
+    fn deploys(any: u64, production: &[(char, Option<&str>)]) -> String {
+        let nodes: Vec<_> = production
+            .iter()
+            .map(|(c, state)| {
+                serde_json::json!({
+                    "commitOid": c.to_string().repeat(40),
+                    "latestStatus": state.map(|s| serde_json::json!({ "state": s })),
+                })
+            })
+            .collect();
+        serde_json::json!({ "data": { "repository": {
+            "any": { "totalCount": any }, "production": { "nodes": nodes },
+        } } })
+        .to_string()
+    }
+
+    /// Where PR 7 is live given that deployments answer, when every comparison but one with `at`
+    /// fails, and there is a release that would hold it.
+    fn live_with(answer: &str, at: &str) -> Option<String> {
+        let compare = format!("compare/{at}...{}", "1".repeat(40));
+        staged(&[
+            MERGED,
+            ("deployments(environments", answer),
+            ("releases/latest", "v0.1.12"),
+            (&compare, "behind"),
+        ])
+        .live
+    }
 
     #[test]
     fn a_merged_pr_inside_the_latest_release_is_live_there() {
@@ -576,43 +630,88 @@ mod tests {
     }
 
     #[test]
-    fn a_production_deployment_wins_over_the_release_only_when_it_succeeded() {
-        let deployment = (
-            "deployments?per_page",
-            r#"{"sha":"2222222222222222222222222222222222222222","id":5}"#,
+    fn the_newest_production_deployment_that_succeeded_is_what_shipped() {
+        let newest = Some("the latest production deployment".to_string());
+        let earlier = Some("the latest successful production deployment".to_string());
+        let two = "2".repeat(40);
+        let live = |production: &[(char, Option<&str>)]| live_with(&deploys(40, production), &two);
+        assert_eq!(
+            live(&[('2', Some("SUCCESS")), ('3', Some("SUCCESS"))]),
+            newest
         );
-        let release = ("releases/latest", "v0.1.12");
-        let compare = (
-            "compare/2222222222222222222222222222222222222222...1111111111111111111111111111111111111111",
-            "behind",
-        );
-        // Deployments, none of them to production: neither they nor the release say it is live.
-        let elsewhere = staged(&[
+        // A failed or unfinished deployment leaves the one before it live, and one marked
+        // inactive was replaced or rolled back.
+        for state in ["FAILURE", "ERROR", "IN_PROGRESS", "QUEUED", "INACTIVE"] {
+            let after = [('3', Some(state)), ('2', Some("SUCCESS"))];
+            assert_eq!(live(&after), earlier, "{state}");
+        }
+        let started = [('3', None), ('4', Some("FAILURE")), ('2', Some("SUCCESS"))];
+        assert_eq!(live(&started), earlier);
+        // A rollback deploys an older commit again: what it left isn't live any more.
+        let rollback = [
+            ('2', Some("SUCCESS")),
+            ('3', Some("INACTIVE")),
+            ('2', Some("INACTIVE")),
+        ];
+        assert_eq!(live(&rollback), newest);
+        assert_eq!(live_with(&deploys(3, &rollback), &"3".repeat(40)), None);
+    }
+
+    #[test]
+    fn a_release_never_stands_in_for_what_is_deployed() {
+        let none_worked = [('2', Some("FAILURE")), ('3', Some("INACTIVE")), ('4', None)];
+        for (why, answer) in [
+            (
+                "every production deployment failed",
+                deploys(3, &none_worked),
+            ),
+            (
+                "only other environments have deployments",
+                deploys(643, &[]),
+            ),
+            ("half an answer", r#"{"data":{"repository":null}}"#.into()),
+            ("not an answer", "gh: rate limited".into()),
+        ] {
+            assert_eq!(live_with(&answer, "v0.1.12"), None, "{why}");
+        }
+        // A commit that isn't one never goes into a request.
+        let odd = deploys(1, &[('x', Some("SUCCESS"))]);
+        assert_eq!(live_with(&odd, &"x".repeat(40)), None);
+        // The deployments couldn't be read at all.
+        let s = staged(&[
             MERGED,
-            ("deployments?per_page", "{}"),
-            release,
+            ("releases/latest", "v0.1.12"),
             ("compare/", "behind"),
         ]);
-        assert_eq!(elsewhere.live, None);
-        let ok = staged(&[
-            MERGED,
-            deployment,
-            ("deployments/5/statuses", "success"),
-            release,
-            compare,
-        ]);
-        assert_eq!(ok.live.as_deref(), Some("the latest production deployment"));
-        // Production is somewhere GitHub can't say; the release says nothing about it.
-        for state in ["failure", "in_progress", ""] {
-            let s = staged(&[
-                MERGED,
-                deployment,
-                ("deployments/5/statuses", state),
-                release,
-                ("compare/", "behind"),
-            ]);
-            assert_eq!(s.live, None, "{state}");
-        }
+        assert_eq!(s.live, None);
+        // With no deployment anywhere, an empty production environment included, it is the release.
+        let release = Some("release v0.1.12".to_string());
+        assert_eq!(live_with(NO_DEPLOYS.1, "v0.1.12"), release);
+    }
+
+    #[test]
+    fn production_is_asked_for_by_name_so_other_deployments_cant_hide_it() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let answer = deploys(16_320, &[('2', Some("SUCCESS"))]);
+        let point = shipped_point("team/app", &|args| {
+            asked.borrow_mut().push(args.to_vec());
+            Some(answer.clone())
+        });
+        assert_eq!(point.unwrap().at, "2".repeat(40));
+        let asked = asked.into_inner();
+        // One request, of github.com, whatever the number of deployments before the one that worked.
+        assert_eq!(asked.len(), 1);
+        let args: Vec<&str> = asked[0].iter().map(String::as_str).collect();
+        assert_eq!(args[..4], ["api", "--hostname", "github.com", "graphql"]);
+        assert!(
+            args.contains(&"owner=team") && args.contains(&"name=app"),
+            "{args:?}"
+        );
+        let query = args.iter().find(|a| a.starts_with("query=")).unwrap();
+        assert!(
+            query.contains(r#"deployments(environments:["production"],first:30,orderBy:{field:CREATED_AT,direction:DESC})"#),
+            "{query}"
+        );
     }
 
     #[test]

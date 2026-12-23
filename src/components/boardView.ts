@@ -19,11 +19,12 @@ import { taskMedia } from "../taskMediaLogic";
 import { memoryChip, showInChat } from "./chatView";
 import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
-import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
 import { beadChip } from "./beadChip";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
+import "./projectRegistry.css";
 import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync, type SyncOutcome } from "./syncOutcomeLogic";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
@@ -211,5 +212,5 @@ export function boardView(p: Project): HTMLElement {
   const tracker = isGuestIn(p.id) ? null :
     h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",
       linear ? focusKeyed(button("Manage Linear", () => openLinear(p.id), "link"), `board-linear:${p.id}`) : null, syncButton(p));
-  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, copyNote(p), tracker, content(p));
+  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, copyNote(p), tracker, content(p));
 }
