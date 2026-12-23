@@ -148,7 +148,7 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
                     let from = heard.segments.first?.timestamp ?? 0
                     let to = heard.segments.last.map { $0.timestamp + $0.duration } ?? 0
                     r.transcript.take(heard.formattedString, ends: result.isFinal || result.speechRecognitionMetadata != nil, from: from, to: to)
-                    if r.finish == nil { r.onHeard.send(["kind": "words", "text": r.transcript.text]) }
+                    if r.finish == nil { r.onHeard.send(["kind": "words", "text": r.transcript.text] as JsonObject) }
                 }
                 if error != nil || result?.isFinal == true { self.ended(r) }
             }
