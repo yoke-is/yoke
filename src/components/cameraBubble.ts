@@ -6,10 +6,12 @@ import { connectionsRunning, onStop } from "../stopSignal";
 import { type Area, BUBBLE_STEP, type BubblePrefs, bubbleBox, clampSize, readPrefs, resized } from "./cameraBubbleLogic";
 
 const KEY = "yoke.cameraBubble";
-const CAMERA_DENIED = "Yoke couldn't use the camera. Allow it in System Settings → Privacy & Security → Camera.";
+export const CAMERA_DENIED = "Yoke couldn't use the camera. Allow it in System Settings → Privacy & Security → Camera.";
 
 export type CameraBubble = {
   el: HTMLElement;
+  /** Settles once the camera shows, macOS refused it, or the bubble was closed first. */
+  ready: Promise<"on" | "refused" | "closed">;
   /** Move it to the bottom-left of a new area (the recorded area changed or the window resized). */
   place(area: Area): void;
   /** Turn the camera off and take the bubble away. */
@@ -33,14 +35,33 @@ export function setCameraBubbleOn(on: boolean) {
   save({ ...cameraBubblePrefs(), on });
 }
 
+/** The person's choice as a checkbox, "Camera". `changed` hears each change they make here. */
+export function cameraToggle(changed: (on: boolean) => void = () => {}): { el: HTMLElement; input: HTMLInputElement } {
+  const input = h("input", { type: "checkbox" });
+  input.checked = cameraBubblePrefs().on;
+  input.addEventListener("change", () => {
+    const on = input.checked;
+    try {
+      setCameraBubbleOn(on);
+    } catch {
+      /* not remembered; it still holds for this recording */
+    }
+    changed(on);
+  });
+  return { el: h("label", { class: "camera-toggle", title: "Show yourself in a round bubble in the video" }, input, "Camera"), input };
+}
+
 /** Show the bubble over `area` of `host` (a positioned element), unless the person turned it off or
- *  everything is stopped. The camera stays on until `close`, the bubble's Off button or Stop. */
-export function showCameraBubble(host: HTMLElement, area: Area, media: MediaDevices | undefined = navigator.mediaDevices): CameraBubble | null {
+ *  everything is stopped. The camera stays on until `close`, the bubble's Off button or Stop;
+ *  `gone` hears when any of them took the bubble away. */
+export function showCameraBubble(host: HTMLElement, area: Area, media: MediaDevices | undefined = navigator.mediaDevices, gone: () => void = () => {}): CameraBubble | null {
   if (!cameraBubblePrefs().on || !connectionsRunning()) return null;
   let closed = false;
   let stream: MediaStream | null = null;
   let size = cameraBubblePrefs().size;
   let at = area;
+  let settle!: (how: "on" | "refused" | "closed") => void;
+  const ready = new Promise<"on" | "refused" | "closed">((r) => (settle = r));
 
   const video = h("video", { class: "camera-bubble-video", "aria-hidden": "true" });
   video.muted = true;
@@ -92,6 +113,7 @@ export function showCameraBubble(host: HTMLElement, area: Area, media: MediaDevi
   const stopTracks = (s: MediaStream | null) => s?.getTracks().forEach((t) => t.stop());
   const bubble: CameraBubble = {
     el,
+    ready,
     place(a) {
       at = a;
       draw();
@@ -105,6 +127,8 @@ export function showCameraBubble(host: HTMLElement, area: Area, media: MediaDevi
       stream = null;
       video.srcObject = null;
       el.remove();
+      settle("closed");
+      gone();
     },
   };
   const unStop = onStop(() => bubble.close());
@@ -115,6 +139,7 @@ export function showCameraBubble(host: HTMLElement, area: Area, media: MediaDevi
   if (!media?.getUserMedia) {
     el.classList.add("failed");
     note.textContent = CAMERA_DENIED;
+    settle("refused");
   } else {
     media.getUserMedia({ video: { width: 640, height: 640, facingMode: "user" }, audio: false }).then(
       (got) => {
@@ -122,11 +147,13 @@ export function showCameraBubble(host: HTMLElement, area: Area, media: MediaDevi
         if (closed) return stopTracks(got);
         stream = got;
         video.srcObject = got;
+        settle("on");
       },
       () => {
         if (closed) return;
         el.classList.add("failed");
         note.textContent = CAMERA_DENIED;
+        settle("refused");
       },
     );
   }

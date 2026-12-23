@@ -2,6 +2,7 @@
 // own windows there, with the microphone, until the person presses Stop here or the cap ends it.
 // The file stays on the Mac; Show in Finder is how the person reaches it.
 import { button, h } from "../dom";
+import { recordingCamera } from "./recordingCamera";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 export interface PageRect { left: number; top: number; right: number; bottom: number }
@@ -12,6 +13,14 @@ let current: { bar: HTMLElement; live: boolean } | null = null;
 /** How often the bar asks whether the video still records: the cap, the global Stop or a failure
  *  can end it without this window's Stop. */
 const POLL_MS = 1000;
+
+/** The camera goes off this long after the video ends, however long the file takes to save: the
+ *  recorder has stopped by then, and closing sooner would show the bubble leaving the video. */
+const CAMERA_OFF_MS = 1000;
+
+/** Height the bar needs at the bottom of the window. An area that reaches into it gets the bar at
+ *  the top instead, off the camera bubble in its bottom-left corner. */
+const BAR_ROOM = 140;
 
 /** `seconds` as a clock reads: 0:05, 2:40. */
 export function clockText(seconds: number): string {
@@ -34,7 +43,8 @@ export function startRefusal(e: unknown): string {
 export async function startSelectionVideo(call: Call, rect: PageRect, say: (text: string) => void): Promise<void> {
   if (current?.live) return;
   current?.bar.remove();
-  const bar = h("div", { class: "screen-video-bar", role: "status" }, h("span", {}, "Starting the video…"));
+  const top = rect.bottom > window.innerHeight - BAR_ROOM ? " at-top" : "";
+  const bar = h("div", { class: `screen-video-bar${top}`, role: "status" }, h("span", {}, "Starting the video…"));
   document.body.append(bar);
   const mine = { bar, live: true };
   current = mine;
@@ -42,23 +52,28 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
     bar.remove();
     if (current === mine) current = null;
   }, "btn screen-video-close");
+  const camera = recordingCamera({ left: rect.left, top: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top });
   let cap: number;
   let sound: boolean;
   try {
+    await camera.ready;
     ({ cap, sound } = await call<{ cap: number; sound: boolean }>("screen_video_start", { rect }));
   } catch (e) {
+    camera.close();
     bar.remove();
     current = null;
     say(startRefusal(e));
     return;
   }
+  void camera.follow();
   const began = Date.now();
   const time = h("span", { class: "screen-video-time" }, `0:00 of ${clockText(cap)}`);
   const stop = button("Stop", () => void end(), "btn primary screen-video-stop");
   bar.replaceChildren(
     h("span", { class: "screen-video-dot", "aria-hidden": "true" }),
     h("span", {}, sound ? "Recording Yoke in the area you selected, with the microphone "
-      : "Recording Yoke in the area you selected, without sound: Yoke doesn't have the Microphone permission "), time, stop,
+      : "Recording Yoke in the area you selected, without sound: Yoke doesn't have the Microphone permission "), time, camera.toggle, stop,
+    camera.note,
     h("p", { class: "muted screen-video-note" }, "Only Yoke's windows are recorded, not other apps or notifications. The area stays where it was on screen if you move the window."));
   let ended = false;
   const tick = setInterval(() => {
@@ -77,6 +92,7 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
     clearInterval(poll);
     stop.disabled = true;
     stop.textContent = "Saving…";
+    const off = setTimeout(camera.close, CAMERA_OFF_MS);
     try {
       const saved = await call<{ path: string; early: boolean } | null>("screen_video_stop");
       if (saved === null) {
@@ -93,6 +109,8 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
     } catch {
       bar.replaceChildren(h("span", {}, "Couldn't save the video."), close);
     } finally {
+      clearTimeout(off);
+      camera.close();
       mine.live = false;
     }
   }

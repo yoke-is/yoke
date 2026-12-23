@@ -1,0 +1,111 @@
+// python3 scripts/check-ui.py -- node dev/recordingCamera.check.mjs OUT_DIR
+// The camera bubble in a screen video, with Chromium's fake camera: Video shows it in the dragged
+// area, Camera in the bar turns it off and on, and it goes when the recording ends. The browser
+// films its own page meanwhile, standing in for the Mac's recorder, and that clip is played back
+// with the bubble in it at 160 and 288 px.
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync } from "node:fs";
+import { chromium } from "playwright-core";
+
+const out = process.argv[2] ?? ".";
+mkdirSync(out, { recursive: true });
+const url = new URL(process.env.YOKE_MOCK_URL);
+url.searchParams.set("update", "none");
+const size = { width: 1024, height: 768 };
+const browser = await chromium.launch({ headless: true, args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
+try {
+  const context = await browser.newContext({ viewport: size, recordVideo: { dir: out, size }, permissions: ["camera"] });
+  const page = await context.newPage();
+  const filmed = Date.now();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(url.href);
+  await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  // Keep each camera's track, to ask it whether it is still on.
+  await page.evaluate(() => {
+    window.tracks = [];
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (c) => { const s = await real(c); window.tracks.push(...s.getTracks()); return s; };
+  });
+  const live = () => page.evaluate(() => window.tracks.map((t) => t.readyState));
+
+  // The middle of the chat, down to near the bottom of the window.
+  const area = { left: 420, top: 180, right: 800, bottom: 640 };
+  await page.mouse.move(area.left, area.top);
+  await page.mouse.down();
+  await page.mouse.move(area.right, area.bottom, { steps: 6 });
+  await page.mouse.up();
+  const viewer = page.getByRole("dialog", { name: "Selection" });
+  const choice = viewer.getByRole("checkbox", { name: "Camera", exact: true });
+  await choice.waitFor();
+  assert.equal(await choice.isChecked(), true);
+  await viewer.screenshot({ path: `${out}/camera-choice.png` });
+  await viewer.getByRole("button", { name: "Video", exact: true }).click();
+
+  const bar = page.locator(".screen-video-bar");
+  const bubble = page.locator(".camera-bubble");
+  await bar.getByRole("button", { name: "Stop", exact: true }).waitFor();
+  const playing = () => page.waitForFunction(() => document.querySelector(".camera-bubble-video")?.videoWidth > 0);
+  const box = () => bubble.evaluate((el) => { const r = el.getBoundingClientRect(); return { left: r.left, bottom: r.bottom, size: r.width }; });
+  await playing();
+  await page.mouse.move(5, 5);
+  const corner = { left: area.left + 16, bottom: area.bottom - 16 };
+  assert.deepEqual(await box(), { ...corner, size: 160 });
+  const covered = await bar.evaluate((el) => { const b = el.getBoundingClientRect(), c = document.querySelector(".camera-bubble").getBoundingClientRect(); return b.top < c.bottom && c.top < b.bottom && b.left < c.right && c.left < b.right; });
+  assert.equal(covered, false, "the bar is off the bubble");
+  await page.waitForTimeout(900);
+  const small = (Date.now() - filmed) / 1000;
+  await page.waitForTimeout(600);
+
+  const camera = bar.getByRole("checkbox", { name: "Camera", exact: true });
+  await camera.uncheck();
+  assert.equal(await bubble.count(), 0);
+  assert.deepEqual(await live(), ["ended"]);
+  await camera.check();
+  await playing();
+  const handle = page.locator("button.camera-bubble-resize");
+  await handle.focus();
+  for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowUp");
+  await handle.blur();
+  assert.deepEqual(await box(), { ...corner, size: 288 });
+  await page.waitForTimeout(900);
+  const large = (Date.now() - filmed) / 1000;
+  await page.waitForTimeout(600);
+
+  await bar.getByRole("button", { name: "Stop", exact: true }).click();
+  await bar.getByText("Video saved").waitFor();
+  assert.equal(await bubble.count(), 0);
+  assert.deepEqual(await live(), ["ended", "ended"], "every camera is off once the recording ended");
+  assert.deepEqual(errors, []);
+  const clip = page.video();
+  await context.close();
+
+  // Play the clip back and look for the camera's picture inside the circle at each size.
+  const player = await browser.newPage({ viewport: size });
+  await player.setContent('<body style="margin:0"><video muted></video>');
+  await player.evaluate(async (src) => {
+    const v = document.querySelector("video");
+    v.src = src;
+    await new Promise((r) => (v.onloadeddata = r));
+  }, `data:video/webm;base64,${readFileSync(await clip.path()).toString("base64")}`);
+  for (const [px, at] of [[160, small], [288, large]]) {
+    const { near, beyond } = await player.evaluate(async ({ at, x, y, px }) => {
+      const v = document.querySelector("video");
+      v.currentTime = at;
+      await new Promise((r) => (v.onseeked = r));
+      const c = document.createElement("canvas");
+      [c.width, c.height] = [v.videoWidth, v.videoHeight];
+      const g = c.getContext("2d");
+      g.drawImage(v, 0, 0);
+      // Chromium's fake camera is a green picture; the page behind the bubble is white.
+      const green = (dx, dy) => { const [r, gr, b] = g.getImageData(x + dx, y - dy, 1, 1).data; return gr > r + 40 && gr > b + 40; };
+      const mid = px / 2;
+      return { near: green(mid + px * 0.38, mid), beyond: green(px + 14, mid) };
+    }, { at, x: corner.left, y: corner.bottom, px });
+    await player.screenshot({ path: `${out}/played-back-${px}.png`, clip: { x: area.left - 20, y: area.top - 20, width: area.right - area.left + 40, height: area.bottom - area.top + 40 } });
+    assert.deepEqual({ near, beyond }, { near: true, beyond: false }, `the played-back clip shows the camera at ${px} px`);
+  }
+  console.log("PASS the clip plays back with the bubble at 160 and 288 px, and the camera is off after Stop");
+} finally {
+  await browser.close();
+}
