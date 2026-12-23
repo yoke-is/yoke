@@ -1292,7 +1292,7 @@ mod tests {
         let t = render("01JTEST", "P", &host("Pat"), "Show the options");
         assert!(t.contains("attach a labeled image for every option"));
         assert!(t.contains("in both your reply and the task's comment"));
-        assert!(t.contains("![Option A (concept)](data:image/png;base64,BASE64_BYTES)"));
+        assert!(t.contains("![Option A](data:image/png;base64,BASE64_BYTES)"));
         assert!(t.contains("bd comment TASK_ID --file COMMENT_FILE"));
         assert!(t.contains("Never substitute local file paths for the images"));
     }
@@ -1491,9 +1491,9 @@ mod tests {
         let t = render("01J", "P", &host("Pat"), "x");
         // Two needs-answer messages carried one choice; resolving only the first left the other
         // still waiting, and the person answered the same choice again.
-        assert!(t.contains(
-            "so it stops waiting.\n  If several of your messages asked it, put one such line for each of their ids."
-        ));
+        assert!(
+            t.contains("so it stops waiting.\n  Put one such line for each message that asked it.")
+        );
     }
 
     #[test]
@@ -1720,7 +1720,7 @@ mod tests {
         // The schedules that keep that true between tickets, for the project's own folder.
         assert!(
             t.contains(
-                "Keep this swarm's idle check and backlog drain scheduled by running this script\n  (skip it while the script is missing; it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
+                "Keep the idle check and backlog drain scheduled: run this script if it exists\n  (it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
             ),
             "{t}"
         );
@@ -2032,7 +2032,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             // Conflicting asks: no work, the hold label, and the marker naming the task and both asks.
             "if they conflict (either would undo, drop or contradict part of the other), ticket no work for it. Label it: bd update ID --add-label one-reading",
             // The skips read a task's own labels, so a hold on an epic's scope labels its tasks too.
-            "label each of its open tasks the conflict touches as well",
+            "(for an epic's scope, the epic and each open task the conflict touches)",
             "<!-- yoke:one-reading bead=task-x a=msg-<earlier ask's id> b=msg-<this message's id> -->",
             "If an agent already holds the bead, tell it to stop at the next safe point.",
             "The same person asking twice is not this case: their later message wins.",
@@ -2047,11 +2047,10 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     fn an_agreed_reading_is_recorded_and_the_hold_taken_off() {
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line
+            .contains("If a person objects once the hold is off, put it back on the same beads."));
         assert!(one_line.contains(
-            "If a person objects to a reading once the hold is off, put it back on the same beads: bd update ID --add-label one-reading for each."
-        ));
-        assert!(one_line.contains(
-            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and in the same step take the hold off every bead it was put on (the epic and each task labelled): bd update ID --remove-label one-reading for each. Then ticket the work and tell both askers with [I]."
+            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and in the same step take the hold off every bead it was put on: bd update ID --remove-label one-reading for each. Then ticket the work and tell both askers with [I]."
         ));
     }
 
