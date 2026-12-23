@@ -89,6 +89,8 @@ try {
     // In the mock's saved thread, so it is still there when the window reads the thread again.
     const key = `yoke-mock-thread-${room}`;
     localStorage.setItem(key, JSON.stringify([...JSON.parse(localStorage.getItem(key) ?? '[]'), hello]));
+    // The window reads the thread again on this event; it still isn't in front, so nothing is read.
+    window.dispatchEvent(new Event('focus'));
   });
   await badge.waitFor({ timeout: 15000 });
   assert.equal(await badge.getAttribute('aria-label'), '1 message mentions you, not opened yet');
