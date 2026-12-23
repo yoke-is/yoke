@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
+import { closeReplies, openReplies } from './threadFixture.mjs';
 
 const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Start this check with check-ui.py and pass a screenshot directory.');
@@ -44,8 +45,7 @@ try {
     await dialog.waitFor({ state: 'hidden' });
   };
 
-  const message = page.locator(`.msg[data-msg="${turn}#0"]`);
-  await page.locator(`.msg.me[data-msg="${turn}"]`).waitFor();
+  const message = (await openReplies(page, 'Summarise the launch review.')).locator(`.msg[data-msg="${turn}#0"]`);
   await message.hover();
   await share(message).click();
   await dialog.waitFor();
@@ -66,6 +66,7 @@ try {
   await page.waitForTimeout(300);
   await dialog.screenshot({ path: join(output, 'message-dialog-previews-closed.png') });
   await close();
+  await closeReplies(page);
 
   await page.getByText('Board', { exact: true }).first().click();
   const drawer = page.locator('.drawer');

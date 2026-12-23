@@ -15,16 +15,16 @@ const asked = [
 
 async function view(...events: unknown[]) {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { threadMessages } = await import("./chatView");
   app.state.projects = [p];
   chat.beadIds.set("p", new Set(["yoke-7k2"]));
   chat.filedFor.set("p", new Map());
   chat.threads.set("p", [...asked, ...events] as never);
-  const el = chatView(p as never);
-  const turn = el.querySelector('[data-msg="r1"]')!;
-  const after: string[] = [];
-  for (let n = turn.nextElementSibling; n && !n.hasAttribute("data-msg"); n = n.nextElementSibling) after.push(n.textContent ?? "");
-  return after.join(" | ");
+  const inThread = threadMessages(p as never, "m1")!.replies as HTMLElement[];
+  const at = inThread.findIndex((n) => n.dataset.msg === "r1");
+  expect(at).toBeGreaterThanOrEqual(0);
+  const next = inThread.findIndex((n, i) => i > at && n.dataset.msg);
+  return inThread.slice(at + 1, next < 0 ? undefined : next).map((n) => n.textContent).join(" | ");
 }
 
 describe("a reaction to an image is feedback, not a question", () => {
@@ -45,7 +45,7 @@ describe("a reaction to an image is feedback, not a question", () => {
 
   it("shows an answer the agent sends to it, and says when it was cancelled", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     chat.threads.set("p", [...asked,
       { type: "sent", id: "r1", at: 3, text: "👍", to: "p", label: "Concierge", context: image },
       { type: "reply", id: "r1", at: 4, file: "r1.md", seq: null, is_final: true, text: "Noted, going with A." }] as never);

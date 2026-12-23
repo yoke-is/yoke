@@ -180,7 +180,8 @@ mod tests {
                  <!-- yoke:agent-chat --> and whose second is {{\"from\":\"sous\",\"text\":\"@handle your message\"}}, \
                  with that project's handle in place of @handle; it reaches that Concierge's own thread. \
                  Keep this for as long as you run; a message Yoke sends you also says it, in its preamble. \
-                 No action is needed. Make your entire final message exactly SILENT."
+                 No action is needed. Make your entire final message exactly SILENT.\n\n{}",
+                crate::waiting::ahead(id, "sous")
             )
         );
         // A swarm opened again is a new engine, whose Concierge starts knowing nothing.
