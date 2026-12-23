@@ -795,6 +795,7 @@ impl KitchenBridge {
             builder_index::record_consent(&mut next, has_key, crate::limit_move::now_secs());
         } else {
             next.builder_index_consented_at = None;
+            next.builder_index_consent_terms = None;
         }
         self.save_config(&next)?;
         *config = next;
@@ -851,6 +852,20 @@ impl KitchenBridge {
         Ok(Some(id.to_string()))
     }
 
+    /// Record that the Builder Index stored the 180-day backfill for `client_id`, unless that is
+    /// no longer the pinned id.
+    pub fn mark_builder_index_backfilled(&self, client_id: &str) -> Result<()> {
+        let mut config = self.config.lock().unwrap();
+        if config.builder_index_client_id.as_deref() != Some(client_id) {
+            return Ok(());
+        }
+        let mut next = config.clone();
+        next.builder_index_backfilled = Some(client_id.to_string());
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
+    }
+
     /// Turn the Builder Index report off and forget its account: the key leaves the Keychain
     /// first, and nothing else changes if it can't.
     pub fn forget_builder_index(&self, keys: &dyn builder_index::Keys) -> Result<()> {
@@ -865,7 +880,9 @@ impl KitchenBridge {
         next.builder_index = false;
         next.builder_index_username = None;
         next.builder_index_consented_at = None;
+        next.builder_index_consent_terms = None;
         next.builder_index_client_id = None;
+        next.builder_index_backfilled = None;
         self.save_config(&next)?;
         *config = next;
         Ok(())
@@ -1971,6 +1988,7 @@ impl KitchenBridge {
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
+        scope.owner = self.asked_by_owner(project, author);
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -2072,6 +2090,20 @@ impl KitchenBridge {
             eprintln!("yoke: who asked for the tasks a message names: {e}");
             Vec::new()
         })
+    }
+
+    /// Whether `author` is an invited person let in to `project` as an Owner, by the host or by
+    /// another Owner.
+    pub(crate) fn asked_by_owner(&self, project: &Project, author: &Author) -> bool {
+        author.role == Role::Guest
+            && crate::room::is_admitted_owner(self.store.dir(), &project.id, &author.id)
+    }
+
+    /// Whether a PR for what `author` asks of `project` merges under the host's threshold though
+    /// they are invited. Settings that can't be read say no.
+    pub(crate) fn owner_merges(&self, project: &Project, author: &Author) -> bool {
+        self.asked_by_owner(project, author)
+            && crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge())
     }
 
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
@@ -3005,6 +3037,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         asked: Vec::new(),
         waiting: None,
         hand_off: false,
+        owner: false,
     }
 }
 
@@ -5346,6 +5379,19 @@ case "$1" in
       [ $i -lt 50 ] || : > {dir}/comments-alone
     fi
     [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
+  # `export` prints each task with a `comments-<id>.json` file on one line, closed if it has a
+  # `closed-<id>` file too. Each run is a line in exports.log. An `export-delay` file holds how many
+  # seconds it takes, and an `export-fails` file makes it fail after its first lines.
+  export) echo run >> {dir}/exports.log
+    [ -e {dir}/export-delay ] && sleep "$(cat {dir}/export-delay)"
+    for f in {dir}/comments-*.json; do
+      [ -e "$f" ] || continue
+      id=${{f##*/comments-}}; id=${{id%.json}}; st=open
+      [ -e {dir}/closed-$id ] && st=closed
+      printf '{{"id":"%s","status":"%s","comments":%s}}\n' "$id" "$st" "$(tr '\n' ' ' < "$f")"
+    done
+    [ -e {dir}/export-fails ] && {{ echo "database is locked" >&2; exit 1; }}
+    exit 0 ;;
   list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
     [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;

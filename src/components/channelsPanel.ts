@@ -21,6 +21,8 @@ const names = new Map<string, Map<string, string>>();
 /** The channels what a project's message box holds was written in: noted as each piece is written,
  *  said or attached, never worked out later from the channel on screen. */
 const written = new Map<string, string[]>();
+/** For the message box, whose words in a thread are its own. */
+export const swapWritten = (swap: (map: Map<string, string[]>) => void) => swap(written);
 /** Told before the chat shows another channel, or the person says where their words go: a send
  *  asked for but not started stops, so only a new press sends. */
 let leaving: (project: string) => void = () => {};
@@ -98,6 +100,16 @@ function noteNames(project: string, view: ChannelsView | undefined) {
   const known = names.get(project) ?? new Map<string, string>();
   for (const c of view?.channels ?? []) known.set(c.id, c.name);
   names.set(project, known);
+  if ([...known.keys()].some((id) => id !== GENERAL)) try { localStorage.setItem(SEVERAL_KEY + project, "1"); } catch { /* known for this session */ }
+}
+
+/** Kept once a project has had a channel beside General, not which: it outlasts the channel and a
+ *  restart, so a sketch from it is never taken for one drawn in General. A forgotten project leaves
+ *  its mark, which says nothing about it. */
+const SEVERAL_KEY = "yoke.severalChannels.";
+function everSeveral(project: string): boolean {
+  if ([...(names.get(project)?.keys() ?? [])].some((id) => id !== GENERAL)) return true;
+  try { return localStorage.getItem(SEVERAL_KEY + project) !== null; } catch { return true; }
 }
 
 /** Keep the host's channels as just read. */
@@ -198,6 +210,15 @@ export const channelGone = (project: string, channel: string): boolean =>
 export const channelName = (project: string, channel: string): string =>
   known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
 
+/** Whether the project's channels were read and this Mac never saw more than one, so there is nothing
+ *  to choose. One left of several isn't that: the sketch may be from the one that went. An invited
+ *  person whose host shares none has the whole thread. */
+function oneChannel(project: string): boolean {
+  if (everSeveral(project)) return false;
+  if (!isGuestIn(project)) return views.get(project)?.channels.length === 1;
+  return state.joined?.room === project && (guestShared(project)?.view.channels.length ?? 1) === 1;
+}
+
 /** The channel the message box's words are for, when Send has to wait for the person to choose
  *  where they go: that channel is gone, or the chat moved to another without them choosing it. */
 export function waitingWords(project: string): { channel: string; gone: boolean } | null {
@@ -205,8 +226,18 @@ export function waitingWords(project: string): { channel: string; gone: boolean 
   const all = written.get(project) ?? [];
   const channel = all.find((c) => channelGone(project, c)) ?? all.find((c) => c !== now) ?? now;
   const gone = channelGone(project, channel);
-  return gone || channel !== now ? { channel, gone } : null;
+  if (gone || channel !== now) return { channel, gone };
+  return unplaced.attached(project) && !oneChannel(project) ? { channel: UNPLACED, gone: true } : null;
 }
+
+/** The channel Send asks about for a sketch whose own nobody knows, one kept before drafts had a
+ *  channel or opened from the history: no channel has this id. */
+export const UNPLACED = "";
+
+/** Whether the message box holds such a sketch, and settling where it goes; told by the
+ *  attachments, which own it, so a sketch taken out of the box stops being asked about. */
+let unplaced: { attached(project: string): boolean; place(project: string): void } = { attached: () => false, place: () => {} };
+export const trackUnplaced = (t: typeof unplaced) => void (unplaced = t);
 
 /** Something in the message box was written in `channel`. */
 export function wroteIn(project: string, channel = currentChannel(project)) {
@@ -231,13 +262,16 @@ function moveTo(project: string, channel: string) {
   if (settings?.project === project && settings.channel !== channel) shutSettings();
 }
 
-/** Asks where words written for `was` go, with a button for each channel; `pick` gets the answer. */
-export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void): HTMLElement {
+/** Asks where words written for `was` go, with a button for each channel, or for `only`, where they
+ *  can go nowhere else (a thread's channel); `pick` gets the answer. */
+export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void, only?: string): HTMLElement {
   const name = channelName(project, was.channel);
-  const said = was.gone
+  const said = was.channel === UNPLACED
+    ? "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:"
+    : was.gone
     ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
-  const channels = (known(project) ?? ONLY_GENERAL).channels;
+  const channels = (known(project) ?? ONLY_GENERAL).channels.filter((c) => only === undefined || c.id === only);
   return h("div", { class: "words-for", role: "group", "aria-label": "Choose a channel" },
     h("p", { class: "words-for-said", role: "status" }, said),
     h("div", { class: "words-for-channels" }, ...channels.map((c) => {
@@ -321,6 +355,7 @@ export function choose(project: string, channel: string) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   chosen.set(project, channel);
   if (written.has(project)) written.set(project, [channel]);
+  unplaced.place(project);
   // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
   if (settings?.project === project && settings.channel !== channel) shutSettings();
