@@ -1564,6 +1564,43 @@ describe("removing a channel from its settings", () => {
     expect([shown().includes("ideas"), !!undo()]).toEqual([false, true]);
   });
 
+  it.each(["Remove", "a new channel's Undo"])("reads the channels again when a read was under way as %s took one out", async (how) => {
+    await start();
+    if (how !== "Remove") {
+      find(".channel-add")!.click();
+      drawBoth();
+      const name = document.querySelector<HTMLInputElement>(".channel-input")!;
+      name.value = "short";
+      name.dispatchEvent(new Event("input"));
+      find(".channel-form .btn.primary")!.click();
+      await flush();
+      drawBoth();
+    }
+    const gone = how === "Remove" ? "ideas" : "short";
+    const real = app.call.getMockImplementation()!;
+    const old = saved;
+    let answer = () => {};
+    let first = true;
+    app.call.mockImplementation(async (cmd, a) => {
+      if (cmd !== "channels_list" || !first) return real(cmd, a);
+      first = false;
+      await new Promise<void>((go) => { answer = go; });
+      return old;
+    });
+    try {
+      told({ payload: "p" });
+      await press(how === "Remove" ? remove() : find(".channel-undo"));
+      expect(shown()).not.toContain(gone);
+      answer();
+      await flush();
+      drawBoth();
+      expect(shown()).not.toContain(gone);
+      if (how === "Remove") expect(undo()).not.toBeNull();
+    } finally {
+      app.call.mockImplementation(real);
+    }
+  });
+
   it("stops saying a channel was removed once there is one of that name again", async () => {
     await start();
     await press(remove());

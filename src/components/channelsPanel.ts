@@ -47,6 +47,8 @@ const change = (channel: string, by: 1 | -1) => {
   if (n) changing.set(channel, n);
   else changing.delete(channel);
 };
+/** After a removal: a read of the channels begun before it may still list the channel, so read again. */
+const rereadAfter = (project: string) => void (loading.has(project) && again.add(project));
 /** Whether `channel` is being changed, saved or removed, so removing it has to wait. */
 const inUse = (channel: string) => goingOut.has(channel) || changing.has(channel) || [...saving].some((s) => s.channel === channel);
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
@@ -406,6 +408,7 @@ async function undo(project: string, channel: string) {
   render();
   try {
     take(project, readChannels(await call<unknown>("channel_remove", { id: project, channel })));
+    rereadAfter(project);
     added.delete(project);
     if (currentChannel(project) === channel) moveTo(project, GENERAL);
   } catch (e) {
@@ -429,6 +432,7 @@ async function removeChannel(project: string, channel: Channel) {
     // As last read: someone else may have changed it since the button was drawn.
     removed.set(project, views.get(project)?.channels.find((c) => c.id === channel.id) ?? channel);
     take(project, left);
+    rereadAfter(project);
     if (added.get(project) === channel.id) added.delete(project);
     if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
   } catch (e) {
