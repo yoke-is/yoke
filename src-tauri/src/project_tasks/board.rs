@@ -169,8 +169,9 @@ fn labels(task: &Value) -> Vec<String> {
 }
 
 /// What to tell the person about a write the server didn't take. A refusal that names no code is
-/// Yoke's own words (the server couldn't be reached, or didn't take the sign-in); a code is
-/// the relay's, so each one gets words here and none reaches the person as it is.
+/// Yoke's own words, shown as they are: there was no sign-in to send, the server didn't take the
+/// sign-in, it couldn't be reached, or its answer couldn't be read. A code is the relay's, so each
+/// one gets words here and none reaches the person as it is.
 pub(crate) fn words(r: Refusal) -> String {
     let Some(code) = r.code.as_deref() else {
         return r.why;

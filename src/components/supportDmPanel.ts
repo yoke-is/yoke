@@ -1,10 +1,11 @@
 // A conversation with Yoke's customer success group, beside any project: who the other person is,
 // the messages, and a box to write the next. yoke.is keeps it and can read it, which the panel says.
 import { MessageCircle } from "lucide";
-import { render } from "../app";
+import { render, state } from "../app";
 import { button, h } from "../dom";
 import { blockSupport, closeSupport, markSupportRead, openConversation, sendSupport, supportAccount, supportOpen, supportReadError } from "../supportDm";
 import { closeDm } from "../dm";
+import { putSettingsBehind, settingsInFront } from "../settingsFront";
 import { hideAgentChatLog } from "./agentChatLogPanel";
 import { closeAgentPanel } from "./agentPanel";
 import { closePersonPanel } from "./personPanel";
@@ -82,16 +83,20 @@ function make(key: string, prefill: string): Drawn {
   return d;
 }
 
-/** Close the side panels that would stand in front of this one, before it opens. */
+/** Close the side panels that would stand in front of this one, before it opens, and put a channel's
+ *  settings behind it. */
 export function clearForSupport(): void {
+  if (state.selected) putSettingsBehind(state.selected);
   hideAgentChatLog();
   closePersonPanel();
   closeDm();
   closeAgentPanel();
 }
 
-/** The open conversation with the Yoke team, beside whichever project is on screen. */
+/** The open conversation with the Yoke team, beside whichever project is on screen. Under a channel's
+ *  settings it isn't drawn: drawing it marks it read. */
 export function supportDmPanel(): HTMLElement | null {
+  if (state.selected && settingsInFront(state.selected)) return null;
   const o = supportOpen();
   if (!o) {
     drawn = null;

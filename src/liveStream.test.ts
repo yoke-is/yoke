@@ -64,7 +64,7 @@ it("creates a stream from the dialog, and the project's status then says Live wi
   expect(status.hidden).toBe(true);
   const dialog = (await openLiveStream("p", "Launch plan"))!;
   buttonIn(dialog, "Create link").click();
-  await vi.waitFor(() => expect(calls.find((c) => c.cmd === "stream_create")?.args).toEqual({ id: "p", visibility: "anyone", hide: true }));
+  await vi.waitFor(() => expect(calls.find((c) => c.cmd === "stream_create")?.args).toEqual({ id: "p", visibility: "members", hide: false }));
   await vi.waitFor(() => expect(status.textContent).toContain("Live"));
   expect(status.hidden).toBe(false);
   expect(buttonIn(status, "Stop")).toBeDefined();

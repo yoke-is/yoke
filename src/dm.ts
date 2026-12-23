@@ -7,6 +7,7 @@ import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
 import { isGuestIn } from "./role";
 import { roomMembers } from "./room";
+import { hidePanels, putSettingsBehind } from "./settingsFront";
 import { closeSupport } from "./supportDm";
 
 const POLL_MS = 5000;
@@ -42,6 +43,8 @@ export function openDm(project: string, other: string): void {
   // One conversation beside the view at a time: a Yoke team one would otherwise stay in front.
   closeSupport();
   open = { project, with: other };
+  putSettingsBehind(project);
+  hidePanels(project, "log", "person");
   void readThread();
   render();
 }

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { projects: [] as unknown[] } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { projects: [] as unknown[], selected: null as string | null } }));
 vi.mock("../app", () => app);
 
 const DRODIO = { handle: "cs_00000000000000d1", name: "DROdio" };
@@ -111,5 +111,25 @@ describe("the Yoke team panel", () => {
     expect(panel().querySelector(".support-dm-line")).toBe(line);
     expect(panel().querySelector(".support-dm-block")!.textContent).toBe("Unblock");
   });
-});
 
+  it("stays unread and undrawn under a channel's settings, and comes in front when it opens", async () => {
+    const { s, panel } = await load();
+    const { supportDmPanel, clearForSupport } = await import("./supportDmPanel");
+    const { putSettingsInFront } = await import("../settingsFront");
+    app.state.selected = "p1";
+    try {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      app.call.mockResolvedValueOnce(page([{ id: 4, as: "member", with: { name: "Bob" }, blocked: false, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }], "cs_00000000000000aa"));
+      await s.refreshSupport();
+      s.openSupportConversation(4);
+      putSettingsInFront("p1");
+      expect(supportDmPanel()).toBeNull();
+      expect(s.unreadSupportMessages()).toHaveLength(1);
+      clearForSupport();
+      expect(panel().querySelector(".support-dm-line .dm-text")!.textContent).toBe("hi");
+      expect(s.unreadSupportMessages()).toHaveLength(0);
+    } finally {
+      app.state.selected = null;
+    }
+  });
+});
