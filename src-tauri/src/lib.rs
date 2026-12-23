@@ -95,6 +95,7 @@ pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
 pub mod project_tasks;
+mod prompt_route;
 pub mod pull_requests;
 pub mod quote;
 mod readings;
@@ -8824,11 +8825,14 @@ async fn agent_paste_image(
 #[tauri::command]
 async fn agent_prompts(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     cooks: Vec<String>,
 ) -> R<agents::PromptRead> {
+    let s = Arc::clone(&s);
     blocking(&b, move |b| {
-        Ok(agents::prompts(b, &b.store().get_project(&id)?, &cooks)?)
+        let project = b.store().get_project(&id)?;
+        Ok(prompt_route::read(b, &project, &cooks, &|| s.is_stopped())?)
     })
     .await
 }

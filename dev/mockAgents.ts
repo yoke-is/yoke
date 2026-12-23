@@ -153,7 +153,8 @@ function fakeScreen(cook: string, full: boolean) {
 
 /** `?prompt=1`: the Concierge sits at a permission prompt until it is answered. `?prompt=cut`:
  *  the prompt's first lines are off its screen, so it has no options. `?prompt=multi`: a
- *  multi-select question, which has no options either. `?prompt=offer`: Claude Code's optional
+ *  multi-select question, which has no options either. `?prompt=lead`: a blocked agent's prompt the
+ *  lead has, never shown; `?prompt=escalated`: the same one, which the lead passed to the person. `?prompt=offer`: Claude Code's optional
  *  "Teach auto mode" tip, as `agent_prompts` reads it off the screen (asks.rs TEACH_AUTO_MODE).
  *  `window.__promptLeaves()` takes the prompt off the screen with nothing pressed from Yoke, as
  *  an answer in the terminal does. */
@@ -252,6 +253,11 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return a.text.includes("FAILPRESS") ? { sent: false, detail: "can't reach imac: ssh: connection closed", kind: "unreachable" } : { sent: true, detail: null, kind: null };
     case "agent_prompts": {
       const cooks = a.cooks as unknown as string[];
+      const routed = params.get("prompt");
+      if (routed === "lead" || routed === "escalated") {
+        const route = routed === "lead" ? { at: "lead" } : { at: "escalated", doing: "Buy the domain garden.example for the new site.", why: "It costs $12 a year.", recommendation: "Say yes: you asked for this name on Monday." };
+        return { prompts: promptAnswered || !cooks.length ? [] : [{ ...PROMPT, agent: cooks.find((c) => c !== "sous") ?? cooks[0], id: "pmock1", project: a.id, route }], unread: [] };
+      }
       return { prompts: conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}), ...(params.get("prompt") === "offer" ? OFFER : {}) }] : [], unread: [] };
     }
     case "agent_answer":

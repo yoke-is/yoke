@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, closedOnItsOwn, pressedTooLate, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
+import { answerFailed, closedOnItsOwn, forPerson, pressedTooLate, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -81,22 +81,24 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   if (ids(was) !== ids(found)) {
     // What the last answer said was about prompts that have moved on.
     prompts.note.delete(p.id);
-    if (closed.length) prompts.note.set(p.id, closedOnItsOwn([...new Set(closed.map((x) => shownName(p, x.agent)))]));
+    // One the lead had was never shown here, so its end isn't either.
+    const mine = closed.filter(forPerson);
+    if (mine.length) prompts.note.set(p.id, closedOnItsOwn([...new Set(mine.map((x) => shownName(p, x.agent)))]));
     render();
   }
 }
 
 /** A read changed the prompts only if their set did: one kept for a missed read may come back in another place. */
-const ids = (ps: AgentPrompt[]) => ps.map((x) => x.id).sort().join(" ");
+const ids = (ps: AgentPrompt[]) => ps.map((x) => `${x.id}:${x.route?.at ?? ""}`).sort().join(" ");
 
-/** The prompts that wait on the person: every one on the project's screens but optional offers. */
+/** The prompts that wait on the person: not optional offers, nor those the project's lead has. */
 export function realPrompts(id: string): AgentPrompt[] {
-  return (prompts.open.get(id) ?? []).filter((x) => !x.optional);
+  return (prompts.open.get(id) ?? []).filter(forPerson);
 }
 
-/** The kitchen names of the project's agents waiting at a prompt. */
+/** The kitchen names of the project's agents waiting at a prompt, for the person or for the lead. */
 export function waitingAgents(p: Project): string[] {
-  return realPrompts(p.id).map((x) => x.agent);
+  return (prompts.open.get(p.id) ?? []).filter((x) => !x.optional).map((x) => x.agent);
 }
 
 /** The kitchen names of the project's agents whose only open prompt is an optional tip. */
@@ -122,10 +124,11 @@ export function shownName(p: Project, name: string): string {
   return agentName(p, { name, role: roleOf(p, name) }, agents.aliases[p.id]);
 }
 
-/** The shown names of `waitingAgents`, the Concierge first. */
+/** The shown names of the agents that wait on the person, the Concierge first. */
 export function waitingNames(p: Project): string[] {
   const role = (name: string) => roleOf(p, name);
-  return waitingAgents(p)
+  return realPrompts(p.id)
+    .map((x) => x.agent)
     .sort((a, b) => Number(role(b) === "sous") - Number(role(a) === "sous"))
     .map((name) => shownName(p, name));
 }
