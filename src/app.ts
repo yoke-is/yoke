@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
-import { Arrival, SOON, SOON_BATCH } from "./renderSoon";
+import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { isGuestIn } from "./role";
@@ -79,6 +79,8 @@ export interface GuestView {
   channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
   /** This Owner's new agents the host kept for their Approve, and how each went; none from an older Yoke. */
   hires?: import("./addAgent").HeldHire[];
+  /** This Mac's own agents offered to the project, and how each stands; none from an older Yoke. */
+  offers?: import("./ownerAgentsLogic").OwnerOffer[];
 }
 
 export const state = {
@@ -102,6 +104,8 @@ export const state = {
   loadError: null as UiError | null,
   notice: null as string | null,
   status: new Map<string, KitchenStatus | UiError | "loading">(),
+  /** When the read behind each project's `status` began, so a line can tell a read from before a send. */
+  statusReadAt: new Map<string, number>(),
   beads: new Map<string, boolean | UiError>(),
 };
 
@@ -119,31 +123,41 @@ const arrived = new Set<string>();
 let soonFrame = 0;
 let soonTimer: ReturnType<typeof setTimeout> | 0 = 0;
 let drewAt = -Infinity;
+/** How long the last redraw took. */
+let drewFor = 0;
 
-/** With SOON or an Arrival, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
- *  (see renderSoon.ts); any render() before then does the redraw, and the waiting one is dropped. */
+/** With SOON or an Arrival, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH,
+ *  or for a line just saved only for the rest of the shorter SAVED_MS (see renderSoon.ts); any render() before then does the redraw, and the waiting one is dropped. */
 export function render(when?: unknown) {
   // Dev only, for dev/benchThread.mjs --why: who asked for this render. Not in production builds.
   if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON || when instanceof Arrival);
   if (when instanceof Arrival) arrived.add(when.project);
   else whole = true;
-  // A hidden window has no frames. What arrives there is drawn at once, so that on the way back it
+  // A hidden window has no frames. What arrives there is drawn without one, so that on the way back it
   // isn't all new, and read aloud (readAloudSwitch.ts).
-  if (when === SOON || (when instanceof Arrival && !document.hidden)) {
+  const saved = when instanceof Arrival && when.saved;
+  if (when === SOON || (when instanceof Arrival && (saved || !document.hidden))) {
     if (when !== SOON) document.addEventListener("visibilitychange", drawBeforeHidden);
-    if (soonFrame || soonTimer) return;
+    // A saved line needs no frame, so it doesn't wait for one either: a hidden window has none.
+    if (!saved && (soonFrame || soonTimer)) return;
+    if (soonTimer) clearTimeout(soonTimer);
+    soonTimer = 0;
     const nextFrame = () => {
       soonFrame = requestAnimationFrame(() => {
         soonFrame = 0;
         draw();
       });
     };
-    const wait = drewAt + SOON_BATCH.ms - performance.now();
+    const apart = saved ? Math.min(SOON_BATCH.ms, Math.max(SAVED_MS, drewFor * 2)) : SOON_BATCH.ms;
+    const wait = drewAt + apart - performance.now();
+    // Most of the 0.1 s goes to the chat's own wait for the reader's scroll (scrollStill.ts), so a
+    // saved line doesn't also wait for a frame: `apart` already keeps a run of them from each drawing.
+    const go = saved ? draw : nextFrame;
     if (wait > 0) soonTimer = setTimeout(() => {
       soonTimer = 0;
-      nextFrame();
+      go();
     }, wait);
-    else nextFrame();
+    else go();
     return;
   }
   draw();
@@ -175,6 +189,8 @@ function draw() {
     // What this draw left undone is unknown.
     whole = true;
     throw e;
+  } finally {
+    drewFor = performance.now() - drewAt;
   }
 }
 
@@ -306,9 +322,11 @@ const refreshSeq = new Map<string, number>();
 /** Store a status read begun now unless a refresh started since has the newer one. */
 export function statusWriter(id: string) {
   const seq = refreshSeq.get(id) ?? 0;
+  const began = Date.now();
   return (st: KitchenStatus | UiError) => {
     if ((refreshSeq.get(id) ?? 0) === seq) {
       state.status.set(id, st);
+      state.statusReadAt.set(id, began);
       const p = state.projects.find((p) => p.id === id);
       if (p && "agents" in st) rememberRemote(p);
     }
@@ -320,6 +338,7 @@ export async function refreshProject(id: string, draw = true) {
   if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
+  const began = Date.now();
   if (!state.status.has(id)) state.status.set(id, "loading");
   if (draw) render();
   const [st, beads] = await Promise.allSettled([
@@ -328,6 +347,7 @@ export async function refreshProject(id: string, draw = true) {
   ]);
   if (refreshSeq.get(id) !== seq) return;
   state.status.set(id, st.status === "fulfilled" ? st.value : (st.reason as UiError));
+  state.statusReadAt.set(id, began);
   const p = state.projects.find((p) => p.id === id);
   if (p && st.status === "fulfilled") rememberRemote(p);
   state.beads.set(id, beads.status === "fulfilled" ? beads.value : (beads.reason as UiError));
