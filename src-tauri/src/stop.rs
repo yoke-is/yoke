@@ -1192,6 +1192,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     // Renewing a link that ran out lets people in again.
     ("room_link_lasts", "invite someone"),
     ("room_move", "move a project's sharing"),
+    ("screen_video_reveal", "show a video in Finder"),
+    ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
     ("set_environment", "change the project environment"),
     ("set_improving", "change Keep improving"),
@@ -1229,6 +1231,9 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Stop ends a video at once; these only say whether it still records and how it ended.
+    "screen_video_recording",
+    "screen_video_stop",
     // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
     "agent_sessions",
     "set_agent_sessions",
