@@ -758,13 +758,14 @@ function applyDraft(p: Project, text: string, at = 0) {
 }
 
 /** Open the thread `ref`'s message is in, to write there. One of a single picture is quoted, to say
- *  which, and so is a message picked in its open thread. A message with no thread is quoted in the channel,
- *  whose words already drafted stay. */
+ *  which, and so is a message picked in its open thread, and an agent's own words, which the message then
+ *  answers whoever else it names. A message with no thread is quoted in the channel, whose words already
+ *  drafted stay. */
 export function replyTo(p: Project, ref: ReplyReference, channel = currentChannel(p.id)) {
   const from = openThread(p.id)?.root;
   if (openThreadOf(p, ref.id)) {
     const root = openThread(p.id)!.root;
-    if (ref.image !== undefined || from === root) {
+    if (ref.image !== undefined || from === root || !ref.source.startsWith("message|")) {
       chooseReply(heldAt(p.id, root), ref);
       if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
     }

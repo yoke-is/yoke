@@ -246,6 +246,28 @@ describe("the thread panel", () => {
     expect(decodeReply(sends()[0].context)).not.toHaveProperty("thread");
   });
 
+  it("takes Reply on an agent's own message in the channel as answering that agent, and opening its thread as not", async () => {
+    const { chat, draw, to } = await start();
+    chat.threads.set("p", [...events, { type: "posted", id: "o", at: 6, file: "o.md", text: "Shall I ship it?" }] as never);
+    draw();
+    document.querySelector<HTMLButtonElement>("[data-msg='o#0'] .message-reply")!.click();
+    draw();
+    await flush();
+    expect(document.querySelector(".thread-panel .composer-wrap")!.textContent).toContain("Shall I ship it?");
+    const send = async (words: string) => {
+      write(words);
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      return decodeReply(sends().at(-1)!.context);
+    };
+    const chosen = await send("Yes. @Lee FYI");
+    expect(chosen).toMatchObject({ id: "o", source: "posted|o" });
+    expect(chosen).not.toHaveProperty("thread");
+    await to(null);
+    await to("o");
+    expect(await send("@Lee ready?")).toMatchObject({ id: "o", source: "posted|o", thread: true });
+  });
+
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {
     const { draw, to } = await start();
     const pick = async (key: string) => {
