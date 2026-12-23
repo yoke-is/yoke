@@ -2793,6 +2793,11 @@ describe("idle storage", () => {
     expect((await changed()).status).toBe(503);
     expect(await next()).toMatchObject({ name: "ADA Lovelace", ring: "#7c3aed" });
     clerk.noUsers = false;
+    // Nor does a locked account say they chose none.
+    seen.locked = true;
+    expect((await changed()).status).toBe(503);
+    expect(await listed()).toBe("#7c3aed");
+    seen.locked = false;
 
     // Nobody said it changed: the next check finds out.
     delete seen.ring;

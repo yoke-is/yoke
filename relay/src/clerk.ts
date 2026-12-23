@@ -252,14 +252,16 @@ function refused(token: string, why: string): null {
 
 /** The user's role, name, email, photo and colour in the org, from Clerk's Backend API; null if not a member.
  *  An organization doesn't give the colour, so that comes from their own record, read beside it: a failure
- *  there leaves it out and refuses no one.
+ *  there leaves it out and refuses no one. `known`: what the caller has read of that record, or `{}` when
+ *  it needs no colour; it isn't read again.
  *  `issuer` is their token's: the instance that holds both the user and the org. */
-export async function membership(settings: ClerkEnv, org: string, user: string, issuer: string | undefined): Promise<Person | null> {
+export async function membership(settings: ClerkEnv, org: string, user: string, issuer: string | undefined, known?: { ring?: string | null }): Promise<Person | null> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   const url = new URL(`/v1/organizations/${org}/memberships`, env.CLERK_API_URL ?? "https://api.clerk.com");
   url.searchParams.set("user_id", user);
-  const own = profile(settings, user, issuer).then((p) => p?.ring ?? null, () => undefined);
+  // No profile (a locked account, say) isn't a word on the colour.
+  const own = known ? known.ring : profile(settings, user, issuer).then((p) => p?.ring, () => undefined);
   let res: Response;
   try {
     res = await fetch(url, { headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000) });

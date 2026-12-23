@@ -1446,7 +1446,7 @@ export class Room extends DurableObject<RoomEnv> {
       person = await profile(this.env, token.user, token.issuer);
       addresses = person?.verified ?? [];
       domains = person?.domains ?? [];
-      if (person && this.meta("guest_scope") !== "project") person = await membership(this.env, this.meta("org")!, token.user, token.issuer);
+      if (person && this.meta("guest_scope") !== "project") person = await membership(this.env, this.meta("org")!, token.user, token.issuer, person);
       if (person) person = { ...person, verified: addresses, domains };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);

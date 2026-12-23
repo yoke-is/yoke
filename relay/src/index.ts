@@ -128,7 +128,7 @@ async function orgName(request: Request, env: Env, org: string): Promise<Respons
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
   let person;
   try {
-    person = await membership(env, org, token.user, token.issuer);
+    person = await membership(env, org, token.user, token.issuer, {});
   } catch (e) {
     if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
     throw e;
