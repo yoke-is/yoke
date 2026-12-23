@@ -125,6 +125,19 @@ try {
   await ticket.waitFor();
   assert.equal(await reopen.count(), 0, 'with a ticket open, the bar has no button for the agents panel');
   await host.page.screenshot({ path: `${out}/2-folded-ticket-${tag}.png` });
+  // A task opened after the ticket covers that place too, until it closes.
+  await host.page.evaluate(async () => {
+    const [{ openChatTask }, { selectedProject }] = await Promise.all([import('/src/components/chatTaskPanel.ts'), import('/src/app.ts')]);
+    openChatTask(selectedProject().id, 'yoke-7k2.4', null);
+  });
+  await host.page.locator('.window.with-task-panel').waitFor();
+  assert.equal(await reopen.count(), 0, 'with a task open, the bar has no button for the agents panel');
+  await host.page.screenshot({ path: `${out}/2-folded-task-${tag}.png` });
+  await host.page.evaluate(async () => {
+    const [{ clearChatTask }, { render }] = await Promise.all([import('/src/components/chatTaskPanel.ts'), import('/src/app.ts')]);
+    clearChatTask();
+    render();
+  });
   await ticket.locator('.side-panel-close').click();
   await ticket.waitFor({ state: 'detached' });
   await reopen.waitFor();

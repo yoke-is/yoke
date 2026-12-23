@@ -297,9 +297,10 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     go();
     focusGuestPane("projects");
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
-  // The fold's button is part of the bar before it is compared with the last draw's.
+  // The fold's button is part of the bar before it is compared with the last draw's. A task open over
+  // the view covers the panel's place, so what it opens couldn't be seen.
   const freshBar = toolbar();
-  if (folded && p) freshBar.append(agentsPanelOpener(p));
+  if (folded && p && !taskPanel) freshBar.append(agentsPanelOpener(p));
   const bar = compact ? freshBar : settled(parts, "toolbar", came, freshBar);
   if (compact) {
     const agents = side ? null : panel;
