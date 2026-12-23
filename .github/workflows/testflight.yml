@@ -34,6 +34,11 @@ jobs:
       TAURI_FRONTEND_PATH: ${{ github.workspace }}
       YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
       YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+      # 1 ends sign-in on https://yoke.is/signed-in/iphone where iOS can (17.4+), instead of the
+      # app's own URL scheme. A public repository variable: set it only once the App ID has the
+      # Associated Domains capability and Clerk's OAuth application lists that address. Unset, or
+      # deleted again, the next build uses the scheme.
+      YOKE_IOS_HTTPS_CALLBACK: ${{ vars.YOKE_IOS_HTTPS_CALLBACK }}
       APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
       ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
