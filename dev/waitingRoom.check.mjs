@@ -19,6 +19,14 @@ async function check(name, engine) {
         await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=${access}`);
         await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
         await page.locator('main.chat').waitFor();
+        // Nothing of the project has arrived: its reads stay unanswered, so no poll fills it in.
+        await page.evaluate(() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const answer = bridge.invoke;
+          const held = new Set(['chat_history', 'chat_poll', 'chat_outbox', 'kitchen_status', 'guest_view']);
+          bridge.invoke = (cmd, ...rest) => held.has(cmd) ? new Promise(() => {}) : answer(cmd, ...rest);
+        });
+        await page.waitForTimeout(300); // reads already asked for are answered first
         const show = (view, over) => page.evaluate(async ([view, over]) => {
           const { state, render } = await import('/src/app.ts');
           const { chat } = await import('/src/chat.ts');
