@@ -29,17 +29,17 @@ only when all of this holds:
   goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
   isn't recognised);
 - it has no uncommitted or untracked files and isn't locked;
-- no process of yours works in it or has a file in it open, no agent of the project's swarm was started
-  in it, and none of that swarm's waiting tickets names it, its branch or its tasks;
+- no process of yours works in it or has a file in it open, the swarm lists no agent of the project with
+  its folder in it, and none of that swarm's waiting tickets names it, its branch or its tasks;
 - no build folder in another worktree, of any repo the project's agents work in, is a link to it, into it
   or to a folder around it, and no checkout is inside it;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
 at a time, checking all of it again right before each removal and once more after setting the folder
-aside; if anything in it changed meanwhile, it goes back. An agent that starts there in the instant after that can find its build output gone; the next
-build makes it again. One run takes at most 20 folders. Source files, branches and the worktrees
-themselves stay.
+aside; if anything in it changed meanwhile, it goes back. An agent that starts there in the instant
+after that can find its build output gone; the next build makes it again. One run takes at most 20
+folders. Source files, branches and the worktrees themselves stay.
 
 ## The record
 
