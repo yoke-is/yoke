@@ -319,6 +319,12 @@ describe("Attention", () => {
     expect(itemsIn(events, HOST).map((i) => i.message)).toEqual(["p#0"]);
   });
 
+  it("names the first of two bot lines from the same millisecond by its own place", () => {
+    const line = (role: string, text: string): ChatEvent => ({ type: "bot", id: "q", at: role === "me" ? 1 : 2, alias: "jira", role, text } as ChatEvent);
+    const events = [line("me", "Status?"), line("bot", "@Me the build is red."), line("bot", "Retrying.")];
+    expect(itemsIn(events, HOST, "AD", ["Me"]).find((i) => i.mentionsYou)).toMatchObject({ text: "@Me the build is red.", message: "q#0" });
+  });
+
   it("names an agent's line only when it waits on the person, as the chat draws no other", () => {
     const line = (text: string): ChatEvent => ({ type: "agent_chat", id: "l", at: 1, from: { name: "AP", project: "Y" }, to: { name: "eng", project: "Y" }, text, is_final: true } as ChatEvent);
     expect(itemsIn([line("<!-- yoke:needs-answer -->\nWhich region?")], HOST)[0].message).toBe("l");

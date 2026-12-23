@@ -65,7 +65,10 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     if (!spots) {
       const drawn = new Map(turns(whole).flatMap((t) => t.replies.map((r, n) => [r.key, `${t.id}#${n}`] as const)));
       spots = new Map(drawn);
-      drawnPlaces(whole).forEach((d, i) => { if (drawn.has(d.key)) spots!.set(eventKey(whole[i]), drawn.get(d.key)!); });
+      for (const [i, d] of drawnPlaces(whole).entries()) {
+        const own = eventKey(whole[i]);
+        if (!spots.has(own) && drawn.has(d.key)) spots.set(own, drawn.get(d.key)!);
+      }
     }
     return spots.get(key) ?? missing;
   };
