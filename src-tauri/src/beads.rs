@@ -833,13 +833,13 @@ static EXPORTS: std::sync::Mutex<
 
 /// The comments of each `due` task, read at the comment count beside it: a task or two with a bd
 /// run each, more with one export for them all. A task the export leaves out (closed since it was
-/// listed) is read alone. A task that can't be read is left out, and a failed export reads none:
-/// a run for each task would only queue them on the store that just failed.
+/// listed) is read alone. A task that can't be read is left out. A failed export reads none, and
+/// its error comes too: a run for each task would only queue them on the store that just failed.
 fn read_due(
     b: &KitchenBridge,
     project: &Project,
     due: &[(&String, u64)],
-) -> Vec<(String, (u64, Vec<Comment>))> {
+) -> (Vec<(String, (u64, Vec<Comment>))>, Option<BridgeError>) {
     let mut got = Vec::new();
     let mut alone = due.to_vec();
     if due.len() > READ_ALONE {
@@ -853,7 +853,7 @@ fn read_due(
             }),
             Err(e) => {
                 eprintln!("yoke: reading {} tasks' comments: {e}", due.len());
-                return got;
+                return (got, Some(e));
             }
         }
     }
@@ -880,7 +880,7 @@ fn read_due(
             got.extend(r.join().unwrap_or_default());
         }
     });
-    got
+    (got, None)
 }
 
 /// The comments of those `due` tasks that `bd export` prints any for, from the project's last
@@ -1254,23 +1254,41 @@ fn parse_field_changes(stdout: &str, id: &str) -> Vec<FieldChange> {
 /// When each of `ids` last had a comment, for those that have one. bd's list doesn't say, and
 /// a comment leaves `updated_at` as it was. A task is read again only once its comment count
 /// changes (`read_due`). One that can't be read at its current count is left out, so it shows
-/// its `updated_at` alone.
+/// its `updated_at` alone. When the one read for many tasks fails it is an error, so the Board
+/// keeps the times it has and asks again.
 pub fn last_comments(
     b: &KitchenBridge,
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>> {
     let listed = recent(b, project, READ_TIMEOUT)?;
-    Ok(last_comments_in(b, project, &listed, ids))
+    match last_times(b, project, &listed, ids) {
+        (_, Some(failed)) => Err(failed),
+        (times, None) => Ok(times),
+    }
 }
 
 /// `last_comments` for a list already read, whose comment counts say which tasks to read again.
+/// When the one read for many tasks fails, the times already held at their counts still answer.
 pub fn last_comments_in(
     b: &KitchenBridge,
     project: &Project,
     listed: &[Bead],
     ids: &[String],
 ) -> std::collections::BTreeMap<String, String> {
+    last_times(b, project, listed, ids).0
+}
+
+/// The times `last_comments_in` answers with, and why the one read for many tasks failed, if it did.
+fn last_times(
+    b: &KitchenBridge,
+    project: &Project,
+    listed: &[Bead],
+    ids: &[String],
+) -> (
+    std::collections::BTreeMap<String, String>,
+    Option<BridgeError>,
+) {
     let counts: std::collections::HashMap<String, u64> = listed
         .iter()
         .filter_map(|bead| Some((bead.id.clone(), bead.comment_count?)))
@@ -1280,7 +1298,7 @@ pub fn last_comments_in(
         Err(_) => return Default::default(),
     };
     if let Some(store) = remote {
-        return ids
+        let times = ids
             .iter()
             .filter_map(|id| {
                 if counts.get(id).copied().unwrap_or_default() == 0 || check_bead_id(id).is_err() {
@@ -1296,6 +1314,7 @@ pub fn last_comments_in(
                 Some((id.clone(), at))
             })
             .collect();
+        return (times, None);
     }
     let file = comment_times_file(b, project);
     let here = |t: &CommentTimes| t.host == project.kitchen.host && t.folder == project.folder;
@@ -1333,7 +1352,8 @@ pub fn last_comments_in(
         .copied()
         .filter(|(id, count)| held.tasks.get(*id).is_none_or(|(seen, _)| seen != count))
         .collect();
-    let read: Vec<_> = read_due(b, project, &due)
+    let (read, failed) = read_due(b, project, &due);
+    let read: Vec<_> = read
         .into_iter()
         .map(|(id, (count, comments))| {
             let at = comments.into_iter().filter_map(|c| c.created_at).max();
@@ -1365,7 +1385,7 @@ pub fn last_comments_in(
         })
         .collect();
     map.insert(project.id.clone(), times);
-    out
+    (out, failed)
 }
 
 /// Each project's blocked-task comments read this run, by project id and then task: the comment
@@ -1425,7 +1445,7 @@ pub fn blocked_comments(
         .copied()
         .filter(|(id, count)| *count > 0 && known.get(*id).is_none_or(|(seen, _)| seen != count))
         .collect();
-    let read = read_due(b, project, &due);
+    let (read, _) = read_due(b, project, &due);
     let mut all = held();
     let map = all.get_or_insert_default();
     let mut tasks = map.remove(&key).unwrap_or(known);
@@ -2920,15 +2940,31 @@ mod tests {
         let said = blocked_comments(&rig.bridge, &p, &ids).unwrap();
         assert_eq!(said["p-0"], None, "not the old comments as if current");
         assert_eq!(newest(&said["p-3"]), "first 3");
-        let times = last_comments(&rig.bridge, &p, &ids).unwrap();
+        let failed = last_comments(&rig.bridge, &p, &ids).unwrap_err();
+        assert!(
+            failed.to_string().contains("database is locked"),
+            "the Board is told, so it asks again: {failed}"
+        );
+        let listed = list(&rig.bridge, &p).unwrap();
+        let times = last_comments_in(&rig.bridge, &p, &listed, &ids);
         assert_eq!(times.keys().collect::<Vec<_>>(), ["p-3"]);
         assert_eq!(lines(root, "comments.log"), 0);
 
-        // Back at the count they were read at, the ones held answer with no read at all.
+        // The same list, once the store answers.
+        std::fs::remove_file(root.join("export-fails")).unwrap();
+        let times = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(times["p-0"], "2026-12-17T02:00:00Z");
+
+        // Back at the count they were last read at, the ones held answer with no read at all.
+        std::fs::write(root.join("export-fails"), "").unwrap();
+        set_comments(root, &[3, 3, 3, 1], "third");
+        last_comments(&rig.bridge, &p, &ids).unwrap_err();
+        blocked_comments(&rig.bridge, &p, &ids).unwrap();
         set_comments(root, &[1, 1, 1, 1], "unread");
         let runs = lines(root, "exports.log");
         let said = blocked_comments(&rig.bridge, &p, &ids).unwrap();
         assert_eq!(newest(&said["p-0"]), "first 0");
+        set_comments(root, &[2, 2, 2, 1], "unread");
         assert_eq!(last_comments(&rig.bridge, &p, &ids).unwrap().len(), 4);
         assert_eq!(lines(root, "exports.log"), runs);
         assert_eq!(lines(root, "comments.log"), 0);
