@@ -17,7 +17,7 @@ jobs_json() { # the conclusion of the checks' steps in the leg (the default one 
   # conclusion of, by its place in `steps`; the others passed. The voice leg lists a step as skipped,
   # as GitHub does for a step whose `if` is false, unless the step is left out.
   local in=${2:-$leg} only=${3:-} i got list='{"name":"Rust build","conclusion":"success"}' voice='{"name":"Rust build","conclusion":"success"}'
-  for i in 0 1 2; do
+  for i in "${!steps[@]}"; do
     got=$1
     [ -z "$only" ] || [ "$only" = "$i" ] || got=success
     [ "$got" != none ] || continue
@@ -54,7 +54,7 @@ expect fail "the jobs can't be read" true true skipped <<<'not json'
 expect fail "the default leg isn't in the run" true true skipped <<<'{"jobs":[]}'
 expect pass "the step passed in the scripts leg" true true skipped <<<"$(jobs_json success "$scripts_leg")"
 expect fail "the step failed in the scripts leg" true true skipped <<<"$(jobs_json failure "$scripts_leg")"
-for i in 0 1 2; do
+for i in "${!steps[@]}"; do
   for got in failure skipped cancelled none; do
     expect fail "only '${steps[$i]}' ended $got" true true skipped <<<"$(jobs_json "$got" "$scripts_leg" "$i")"
   done
@@ -96,7 +96,7 @@ else
   echo "FAIL $wf must keep the names of the macOS legs, and run app-bar-fit only without them"
   fail=1
 fi
-for i in 0 1 2; do
+for i in "${!steps[@]}"; do
   if in_job build-and-test "- name: ${steps[$i]}" "if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'" "run: ${runs[$i]}" &&
       in_job app-bar-fit "- name: ${steps[$i]}" "run: ${runs[$i]}"; then
     echo "ok   '${steps[$i]}' runs in the macOS leg with the script tests and in app-bar-fit"
