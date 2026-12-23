@@ -6348,6 +6348,7 @@ pub(crate) mod tests {
             rooms
                 .invite(&own.id, None, None, RoomRole::Owner, Some(project))
                 .unwrap()
+                .link
         };
         tell("link", &link);
         let room = guest.join(&hear("link"), me).unwrap().room;

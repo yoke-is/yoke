@@ -668,6 +668,8 @@ fn sharing_error_kind(message: &str) -> &'static str {
         "sharing_throttled"
     } else if SIGN_IN_AGAIN.contains(&message) {
         "auth"
+    } else if [rooms::INVITE_NOT_EMAILED, rooms::REQUESTER_NOT_EMAILED].contains(&message) {
+        "invite_not_emailed"
     } else {
         "failed"
     }
@@ -6853,11 +6855,18 @@ async fn room_invite(
     id: String,
     name: Option<String>,
     bead: Option<String>,
+    canvas: Option<String>,
     role: Option<String>,
-) -> R<String> {
+) -> R<rooms::Invite> {
     let role = invite_role(role.as_deref())?;
     on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), None, role, name.as_deref())
+        r.invite(
+            &id,
+            bead.as_deref(),
+            canvas.as_deref(),
+            role,
+            name.as_deref(),
+        )
     })
     .await
 }
@@ -7491,16 +7500,8 @@ pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError>
     }
 }
 
-/// How an email invite went out, and the invite's id, for `room_link_revoke` to withdraw it by.
-#[derive(Serialize)]
-struct InviteOut {
-    /// `emailed` by Yoke's relay, or left to the host in a `mail_app` message.
-    how: &'static str,
-    invite: String,
-}
-
-/// Email a single-use invite for `role` to `email`. Yoke's relay sends it when it can; otherwise a
-/// new message opens in the host's own mail app, addressed and filled in, for them to send.
+/// Have Yoke's relay email a single-use invite for `role` to `email`: the invite's id, for
+/// `room_link_revoke` to withdraw it by. One that doesn't go is withdrawn, and the error says so.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn room_invite_email(
@@ -7512,50 +7513,32 @@ async fn room_invite_email(
     bead: Option<String>,
     canvas: Option<String>,
     role: Option<String>,
-) -> R<InviteOut> {
+) -> R<String> {
     let email = email.trim().to_string();
     if !links::is_email(&email) {
         return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
     }
     let role = invite_role(role.as_deref())?;
     let stop = Arc::clone(&s);
-    let made = on_rooms(r, move |r| {
-        let stopped = || stop.is_stopped();
-        let made = r.invite_by_email(
+    on_rooms(r, move |r| {
+        r.invite_by_email(
             &id,
             &email,
             bead.as_deref(),
             canvas.as_deref(),
             role,
             &name,
-            stopped,
-        )?;
-        if !made.sent {
-            r.mail_or_withdraw(&id, &made.id, || {
-                // Stopped while the invite was being made: the mail app doesn't open either.
-                if stopped() {
-                    return Err("Everything is stopped.".into());
-                }
-                let (subject, body) = room::invite_mail(&name, role, &made.link);
-                links::open_mail(&email, &subject, &body).map_err(|_| {
-                    "Couldn't open your mail app. Use Copy invite link instead.".into()
-                })
-            })?;
-        }
-        Ok(made)
+            || stop.is_stopped(),
+        )
     })
     .await
-    .map_err(|e| stopped_refusal(s.is_stopped(), "room_invite_email").unwrap_or(e))?;
-    Ok(InviteOut {
-        how: if made.sent { "emailed" } else { "mail_app" },
-        invite: made.id,
-    })
+    .map_err(|e| stopped_refusal(s.is_stopped(), "room_invite_email").unwrap_or(e))
 }
 
-/// Answer someone's request to join project `id` from a shared item: `admit` emails them a
-/// single-use Viewer invite (through the relay when it can, otherwise from the host's own mail
-/// app) that lets them in once they use it; `dismiss`, `reopen`, or `uninvite` to undo Admit.
-/// Returns how Admit's invite went out, and nothing for the other answers.
+/// Answer someone's request to join project `id` from a shared item: `admit` has the relay email
+/// them a single-use Viewer invite that lets them in once they use it (one that doesn't go is
+/// withdrawn, the request stays open, and the error says so); `dismiss`, `reopen`, or `uninvite`
+/// to undo Admit.
 #[tauri::command]
 async fn room_join_request(
     r: RoomsState<'_>,
@@ -7564,38 +7547,16 @@ async fn room_join_request(
     member: String,
     act: String,
     name: String,
-) -> R<Option<InviteOut>> {
+) -> R<()> {
     let stop = Arc::clone(&s);
-    let out = on_rooms(r, move |r| {
+    on_rooms(r, move |r| {
         if act != "admit" {
-            return r.answer_request(&id, &member, &act).map(|()| None);
+            return r.answer_request(&id, &member, &act);
         }
-        let stopped = || stop.is_stopped();
-        let (made, email) = r.admit_request(&id, &member, &name, stopped)?;
-        if !made.sent {
-            let opened = if stopped() {
-                Err("Everything is stopped.".to_string())
-            } else {
-                let (subject, body) = room::invite_mail(&name, room::RoomRole::Viewer, &made.link);
-                links::open_mail(&email, &subject, &body)
-                    .map_err(|_| "Couldn't open your mail app, so no invite went.".to_string())
-            };
-            // An invite that went nowhere is withdrawn and the request opened again.
-            if let Err(e) = opened {
-                if let Err(w) = r.answer_request(&id, &member, "uninvite") {
-                    eprintln!("yoke: couldn't withdraw an invite that went nowhere: {w}");
-                }
-                return Err(e);
-            }
-        }
-        Ok(Some(InviteOut {
-            how: if made.sent { "emailed" } else { "mail_app" },
-            invite: made.id,
-        }))
+        r.admit_request(&id, &member, &name, || stop.is_stopped())
     })
     .await
-    .map_err(|e| stopped_refusal(s.is_stopped(), "room_join_request").unwrap_or(e))?;
-    Ok(out)
+    .map_err(|e| stopped_refusal(s.is_stopped(), "room_join_request").unwrap_or(e))
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the

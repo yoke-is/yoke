@@ -3541,7 +3541,7 @@ describe("invite email", () => {
     expect(res.status).toBe(409);
   });
 
-  it("says Resend failed without saying why, so the app can open the mail app", async () => {
+  it("says Resend failed without saying why, so the app can offer a link", async () => {
     resend.status = 500;
     const r = await createRoom();
     const res = await send(r, { to: "ada@example.com", link: await link(r) });

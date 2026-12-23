@@ -191,13 +191,25 @@ struct Live {
     links_seen: LinksSeen,
 }
 
-/// A single-use invite the host asked Yoke to email.
-pub struct EmailInvite {
+/// A single-use invite. Its `id` withdraws it.
+#[derive(serde::Serialize)]
+pub struct Invite {
     pub id: String,
     pub link: String,
-    /// The relay emailed it. Otherwise the host's own mail app has to send the link.
-    pub sent: bool,
 }
+
+/// The error for an email invite the relay didn't say it sent, now withdrawn.
+pub const INVITE_NOT_EMAILED: &str =
+    "Yoke couldn't email the invite, so its link was turned off. You can send a new one yourself.";
+/// The same, when the invite couldn't be withdrawn either.
+pub const INVITE_NOT_WITHDRAWN: &str =
+    "Yoke couldn't email the invite, or turn off its link, which works for up to 7 days. Revoke all links, under Invite history, turns it off.";
+/// The error for an Admit whose invite the relay didn't say it sent, now withdrawn.
+pub const REQUESTER_NOT_EMAILED: &str =
+    "Yoke couldn't email them the invite, so its link was turned off and their request is open again. You can send a new one yourself.";
+/// The same, when the invite couldn't be withdrawn or the request opened again.
+pub const REQUESTER_NOT_REOPENED: &str =
+    "Yoke couldn't email them the invite, or open their request again. Press Undo beside their name to try again.";
 
 /// A new single-use invite's link, for `h` to keep: without the room key, opening on `bead`'s card
 /// (and that card's `canvas`) when given, and telling the join page the role and the project's `name`.
@@ -1147,7 +1159,7 @@ impl Rooms {
     }
 
     /// A single-use invite link for the room (without the room key), opening on
-    /// `bead`'s card when given, and naming the project `name` for the join page.
+    /// `bead`'s card when given, and naming the project `name` for the join page. Logged.
     pub fn invite(
         &self,
         project: &str,
@@ -1155,14 +1167,17 @@ impl Rooms {
         canvas: Option<&str>,
         role: crate::room::RoomRole,
         name: Option<&str>,
-    ) -> Result<String, String> {
-        self.new_invite(project, bead, canvas, role, name.unwrap_or_default())
-            .map(|(i, _)| i.link)
+    ) -> Result<Invite, String> {
+        let (i, _) = self.new_invite(project, bead, canvas, role, name.unwrap_or_default())?;
+        self.log_link(project, "invite", &i.id, Some(role), "withdraw the invite");
+        Ok(i)
     }
 
-    /// `invite`, with its link emailed to `to` by the relay. The address goes to the relay only
-    /// once it has said it can email, and not when everything was `stopped` by then. Asking it is
-    /// logged, with whether it said the email went.
+    /// `invite`, with its link emailed to `to` by the relay: the invite's id. The address goes to
+    /// the relay only once it has said it can email, and not when everything was `stopped` by
+    /// then. Asking it is logged, with whether it said the email went. An invite it didn't say it
+    /// sent is withdrawn, as it may have gone out all the same. That goes ahead while everything
+    /// is stopped, as `room_link_revoke` does: it only cuts people off.
     #[allow(clippy::too_many_arguments)]
     pub fn invite_by_email(
         &self,
@@ -1173,34 +1188,41 @@ impl Rooms {
         role: crate::room::RoomRole,
         name: &str,
         stopped: impl Fn() -> bool,
-    ) -> Result<EmailInvite, String> {
-        let (mut i, mailer) = self.new_invite(project, bead, canvas, role, name)?;
-        if let Some(api) = mailer.filter(|_| !stopped()) {
-            // Off the room's lock, which a slow send would hold.
-            i.sent = api.email_invite(to, &i.link, name);
-            let done = if i.sent { "email" } else { "email_unconfirmed" };
-            self.log_link(project, done, &i.id, Some(role), "withdraw the invite");
+    ) -> Result<String, String> {
+        let (i, mailer) = self.new_invite(project, bead, canvas, role, name)?;
+        let mailer = mailer.filter(|_| !stopped());
+        if self.emailed(project, mailer, to, &i, role, name) {
+            return Ok(i.id);
         }
-        Ok(i)
+        Err(match self.revoke_link(project, &i.id) {
+            // Someone used it already, so it did go out.
+            Ok(true) => return Ok(i.id),
+            Ok(false) => INVITE_NOT_EMAILED.into(),
+            Err(e) => {
+                eprintln!("yoke: couldn't withdraw an invite that wasn't emailed: {e}");
+                INVITE_NOT_WITHDRAWN.into()
+            }
+        })
     }
 
-    /// Hand the invite `id` to the host's mail app with `open`. One it doesn't take is withdrawn:
-    /// the window shows no row for it, so the host couldn't, and the relay may have emailed it
-    /// after all without saying so. That goes ahead while everything is stopped, as
-    /// `room_link_revoke` does: it only cuts people off.
-    pub fn mail_or_withdraw(
+    /// Ask `mailer`, the relay when it can email, to send invite `i` to `to`, and log that with
+    /// whether it said the email went. Called off the room's lock, which a slow send would hold.
+    fn emailed(
         &self,
         project: &str,
-        id: &str,
-        open: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
-        let opened = open();
-        if opened.is_err() {
-            if let Err(e) = self.revoke_link(project, id) {
-                eprintln!("yoke: couldn't withdraw an invite that went nowhere: {e}");
-            }
-        }
-        opened
+        mailer: Option<Api>,
+        to: &str,
+        i: &Invite,
+        role: room::RoomRole,
+        name: &str,
+    ) -> bool {
+        let Some(api) = mailer else {
+            return false;
+        };
+        let sent = api.email_invite(to, &i.link, name);
+        let done = if sent { "email" } else { "email_unconfirmed" };
+        self.log_link(project, done, &i.id, Some(role), "withdraw the invite");
+        sent
     }
 
     /// A single-use invite, not sent yet, and the room's relay when it says it can email it.
@@ -1211,15 +1233,14 @@ impl Rooms {
         canvas: Option<&str>,
         role: crate::room::RoomRole,
         name: &str,
-    ) -> Result<(EmailInvite, Option<Api>), String> {
+    ) -> Result<(Invite, Option<Api>), String> {
         if let Some(b) = bead {
             crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
         }
         self.with(project, |h, _, api| {
             let made = api.new_invite(role).and_then(|(id, secret, emails)| {
                 let link = keyless_link(h, &id, &secret, bead, canvas, role, name)?;
-                let sent = false;
-                Ok((EmailInvite { id, link, sent }, emails.then(|| api.clone())))
+                Ok((Invite { id, link }, emails.then(|| api.clone())))
             });
             (made, Vec::new())
         })
@@ -1317,19 +1338,21 @@ impl Rooms {
 
     /// Admit on `member`'s request to join: a single-use Viewer invite, emailed to them by the
     /// relay when it says it can and nothing was `stopped` by then. Their ask for the room key
-    /// under it admits them. The invite, and the address to send it to when the relay didn't.
+    /// under it admits them. An invite the relay didn't say it sent is withdrawn and the request
+    /// opened again, while everything is stopped too.
     pub fn admit_request(
         &self,
         project: &str,
         member: &str,
         name: &str,
         stopped: impl Fn() -> bool,
-    ) -> Result<(EmailInvite, String), String> {
+    ) -> Result<(), String> {
         let seen = self.links_seen(project);
         let (made, mailer) = self.with(project, |h, _, api| {
-            let role = room::RoomRole::Viewer;
             let rooms = self.join_rooms(project, api, seen);
-            let made = h.invite_requester(member, name, &rooms, || api.new_invite(role));
+            let made = h.invite_requester(member, name, &rooms, || {
+                api.new_invite(room::RoomRole::Viewer)
+            });
             let made = made.map(|i| {
                 let mailer = i.emails.then(|| api.clone());
                 (i, mailer)
@@ -1337,20 +1360,22 @@ impl Rooms {
             (made, Vec::new())
         })?;
         self.log_request(project, "admit", member, Some(&made.id), None);
-        let mut sent = false;
-        if let Some(api) = mailer.filter(|_| !stopped()) {
-            // Off the room's lock, which a slow send would hold.
-            sent = api.email_invite(&made.email, &made.link, name);
-            let done = if sent { "email" } else { "email_unconfirmed" };
-            let role = Some(room::RoomRole::Viewer);
-            self.log_link(project, done, &made.id, role, "withdraw the invite");
+        let mailer = mailer.filter(|_| !stopped());
+        let (id, link) = (made.id, made.link);
+        let invite = Invite { id, link };
+        let role = room::RoomRole::Viewer;
+        if self.emailed(project, mailer, &made.email, &invite, role, name) {
+            return Ok(());
         }
-        let invite = EmailInvite {
-            id: made.id,
-            link: made.link,
-            sent,
-        };
-        Ok((invite, made.email))
+        Err(match self.answer_request(project, member, "uninvite") {
+            Ok(()) => REQUESTER_NOT_EMAILED.into(),
+            // They used it already, so it did reach them.
+            Err(e) if e == room::REQUESTER_JOINED => return Ok(()),
+            Err(e) => {
+                eprintln!("yoke: couldn't withdraw an invite that wasn't emailed: {e}");
+                REQUESTER_NOT_REOPENED.into()
+            }
+        })
     }
 
     /// Dismiss `member`'s request to join, open it again, or undo Admit on it (`act` is
@@ -3476,8 +3501,15 @@ mod tests {
                 let mut tcp = tcp.unwrap();
                 let request = read_whole(&mut tcp);
                 let reply = if request.contains("/invites HTTP") {
-                    let made = serde_json::json!({"id": "i1", "secret": "s3cret", "role": "owner", "email": email});
+                    let role = if request.contains(r#""viewer""#) {
+                        "viewer"
+                    } else {
+                        "owner"
+                    };
+                    let made = serde_json::json!({"id": "i1", "secret": "s3cret", "role": role, "email": email});
                     json_reply("201 Created", &made.to_string())
+                } else if !request.contains("/invite-email HTTP") {
+                    json_reply("200 OK", "{}")
                 } else {
                     json_reply(sent, &format!(r#"{{"sent":{}}}"#, sent == SENT))
                 };
@@ -3508,13 +3540,21 @@ mod tests {
 
     const ADA: &str = "ada@example.com";
     const SENT: &str = "200 OK";
+    const NOT_EMAILED: &str = "Yoke couldn't email the invite, so its link was turned off. You can send a new one yourself.";
+
+    /// What the link log in `dir` says was done, in order.
+    fn link_actions(dir: &Path) -> Vec<String> {
+        let lines = link_log(dir).0;
+        let action = |l: &serde_json::Value| l["action"].as_str().unwrap().to_string();
+        lines.iter().map(action).collect()
+    }
 
     #[test]
     fn an_emailed_invite_hands_the_relay_no_key_and_is_logged_without_address_or_link() {
         let d = tempfile::tempdir().unwrap();
         let (base, asked) = mailing_relay(true.into(), SENT);
         let r = hosting(d.path(), &base);
-        let i = r
+        let id = r
             .invite_by_email(
                 "p",
                 ADA,
@@ -3525,7 +3565,7 @@ mod tests {
                 || false,
             )
             .unwrap();
-        assert_eq!((i.id.as_str(), i.sent), ("i1", true));
+        assert_eq!(id, "i1");
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 2);
         assert!(asked[0].starts_with(&format!("POST /api/rooms/{ROOM}/invites HTTP")));
@@ -3536,9 +3576,11 @@ mod tests {
         assert!(asked[1].starts_with(&format!("POST /api/rooms/{ROOM}/invite-email HTTP")));
         let body: serde_json::Value =
             serde_json::from_str(asked[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let link = body["link"].as_str().unwrap();
+        assert!(link.contains("i=s3cret") && link.contains("b=yoke-7k2.6&c=login-flow-2"));
         assert_eq!(
             body,
-            serde_json::json!({"to": ADA, "link": i.link, "project": "Site"})
+            serde_json::json!({"to": ADA, "link": link, "project": "Site"})
         );
         let key = r
             .with("p", |h, _, _| (Ok(h.room.key.clone()), Vec::new()))
@@ -3561,7 +3603,8 @@ mod tests {
     }
 
     #[test]
-    fn no_address_goes_to_a_relay_that_cant_email_or_once_everything_stopped() {
+    fn no_address_goes_to_a_relay_that_cant_email_or_once_everything_stopped_and_the_invite_is_withdrawn(
+    ) {
         for (email, stopped) in [
             (false.into(), false),
             // A relay from before it could say so.
@@ -3571,29 +3614,141 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let (base, asked) = mailing_relay(email, SENT);
             let r = hosting(d.path(), &base);
-            let i = r
-                .invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || stopped)
-                .unwrap();
-            assert!(!i.sent && i.link.contains("i=s3cret"));
-            assert_eq!(asked.lock().unwrap().len(), 1, "only the invite");
-            assert!(link_log(d.path()).0.is_empty(), "nothing was sent");
+            let refused =
+                r.invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || stopped);
+            assert_eq!(refused.err().as_deref(), Some(NOT_EMAILED));
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.len(), 2, "the invite, then its withdrawal");
+            assert!(asked[1].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/i1 HTTP")));
+            assert!(asked.iter().all(|a| !a.contains("ada")));
+            assert_eq!(link_actions(d.path()), ["withdraw"]);
         }
     }
 
     #[test]
-    fn an_email_the_relay_didnt_confirm_is_logged_as_that_and_left_to_the_mail_app() {
+    fn an_email_the_relay_didnt_confirm_is_logged_as_that_and_its_invite_withdrawn() {
         let d = tempfile::tempdir().unwrap();
         let (base, asked) = mailing_relay(true.into(), "502 Bad Gateway");
         let r = hosting(d.path(), &base);
-        let i = r
-            .invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || false)
+        let refused = r.invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || false);
+        assert_eq!(refused.err().as_deref(), Some(NOT_EMAILED));
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 3);
+        assert!(asked[2].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/i1 HTTP")));
+        assert_eq!(link_actions(d.path()), ["email_unconfirmed", "withdraw"]);
+        assert_eq!(link_log(d.path()).0[0]["undo"], "withdraw the invite");
+    }
+
+    #[test]
+    fn an_invite_that_was_neither_emailed_nor_withdrawn_says_its_link_still_works() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, _seen) = relay_routes(|line| match line {
+            l if l.contains("/invites HTTP") => json_reply(
+                "201 Created",
+                r#"{"id":"i1","secret":"s3cret","role":"owner"}"#,
+            ),
+            _ => json_reply("500 Internal Server Error", "{}"),
+        });
+        let r = hosting(d.path(), &base);
+        let refused = r.invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || false);
+        assert_eq!(
+            refused.err().as_deref(),
+            Some("Yoke couldn't email the invite, or turn off its link, which works for up to 7 days. Revoke all links, under Invite history, turns it off.")
+        );
+        assert!(link_actions(d.path()).is_empty(), "nothing was withdrawn");
+    }
+
+    #[test]
+    fn an_unconfirmed_email_whose_invite_was_used_all_the_same_counts_as_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, _) = mailing_relay(true.into(), "502 Bad Gateway");
+        let r = hosting(d.path(), &base);
+        // Asked just before the send: by the time the relay answers, someone used the invite.
+        let used = || {
+            let used = r.with("p", |h, _, _| {
+                (Ok(crate::room::tests::use_link_token(h, "i1")), Vec::new())
+            });
+            assert_eq!(used, Ok(true));
+            false
+        };
+        let sent = r.invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", used);
+        assert_eq!(sent.as_deref(), Ok("i1"));
+
+        r.with("p", |h, _, _| {
+            let asked = serde_json::from_str(&join_request("user_x", "s_own", 1)).unwrap();
+            let before = h.answers();
+            assert!(h.set_requests(vec![asked], before));
+            (Ok(()), Vec::new())
+        })
+        .unwrap();
+        let joined = || {
+            let member = Member {
+                id: "user_x".into(),
+                ..Member::default()
+            };
+            r.with("p", |h, _, _| {
+                h.room.members.push(member);
+                (Ok(()), Vec::new())
+            })
             .unwrap();
-        assert!(!i.sent && i.link.contains("i=s3cret"));
-        assert_eq!(asked.lock().unwrap().len(), 2);
-        let lines = link_log(d.path()).0;
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0]["action"], "email_unconfirmed");
-        assert_eq!(lines[0]["undo"], "withdraw the invite");
+            false
+        };
+        assert_eq!(r.admit_request("p", "user_x", "Site", joined), Ok(()));
+    }
+
+    /// Admit user_x on a relay that says it can email, answering the send with `email` and the
+    /// invite's withdrawal with `drop`: Admit's answer, whether the request waits on the host
+    /// again, and what was asked of the relay after the invite was made.
+    fn admit(email: &'static str, drop: &'static str) -> (Option<String>, bool, Vec<String>) {
+        let d = tempfile::tempdir().unwrap();
+        let (base, seen) = relay_routes(move |line| match line {
+            l if l.contains("/invites HTTP") => json_reply(
+                "201 Created",
+                r#"{"id":"i1","secret":"s3cret","role":"viewer","email":true}"#,
+            ),
+            l if l.contains("/invite-email HTTP") => {
+                json_reply(email, &format!(r#"{{"sent":{}}}"#, email == SENT))
+            }
+            l if l.starts_with("DELETE ") => json_reply(drop, "{}"),
+            _ => json_reply("200 OK", "{}"),
+        });
+        let r = hosting(d.path(), &base);
+        r.with("p", |h, _, _| {
+            let asked = serde_json::from_str(&join_request("user_x", "s_own", 1)).unwrap();
+            let before = h.answers();
+            assert!(h.set_requests(vec![asked], before));
+            (Ok(()), Vec::new())
+        })
+        .unwrap();
+        let refused = r.admit_request("p", "user_x", "Site", || false).err();
+        let open = r
+            .with("p", |h, _, _| {
+                (Ok(h.requester_invite("user_x").is_none()), Vec::new())
+            })
+            .unwrap();
+        (refused, open, seen.try_iter().skip(2).collect())
+    }
+
+    #[test]
+    fn an_admit_whose_invite_isnt_emailed_withdraws_it_and_opens_the_request_again() {
+        let send = format!("POST /api/rooms/{ROOM}/invite-email HTTP/1.1");
+        let withdraw = format!("DELETE /api/rooms/{ROOM}/invites/i1 HTTP/1.1");
+        let reopen = format!("PATCH /api/rooms/{ROOM}/join-requests/user_x HTTP/1.1");
+        assert_eq!(admit(SENT, SENT), (None, false, vec![send.clone()]));
+        let words = "Yoke couldn't email them the invite, so its link was turned off and their request is open again. You can send a new one yourself.";
+        assert_eq!(
+            admit("502 Bad Gateway", SENT),
+            (
+                Some(words.into()),
+                true,
+                vec![send.clone(), withdraw.clone(), reopen]
+            )
+        );
+        let words = "Yoke couldn't email them the invite, or open their request again. Press Undo beside their name to try again.";
+        assert_eq!(
+            admit("502 Bad Gateway", "500 Internal Server Error"),
+            (Some(words.into()), false, vec![send, withdraw])
+        );
     }
 
     #[test]
@@ -3737,6 +3892,7 @@ mod tests {
         assert_eq!(
             logged,
             [
+                line("i1", "invite", "withdraw the invite"),
                 line("i1", "withdraw", "invite them again"),
                 line("stray", "revoke", "create a new link for this role"),
             ]
@@ -3758,12 +3914,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (base, asked) = mailing_relay(true.into(), SENT);
         let r = hosting(d.path(), &base);
-        let i = r
+        let id = r
             .invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || false)
             .unwrap();
-        assert!(!r.revoke_link("p", &i.id).unwrap(), "nobody had used it");
+        assert!(!r.revoke_link("p", &id).unwrap(), "nobody had used it");
         // One already withdrawn: nothing to ask the relay, and nothing to log.
-        r.revoke_link("p", &i.id).unwrap();
+        r.revoke_link("p", &id).unwrap();
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 3);
         assert!(asked[2].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/i1 HTTP")));
@@ -3778,24 +3934,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(tokens, 0, "its link's token is forgotten");
-    }
-
-    #[test]
-    fn an_invite_the_mail_app_didnt_take_is_withdrawn() {
-        let d = tempfile::tempdir().unwrap();
-        let (base, asked) = mailing_relay(false.into(), SENT);
-        let r = hosting(d.path(), &base);
-        let i = r
-            .invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || false)
-            .unwrap();
-        r.mail_or_withdraw("p", &i.id, || Ok(())).unwrap();
-        assert_eq!(asked.lock().unwrap().len(), 1, "it opened, so it stays");
-        let refused = r.mail_or_withdraw("p", &i.id, || Err("no mail app".into()));
-        assert_eq!(refused.unwrap_err(), "no mail app");
-        let asked = asked.lock().unwrap();
-        assert_eq!(asked.len(), 2);
-        assert!(asked[1].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/i1 HTTP")));
-        assert_eq!(link_log(d.path()).0[0]["action"], "withdraw");
     }
 
     #[test]

@@ -151,6 +151,7 @@ const sharing = (p: Project) => `share the ${p.name} project`;
  *  once sign-in succeeds. A retried action passes none, so a second refusal shows its note. */
 async function run(p: Project, f: RoomAction, retry?: () => void) {
   notes.delete(p.id);
+  unsent.delete(p.id);
   retries.delete(p.id);
   unreadable.delete(p.id);
   try {
@@ -244,9 +245,8 @@ const dismissed = new Map<string, JoinRequest>();
 const answer = (p: Project, x: JoinRequest, act: "admit" | "dismiss" | "reopen" | "uninvite") =>
   runSignedIn(p, async () => {
     dismissed.delete(p.id);
-    const out = await call<{ how: "emailed" | "mail_app" } | null>("room_join_request", { id: p.id, member: x.member, act, name: p.name });
+    await call("room_join_request", { id: p.id, member: x.member, act, name: p.name }).catch(orCopyLink(p, { email: x.email, role: "viewer" }));
     if (act === "dismiss") dismissed.set(p.id, x);
-    if (out?.how === "mail_app") notes.set(p.id, `Your mail app has the invite to ${x.email}: send it from there.`);
     return call<RoomView | null>("room_view", { id: p.id });
   });
 
@@ -586,12 +586,13 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
 
 /** What the host has typed in each address box (per project and card), so a redraw keeps it. */
 const emailDrafts = new Map<string, string>();
-/** Email invites sent this session, per project, newest last: emailed by Yoke or opened in the
- *  mail app, each with its invite's id. The addresses are kept only here, not on the Mac or the relay. */
-type Emailed = { email: string; role: RoomRole; how: "emailed" | "mail_app"; invite: string };
-const sentLabel = (x: Emailed) => (x.how === "emailed" ? "Emailed" : "Mail opened");
+/** Invites made for an address this session, per project, newest last: emailed by Yoke, or copied
+ *  for the host to send, each with its invite's id. The addresses are kept only here, not on the
+ *  Mac or the relay. */
+type Emailed = { email: string; role: RoomRole; how: "emailed" | "copied"; invite: string };
+const sentLabel = (x: Emailed) => (x.how === "emailed" ? "Emailed" : "Link copied");
 const emailed = new Map<string, Emailed[]>();
-/** The invite whose Emailed or Mail opened line shows, per project, until the next one or until it is withdrawn. */
+/** The invite whose Emailed line shows, per project, until the next one or until it is withdrawn. */
 const lastEmailed = new Map<string, Emailed>();
 
 /** Stop an emailed invite's link from working, and take its row away. It doesn't remove whoever
@@ -610,6 +611,40 @@ function withdrawEmailed(p: Project, x: Emailed) {
   );
 }
 
+/** Who an invite that couldn't be emailed was for, and what it opened on. */
+type Unsent = { email: string; role: RoomRole; bead?: string; canvas?: string };
+/** Per project, the invite its note says couldn't be emailed, which the note offers as a link to copy. */
+const unsent = new Map<string, Unsent & { note: string }>();
+/** Rethrows a send's error, offering `x` as a link to copy when the invite couldn't be emailed. */
+const orCopyLink = (p: Project, x: Unsent) => (e: UiError): never => {
+  if (e.kind === "invite_not_emailed") unsent.set(p.id, { ...x, note: e.message });
+  throw e;
+};
+
+/** Make a new invite like the one that couldn't be emailed, and copy its link for the host to send. */
+function copyUnsent(p: Project, x: Unsent) {
+  const slot = clipboardSlot();
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
+      const { bead, canvas } = x;
+      let made: { id: string; link: string };
+      try {
+        made = await call<{ id: string; link: string }>("room_invite", { id: p.id, name: p.name, role: x.role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
+      } catch (e) {
+        slot.fail(e);
+        // The offer stays, under what went wrong this time.
+        unsent.set(p.id, { ...x, note: (e as UiError).message });
+        throw e;
+      }
+      edited(p.id);
+      void loadInvites(p);
+      emailed.set(p.id, [...(emailed.get(p.id) ?? []), { email: x.email, role: x.role, how: "copied", invite: made.id }]);
+      // The invite works once, so a refused copy shows it rather than losing it.
+      notes.set(p.id, (await slot.give(made.link)) ? `Invite link copied. Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
+    }),
+  );
+}
+
 /** Address boxes (per project and card) whose invite is on its way: their button reads Sending…. */
 const sending = new Set<string>();
 /** Address boxes whose invite the relay just emailed: their button reads Sent until COPIED_MS
@@ -620,8 +655,7 @@ function clearSent(key: string) {
   justSent.delete(key);
 }
 
-/** An address box and Email invite: Yoke emails the invite, or else it opens as a new message in
- *  the host's own mail app. Only a relay's send reads Sent; the mail app's says so below. */
+/** An address box and Email invite: Yoke emails the invite, or says it couldn't and offers a link. */
 function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   const key = `${p.id}\n${bead ?? ""}`;
   const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
@@ -664,11 +698,10 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
         clearSent(key);
         sending.add(key);
         render();
-        // The relay makes the invite before the mail goes out or the mail app opens: read the
-        // history either way.
-        let went: Pick<Emailed, "how" | "invite">;
+        // The relay makes the invite before the mail goes out: read the history either way.
+        let invite: string;
         try {
-          went = await call<Pick<Emailed, "how" | "invite">>("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
+          invite = await call<string>("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) }).catch(orCopyLink(p, { email, role, bead, canvas }));
         } finally {
           sending.delete(key);
           void loadInvites(p);
@@ -676,11 +709,11 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
         // Keep an address the host started typing while this one went, and don't say Sent beside it.
         const next = (emailDrafts.get(key) ?? "").trim();
         if (next === email) emailDrafts.delete(key);
-        const sent = { email, role, ...went };
+        const sent: Emailed = { email, role, how: "emailed", invite };
         // A second invite to the same address gets its own row: the first one's link still works.
         emailed.set(p.id, [...(emailed.get(p.id) ?? []), sent]);
         lastEmailed.set(p.id, sent);
-        if (went.how === "emailed" && (next === email || !next)) {
+        if (next === email || !next) {
           justSent.set(
             key,
             setTimeout(() => {
@@ -695,12 +728,12 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   return form;
 }
 
-/** The last email invite, emailed or opened in the mail app, which stays until the next one. */
+/** The last invite Yoke emailed, which stays until the next one. */
 function emailSent(p: Project): HTMLElement | null {
   const last = lastEmailed.get(p.id);
   if (!last) return null;
-  const sent = h("span", { class: "share-sent", role: "status" }, icon(Check, 14), `${last.how === "emailed" ? "Emailed to" : "Mail opened for"} ${last.email}`);
-  sent.title = last.how === "emailed" ? "Whoever opens the link first can join." : "Whoever opens the link first can join: send it only to them.";
+  const sent = h("span", { class: "share-sent", role: "status" }, icon(Check, 14), `Emailed to ${last.email}`);
+  sent.title = "Whoever opens the link first can join.";
   return sent;
 }
 
@@ -885,7 +918,11 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     void runSignedIn(p, retry);
   }), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
-  const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
+  const missed = unsent.get(p.id);
+  const copyInvite = missed && note === missed.note
+    ? tag(button("Copy invite link", () => copyUnsent(p, missed), "link"), `Copy a new single-use ${roleLabel(missed.role)} invite link to send to ${missed.email} yourself`)
+    : null;
+  const noteAttrs: Record<string, string> = retry || copyInvite ? { class: "room-note", role: "alert" } : { class: "room-note" };
   if (!r) {
     const start = button("Invite someone to this project", () => void prepareInvite(p), "link");
     // A saved room that can't be read or reopened blocks a new one until it is forgotten.
@@ -1005,7 +1042,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         x.capped ? h("p", { class: "room-held-capped muted" }, x.capped) : null,
       );
     }),
-    note ? h("div", noteAttrs, note, " ", retryControl) : null,
+    note ? h("div", noteAttrs, note, " ", copyInvite, copyInvite && retryControl ? " · " : null, retryControl) : null,
   );
   if (waiting) {
     root.setAttribute("aria-busy", "true");
