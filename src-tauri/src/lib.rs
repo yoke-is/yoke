@@ -505,6 +505,8 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // Whether this Mac's own node keeps a pairing, read from its file, for Sign out to say so.
+    "node_paired",
     // A picture, screenshot or sketch from this Mac's own files and screen: a guest's travels
     // inside their message, and the host's app checks their role when it comes.
     "chat_attach",
@@ -1179,10 +1181,17 @@ fn auth_cancel_sign_in() {
     auth::cancel_sign_in();
 }
 
+/// Sign out here; with `expected_user`, only while that person is the one signed in.
 #[tauri::command]
-async fn auth_sign_out(r: RoomsState<'_>) -> R<()> {
+async fn auth_sign_out(r: RoomsState<'_>, expected_user: Option<String>) -> R<()> {
     let r = Arc::clone(r.inner());
-    on_auth(move || r.signing_out(auth::sign_out)).await
+    on_auth(move || {
+        r.signing_out(|| match expected_user {
+            Some(user) => auth::sign_out_as(&user),
+            None => auth::sign_out(),
+        })
+    })
+    .await
 }
 
 /// Remove this Mac from `expected_user`'s account: their Memory cache here goes, and they are
@@ -8423,13 +8432,18 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
     blocking(&b, move |b| {
         let _held = node_pairing_held()?;
         let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
-        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
-        let token = auth::access_token().map_err(|_| signed_in())?;
+        // Signed in but offline, or the Keychain refused: signing in again wouldn't help.
+        let unchecked = |e| match e {
+            auth::AuthError::SignedOut => signed_in(),
+            _ => BridgeError::Refused(format!("{SIGN_IN_UNCHECKED} Try again.")),
+        };
+        let person = auth::person().map_err(unchecked)?.ok_or_else(signed_in)?;
+        let token = auth::access_token().map_err(unchecked)?;
         let home = store::home();
         // The node's own pairing, which it read with its signature check: server.json alone
         // could name another of the person's Macs, and Unpair would revoke that one.
         let (server, node) = node_local::paired(&yoked::contract::dir(&home))
-            .map_err(BridgeError::Failed)?
+            .map_err(BridgeError::Refused)?
             .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
         // The person's sign-in goes only to a relay the app trusts, never to one a file names.
         if !relay::trusted(&server, &relay::base()) {
@@ -8438,13 +8452,20 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
             )
             .into());
         }
-        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Failed)?;
+        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Refused)?;
         if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
             applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
         }
         Ok(())
     })
     .await
+}
+
+/// Whether this Mac's node keeps a pairing with a server, for Sign out and Remove this Mac to say
+/// so: None when that can't be read. Read from the node's file, so the node needn't run.
+#[tauri::command]
+fn node_paired() -> Option<bool> {
+    yoked::pairing::Paired::kept(&yoked::contract::dir(&store::home()))
 }
 
 /// The signed-in person's Macs on Yoke's server, each online or not; this Mac's marked.
@@ -10322,6 +10343,7 @@ pub fn run() {
             node_agent_start,
             node_macs,
             node_pair,
+            node_paired,
             node_unpair,
             node_agent_stop,
             node_agents,
