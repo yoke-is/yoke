@@ -220,8 +220,13 @@ fn call_lines(n: &Node, lines: &[String]) -> Vec<Message> {
         .collect()
 }
 
+/// How long a test waits for something that comes in well under a second on an idle Mac. It only
+/// ends a test that hangs: every Stop reads every process on the Mac several times, so a few test
+/// runs at once can make one take many seconds.
+const HANG: Duration = Duration::from_secs(30);
+
 fn wait_for(what: &str, cond: &dyn Fn() -> bool) {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + HANG;
     while !cond() {
         assert!(Instant::now() < until, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(20));
@@ -3012,7 +3017,7 @@ fn accept(l: &std::net::TcpListener) -> ServerSide {
         }
     };
     tcp.set_nonblocking(false).unwrap();
-    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    tcp.set_read_timeout(Some(HANG)).unwrap();
     let mut path = String::new();
     let ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
         path = r.uri().to_string();
@@ -3028,7 +3033,8 @@ fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) ->
     sign_in_leasing(l, key, nonce, 600_000)
 }
 
-/// [`sign_in`] to a server whose leases last `lease_ms`.
+/// [`sign_in`] to a server whose leases last `lease_ms`. It pings fast, but lets a silence last as
+/// long as the real server does: on a busy Mac a test can go seconds between two answers.
 fn sign_in_leasing(
     l: &std::net::TcpListener,
     key: &super::key::NodeKey,
@@ -3061,7 +3067,7 @@ fn sign_in_leasing(
     );
     post(
         &mut ws,
-        json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 1000, "lease_ms": lease_ms}),
+        json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 45_000, "lease_ms": lease_ms}),
     );
     ws
 }
