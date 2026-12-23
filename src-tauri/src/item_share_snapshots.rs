@@ -63,14 +63,18 @@ fn tasks_unread(error: impl std::fmt::Display) -> String {
 const PILLS_WAIT: Duration = Duration::from_secs(2);
 
 /// The project's name and its tasks as Yoke last read them, for a link made while someone waits.
-/// A fresh read takes `bd` seconds, and minutes on a busy Mac.
-fn held_beads(bridge: &KitchenBridge, project: &str) -> Result<(String, Vec<Bead>), String> {
+/// A fresh read takes `bd` seconds, and minutes on a busy Mac. With whether they are known to be
+/// all the project has now.
+fn held_beads(bridge: &KitchenBridge, project: &str) -> Result<(String, Vec<Bead>, bool), String> {
     let project = bridge.store().get_project(project).map_err(tasks_unread)?;
-    let beads = match beads::held(bridge, &project) {
-        Some(beads) => beads,
-        None => beads::list_within(bridge, &project, PILLS_WAIT).map_err(tasks_unread)?,
+    let (beads, current) = match beads::held(bridge, &project) {
+        Some(held) => held,
+        None => {
+            let read = beads::list_within(bridge, &project, PILLS_WAIT).map_err(tasks_unread)?;
+            (read, true)
+        }
     };
-    Ok((project.name, beads))
+    Ok((project.name, beads, current))
 }
 
 fn project_beads(bridge: &KitchenBridge, project: &str) -> Result<(String, Vec<Bead>), String> {
@@ -98,7 +102,11 @@ pub fn task_snapshot(
 ) -> Result<Snapshot, String> {
     let held = held_beads(bridge, project)
         .ok()
-        .and_then(|(name, beads)| Some((name, snapshot_from_beads(&beads, target)?)));
+        .and_then(|(name, beads, current)| {
+            let mut snapshot = snapshot_from_beads(&beads, target)?;
+            snapshot.more.ids_incomplete = !current;
+            Some((name, snapshot))
+        });
     let (name, mut snapshot) = match held {
         Some(found) => found,
         None => {
@@ -289,8 +297,9 @@ pub fn shared_message(
 ) -> Result<Snapshot, String> {
     let mut snapshot = message_snapshot(target, title, text)?;
     match held_beads(bridge, project) {
-        Ok((name, beads)) => {
+        Ok((name, beads, current)) => {
             snapshot.more.project = shown_name(&name);
+            snapshot.more.ids_incomplete = !current;
             snapshot.more.id_prefixes =
                 crate::item_share_ids::prefixes(beads.iter().map(|b| b.id.as_str()));
             Ok(message_from_beads(snapshot, &beads))
@@ -374,6 +383,7 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
             task_counts,
             refs,
             id_prefixes: crate::item_share_ids::prefixes(beads.iter().map(|b| b.id.as_str())),
+            ids_incomplete: false,
         },
     })
 }

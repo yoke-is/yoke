@@ -128,6 +128,10 @@ pub struct More {
     /// Hide sensitive data finds an id the item names even without a pill. Never sealed.
     #[serde(skip)]
     pub id_prefixes: Vec<String>,
+    /// `id_prefixes` came from a list that may be out of date, so Hide sensitive data masks any
+    /// word shaped like an id. Never sealed.
+    #[serde(skip)]
+    pub ids_incomplete: bool,
 }
 
 #[derive(Clone, Serialize, PartialEq, Debug)]
@@ -857,8 +861,10 @@ impl Shares {
         shares[at].visibility = visibility;
         shares[at].hide = hide;
         shares[at].pending_visibility = None;
-        // Sealed for the audience before this change.
-        shares[at].full = None;
+        // Sealed for the audience before this change; one put back as it was still owes it.
+        if before != visibility || before_hide != hide {
+            shares[at].full = None;
+        }
         if let Some((snapshot, hidden)) = sent {
             let who = shares[at].who.clone();
             self.send_full(
@@ -1201,6 +1207,7 @@ fn snapshot_bytes(
                 .chain(more.refs.iter().map(|r| r.id.as_str())),
             more.id_prefixes.iter().map(String::as_str),
         )
+        .or_any(more.ids_incomplete)
         .with_epics(
             own.filter(|_| snapshot.kind == Kind::Epic)
                 .into_iter()
@@ -1781,6 +1788,20 @@ mod tests {
     }
 
     #[test]
+    fn hiding_masks_an_id_of_a_prefix_the_held_tasks_may_lack() {
+        let (target, mut snapshot) = sensitive(Kind::Message);
+        snapshot.text = "See newapp-zo7py.".into();
+        snapshot.more.id_prefixes = vec!["yoke".into()];
+        let hide = redaction(Visibility::Anyone, true, &None, &[], &[]);
+        let sealed = |snapshot: &Snapshot| {
+            String::from_utf8(snapshot_bytes(&target, snapshot, &[], &hide).unwrap().0).unwrap()
+        };
+        assert!(sealed(&snapshot).contains("newapp-zo7py"));
+        snapshot.more.ids_incomplete = true;
+        assert!(sealed(&snapshot).contains("See task-•••."));
+    }
+
+    #[test]
     fn a_links_address_is_given_before_the_relay_has_the_item_and_never_changes() {
         for (visibility, hide) in [(Visibility::Members, true), (Visibility::Anyone, true)] {
             let dir = tempfile::tempdir().unwrap();
@@ -1986,6 +2007,59 @@ mod tests {
             opened["text"], CONTENT,
             "beside the hidden copy it was sealed with"
         );
+    }
+
+    #[test]
+    fn a_link_put_back_for_anyone_after_a_failed_change_still_owes_members_the_full_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve_every(
+            5,
+            |at, _| match at {
+                0 => reply("201 Created", ""),
+                1 | 2 => reply("503 Service Unavailable", "{}"),
+                _ => reply("204 No Content", ""),
+            },
+            true,
+        );
+        let store = Shares::new(dir.path().into());
+        let (target, selected) = item(Kind::Message, CONTENT);
+        store
+            .create(
+                PROJECT,
+                &target,
+                &selected,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let change = |visibility| {
+            store.set_visibility(
+                PROJECT,
+                &target,
+                visibility,
+                true,
+                &|| unreachable!(),
+                &room,
+                &api,
+                &|| true,
+            )
+        };
+        assert!(change(Visibility::Members).is_err());
+        assert!(
+            store.unsent().unwrap().is_empty(),
+            "not while a change is unconfirmed"
+        );
+        change(Visibility::Anyone).unwrap();
+        store
+            .send_again(PROJECT, &target, &room, &api, &|| true)
+            .unwrap();
+        let sent: Vec<_> = (0..5).map(|_| incoming(&requests)).collect();
+        assert!(sent[4].starts_with("PUT ") && sent[4].contains("/full"));
+        assert_eq!(body(&sent[4]), body(&sent[1]));
+        assert!(store.unsent().unwrap().is_empty());
     }
 
     #[test]
