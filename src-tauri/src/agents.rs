@@ -142,8 +142,13 @@ pub fn session(
     }
     args.extend(["--", cook]);
     match b.kitchen_call(&k.host, &k.name, &args) {
-        Ok(out) => serde_json::from_str(&out)
-            .map(crate::transcripts::Read::Turns)
+        Ok(out) => serde_json::from_str::<crate::transcripts::Turns>(&out)
+            .map(|turns| {
+                crate::transcripts::Read::Turns(crate::transcripts::Turns {
+                    since: since.map(Into::into),
+                    ..turns
+                })
+            })
             .map_err(|e| BridgeError::Parse(format!("kitchen transcript: {e}"))),
         Err(e) if without_transcripts(&e) => Ok(peek(b, project, cook, true)?.lines.into()),
         Err(e) => Err(e),
@@ -2632,6 +2637,7 @@ mod tests {
         )
         .unwrap();
         let turns = Read::Turns(Turns {
+            since: Some("s1:4".into()),
             turns: vec![Turn {
                 role: "assistant".into(),
                 text: "Done.".into(),

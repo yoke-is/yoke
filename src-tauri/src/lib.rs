@@ -6034,9 +6034,13 @@ fn sessions_of(
         .take_while(|_| std::time::Instant::now() < until && !stopped())
         .filter_map(|a| {
             let since = cursors.get(&a.name).map(String::as_str);
-            agents::session(b, p, &a.name, since)
-                .ok()
-                .map(|read| (a.name.clone(), read))
+            match agents::session(b, p, &a.name, since) {
+                Ok(read) => Some((a.name.clone(), read)),
+                Err(e) => {
+                    applog::write(&format!("Memory: {}'s session wasn't read: {e}", a.name));
+                    None
+                }
+            }
         })
         .collect())
 }
@@ -10414,6 +10418,30 @@ mod tests {
     }
 
     #[test]
+    fn each_agents_session_is_read_from_where_its_last_read_ended() {
+        use crate::transcripts::{capture, Read, Turns};
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            rig.dir.path().join("transcript.json"),
+            r#"{"turns":[],"cursor":"s1:9"}"#,
+        )
+        .unwrap();
+        let read = || super::sessions_of(&rig.bridge, &p, d.path(), 0, &|| false).unwrap();
+        let first = read();
+        assert!(!first.is_empty());
+        capture(d.path(), &p.id, first, 1).unwrap();
+        let resumed = |(_, r): &(String, Read)| matches!(r, Read::Turns(Turns { since: Some(c), .. }) if c == "s1:9");
+        assert!(read().iter().all(resumed));
+        let last = rig.calls().pop().unwrap();
+        assert!(
+            last.contains(&"--since".to_string()) && last.contains(&"s1:9".to_string()),
+            "{last:?}"
+        );
+    }
+
+    #[test]
     fn memory_sends_each_turn_an_agent_said_once_and_nothing_from_before_its_first_read() {
         use crate::transcripts::{cursors, Read, Turn, Turns};
         let d = tempfile::tempdir().unwrap();
@@ -10433,7 +10461,7 @@ mod tests {
                 || {
                     let said = said.borrow();
                     let since = cursors(d.path(), "p1").get("eng1").cloned();
-                    let from = since.map_or(said.len(), |c| c.parse().unwrap());
+                    let from = (since.as_ref()).map_or(said.len(), |c| c.parse().unwrap());
                     let turn = |(role, text): &(&str, String)| Turn {
                         role: role.to_string(),
                         text: text.clone(),
@@ -10441,6 +10469,7 @@ mod tests {
                     Ok(vec![(
                         "eng1".into(),
                         Read::Turns(Turns {
+                            since,
                             turns: said[from..].iter().map(turn).collect(),
                             cursor: Some(said.len().to_string()),
                         }),

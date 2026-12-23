@@ -49,6 +49,9 @@ impl From<Vec<String>> for Read {
 /// Asked without a cursor it gives no turns, so what was said before the first read never goes.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Turns {
+    /// The cursor these were asked with.
+    #[serde(skip)]
+    pub since: Option<String>,
     pub turns: Vec<Turn>,
     pub cursor: Option<String>,
 }
@@ -319,6 +322,10 @@ pub fn capture<R: Into<Read>>(
                 (fresh, false)
             }
             Read::Turns(t) => {
+                // Another read from the same place was kept first; this one holds the same turns.
+                if t.since.as_ref() != log.cursors.get(&cook) {
+                    continue;
+                }
                 log.seen.remove(&cook);
                 if let Some(cursor) = t.cursor {
                     log.cursors.insert(cook.clone(), cursor);
@@ -599,6 +606,30 @@ mod tests {
             !raw.contains(first) && !raw.contains(rest),
             "neither half is kept: {raw}"
         );
+    }
+
+    #[test]
+    fn two_reads_from_the_same_place_keep_its_turns_once() {
+        let d = tempfile::tempdir().unwrap();
+        let read = |since: Option<&str>, text: &str, cursor: &str| {
+            let turn = Turn {
+                role: "assistant".into(),
+                text: text.into(),
+            };
+            let turns = Turns {
+                since: since.map(Into::into),
+                turns: vec![turn],
+                cursor: Some(cursor.into()),
+            };
+            capture(d.path(), "P", vec![("eng1".into(), Read::Turns(turns))], 1).unwrap();
+        };
+        read(None, "one", "s:1");
+        read(Some("s:1"), "two", "s:2");
+        // Another read that began at the same place ends later, and one older still.
+        read(Some("s:1"), "two", "s:2");
+        read(None, "one", "s:1");
+        assert_eq!(events(d.path(), "P").len(), 2);
+        assert_eq!(cursors(d.path(), "P")["eng1"], "s:2");
     }
 
     #[test]
