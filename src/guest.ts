@@ -346,7 +346,7 @@ function joinForm(joined: () => void): HTMLElement {
     // The invite on screen at the click: one that opens Yoke during sign-in waits for its own click.
     const invite = link.value;
     if (browserGuest) {
-      try { await call("web_prepare_invite", { link: invite }); }
+      try { await call("web_prepare_invite", { link: invite }); joinError = null; }
       catch (error) { joinError = (error as UiError).message; render(); return; }
     }
     signedIn("join this project", () => void submit(invite));
@@ -407,8 +407,17 @@ const back = (step: WebStart) => button("Back", () => toStep(step), "link web-ba
 
 /** Sign in without joining. A link in the invite box is there again after the sign-in page. */
 async function signInKeepingLink() {
-  // Refused when the box holds no readable invite: then there is nothing to keep.
-  await call("web_prepare_invite", { link: linkField().value, join: false }).catch(() => {});
+  const link = linkField().value;
+  try {
+    await call("web_prepare_invite", { link, join: false });
+  } catch (error) {
+    // Say so while the box is on screen: signing in would lose the link without a word.
+    if (webStep === "join" && link.trim()) {
+      joinError = `${(error as UiError).message} To sign in without it, clear the box.`;
+      return render();
+    }
+  }
+  joinError = null;
   startSignIn();
 }
 
@@ -621,10 +630,14 @@ async function refreshGuest() {
     hostWasOnline = v.host_online;
     void import("./canvas/live").then((m) => m.guestHostOnline(v.host_online));
   }
+  const began = Date.now();
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus>("kitchen_status", { id: v.room })]);
   if (state.joined?.room !== room || (browserGuest && state.selected !== room)) return;
   if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
-  if (status.status === "fulfilled") state.status.set(v.room, status.value);
+  if (status.status === "fulfilled") {
+    state.status.set(v.room, status.value);
+    state.statusReadAt?.set(v.room, began);
+  }
   render();
   // What was missed while away comes in frame by frame, and only the last says what still holds. A
   // busy room is never quiet, though, so this waits 10 s at most.

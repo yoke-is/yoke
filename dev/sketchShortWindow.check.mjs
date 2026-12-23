@@ -22,7 +22,6 @@ async function run(name, browser) {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
     await media.waitFor();
-    await media.scrollIntoViewIfNeeded();
     await media.locator('img').hover();
     await media.getByRole('button', { name: 'Annotate' }).click();
     await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
@@ -42,6 +41,20 @@ async function run(name, browser) {
     assert.ok((await box(page, '.vc-box')).bottom <= height, `${label}: the message box is in view`);
     return { keep, sketch };
   };
+
+  // Beside the channels list and the Agents panel the message box is narrow. An open sketch takes the
+  // chat's width instead, so its drawing tools can all be picked.
+  for (const width of [1100, 1150, 1200]) {
+    const { page, errors } = await open(width, 860, { quote: false });
+    assert.ok(await page.locator('.thread-box > .channels').isVisible() && await page.locator('aside.panel').isVisible(), `${name} ${width}: the channels list and the Agents panel are showing`);
+    for (const tool of ['selection', 'rectangle', 'eraser']) {
+      const picker = page.locator('.inline-sketch label', { has: page.locator(`[data-testid="toolbar-${tool}"]`) });
+      assert.ok(await reaches(picker), `${name} ${width}: the ${tool} tool takes a click`);
+    }
+    await page.screenshot({ path: `${out}/${name}-sketch-tools-${width}.png` });
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
 
   for (const [width, height] of [[1280, 860], [1280, 1000], [760, 860]]) {
     const label = `${name} ${width}x${height}`;

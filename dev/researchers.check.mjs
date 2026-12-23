@@ -34,11 +34,12 @@ try {
   if (tag === 'after') {
     // Another person's agents may come before the lead's group; the researchers follow the lead.
     const lead = rows.findIndex((r) => r.name === 'Dragon');
-    assert.deepEqual(rows.slice(lead, lead + 3).map((r) => r.name), ['Dragon', 'researcher 1', 'researcher 2']);
+    // A working researcher shows its task, as any agent does; an idle one its name.
+    assert.deepEqual(rows.slice(lead, lead + 3).map((r) => r.name || r.caret), ['Dragon', 'Details for researcher 1', 'researcher 2']);
     assert.ok(rows[lead + 1].child && rows[lead + 2].child, 'researchers sit under the lead');
-    assert.ok(rows[lead + 1].pill, 'a working researcher shows its name and its task pill');
-    const name = panel.locator('li.agent .name', { hasText: 'researcher 1' });
-    assert.ok(await name.evaluate((el) => el.scrollWidth <= el.clientWidth), 'researcher 1 is shown whole');
+    assert.ok(rows[lead + 1].pill, 'a working researcher shows its task pill');
+    const name = panel.locator('li.agent .name', { hasText: 'researcher 2' });
+    assert.ok(await name.evaluate((el) => el.scrollWidth <= el.clientWidth), 'researcher 2 is shown whole');
   }
   assert.deepEqual(errors, []);
 } finally {

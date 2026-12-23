@@ -107,13 +107,100 @@ pub struct BeadDetail {
     pub comments: Vec<Comment>,
 }
 
-/// Each project's latest bead list, under the `store_key` it was read at, with its version.
-pub(crate) type ListCache = std::collections::HashMap<String, (Vec<u8>, String, Vec<Bead>)>;
+/// Each project's latest bead list.
+pub(crate) type ListCache = std::collections::HashMap<String, CachedList>;
+
+/// The latest list of each project whose store has no `store_key` (on another Mac, or on a Dolt
+/// server), for [`held`] alone: nothing tells whether such a list is still current.
+pub(crate) type UnkeyedLists = std::collections::HashMap<String, Vec<Bead>>;
+
+pub(crate) struct CachedList {
+    /// The `store_key` the list was read at.
+    key: Vec<u8>,
+    /// `writes_to` the project's folder when its read started.
+    writes: OwnWrites,
+    /// When its bd run started: a list from an earlier run never replaces it.
+    started: std::time::Instant,
+    read: std::time::Instant,
+    version: String,
+    beads: Vec<Bead>,
+}
+
+/// How long a list goes on being shown (`recent`, `list_since`) after someone other than this app changed the store. Agents
+/// write every few seconds, and a full list takes bd 20 s or more on a busy Mac, so reading it
+/// again after each of their writes kept the store's lock busy for everyone. A write of this
+/// app's own ends it at once (`wrote`), so the window never shows a change it made undone.
+pub(crate) const LIST_GAP: Duration = Duration::from_secs(30);
+
+/// A folder and how many writes of this app's own to its store have ended. A list read at one is
+/// never reused at another, whether Yoke wrote since or the project's folder changed.
+type OwnWrites = (std::path::PathBuf, u64);
+
+/// This app's own writes to each folder's store, counted as each one ends.
+static WRITES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, u64>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Says this app may have written to the store in `folder`, so no list read before now answers
+/// the next read.
+pub(crate) fn wrote(folder: &std::path::Path) {
+    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    *writes.entry(folder.to_path_buf()).or_default() += 1;
+}
+
+fn writes_to(folder: &std::path::Path) -> OwnWrites {
+    let writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let count = writes.get(folder).copied().unwrap_or_default();
+    (folder.to_path_buf(), count)
+}
 
 /// Every bead in the project, closed ones included. A local project whose bd store hasn't
-/// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run).
+/// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run). For
+/// a read that decides what to write; one that only shows the tasks uses [`recent`], and a
+/// background look nobody waits on [`list_in_turn`].
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
-    Ok(list_since(b, project, None)?.1.unwrap_or_default())
+    list_within(b, project, READ_TIMEOUT)
+}
+
+/// [`list`] for a background look: a list running since before the latest write finishes first, so
+/// the two don't wait on the store's lock together. [`list`] shares one from after it.
+pub fn list_in_turn(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
+    let runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
+    let running = runs.get(&project.id).cloned();
+    drop(runs);
+    let folder = std::path::Path::new(&project.folder);
+    if let Some(run) = running {
+        let shared = run.key.is_some() && run.key == store_key(folder);
+        if !shared || run.writes != writes_to(folder) {
+            let _ = run.wait(READ_TIMEOUT);
+        }
+    }
+    list(b, project)
+}
+
+/// [`list`] for showing: when only others changed the store, the last list, for up to `LIST_GAP`.
+pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<Vec<Bead>> {
+    Ok(list_since_within(b, project, None, timeout, true)?
+        .1
+        .unwrap_or_default())
+}
+
+/// The last list Yoke read of `project`, however old, without waiting for `bd`: the Board keeps it
+/// near current while the project is open. None until one is read, and for a project whose tasks
+/// aren't in a bd store. With whether the store is known to be as it was when the list was read.
+pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, bool)> {
+    // A project moved to another task store leaves its last bd list behind.
+    if !matches!(TaskStore::for_project(b.store(), &project.id), Ok(None)) {
+        return None;
+    }
+    let folder = std::path::Path::new(&project.folder);
+    let key = project.is_local().then(|| store_key(folder)).flatten();
+    let Some(key) = key else {
+        let lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
+        return lists.get(&project.id).map(|beads| (beads.clone(), false));
+    };
+    let lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
+    (lists.get(&project.id)).map(|c| (c.beads.clone(), c.key == key))
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.
@@ -303,18 +390,19 @@ fn transfer_tasks_with(
 /// The list's version, and the list itself unless the caller already holds that version
 /// (`known`): an unchanged list of a few thousand beads is ~2 MB the window needn't parse
 /// again. The version is a hash of bd's answer, so a store change that leaves the answer
-/// as it was is still "unchanged", and any change to it is a new version.
+/// as it was is still "unchanged", and any change to it is a new version. For showing, as
+/// [`recent`] is.
 pub fn list_since(
     b: &KitchenBridge,
     project: &Project,
     known: Option<&str>,
 ) -> Result<(String, Option<Vec<Bead>>)> {
-    list_since_within(b, project, known, READ_TIMEOUT)
+    list_since_within(b, project, known, READ_TIMEOUT, true)
 }
 
 /// [`list`], giving up after `timeout` when bd has to run, for a read a send shouldn't wait on.
 pub fn list_within(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<Vec<Bead>> {
-    Ok(list_since_within(b, project, None, timeout)?
+    Ok(list_since_within(b, project, None, timeout, false)?
         .1
         .unwrap_or_default())
 }
@@ -324,6 +412,7 @@ fn list_since_within(
     project: &Project,
     known: Option<&str>,
     timeout: Duration,
+    recent: bool,
 ) -> Result<(String, Option<Vec<Bead>>)> {
     if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
         let tasks = store.list()?;
@@ -332,25 +421,28 @@ fn list_since_within(
         let held = known == Some(version.as_str());
         return Ok((version, (!held).then_some(tasks)));
     }
-    // Taken before bd runs: a write that lands during the run changes the key, so the next
-    // read runs bd again instead of keeping a list from before that write.
-    let key = project
-        .is_local()
-        .then(|| store_key(std::path::Path::new(&project.folder)))
-        .flatten();
+    // Both taken before bd runs: a write that lands during the run changes the key, and this
+    // app's own also the count, so a list from before that write isn't kept as current.
+    let folder = std::path::Path::new(&project.folder);
+    let writes = writes_to(folder);
+    let key = project.is_local().then(|| store_key(folder)).flatten();
+    let unkeyed = key.is_none();
     if let Some(key) = &key {
         let cached = b
             .bead_lists
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&project.id)
-            .filter(|(k, _, _)| k == key)
-            .map(|(_, version, beads)| {
-                let held = known == Some(version.as_str());
+            .filter(|c| {
+                c.key == *key
+                    || (recent && c.writes == writes && c.read.elapsed() < b.bead_list_gap)
+            })
+            .map(|c| {
+                let held = known == Some(c.version.as_str());
                 (
-                    version.clone(),
-                    is_idle(beads),
-                    (!held).then(|| beads.clone()),
+                    c.version.clone(),
+                    is_idle(&c.beads),
+                    (!held).then(|| c.beads.clone()),
                 )
             });
         if let Some((version, idle, beads)) = cached {
@@ -358,25 +450,47 @@ fn list_since_within(
             return Ok((version, beads));
         }
     }
-    let out = shared_list(b, project, key.as_deref(), timeout)?;
+    let (out, run) = shared_list(b, project, key, writes, timeout, recent)?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
     let mut lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
-    match key {
-        Some(key) => lists.insert(project.id.clone(), (key, version.clone(), beads.clone())),
-        None => lists.remove(&project.id),
-    };
+    let newer = (lists.get(&project.id)).is_some_and(|kept| kept.started > run.started);
+    match &run.key {
+        Some(_) if newer => {}
+        Some(key) => {
+            lists.insert(
+                project.id.clone(),
+                CachedList {
+                    key: key.clone(),
+                    writes: run.writes.clone(),
+                    started: run.started,
+                    read: std::time::Instant::now(),
+                    version: version.clone(),
+                    beads: beads.clone(),
+                },
+            );
+        }
+        None => {
+            lists.remove(&project.id);
+        }
+    }
     let held = known == Some(version.as_str());
+    if unkeyed {
+        let mut lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
+        lists.insert(project.id.clone(), beads.clone());
+    }
     Ok((version, (!held).then_some(beads)))
 }
 
 /// A `bd list` of one project that every read of it arriving while it runs waits on.
-#[derive(Default)]
 pub(crate) struct ListRun {
-    /// The project's store key when the run started: only a read with the same key shares it,
-    /// and a read with none (a store whose writes can't be seen) never does.
+    /// The project's store key when the run started. A read with none (a store whose writes can't
+    /// be seen) never shares a run.
     key: Option<Vec<u8>>,
+    /// `writes_to` the project's folder when the run started.
+    writes: OwnWrites,
+    started: std::time::Instant,
     answer: std::sync::Mutex<Option<Result<String>>>,
     done: std::sync::Condvar,
 }
@@ -385,6 +499,16 @@ pub(crate) struct ListRun {
 pub(crate) type ListRuns = std::collections::HashMap<String, std::sync::Arc<ListRun>>;
 
 impl ListRun {
+    fn new(key: Option<Vec<u8>>, writes: OwnWrites) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            key,
+            writes,
+            started: std::time::Instant::now(),
+            answer: Default::default(),
+            done: Default::default(),
+        })
+    }
+
     fn finished(&self) -> bool {
         self.answer
             .lock()
@@ -428,32 +552,39 @@ impl Drop for Settles {
 }
 
 /// bd's answer to `list --json --all --limit 0`, the heaviest read bd serves. For a project on
-/// this Mac, one run at a time per project and store `key`, and every read that comes while it
-/// runs shares its answer instead of queueing its own run on the store's lock. The run has a
-/// thread of its own with `READ_TIMEOUT`, so a read with a shorter timeout gives up without
-/// ending it for the others. A read whose key differs (a write landed since the run started),
-/// or that has none, runs bd itself. A project on another Mac runs bd for each read, as before.
+/// this Mac, reads that come while one runs share its answer instead of each queueing a run on the
+/// store's lock. The run has a thread of its own with `READ_TIMEOUT`, so a read with a shorter
+/// timeout gives up without ending it for the others. A read runs bd itself when it has no `key`,
+/// when a write of this app's own ended since the run started (`writes`), or, unless it is
+/// `recent`, when anyone's did (`key` differs). A project on another Mac runs bd for each
+/// read, as before. The answer comes with its run, whose key and count are what it may be kept
+/// under: this read's own can be newer than the list.
 fn shared_list(
     b: &KitchenBridge,
     project: &Project,
-    key: Option<&[u8]>,
+    key: Option<Vec<u8>>,
+    writes: OwnWrites,
     timeout: Duration,
-) -> Result<String> {
+    recent: bool,
+) -> Result<(String, std::sync::Arc<ListRun>)> {
     const ARGS: [&str; 5] = ["list", "--json", "--all", "--limit", "0"];
     if project.kitchen.host != crate::store::LOCAL {
-        return bd_within(b, project, &ARGS, timeout);
+        let run = ListRun::new(key, writes);
+        return Ok((bd_within(b, project, &ARGS, timeout)?, run));
     }
     let (run, starts) = {
         let mut runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
         match runs.get(&project.id) {
-            Some(run) if key.is_some() && run.key.as_deref() == key && !run.finished() => {
+            Some(run)
+                if key.is_some()
+                    && (run.key == key || (recent && run.key.is_some()))
+                    && run.writes == writes
+                    && !run.finished() =>
+            {
                 (run.clone(), false)
             }
             _ => {
-                let run = std::sync::Arc::new(ListRun {
-                    key: key.map(<[u8]>::to_vec),
-                    ..Default::default()
-                });
+                let run = ListRun::new(key, writes);
                 runs.insert(project.id.clone(), run.clone());
                 (run, true)
             }
@@ -488,7 +619,7 @@ fn shared_list(
             runs.remove(&project.id);
         }
     }
-    answer
+    Ok((answer?, run))
 }
 
 /// A version for one answer of `bd list`. Only compared within this run of the app.
@@ -599,10 +730,11 @@ fn has_ready_work(beads: &[Bead]) -> bool {
     })
 }
 
-/// Whether nothing above or below `b` among `beads` keeps it from an agent: it isn't held for one
-/// reading, and it has no open child, since what is left of a split task is in its children.
+/// Whether nothing above or below `b` among `beads` keeps it from an agent, nor `b` being an idea,
+/// which is for people to think over: it isn't held for one reading, and it has no open child, since what is left of a split task is in its children.
 pub(crate) fn clear_to_take(b: &Bead, beads: &[Bead]) -> bool {
-    !held_for_one_reading(b, beads)
+    !crate::ideas::is_idea(b)
+        && !held_for_one_reading(b, beads)
         && !beads
             .iter()
             .any(|c| c.status != "closed" && c.parent.as_deref() == Some(b.id.as_str()))
@@ -998,7 +1130,8 @@ pub fn last_comments(
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>> {
-    Ok(last_comments_in(b, project, &list(b, project)?, ids))
+    let listed = recent(b, project, READ_TIMEOUT)?;
+    Ok(last_comments_in(b, project, &listed, ids))
 }
 
 /// `last_comments` for a list already read, whose comment counts say which tasks to read again.
@@ -1139,7 +1272,7 @@ pub fn blocked_comments(
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, Option<Vec<Comment>>>> {
-    let counts: std::collections::HashMap<String, u64> = list(b, project)?
+    let counts: std::collections::HashMap<String, u64> = recent(b, project, READ_TIMEOUT)?
         .into_iter()
         .filter_map(|bead| Some((bead.id, bead.comment_count?)))
         .collect();
@@ -1375,6 +1508,65 @@ fn memory_server(
         return Ok(None);
     }
     moved_to(b, project, servers)
+}
+
+/// Adds an open task called `title`, described by `words`, that carries `labels` from the start, so
+/// no reader sees it without them. Returns its id. An add that may have happened without saying so
+/// is `Unconfirmed`: asking again could add a second.
+pub(crate) fn add_labelled(
+    b: &KitchenBridge,
+    project: &Project,
+    title: &str,
+    words: &str,
+    labels: &[&str],
+    actor: &str,
+) -> Result<String> {
+    reaching(b, |moved| {
+        add_labelled_with(b, project, title, words, labels, actor, moved)
+    })
+}
+
+fn add_labelled_with(
+    b: &KitchenBridge,
+    project: &Project,
+    title: &str,
+    words: &str,
+    labels: &[&str],
+    actor: &str,
+    moved: &Moved,
+) -> Result<String> {
+    if TaskStore::for_project(b.store(), &project.id)?.is_some() {
+        return Err(BridgeError::Refused(
+            "Yoke can't add ideas where this project keeps its tasks.".into(),
+        ));
+    }
+    if let Some(server) = moved_to(b, project, moved.servers)? {
+        let id = project_tasks::board::add_labelled(server.as_ref(), title, words, labels)?;
+        (moved.catch_up)(project);
+        return Ok(id);
+    }
+    // `=` keeps text that starts with `-` the flag's value.
+    let args = [
+        "create",
+        &format!("--title={title}"),
+        &format!("--description={words}"),
+        "--type",
+        "task",
+        "--labels",
+        &labels.join(","),
+        "--silent",
+        "--actor",
+        actor,
+    ];
+    let said = bd(b, project, &args).map_err(|e| match e {
+        BridgeError::Timeout(why) | BridgeError::Unreachable(why) => BridgeError::Unconfirmed(why),
+        e => e,
+    })?;
+    // A notice may come before the id, which is the last line.
+    let id = said.trim().lines().last().unwrap_or_default().trim();
+    check_bead_id(id)
+        .map_err(|_| BridgeError::Unconfirmed("bd didn't say what it added".into()))?;
+    Ok(id.to_string())
 }
 
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
@@ -2009,12 +2201,10 @@ fn github_sync(
     wait: Duration,
 ) -> Result<(Option<GithubSync>, Option<String>)> {
     let argv = bd_argv(project, &["github", "sync", "--json"])?;
-    let out = match b.run(
-        &project.kitchen.host,
-        Some(&project.folder),
-        &argv,
-        wait,
-    ) {
+    let ran = b.run(&project.kitchen.host, Some(&project.folder), &argv, wait);
+    // One that failed or ran out of time can still have written.
+    wrote(std::path::Path::new(&project.folder));
+    let out = match ran {
         Ok(out) => out,
         Err(BridgeError::Timeout(_)) => {
             return Err(BridgeError::Refused(format!(
@@ -2108,11 +2298,18 @@ fn bd_within(
     timeout: Duration,
 ) -> Result<String> {
     let argv = bd_argv(project, args)?;
-    answer(
-        args[0],
-        b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout)?,
-    )
+    let out = b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout);
+    // One that failed or ran out of time can still have written.
+    if !READS.contains(&args[0]) {
+        wrote(std::path::Path::new(&project.folder));
+    }
+    answer(args[0], out?)
 }
+
+/// The bd commands this app runs that never write. Any other counts as a write (`wrote`).
+const READS: [&str; 8] = [
+    "blocked", "comments", "history", "list", "memories", "ready", "show", "where",
+];
 
 fn bd_argv(project: &Project, args: &[&str]) -> Result<Vec<String>> {
     if project.folder.is_empty() {
@@ -2238,7 +2435,7 @@ mod tests {
 
     #[test]
     fn a_bead_list_run_dropped_without_an_answer_answers_with_an_error() {
-        let run = std::sync::Arc::new(ListRun::default());
+        let run = ListRun::new(None, Default::default());
         drop(Settles(run.clone()));
         assert_eq!(
             run.wait(Duration::ZERO),
@@ -2246,7 +2443,7 @@ mod tests {
                 "bd list: ended without an answer".into()
             ))
         );
-        let answered = std::sync::Arc::new(ListRun::default());
+        let answered = ListRun::new(None, Default::default());
         let settles = Settles(answered.clone());
         answered.finish(Ok("[]".into()));
         drop(settles);
@@ -3701,6 +3898,46 @@ mod tests {
     }
 
     #[test]
+    fn a_github_sync_that_stops_partway_still_shows_what_it_moved() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/p/.dolt/noms");
+        std::fs::create_dir_all(&noms).unwrap();
+        std::fs::write(noms.join("manifest"), "root-1").unwrap();
+        std::fs::write(
+            folder.join(".beads/metadata.json"),
+            r#"{"backend":"dolt","dolt_mode":"embedded"}"#,
+        )
+        .unwrap();
+        // A stand-in bd: `github` pulls a task into the store, then fails; `list` answers it.
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            "#!/bin/sh\nm=.beads/embeddeddolt/p/.dolt/noms/manifest\nif [ \"$1\" = github ]; then echo root-2 > $m; echo 'Error: rate limited' >&2; exit 1; fi\necho \"[{\\\"id\\\":\\\"$(cat $m)\\\"}]\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let mut b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.bead_list_gap = Duration::from_secs(3600);
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let kitchen = crate::store::KitchenRef {
+            host: crate::store::LOCAL.into(),
+            name: String::new(),
+        };
+        let project = b
+            .store()
+            .add_project("p", folder.to_str().unwrap(), kitchen)
+            .unwrap();
+        let shown = || recent(&b, &project, READ_TIMEOUT).unwrap()[0].id.clone();
+        assert_eq!(shown(), "root-1");
+        let wait = Duration::from_secs(60);
+        assert!(sync_within(&b, &project.id, storage::Tasks::Beads, wait).is_err());
+        assert_eq!(shown(), "root-2");
+    }
+
+    #[test]
     fn a_github_sync_says_what_moved_or_why_it_stopped() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
@@ -3940,6 +4177,47 @@ mod tests {
         assert_eq!(task["labels"], serde_json::json!(["ui", "ux"]));
         assert_eq!(task["metadata"], serde_json::json!({ "team": "x" }));
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_labelled_task_in_a_moved_project_is_made_on_its_server_with_its_labels() {
+        let (rig, p, server) = on_server(true);
+        let servers = the(&server);
+        let add = || {
+            let moved = reach(&servers);
+            add_labelled_with(
+                &rig.bridge,
+                &p,
+                "Pocket",
+                "Words",
+                &["yoke:idea", "discussion"],
+                "Pat",
+                &moved,
+            )
+        };
+        let id = add().unwrap();
+        let made = server.task(&id);
+        assert_eq!(made["title"], "Pocket");
+        assert_eq!(made["description"], "Words");
+        assert_eq!(
+            made["labels"],
+            serde_json::json!(["yoke:idea", "discussion"])
+        );
+        server.refuse("viewer");
+        assert!(matches!(add(), Err(BridgeError::Refused(_))));
+        assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn an_add_that_may_have_happened_is_unconfirmed() {
+        let (rig, p, _) = on_server(false);
+        let add = || add_labelled(&rig.bridge, &p, "Pocket", "", &["yoke:idea"], "Pat");
+        rig.kitchen_cases("  create) echo 'note: syncing'; echo p-9 ;;");
+        assert_eq!(add().unwrap(), "p-9");
+        rig.kitchen_cases("  create) echo 'all done here' ;;");
+        assert!(matches!(add(), Err(BridgeError::Unconfirmed(_))));
+        rig.kitchen_cases("  create) echo no >&2; exit 1 ;;");
+        assert!(matches!(add(), Err(BridgeError::Failed(_))));
     }
 
     #[test]

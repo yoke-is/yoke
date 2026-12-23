@@ -58,7 +58,10 @@ pub trait Host {
     /// The host's own name, to notice a person @-mentioning them.
     fn name(&self) -> String;
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
+    /// The tasks to show: they can be `beads::LIST_GAP` behind what others changed.
     fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
+    /// The tasks as they are now, for a command that decides a write from one.
+    fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     fn thread(&self, project: &str) -> Result<Vec<Event>, String>;
     /// A message from the host to the project's Concierge.
     fn send(&self, project: &str, text: &str) -> Result<(), String>;
@@ -67,6 +70,11 @@ pub trait Host {
     /// The desktop board's comment: on the bead, and passed to the Concierge.
     fn comment(&self, project: &str, bead: &str, text: &str) -> Result<(), String>;
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String>;
+    /// A held agent's screen, to find what it waits on: past what Yoke clears by itself. An answer
+    /// is checked against `screen`, so it never meets a key of Yoke's own.
+    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
+        self.screen(project, agent)
+    }
     /// Press `key` in `agent`'s pane while `expect` is on its screen.
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
     /// The global stop, as the phone asked for it, and where it got within
@@ -248,7 +256,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let mut prompts = Vec::new();
             let mut unread = agents.is_err();
             for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
-                match host.screen(&id, &a.name) {
+                match host.held_screen(&id, &a.name) {
                     // An optional offer or tip waits on nobody: the phone isn't told of it.
                     Ok(s) => prompts.extend(asks::prompt(&s).filter(|p| !p.optional).map(|p| {
                         let p = p.answerable(|| a.backend.clone());
@@ -791,7 +799,7 @@ impl Control {
                     return refuse("No such project on this Mac.");
                 }
                 let Some(card) = host
-                    .beads(&project)
+                    .beads_now(&project)
                     .ok()
                     .and_then(|bs| bs.into_iter().find(|b| b.id == bead))
                 else {
@@ -1293,8 +1301,17 @@ impl Host for AppHost {
             .map(|s| s.agents)
             .map_err(|e| e.to_string())
     }
-    fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+    fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
         crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
+    }
+    fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+        crate::beads::recent(
+            &self.bridge,
+            &self.project(project)?,
+            crate::beads::READ_TIMEOUT,
+        )
+        .map(crate::ideas::without)
+        .map_err(|e| e.to_string())
     }
     fn thread(&self, project: &str) -> Result<Vec<Event>, String> {
         self.threads
@@ -1366,6 +1383,11 @@ impl Host for AppHost {
     }
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
         crate::agents::peek(&self.bridge, &self.project(project)?, agent, false)
+            .map(|s| s.lines)
+            .map_err(|e| e.to_string())
+    }
+    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
+        crate::codex_update::screen(&self.bridge, &self.project(project)?, agent)
             .map(|s| s.lines)
             .map_err(|e| e.to_string())
     }
@@ -2174,7 +2196,11 @@ mod tests {
     struct Fake {
         agents: RefCell<serde_json::Value>,
         beads: RefCell<serde_json::Value>,
+        /// The tasks as an agent has since changed them, which `beads` doesn't show yet.
+        changed: RefCell<Option<serde_json::Value>>,
         screen: RefCell<String>,
+        /// Reads to find a held agent's prompt, which can press a key of Yoke's own.
+        held_reads: RefCell<usize>,
         thread: RefCell<Vec<Event>>,
         calls: RefCell<Vec<String>>,
         fail_beads: RefCell<bool>,
@@ -2222,6 +2248,12 @@ mod tests {
             }
             Ok(serde_json::from_value(self.beads.borrow().clone()).unwrap())
         }
+        fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+            match self.changed.borrow().clone() {
+                Some(now) => Ok(serde_json::from_value(now).unwrap()),
+                None => self.beads(project),
+            }
+        }
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(self.thread.borrow().clone())
         }
@@ -2252,6 +2284,10 @@ mod tests {
                 return Err("kitchen peek failed".into());
             }
             Ok(self.screen.borrow().lines().map(String::from).collect())
+        }
+        fn held_screen(&self, p: &str, agent: &str) -> Result<Vec<String>, String> {
+            *self.held_reads.borrow_mut() += 1;
+            self.screen(p, agent)
         }
         fn press(&self, p: &str, agent: &str, expect: &str, key: &str) -> Result<(), String> {
             if *self.fail_press.borrow() {
@@ -2437,6 +2473,9 @@ mod tests {
             Ok(Vec::new())
         }
         fn beads(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
+            Ok(Vec::new())
+        }
+        fn beads_now(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
             Ok(Vec::new())
         }
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
@@ -3121,6 +3160,7 @@ mod tests {
         // Still up on the next read: no second ask, no second notify.
         let again = c.tick(&h);
         assert!(!kinds(&again).contains(&"ask") && !kinds(&again).contains(&"notify"));
+        assert_eq!(*h.held_reads.borrow(), 2);
 
         let out = c.on_frame(
             cmd(
@@ -3136,6 +3176,8 @@ mod tests {
             h.calls(),
             ["press P eng1 1 expect=Do you want to run this?"]
         );
+        // The answer's own look at the screen presses nothing but the answer.
+        assert_eq!(*h.held_reads.borrow(), 2);
         let closed = out
             .iter()
             .find(|f| f.kind == "ask")
@@ -3426,6 +3468,30 @@ mod tests {
         let out = c.on_frame(cmd(&c, 2, "s2", start("yoke-2")), &h);
         assert_eq!(acks(&c, &out)[0]["status"], "done");
         assert_eq!(h.calls(), ["move P yoke-2 in_progress"]);
+    }
+
+    #[test]
+    fn the_phone_moves_a_task_from_where_it_is_now_not_where_it_was_shown() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let task = |id: &str, status: &str, who: Option<&str>| serde_json::json!({"id": id, "title": "T", "status": status, "issue_type": "task", "assignee": who, "labels": []});
+        *h.beads.borrow_mut() =
+            serde_json::json!([task("yoke-1", "open", None), task("yoke-2", "open", None)]);
+        *h.changed.borrow_mut() = Some(serde_json::json!([
+            task("yoke-1", "open", Some("eng1")),
+            task("yoke-2", "closed", None)
+        ]));
+        let mv = |b: &str, to: &str| serde_json::json!({"op": "move", "project": "P", "bead": b, "to": to});
+        let out = c.on_frame(cmd(&c, 1, "m1", mv("yoke-1", "in_progress")), &h);
+        assert_eq!(
+            acks(&c, &out)[0]["status"],
+            "done",
+            "eng1 has just taken it"
+        );
+        c.on_frame(cmd(&c, 2, "m2", mv("yoke-2", "backlog")), &h);
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["undo"]["to"], "done", "it was closed since");
     }
 
     #[test]

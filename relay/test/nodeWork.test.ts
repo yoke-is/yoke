@@ -226,7 +226,7 @@ it("closes a task finished before its Stop arrived, and keeps stopped one whose 
     await conn.take(t);
     await p.api(p.host, "POST", `/tasks/${t}/stop`, {});
   }
-  expect((await conn.say("finish", { task: finished, fence: 1 })).status).toBe(200);
+  expect(await conn.say("finish", { task: finished, fence: 1 })).toEqual({ status: 200, body: { task: finished, stopped: true } });
   expect((await conn.say("stopped", { task: ended, fence: 1, outcome: "already_finished" })).status).toBe(200);
   for (const t of [finished, ended]) {
     expect((await about(p, t)).at(-1)).toEqual(["stop", p.host.user, { outcome: "already_finished", node: m.node }]);
@@ -245,6 +245,51 @@ it("sends a Stop to a connected Mac at once", async () => {
   await conn.take(task);
   await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
   expect(await conn.until("leases")).toMatchObject({ stops: [{ task, fence: 1 }] });
+});
+
+it("sends a Mac the Stops of work it took in a project it no longer follows", async () => {
+  const p = await project();
+  const [now, later, third, away] = [await newTask(p), await newTask(p), await newTask(p), await newTask(p)];
+  const m = await mac(p.host, p);
+  const conn = await m.open();
+  for (const t of [now, later, third, away]) await conn.take(t);
+  conn.send({ type: "detach", project: p.room });
+  conn.send({ type: "ping" });
+  await conn.until("pong");
+  // The project goes on telling it, not only the first time.
+  for (const t of [now, later]) {
+    await p.api(p.host, "POST", `/tasks/${t}/stop`, {});
+    const told = await conn.until("leases", (m) => (m.stops as Msg[]).some((s) => s.task === t));
+    expect(told).toMatchObject({ project: p.room, stops: [{ task: t, fence: 1 }] });
+    expect((await conn.say("stopped", { task: t, fence: 1, outcome: "cancelled" })).status).toBe(200);
+  }
+  conn.ws.close(1000);
+  // It goes away while it follows the project, so a change there tells it no more. Back without
+  // following it, it is told again.
+  const followed = await m.open();
+  followed.ws.close(1000);
+  await vi.waitFor(async () => {
+    await newTask(p);
+    expect(await sql(p, (s) => s.exec("SELECT * FROM node_subs").toArray())).toEqual([]);
+  }, { timeout: 3000, interval: 50 });
+  const again = await m.open(false);
+  await vi.waitFor(async () => expect(await sql(p, (s) => s.exec("SELECT * FROM node_subs").toArray())).toHaveLength(1), { timeout: 3000, interval: 20 });
+  await p.api(p.host, "POST", `/tasks/${third}/stop`, {});
+  expect(await again.until("leases")).toMatchObject({ stops: [{ task: third, fence: 1 }] });
+  expect((await again.say("stopped", { task: third, fence: 1, outcome: "cancelled" })).status).toBe(200);
+  again.ws.close(1000);
+  // Away when it is stopped, and its lease long over when it is back.
+  await p.api(p.host, "POST", `/tasks/${away}/stop`, {});
+  await runOut(p, away);
+  const back = await m.open(false);
+  expect(await back.until("leases")).toMatchObject({ project: p.room, stops: [{ task: away, fence: 1 }] });
+  expect((await back.say("stopped", { task: away, fence: 1, outcome: "unconfirmed" })).status).toBe(200);
+  expect((await p.api(p.host, "POST", `/tasks/${away}/allow`, {})).status).toBe(200);
+  // With nothing left to answer there, it is told of nothing more, and the project stops asking.
+  const told = back.got.length;
+  await newTask(p);
+  await vi.waitFor(async () => expect(await sql(p, (s) => s.exec("SELECT * FROM node_subs").toArray())).toEqual([]), { timeout: 3000, interval: 20 });
+  expect(back.got.slice(told).filter((m) => m.type === "leases")).toEqual([]);
 });
 
 it("lets only whoever put the task here and the agent's owner stop it or allow it again", async () => {
@@ -287,6 +332,18 @@ it("lets the project's creator allow stopped work only once neither person who c
   expect((await about(p, stopped)).at(-1)).toEqual(["stop.lifted", p.host.user, { agent: "app" }]);
 });
 
+it("says which ping it answers, and none when a Stop comes unasked", async () => {
+  const p = await project();
+  const task = await newTask(p);
+  const conn = await (await mac(p.host, p)).open();
+  await conn.take(task);
+  const leases = () => conn.got.filter((m) => m.type === "leases");
+  conn.send({ type: "ping", id: 7, held: [{ project: p.room, task, fence: 1 }] });
+  await vi.waitFor(() => expect(leases()).toEqual([{ type: "leases", project: p.room, lost: [], stops: [], ping: 7 }]));
+  await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+  await vi.waitFor(() => expect(leases()[1]).toEqual({ type: "leases", project: p.room, lost: [], stops: [{ task, fence: 1 }] }));
+});
+
 it("takes no work from a Viewer's Mac or one of someone not let in, but hears how a Stop ended", async () => {
   const p = await project();
   const ada = await p.member("ada");
@@ -307,6 +364,46 @@ it("takes no work from a Viewer's Mac or one of someone not let in, but hears ho
   // Nothing is noted of a project they can't work in.
   const hub = env.NODES.get(env.NODES.idFromName(wim.user));
   expect(await runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT * FROM work").toArray())).toEqual([]);
+});
+
+it("still tells a Mac of a Stop that comes after its lease ran out in a project it no longer follows", async () => {
+  const p = await project();
+  const task = await newTask(p);
+  const conn = await (await mac(p.host, p)).open();
+  await conn.take(task);
+  conn.send({ type: "detach", project: p.room });
+  conn.send({ type: "ping" });
+  await conn.until("pong");
+  await runOut(p, task);
+  await runDurableObjectAlarm(p.stub);
+  expect(await shown(p, task)).toMatchObject({ status: "open", assignee: null });
+  // A change after the lease ran out is when the hub asks what the Mac has left.
+  await newTask(p);
+  await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+  expect(await conn.until("leases")).toMatchObject({ project: p.room, stops: [{ task, fence: 1 }] });
+  expect((await conn.say("stopped", { task, fence: 1, outcome: "already_finished" })).status).toBe(200);
+  expect((await p.api(p.host, "POST", `/tasks/${task}/allow`, {})).status).toBe(200);
+});
+
+it("ends the Stop of work whose lease ran out while its Mac was away, once that Mac is removed", async () => {
+  const p = await project();
+  const task = await newTask(p);
+  const m = await mac(p.host, p);
+  const conn = await m.open();
+  await conn.take(task);
+  conn.ws.close(1000);
+  await runOut(p, task);
+  await runDurableObjectAlarm(p.stub);
+  const left = vi.spyOn(Room.prototype, "nodeLeft");
+  const removed = vi.spyOn(Room.prototype, "nodeRemoved");
+  await m.open();
+  await vi.waitFor(() => expect(left).toHaveBeenCalled(), { timeout: 3000 });
+  await Promise.all(left.mock.results.map((r) => r.value));
+  expect((await call(p.host, "DELETE", `/api/nodes/${m.node}`)).status).toBe(200);
+  await vi.waitFor(() => expect(removed).toHaveBeenCalled(), { timeout: 3000 });
+  await Promise.all(removed.mock.results.map((r) => r.value));
+  await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+  expect((await p.api(p.host, "POST", `/tasks/${task}/allow`, {})).status).toBe(200);
 });
 
 it("puts back a removed Mac's work and ends its Stops as unconfirmed, even when the project was down", async () => {

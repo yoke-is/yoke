@@ -62,6 +62,8 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?media`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const b = page.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
+  // It came in a progress update, which folds into one line once the answer is in.
+  await page.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
   await b.scrollIntoViewIfNeeded();
   const bBar = b.locator('[role="toolbar"]');
   console.log('option B toolbar:', (await bBar.ariaSnapshot()).replace(/\n\s*/g, ' | '));
