@@ -24,6 +24,10 @@ const isHidden = id => hiddenIds && /^hidden-[0-9]{1,4}$/.test(id);
 /** The id of the item this page shows: only it can be opened by the page's own link. */
 let ownId = null;
 
+/** What a reply is about on an audit log's page, whose item comes as a message with one of these ids
+ *  (`audit_page_id` in item_shares.rs). */
+const AUDIT = { 'audit:log': 'Reply on the shared audit log', 'audit:entry': 'Reply on a shared audit log entry' };
+
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
 const shown = text => (blurred && text.includes('\uE000') ? redactedParts(text, document) : [text]);
@@ -156,20 +160,21 @@ async function readItem(key, token) {
   actions.replaceChildren();
   session = member === true ? token ?? null : null;
   // As the host's Yoke puts it (`reply_context` in item_shares.rs).
-  replyContext = 'Reply on the shared ' + item.kind + (itemTarget(item) ? ' ' + item.id : '');
+  replyContext = AUDIT[item.id] ?? 'Reply on the shared ' + item.kind + (itemTarget(item) ? ' ' + item.id : '');
   offerReply(key, !!token, member === true && !!session);
   // The sign-in tab says where a reader who isn't a member stands, so it waits for this read.
   if (member !== true && token) asker.reading = offerRequest(token, false);
   const target = itemTarget(item);
-  if (!target) return;
+  // Nothing opens the audit log in Yoke, but a member can still reply about it.
+  if (!target && !AUDIT[item.id]) return;
   // Yoke for Mac is signed in with its own account and opens the item only in a project it has, so
   // whoever is signed in on this page, or no one, it goes straight there.
-  offerApp(target);
+  if (target) offerApp(target);
   // Only the reply that asked for the sign-in, unchanged since, posts without another press.
   const draft = document.querySelector('.reply textarea')?.value.trim();
   if (postAfterSignIn && session && posting && draft === posting.text) void post(key);
   postAfterSignIn = false;
-  if (!main.dataset.webApp) return;
+  if (!target || !main.dataset.webApp) return;
   if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
   else if (!token) offerSignIn(key, false);
   else if (!standingNote()) status.textContent = 'This account isn\'t a member of this project. Ask a project member to add you.';

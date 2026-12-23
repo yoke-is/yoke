@@ -13,7 +13,7 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
   const args = raw as { id: string; target: { kind: string; id: string }; visibility?: unknown; hide?: unknown };
   const hide = args.hide !== false;
   const { id, target } = args;
-  if (!id || !target?.id || !["message", "task", "epic"].includes(target.kind))
+  if (!id || !target?.id || !["message", "task", "epic", "audit"].includes(target.kind))
     throw new Error("mock: invalid share target");
   const key = JSON.stringify([id, target.kind, target.id]);
   const current = links.get(key);
@@ -39,8 +39,8 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
     case "item_share_visibility": {
       if (!current) throw new Error("mock: no shared link");
       const visibility = visibilityOf(args.visibility);
-      // As the Mac does: a message's link sealed again for anyone is a new link.
-      const again = target.kind === "message" && visibility === "anyone" && (current.visibility !== visibility || current.hide !== hide);
+      // As the Mac does: a message's or an audit link sealed again for anyone is a new link.
+      const again = ["message", "audit"].includes(target.kind) && visibility === "anyone" && (current.visibility !== visibility || current.hide !== hide);
       const url = again ? current.url.replace(/\/[0-9a-f]{32}#/, `/${randomHex()}#`) : current.url;
       const link: SecretShareLink = { ...current, url, visibility, hide, made_before: current.made_before && !again && visibility === "anyone" };
       links.set(key, link);

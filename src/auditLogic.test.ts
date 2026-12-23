@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalText, auditMarkdown, auditRows, brokenText, linkedMessage, linkText, type AuditEntry } from "./auditLogic";
+import { approvalText, auditMarkdown, auditRows, brokenText, linkedMessage, linkText, peopleIn, sharedEntry, sharedLog, type AuditEntry } from "./auditLogic";
 
 const entry = (over: Partial<AuditEntry>): AuditEntry => ({
   id: "e", at: 1, project: "p", kind: "message", action: "DROdio asked dragon in p", actor: { name: "DROdio", kind: "person" },
@@ -75,5 +75,45 @@ describe("audit log rows", () => {
     expect(brokenText({ broken_at: null, entries: [] })).toBeNull();
     expect(brokenText({ broken_at: 2, entries: [entry({}), entry({}), entry({})] })).toMatch(/from entry 3 of 3/);
     expect(brokenText({ broken_at: 2, entries: [entry({}), entry({})] })).toMatch(/after its last entry/);
+  });
+});
+
+describe("audit log links", () => {
+  const many = (n: number) => ({ broken_at: null, entries: Array.from({ length: n }, (_, i) => entry({ id: `e${i}`, action: `Step ${i}`, link: undefined })) });
+
+  it("holds the newest entries that fit, and says how many of how many", () => {
+    const log = many(2000);
+    const text = sharedLog(log, auditRows(log), () => "", 5, 1000);
+    const shown = text.split("\n").filter((l) => l.startsWith("- "));
+    expect(shown[0]).toContain("Step 1999");
+    expect(shown.length).toBeGreaterThan(5);
+    expect(shown.length).toBeLessThan(30);
+    expect(text).toContain(`The newest ${shown.length} of 2,000 entries, newest first.`);
+    expect(sharedLog(many(1), auditRows(many(1)), () => "", 5)).toContain(" 1 entry, newest first.");
+  });
+
+  it("stays under what one link can hold for a log of any length", () => {
+    const log = many(20000);
+    const sealed = new TextEncoder().encode(JSON.stringify(sharedLog(log, auditRows(log), () => "#Général", 5))).length;
+    expect(sealed).toBeGreaterThan(140_000);
+    expect(sealed).toBeLessThan(155_000);
+  });
+
+  it("says a log that doesn't check out doesn't, in both kinds of link", () => {
+    const log = { ...many(3), broken_at: 1 };
+    const rows = auditRows(log);
+    for (const text of [sharedLog(log, rows, () => "", 5), sharedEntry(log, rows[0], () => "").text]) expect(text).toContain("This log doesn't check out from entry 2 of 3");
+  });
+
+  it("leaves a key whole, unescaped and on one line, for the Mac to find", () => {
+    const log = { broken_at: null, entries: [entry({ action: "Used\nghp_AB_CD*EF", link: undefined })] };
+    expect(sharedEntry(log, auditRows(log)[0], () => "").title).toBe("Used ghp_AB_CD*EF");
+  });
+
+  it("names an entry's people, and no agent asking in its own name", () => {
+    expect(peopleIn(entry({ actor: { name: "Megan", kind: "person" }, agent: "dragon", agent_owner: { name: "Dana" }, requester: "Omar", accountable: "DROdio", approval: { mode: "withdrawn_by", name: "Zoe" } })))
+      .toEqual(["Megan", "Dana", "Omar", "DROdio", "Zoe"]);
+    expect(peopleIn(entry({ approval: { mode: "yolo", by: "Ana" } }))).toEqual(["DROdio", "Ana"]);
+    expect(peopleIn(entry({ actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon" }))).toEqual([]);
   });
 });

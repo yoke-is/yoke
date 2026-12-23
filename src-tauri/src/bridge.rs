@@ -8143,8 +8143,8 @@ esac
 
     #[test]
     fn a_link_is_made_from_the_held_bead_list_without_waiting_for_bd() {
-        use crate::item_share_snapshots::{shared_message, task_snapshot};
-        use crate::item_shares::{Kind, Target};
+        use crate::item_share_snapshots::{audit_snapshot, shared_message, task_snapshot};
+        use crate::item_shares::{Kind, Target, WHOLE_LOG};
         let (rig, local, manifest) = embedded_project(Duration::from_secs(3600));
         let folder = rig.dir.path().join("far");
         fs::create_dir_all(&folder).unwrap();
@@ -8165,6 +8165,20 @@ esac
             assert_eq!(snapshot.more.refs[0].id, bead, "with its task pills");
             assert!(!snapshot.more.id_prefixes.is_empty(), "what Hide masks by");
             assert!(snapshot.more.ids_incomplete, "a prefix may be new since");
+            let words = format!("- First\n  about {bead}\n- Second");
+            let audit = |id, text: &str| {
+                let target = target(Kind::Audit, id);
+                audit_snapshot(&rig.bridge, &p.id, &target, "T".into(), text.into())
+            };
+            let entry = audit("e1", &words).unwrap();
+            assert_eq!(entry.more.refs[0].id, bead);
+            assert!(!entry.more.id_prefixes.is_empty(), "what Hide masks by");
+            assert!(entry.more.ids_incomplete);
+            let log = audit(WHOLE_LOG, &words).unwrap();
+            assert_eq!(log.text, words, "every line, as the window made it");
+            assert_eq!(log.more.project, entry.more.project);
+            assert!(log.more.project.is_some() && log.more.refs.is_empty());
+            assert!(audit("e1", " ").is_err());
             let task = task_snapshot(&rig.bridge, &p.id, &target(Kind::Task, &bead)).unwrap();
             assert!(task.more.ids_incomplete);
             assert_eq!(lists_run(&rig), before, "neither ran bd");

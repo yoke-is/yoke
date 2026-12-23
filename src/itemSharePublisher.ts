@@ -1,6 +1,7 @@
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
 import { call, showNotice, state } from "./app";
+import { WHOLE_LOG } from "./auditLogic";
 import { writeClipboard } from "./components/copyButton";
 import { rereadMadeBefore } from "./components/madeBeforeHide";
 import { openSecretShare, type SecretShareLink } from "./components/secretShare";
@@ -11,11 +12,12 @@ import { signedIn, signedInPerson, signInAgain } from "./signin";
 
 type SelectedItem = {
   project: string;
-  kind: "message" | "task" | "epic";
+  kind: "message" | "task" | "epic" | "audit";
   id: string;
   title: string;
   text: string;
   author?: string;
+  people?: string[];
 };
 
 function canShare(project: string): boolean {
@@ -65,7 +67,7 @@ function copyWhenMade(): { give: (url: string | null) => void; copied: Promise<b
 
 export const itemSharePublisher = {
   canShare,
-  open({ project, kind, id, title, text, author }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
+  open({ project, kind, id, title, text, author, people = [] }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
     if (!canShare(project) || !opener.isConnected) return Promise.resolve(false);
     const opening = ++latestOpen;
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
@@ -106,14 +108,15 @@ export const itemSharePublisher = {
           return call<T>(command, { ...item, ...extra }).finally(() => void rereadMadeBefore());
         };
         // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
+        const audit = kind !== "audit" ? {} : { audit: id === WHOLE_LOG ? "log" as const : "entry" as const };
         const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
         // What the Mac seals the item from: a message's own words and sender, and the names the project
         // answers to, so Hide sensitive data shows the host and agents and hides the project's people.
         const words = () => {
           const { who, names } = mentionTable(project);
-          return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
+          return { title, text, who, people: [...new Set([...names, ...people])], ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
-        openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
+        openSecretShare({ title, ...copies, ...audit, link: link ?? undefined, membersApart }, {
           addressLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>

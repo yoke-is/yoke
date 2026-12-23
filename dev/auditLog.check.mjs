@@ -1,4 +1,5 @@
-// Headless check: its pills, Show, Download and older entries work, Project details opens the project's Audit log, newest first, and a guest
+// Headless check: its pills, Show, Download and older entries work, its links open the Share dialog,
+// Project details opens the project's Audit log, newest first, and a guest
 // is offered no Audit log.
 //   python3 scripts/check-ui.py -- node dev/auditLog.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -97,6 +98,33 @@ try {
   await page.screenshot({ path: `${out}/audit-log-agent.png` });
   assert.deepEqual(errors, []);
   await page.close();
+
+  // A link to the log, then one to an entry, from the open dialog.
+  const links = await open('?audit=long&signedin=1&relay=up');
+  await openAudit(links.facts);
+  const shareLog = links.page.locator('.dialog .audit-share');
+  await shareLog.click();
+  const share = links.page.getByRole('dialog', { name: 'Share a secret link' });
+  const visibility = share.getByRole('combobox', { name: 'Visibility' });
+  await share.getByRole('textbox', { name: 'Secret link' }).waitFor();
+  assert.equal(await visibility.inputValue(), 'members');
+  await links.page.screenshot({ path: `${out}/audit-share-log-members.png` });
+  await visibility.selectOption('anyone');
+  await share.getByText('Anyone with the link sees who did what').waitFor();
+  assert.equal(await share.getByRole('checkbox').count(), 0, 'the log has no Hide sensitive data');
+  await links.page.screenshot({ path: `${out}/audit-share-log-anyone.png` });
+  await share.getByRole('button', { name: 'Close' }).click();
+  await links.page.locator('.audit-row').nth(5).getByRole('button', { name: 'Secret link' }).click();
+  await share.getByRole('textbox', { name: 'Secret link' }).waitFor();
+  assert.equal(await visibility.inputValue(), 'members', "the log's choice isn't the next link's");
+  await visibility.selectOption('anyone');
+  await share.getByText('Made a new link for this.').waitFor();
+  assert.equal(await share.getByRole('checkbox').isChecked(), true, 'an entry hides sensitive data');
+  await links.page.screenshot({ path: `${out}/audit-share-entry.png` });
+  await share.getByRole('button', { name: 'Close' }).click();
+  await links.page.locator('.dialog .audit-log').waitFor();
+  assert.deepEqual(links.errors, []);
+  await links.page.close();
 
   // A guest's chat has no Project details; whatever it shows, it has no Audit log.
   const guest = await open('?mode=guest&relay=up', false);

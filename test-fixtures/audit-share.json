@@ -1,0 +1,138 @@
+{
+  "log": {
+    "broken_at": null,
+    "entries": [
+      {
+        "id": "01MAFAAAAAAAAAAAAAAAAAAAA1",
+        "at": 1,
+        "project": "p",
+        "kind": "message",
+        "action": "Hollis Quent asked otter in p",
+        "actor": {
+          "name": "Hollis Quent",
+          "kind": "person"
+        },
+        "agent": "otter",
+        "agent_owner": {
+          "name": "Hollis Quent"
+        },
+        "requester": "Hollis Quent",
+        "approval": {
+          "mode": "not_required"
+        },
+        "credential": "unknown",
+        "retention": "keep",
+        "prev": "",
+        "link": "message:01MAFBBBBBBBBBBBBBBBBBBBB1"
+      },
+      {
+        "id": "01MAFAAAAAAAAAAAAAAAAAAAA2",
+        "at": 2,
+        "project": "p",
+        "kind": "approval",
+        "action": "Hollis Quent approved otter working on this for Dana Example",
+        "actor": {
+          "name": "Dana Example",
+          "kind": "person",
+          "id": "user_dana"
+        },
+        "agent": "otter",
+        "agent_owner": {
+          "name": "Rowan Fakename"
+        },
+        "accountable": "Hollis Quent",
+        "requester": "Dana Example",
+        "approval": {
+          "mode": "rule",
+          "by": "Hollis Quent",
+          "rule": "deploys with ghp_AAAA_AAAAAAAAAAAAAAAAAAAAAAA, mail maple@example.com"
+        },
+        "credential": "unknown",
+        "retention": "keep",
+        "prev": "",
+        "link": "message:01MAFBBBBBBBBBBBBBBBBBBBB2"
+      },
+      {
+        "id": "01MAFAAAAAAAAAAAAAAAAAAAA3",
+        "at": 3,
+        "project": "p",
+        "kind": "message",
+        "action": "Hollis Quent asked vale in 01M9HVYV5NYG2WAZ2W2D2HCSFW",
+        "actor": {
+          "name": "Hollis Quent",
+          "kind": "person"
+        },
+        "agent": "vale",
+        "requester": "Hollis Quent",
+        "credential": "unknown",
+        "retention": "keep",
+        "prev": "",
+        "link": "message:01MAFBBBBBBBBBBBBBBBBBBBB3"
+      }
+    ]
+  },
+  "channels": {
+    "channels": [
+      {
+        "id": "general",
+        "name": "General",
+        "at": 0
+      },
+      {
+        "id": "board",
+        "name": "Board room",
+        "at": 0,
+        "people": [
+          "user_x"
+        ]
+      },
+      {
+        "id": "launch",
+        "name": "Launch",
+        "at": 0
+      }
+    ],
+    "placed": {
+      "01MAFBBBBBBBBBBBBBBBBBBBB1": "board",
+      "01MAFBBBBBBBBBBBBBBBBBBBB2": "launch"
+    }
+  },
+  "sent": {
+    "entry": {
+      "id": "p",
+      "target": {
+        "kind": "audit",
+        "id": "01MAFAAAAAAAAAAAAAAAAAAAA2"
+      },
+      "title": "Hollis Quent approved otter working on this for Dana Example",
+      "text": "Audit log entry, 12/22/2026, 2:05:01 PM (UTC)\n\nBy Dana Example · Agent otter (Rowan Fakename's agent) · Accountable: Hollis Quent\n\nApproved automatically by Hollis Quent's rule: deploys with ghp_AAAA_AAAAAAAAAAAAAAAAAAAAAAA, mail maple@example.com\n\n#Launch\n\nmsg-01MAFBBBBBBBBBBBBBBBBBBBB2",
+      "who": [
+        {
+          "name": "otter",
+          "agent": "claude"
+        }
+      ],
+      "people": [
+        "Dana Example",
+        "Rowan Fakename",
+        "Hollis Quent"
+      ]
+    },
+    "log": {
+      "id": "p",
+      "target": {
+        "kind": "audit",
+        "id": "log"
+      },
+      "title": "Audit log for Yoke",
+      "text": "As the log was on 12/22/2026, 2:05:01 PM (UTC). 3 entries, newest first.\n\n- **12/22/2026, 2:05:01 PM** Hollis Quent asked vale in another project\n  By Hollis Quent · Agent vale · #General · msg-01MAFBBBBBBBBBBBBBBBBBBBB3\n- **12/22/2026, 2:05:01 PM** Hollis Quent approved otter working on this for Dana Example\n  By Dana Example · Agent otter (Rowan Fakename's agent) · Accountable: Hollis Quent · Approved automatically by Hollis Quent's rule: deploys with ghp_AAAA_AAAAAAAAAAAAAAAAAAAAAAA, mail maple@example.com · #Launch · msg-01MAFBBBBBBBBBBBBBBBBBBBB2\n- **12/22/2026, 2:05:01 PM** Hollis Quent asked otter\n  By Hollis Quent · Agent otter (Hollis Quent's agent) · No approval needed · msg-01MAFBBBBBBBBBBBBBBBBBBBB1",
+      "who": [
+        {
+          "name": "otter",
+          "agent": "claude"
+        }
+      ],
+      "people": []
+    }
+  }
+}

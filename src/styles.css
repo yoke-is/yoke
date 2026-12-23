@@ -1666,6 +1666,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .dialog .audit-message { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--side); font-weight: 400; overflow-wrap: anywhere; }
 .dialog .audit-message > :first-child { margin-top: 0; }
 .dialog .audit-message > :last-child { margin-bottom: 0; }
+.dialog .audit-share { display: inline-flex; align-items: center; gap: 6px; }
+.dialog .audit-link { display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--muted); cursor: pointer; }
+.dialog .audit-link:hover { color: var(--ink); background: var(--side); }
+.dialog .audit-link.copied, .dialog .audit-link.copied:hover { color: var(--ok-text); }
 .dialog .audit-older { margin-top: 10px; }
 
 /* iOS Safari zooms in on a focused field whose text is under 16px, on a phone either way up and on

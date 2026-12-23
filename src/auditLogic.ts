@@ -163,6 +163,65 @@ export function auditMarkdown(project: string, log: AuditLog, rows: AuditRow[], 
   ].join("\n\n") + "\n";
 }
 
+/** The id of a link to the log itself, which no entry has (WHOLE_LOG in item_shares.rs). */
+export const WHOLE_LOG = "log";
+/** The most bytes of entries a link to the log holds. The Mac seals at most 190,000 (MAX_PLAIN in
+ *  room.rs), which the project's name and what redaction adds have to fit in too. */
+const SHARED_BYTES = 150_000;
+
+/** Words for a link's page, which draws no backslash escapes. They would also split a key or an
+ *  address, and the Mac would no longer find it to hide. */
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/** An entry as a link tells it. Its readers may be in none of the project's private channels and in
+ *  no other project of the host's, so it names neither; `channel` gives the channels it may name. */
+function sharedParts(r: AuditRow, channel: (r: AuditRow) => string): { action: string; about: string[] } {
+  const elsewhere = r.elsewhere && r.place ? " in another project" : "";
+  const message = r.message && !r.message.agents ? `msg-${r.message.id}` : "";
+  return { action: oneLine(r.action + elsewhere), about: [r.who, r.terms, channel(r), message].filter(Boolean).map(oneLine) };
+}
+
+const zoned = (at: number) => {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return new Date(at).toLocaleString() + (zone ? ` (${zone})` : "");
+};
+
+/** One entry for a link: what the log records, never the words of the message it is about. */
+export function sharedEntry(log: AuditLog, r: AuditRow, channel: (r: AuditRow) => string): { title: string; text: string } {
+  const { action, about } = sharedParts(r, channel);
+  const broken = brokenText(log);
+  return { title: action, text: [`Audit log entry, ${zoned(r.at)}`, ...about, ...(broken ? [broken] : [])].join("\n\n") };
+}
+
+/** The log for a link, newest first, as read at `at`: as many entries as one holds, and how many
+ *  that is of how many. */
+export function sharedLog(log: AuditLog, rows: AuditRow[], channel: (r: AuditRow) => string, at: number, most = SHARED_BYTES): string {
+  const bytes = new TextEncoder();
+  const lines: string[] = [];
+  let size = 0;
+  for (const r of rows) {
+    const { action, about } = sharedParts(r, channel);
+    const line = `- **${new Date(r.at).toLocaleString()}** ${action}${about.length ? `\n  ${about.join(" · ")}` : ""}`;
+    size += bytes.encode(JSON.stringify(line)).length;
+    if (size > most) break;
+    lines.push(line);
+  }
+  const all = rows.length === 1 ? "1 entry" : `${rows.length.toLocaleString()} entries`;
+  const held = lines.length === rows.length ? `${all}, newest first.` : `The newest ${lines.length.toLocaleString()} of ${all}, newest first.`;
+  const broken = brokenText(log);
+  return [`As the log was on ${zoned(at)}. ${held}`, ...(broken ? [broken] : []), lines.join("\n")].join("\n\n");
+}
+
+/** The people an entry names, who may have left the project since: Hide sensitive data hides only
+ *  the names it is given. An agent asks other agents in its own name, so that isn't one. */
+export function peopleIn(e: AuditEntry): string[] {
+  const a = e.approval;
+  const by = !a ? "" : a.mode === "yolo" || a.mode === "rule" ? a.by : "name" in a ? a.name : "";
+  const actor = e.actor.kind === "person" ? e.actor.name : "";
+  const requester = e.requester === e.agent || (!actor && e.requester === e.actor.name) ? "" : e.requester;
+  return [...new Set([actor, e.agent_owner?.name, requester, e.accountable, by].filter((n): n is string => !!n))];
+}
+
 /** What to say when the log doesn't check out, or null when it does. */
 export function brokenText(log: AuditLog): string | null {
   if (log.broken_at === null) return null;

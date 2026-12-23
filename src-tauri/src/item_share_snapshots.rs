@@ -295,18 +295,56 @@ pub fn shared_message(
     title: String,
     text: String,
 ) -> Result<Snapshot, String> {
-    let mut snapshot = message_snapshot(target, title, text)?;
+    Ok(with_tasks(
+        bridge,
+        project,
+        message_snapshot(target, title, text)?,
+    ))
+}
+
+/// The audit log, or one entry of it, in the words the window made for the link. They hold no
+/// message, so nothing is taken out of them here, and every line stays.
+pub fn audit_snapshot(
+    bridge: &KitchenBridge,
+    project: &str,
+    target: &Target,
+    title: String,
+    text: String,
+) -> Result<Snapshot, String> {
+    if target.kind != Kind::Audit || target.id.is_empty() || text.trim().is_empty() {
+        return Err("Choose an audit log entry to share.".into());
+    }
+    let mut snapshot = Snapshot {
+        kind: target.kind,
+        id: target.id.clone(),
+        title,
+        text,
+        who: Vec::new(),
+        preview: None,
+        host: None,
+        names: Vec::new(),
+        more: More::default(),
+    };
+    if target.is_whole_log() {
+        snapshot.more.project = project_name(bridge, project);
+        return Ok(snapshot);
+    }
+    Ok(with_tasks(bridge, project, snapshot))
+}
+
+/// `snapshot` with its project's name and the pills of the tasks and epics its words name.
+fn with_tasks(bridge: &KitchenBridge, project: &str, mut snapshot: Snapshot) -> Snapshot {
     match held_beads(bridge, project) {
         Ok((name, beads, current)) => {
             snapshot.more.project = shown_name(&name);
             snapshot.more.ids_incomplete = !current;
             snapshot.more.id_prefixes =
                 crate::item_share_ids::prefixes(beads.iter().map(|b| b.id.as_str()));
-            Ok(message_from_beads(snapshot, &beads))
+            message_from_beads(snapshot, &beads)
         }
         Err(_) => {
             snapshot.more.project = project_name(bridge, project);
-            Ok(snapshot)
+            snapshot
         }
     }
 }
@@ -315,7 +353,7 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
     let bead = beads.iter().find(|bead| {
         bead.id == target.id
             && match target.kind {
-                Kind::Message => false,
+                Kind::Message | Kind::Audit => false,
                 Kind::Task => !is_epic(bead),
                 Kind::Epic => is_epic(bead),
             }
@@ -421,7 +459,7 @@ impl Publisher {
         };
         let mut projects: BTreeMap<String, Vec<Target>> = BTreeMap::new();
         for (project, target) in live {
-            if !matches!(target.kind, Kind::Message) {
+            if matches!(target.kind, Kind::Task | Kind::Epic) {
                 projects.entry(project).or_default().push(target);
             }
         }

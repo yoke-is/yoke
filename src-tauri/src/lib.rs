@@ -7294,6 +7294,9 @@ fn item_share_snapshot(
         item_shares::Kind::Task | item_shares::Kind::Epic => {
             item_share_snapshots::task_snapshot(bridge, id, target)?
         }
+        item_shares::Kind::Audit => {
+            item_share_snapshots::audit_snapshot(bridge, id, target, words.title, words.text)?
+        }
     };
     // The preview masks the tasks and epics the message names, which its snapshot has just read.
     let refs = &snapshot.more.refs;

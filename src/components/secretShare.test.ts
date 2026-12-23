@@ -551,6 +551,44 @@ it("says a link for anyone made before Hide sensitive data still shows its text,
   expect(hideBox(dialog)?.checked).toBe(true);
 });
 
+it("opens the whole audit log to members first, whatever was picked before, and offers it no Hide", async () => {
+  localStorage.setItem("yoke.secret-share.visibility.chosen", "anyone");
+  const actions = service();
+  const dialog = open({ title: "Audit log for Yoke", audit: "log" }, actions);
+  expect(dialog.querySelector("select")!.value).toBe("members");
+  expect(dialog.textContent).toContain("Yoke doesn't show them the audit log itself.");
+  choose(dialog, "anyone");
+  expect(hideBox(dialog)).toBeNull();
+  expect(dialog.textContent).toContain("Anyone with the link sees who did what, when and who approved it, with people's names.");
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", false, expect.any(AbortSignal)));
+});
+
+it("doesn't make opening the whole audit log to anyone the choice for the next link", async () => {
+  const dialog = open({ title: "Audit log for Yoke", audit: "log", link: { url, visibility: "members", hide: false } }, service());
+  choose(dialog, "anyone");
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Visibility updated."));
+  expect(localStorage.getItem("yoke.secret-share.visibility.chosen")).toBeNull();
+  expect(localStorage.getItem("yoke.secret-share.hide")).toBeNull();
+});
+
+it("doesn't make a new link to the whole audit log for anyone the choice for the next link either", async () => {
+  const actions = service();
+  const dialog = open({ title: "Audit log for Yoke", audit: "log" }, actions);
+  choose(dialog, "anyone");
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(dialog.querySelector("input[type=url]")).not.toBeNull());
+  expect(actions.createLink).toHaveBeenCalledOnce();
+  expect(localStorage.getItem("yoke.secret-share.visibility.chosen")).toBeNull();
+});
+
+it("offers Hide on one audit entry as on any item", () => {
+  const dialog = open({ title: "DROdio asked dragon", audit: "entry" }, service());
+  choose(dialog, "anyone");
+  expect(hideBox(dialog)?.checked).toBe(true);
+  expect(dialog.textContent).toContain("without the message it's about");
+});
+
 const stream = { title: "Launch plan", stream: true };
 
 it("for a live stream, locks Hide sensitive data on for anyone with the link and shows none for members", async () => {

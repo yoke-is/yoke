@@ -2,6 +2,7 @@
 // the project's room.
 
 import type { SharedOwnerAgent } from "./ownerAgentsLogic";
+import { WHOLE_LOG } from "./auditLogic";
 import { listen } from "@tauri-apps/api/event";
 import { approveTip, denyTip, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
@@ -72,7 +73,7 @@ export interface JoinRequest {
   /** The host removed them before. */
   returning?: boolean;
   /** The shared item they asked from, when this Mac has its link. */
-  item?: { kind: "message" | "task" | "epic"; id: string } | null;
+  item?: { kind: "message" | "task" | "epic" | "audit"; id: string } | null;
 }
 export interface RoomView {
   online: boolean;
@@ -233,6 +234,7 @@ function requestRows(p: Project, r: RoomView): HTMLElement[] {
 function requestFrom(x: JoinRequest): string {
   if (!x.item) return "Asked from a shared link";
   if (x.item.kind === "message") return `Asked from msg-${x.item.id}`;
+  if (x.item.kind === "audit") return x.item.id === WHOLE_LOG ? "Asked from the shared audit log" : "Asked from a shared audit log entry";
   return `Asked from ${beadLabel(x.item.id, x.item.kind === "epic")}`;
 }
 

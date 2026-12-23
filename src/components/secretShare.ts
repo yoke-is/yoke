@@ -39,6 +39,9 @@ export type SecretShareItem = {
   /** The whole project, live: anyone with the link always gets Hide sensitive data, and ending
    *  the link stops the stream. */
   stream?: boolean;
+  /** One entry of the project's audit log, or the log itself. The log has no Hide sensitive data,
+   *  so it opens to anyone only when the person picks that for it, never by their last choice. */
+  audit?: "entry" | "log";
 };
 
 /** Actions bound to the selected item. Observe cancellation before starting new work.
@@ -98,13 +101,16 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   let link = item.link;
   let justCopied = false;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-  let visibility = link?.visibility ?? defaultVisibility();
+  const wholeLog = item.audit === "log";
+  const firstVisibility = () => wholeLog ? "members" : defaultVisibility();
+  let visibility = link?.visibility ?? firstVisibility();
+  const offersHide = (v: SecretLinkVisibility) => !wholeLog && hideSensitiveShown(v);
   /** A stream whose last change of who can watch the server never confirmed. */
   const streamUnsure = () => !!item.stream && link?.pending === "visibility";
   // A live stream can't be watched by anyone with it unhidden: nobody reviews a whole live project.
   const hideLocked = () => !!item.stream && visibility === "anyone";
   // A stream for members is never hidden, so it can't be opened to anyone later.
-  const newHide = () => item.stream ? visibility === "anyone" : defaultHide(visibility);
+  const newHide = () => item.stream ? visibility === "anyone" : !wholeLog && defaultHide(visibility);
   let hide = hideLocked() || (link?.hide ?? newHide());
   let busy = false;
   // What the link row says while a link is being made or sealed again; cleared when that ends.
@@ -178,7 +184,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   });
   const send = h("button", { type: "submit", class: "btn" }, "Send link");
   const form = h("form", { class: "secret-share-field-row" }, email, send);
-  const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : "Opens at this section");
+  const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live"
+    : wholeLog ? "Shows the log as it was when the link was made, or its newest entries when it's too long for one link. It names no private channel or other project, and holds no messages. To share newer entries, revoke the link and create a new one."
+    : item.audit ? "Shows this entry as the log records it, without the message it's about, or the name of a private channel or another project."
+    : "Opens at this section");
   const revoke = button(item.stream ? "Stop live stream" : "Revoke link", () => {
     if (!link || busy || !dialog.open) return;
     confirmation.showModal();
@@ -201,7 +210,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         throw error;
       }
       link = undefined;
-      visibility = defaultVisibility();
+      visibility = firstVisibility();
       hide = newHide();
     });
   }, "btn danger");
@@ -295,8 +304,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     // Not offered to members, who see everything in the app already: not greyed, not there. A link
     // sealed before it existed says so in its place: that it shows the original text now is what the
     // host needs to know, and Revoke below stops it.
-    const before = !!link?.made_before && hideSensitiveShown(visibility);
-    if (!hideSensitiveShown(visibility) || before) hiding.element.remove();
+    const before = !!link?.made_before && offersHide(visibility);
+    if (!offersHide(visibility) || before) hiding.element.remove();
     else if (!hiding.element.isConnected) description.after(hiding.element);
     if (!before) madeBefore.remove();
     else if (!madeBefore.isConnected) description.after(madeBefore);
@@ -320,10 +329,14 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
               ? membersStream
                 ? "Only signed-in project members can watch. To let anyone with the link watch, stop this live stream and start a new one."
                 : "Only signed-in project members can watch."
-              : "Only signed-in project members can open this item."
+              : item.audit
+                ? "Only signed-in project members can open this. Yoke doesn't show them the audit log itself."
+                : "Only signed-in project members can open this item."
           : item.stream
             ? "Viewers watch the whole project as it happens and can't change anything. Sensitive data is always hidden."
-            : "Viewers see only this item.";
+            : wholeLog
+              ? "Anyone with the link sees who did what, when and who approved it, with people's names. Only keys, invite links and the like are hidden."
+              : "Viewers see only this item.";
     // A stream ends by itself 7 days after it starts, so a forgotten link can't show the project for good.
     if (item.stream) {
       const ends = link && pending !== "revoke" && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
@@ -396,8 +409,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (!current) {
       visibility = nextVisibility;
       hide = nextHide;
-      if (picked) rememberVisibility(nextVisibility, version);
-      if (hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
+      if (picked && !wholeLog) rememberVisibility(nextVisibility, version);
+      if (offersHide(nextVisibility)) rememberHide(nextVisibility, nextHide);
       refresh();
       return;
     }
@@ -413,8 +426,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       }
       visibility = link.visibility;
       hide = link.hide ?? nextHide;
-      if (picked) rememberVisibility(visibility, version);
-      if (hideSensitiveShown(visibility)) rememberHide(visibility, hide);
+      if (picked && !wholeLog) rememberVisibility(visibility, version);
+      if (offersHide(visibility)) rememberHide(visibility, hide);
       // A stream keeps its link, which an unconfirmed one was only shown without.
       if (!item.stream && link.url !== current.url && dialog.open) {
         status.textContent = "Made a new link for this. The old one no longer opens.";
@@ -427,7 +440,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (next === visibility && !streamUnsure()) return;
     // Opening to outsiders takes the host's last Hide for them; members never need one. A stream
     // for anyone always hides, and one already made keeps the Hide it was made with.
-    const nextHide = item.stream ? (link ? hide : next === "anyone") : hideSensitiveShown(next) ? defaultHide(next) : hide;
+    const nextHide = item.stream ? (link ? hide : next === "anyone") : offersHide(next) ? defaultHide(next) : hide;
     change(next, nextHide);
   });
   form.addEventListener("submit", (event) => {
