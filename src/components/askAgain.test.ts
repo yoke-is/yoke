@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /** The core's answer to Ask again, held until a test lets it go. */
@@ -130,9 +131,10 @@ describe("Ask again", () => {
     const four = await retried(4, 1000);
     expect(lines(four.draw(), "m1")).toEqual(["Retry 4 of 13 at 2:07 PM", "Waiting for Dragon, who is busy, 1 s"]);
 
-    // Ten minutes after the last try, one line still says it all.
-    const late = await retried(5, 10 * MINUTE);
-    expect(lines(late.draw(), "m1")).toEqual([told]);
+    // The gaps grow past ten minutes: the wait, and its Cancel, last as long as Yoke keeps asking.
+    const late = (await retried(5, 10 * MINUTE)).draw();
+    expect(lines(late, "m1")).toEqual([told, "Waiting for Dragon, who is busy, 10 min 0 s"]);
+    expect(late.querySelector(".working .cancel")).not.toBeNull();
 
     const m = await retried(5, 1000);
     const el = m.draw();
@@ -145,13 +147,21 @@ describe("Ask again", () => {
     vi.useRealTimers();
   });
 
-  it("doesn't say an agent that wrote a progress note hasn't answered", async () => {
-    const m = await retried(5, 1000, (at) => [{ type: "reply", id: "m1", at: at - MINUTE, file: "m1.1.md", seq: 1, is_final: false, text: "Looking into it" }]);
+  it("says an agent that wrote a progress note hasn't finished answering", async () => {
+    const note = (at: number) => [{ type: "reply", id: "m1", at: at - MINUTE, file: "m1.1.md", seq: 1, is_final: false, text: "Looking into it" }];
     // The note is drawn between the message and its wait.
-    const said = [...m.draw().querySelectorAll(".working")].map((w) => w.textContent);
-    expect(said[0]).toBe("Retry 5 of 13 at 2:07 PM");
-    expect(said.join()).not.toContain("hasn't answered");
+    const first = (el: HTMLElement) => el.querySelector(".working")!.textContent;
+    const m = await retried(5, 1000, note);
+    expect(first(m.draw())).toBe("Dragon hasn't finished answering. Yoke has asked again 5 times, last at 2:07 PM.Ask again");
+    const last = await retried(13, 1000, note);
+    expect(first(last.draw())).toBe("Dragon hadn't finished answering when Yoke stopped asking. It asked again 13 times.Ask again");
     vi.useRealTimers();
+  });
+
+  it("counts as many retries as the core makes", async () => {
+    const { AUTO_RETRIES } = await import("../thread");
+    const core = readFileSync("src-tauri/src/chat/ask_again.rs", "utf8");
+    expect(core).toContain(`const RETRIES: u8 = ${AUTO_RETRIES};`);
   });
 
   it("counts Yoke's tries since the person last asked", async () => {
@@ -162,15 +172,15 @@ describe("Ask again", () => {
 
   it("says Yoke has stopped after its last try, and a day after the message when tries came late", async () => {
     const last = await retried(13, 1000);
-    expect(lines(last.draw(), "m1")[0]).toBe("Dragon hasn't answered. Yoke asked again 13 times and has stopped.Ask again");
+    expect(lines(last.draw(), "m1")[0]).toBe("Dragon hadn't answered when Yoke stopped asking. It asked again 13 times.Ask again");
     const day = 24 * 60 * MINUTE;
     const before = await retried(5, day - 311_000);
-    expect(lines(before.draw(), "m1")).toEqual([told]);
+    expect(lines(before.draw(), "m1")[0]).toBe(told);
     const after = await retried(5, day - 310_000);
-    expect(lines(after.draw(), "m1")).toEqual(["Dragon hasn't answered. Yoke asked again 5 times and has stopped.Ask again"]);
+    expect(lines(after.draw(), "m1")).toEqual(["Dragon hadn't answered when Yoke stopped asking. It asked again 5 times.Ask again"]);
     // A press since then starts another day.
     const pressed = await retried(5, day - 310_000, (at) => [{ type: "asked_again", id: "m1", at: at - 1000, resent: false, ticket: "t2" }]);
-    expect(lines(pressed.draw(), "m1")[0]).not.toContain("has stopped");
+    expect(lines(pressed.draw(), "m1")[0]).toContain("hasn't answered");
     vi.useRealTimers();
   });
 

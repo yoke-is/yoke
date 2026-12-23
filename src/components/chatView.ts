@@ -1283,7 +1283,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // Shown above the wait it restarted, so the person sees their press took.
   const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped) : [];
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
-  const told = isAskingAgain(t.id) ? null : triesLine(p, t, mine, name, grouped);
+  const none = noAnswerYet(t, Date.now());
+  const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
   if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(server.requests[t.id], name, t.answered) : null;
@@ -1299,7 +1300,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     }
   }
   else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
-  else if (wait === "working") f.append(...(told ? [told] : again), working(p, t, target, mine, name, grouped));
+  // While Yoke keeps asking, the wait goes on, with its Cancel.
+  else if (wait === "working" || (wait === "slow" && none && !none.stopped)) f.append(...(told ? [told] : again), working(p, t, target, mine, name, grouped));
   else if (wait === "slow" && told) f.append(told);
   else if (wait === "slow") {
     f.append(
@@ -1316,16 +1318,16 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   return f;
 }
 
-/** That `name` hasn't answered though Yoke has asked again a few times, with the press to ask now. It
- *  says when Yoke last asked, not when it asks next: a try that falls due can still be held back. */
-function triesLine(p: Project, t: Turn, mine: boolean, name: string, grouped: boolean): HTMLElement | null {
-  const none = noAnswerYet(t, Date.now());
-  if (!none) return null;
+/** That there is no answer though Yoke has asked again a few times, with the press to ask now. It says
+ *  when Yoke last asked, not when it asks next: a try that falls due can still be held back. Once
+ *  stopped it speaks of that moment, since an answer that came later may not have been looked for. */
+function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAnswerYet>>, mine: boolean, name: string, grouped: boolean): HTMLElement {
   const count = `${none.tries} times${t.askedByHand ? " since you did" : ""}`;
+  const answered = none.started ? "finished answering" : "answered";
   return h(
     "div",
-    { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day while ${name} can take it.` }) },
-    none.stopped ? `${name} hasn't answered. Yoke asked again ${count} and has stopped.` : `${name} hasn't answered. Yoke has asked again ${count}, last at ${time(none.at)}.`,
+    { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.` }) },
+    none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
     mine ? askAgainButton(p, t, name, grouped) : null,
   );
 }

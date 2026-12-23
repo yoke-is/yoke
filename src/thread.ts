@@ -198,7 +198,8 @@ export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: 
 /** How the front desk's handoff receipt starts: the desk is no longer working the message. */
 const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 
-/** After this long with no answer the thread says so and offers "Ask again". */
+/** After this long with no answer the thread says so and offers "Ask again", if Yoke's own tries
+ *  haven't made it say so already (`noAnswerYet`). */
 export const SLOW_MS = 10 * 60 * 1000;
 
 export function turns(events: ChatEvent[]): Turn[] {
@@ -322,13 +323,13 @@ export const AUTO_RETRIES = 13;
 /** After this many the thread says there is no answer: about five minutes after the message. */
 const TELL_AFTER = 5;
 
-/** What the thread says of a message Yoke has asked for again on its own often enough without any word
- *  from its agent, a progress note included; else null. Yoke stops after its last try, or a day after
- *  the message was sent or a person last asked. */
-export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; stopped: boolean } | null {
+/** What the thread says of a message Yoke has asked for again on its own often enough with no final
+ *  answer; else null. `started`: its agent has written something on it. Yoke stops after its last try,
+ *  or a day after the message was sent or a person last asked. */
+export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; started: boolean; stopped: boolean } | null {
   const { retry, at } = t.askedAgain ?? {};
-  if (!retry || !at || retry < TELL_AFTER || t.replies.length) return null;
-  return { tries: retry, at, stopped: retry >= AUTO_RETRIES || now - (t.askedByHand ?? t.at) >= WAIT_COUNTED_MS };
+  if (!retry || !at || retry < TELL_AFTER) return null;
+  return { tries: retry, at, started: t.replies.some((r) => !r.note), stopped: retry >= AUTO_RETRIES || now - (t.askedByHand ?? t.at) >= WAIT_COUNTED_MS };
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
@@ -342,7 +343,7 @@ export function waitingSince(t: Turn): number {
   return Math.max(t.at, t.askedAgain?.at ?? 0, t.foundAt ?? 0);
 }
 
-/** Past this, an unanswered message no longer counts as waiting: Yoke stops polling for its reply long before. */
+/** Past this, an unanswered message no longer counts as waiting: Yoke no longer looks for its reply. */
 const WAIT_COUNTED_MS = 24 * 3600 * 1000;
 
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or

@@ -42,7 +42,7 @@ pub(super) struct Held {
     until: u64,
     /// How many of its retries in a row failed to send.
     failed: u8,
-    /// A send of its words that wasn't confirmed may have arrived. No later send can rule that out.
+    /// A send of its words that nothing confirms may have arrived. No later send can rule that out.
     maybe_sent: bool,
 }
 
@@ -129,7 +129,7 @@ impl Threads {
         }
     }
 
-    /// A send of `message`'s words wasn't confirmed and may have arrived.
+    /// A send of `message`'s words may have arrived, though nothing shows it did.
     fn may_have_arrived(&self, thread: &str, message: &str) {
         let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
         all.entry(format!("{thread}/{message}"))
@@ -232,7 +232,8 @@ impl Threads {
 
     /// Reminds `message`'s agent of it, or sends its words again, and records which. A retry of
     /// Yoke's own (`retry`) is held back, returning `None`, while an earlier reminder of it still
-    /// waits in the agent's queue, so at most one ever waits there.
+    /// waits in the agent's queue, so at most one waits there (one whose send wasn't confirmed isn't
+    /// known of, and can leave a second).
     #[allow(clippy::too_many_arguments)]
     fn ask(
         &self,
@@ -266,12 +267,14 @@ impl Threads {
                 "only the host's own messages can be asked again".into(),
             ));
         }
-        if !open_messages(events, now)
+        // A person may ask at any age: that starts another day of looking for the answer.
+        let age_at = if retry.is_some() { now } else { 0 };
+        if !open_messages(events, age_at)
             .iter()
             .any(|(id, _)| id == message)
         {
             return Err(BridgeError::Invalid(
-                "that message is already answered, cancelled or more than a day old".into(),
+                "that message is already answered or cancelled".into(),
             ));
         }
         let project = bridge.store().get_project(to)?;
@@ -312,6 +315,10 @@ impl Threads {
         // person it couldn't. That is for a message a person just sent: Yoke's own waits instead.
         if retry.is_some() && !crate::remote_recovery::at_no_prompt(bridge, &project, &agent) {
             return Ok(None);
+        }
+        // Not known to have failed, the copy that went before may be with the agent.
+        if holding == pickup::Holding::Unknown {
+            self.may_have_arrived(thread, message);
         }
         let maybe_sent = {
             let all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
@@ -780,7 +787,7 @@ mod tests {
         by_hand(100);
         assert_eq!(retries(&s, 100, 180), vec![110, 130, 170]);
         assert_eq!(retry_lines(&s), vec![1, 2, 3, 1, 2, 3]);
-        // Also once Yoke's own have run out.
+        // Also after a day, when Yoke's own have ended.
         by_hand(100_000);
         assert_eq!(retries(&s, 100_000, 100_040), vec![100_010, 100_030]);
     }
@@ -901,14 +908,41 @@ mod tests {
     }
 
     #[test]
-    fn a_reminder_whose_send_failed_quotes_only_the_message() {
+    fn words_sent_by_hand_say_they_may_be_a_second_copy_unless_the_first_is_known_to_have_failed() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
-        s.says(&[("sous", idle())], &[("t0", "sous", "delivered")]);
+        failed(&s);
+        ask(&s).unwrap();
+        assert!(!tickets(&s)[0].contains(MAYBE_SENT));
+        // The swarm doesn't know the ticket, so it can't say whether the words arrived.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[]);
+        ask(&s).unwrap();
+        assert!(tickets(&s)[0].contains(MAYBE_SENT));
+    }
+
+    #[test]
+    fn a_person_can_ask_again_after_a_day_and_the_answer_is_looked_for_once_more() {
+        let mut s = Swarm::on(LOCAL);
+        s.sent = now_ms() - POLL_FOR_MS - 60_000;
+        s.message("m1", "t0");
+        failed(&s);
+        assert!(s.threads.open_messages(&s.project.id).unwrap().is_empty());
+        ask(&s).unwrap();
+        assert_eq!(s.threads.open_messages(&s.project.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_reminder_quotes_only_the_message_also_when_its_words_may_have_arrived_twice() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
         let fails = s.rig.dir.path().join("ticket-fails");
         fs::write(&fails, "timed out").unwrap();
         assert_eq!(retries(&s, 0, 20), vec![10]);
         fs::remove_file(&fails).unwrap();
+        s.says(&[("sous", idle())], &[("t0", "sous", "delivered")]);
         assert_eq!(retries(&s, 30, 30), vec![30]);
         assert!(tickets(&s)[1].contains("It began: “Fix the login page”"));
     }
