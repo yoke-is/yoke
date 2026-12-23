@@ -328,6 +328,9 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     if (watching) b.setAttribute("aria-pressed", "true");
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
+  // `openLive` closes a view already open for this agent; this item only opens.
+  const watch = withContext(menuItem("Open live view", () => { if (!watching) openLive(p, a.name); }), controlContext(`Show ${shown}'s live screen`, p));
+  watch.prepend(icon(Monitor, 14));
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson(), guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
@@ -379,6 +382,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         `${p.id}:${a.name}`,
         shown,
         [
+          watch,
           details ? detailsNote(details) : null,
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
