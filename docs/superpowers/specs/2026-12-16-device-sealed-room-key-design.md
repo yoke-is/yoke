@@ -123,13 +123,13 @@ The pairing mailbox (§6) holds 4 frames of 4,096 characters, enough for the cod
 
 Every record also names the transfer and both devices' public keys, and is signed by the Ed25519 key the code covered, each kind under a prefix of its own, so none can pass for another kind or for a hand-over. The transfer's id is the first 16 bytes of SHA-256 over what the code was made from (both devices' public keys and both nonces, §4), so both Macs know it without being told, and a new code always means a new id. A record that names another transfer or other keys, or whose signature fails, is treated as if it never came. The chunks carry no signature of their own: the answer's SHA-256 covers them.
 
-**Start.** The old Mac opens the transfer when the member presses Confirm there. The new Mac sends its first ask only after its own Confirm and once it has read the Open, so it may be the first to confirm, and the old Mac makes and sends a hand-over only for a signed ask from the new Mac's key. So no hand-over leaves the old Mac until both have confirmed. Each Mac takes Confirm for 5 minutes from when it shows the code, by the clock on the wall, so sleep and Stop count; after that the link is over on it, and it sends End. The old Mac tries to send its Open for 5 minutes after its Confirm, then gives up the same way.
+**Start.** The old Mac opens the transfer when the member presses Confirm there. The new Mac sends its first ask only after its own Confirm and once it has read the Open, so it may be the first to confirm, and the old Mac makes and sends a hand-over only for a signed ask from the new Mac's key. So no hand-over leaves the old Mac until both have confirmed. Each Mac takes Confirm for 5 minutes from when it shows the code, by the clock on the wall, so sleep and Stop count; after that the link is over on it, and it sends End. The old Mac tries to send its Open for 5 minutes after its Confirm, by the same clock, then gives up the same way. The new Mac waits 10 minutes after its own Confirm for the Open, the longest one can take, then does too.
 
 **Bounds.**
 
 | Thing | Bound |
 |---|---|
-| Transfer | 30 minutes from Open, by the relay's clock, whatever happens in it. One per Clerk user: a new Open deletes the one before. Each Mac also stops 30 minutes after its own Confirm |
+| Transfer | 30 minutes from Open, by the relay's clock, whatever happens in it. One per Clerk user: a new Open deletes the one before. Each Mac also stops on its own clock: the old one 30 minutes after its Open was taken, the new one 30 minutes after it first read the Open |
 | Projects in a list | 10,000, so that the states, 10,000 characters at most, always fit in an ask. With more, the old Mac refuses to start and says so |
 | Page of the list | 50 projects, in one chunk. Each entry is the room's id and its relay's address |
 | Open, ask, answer or End | 16 KB |
@@ -161,7 +161,7 @@ It then saves that project's keys, host key, chain id and countersignatures in o
 | Copied | Saved on the new Mac |
 | Already on this Mac | The new Mac holds the room and can open its newest announced epoch, so it doesn't ask |
 | Didn't finish | 3 tries failed, or it couldn't be saved on the new Mac, which the row then says. Try again is beside it |
-| Can't be copied | Another try won't change it. The row says why: "Ask the host to confirm this Mac" (K4) when the old Mac has no key for the room, isn't trusted in its chain or finds the hand-over too big, or when a whole hand-over failed step 2 or 3; "This Mac was removed from the project"; "You're no longer in this project"; or "This project is on a server this Mac doesn't use" |
+| Can't be copied | Another try won't change it. The row says why: "Ask the host to confirm this Mac. Older messages may stay on your other Mac only" (K4, which gives the current epoch only, K6b) when the old Mac has no key for the room, isn't trusted in its chain or finds the hand-over too big, or when a whole hand-over failed step 2 or 3; "This Mac was removed from the project"; "You're no longer in this project"; or "This project is on a server this Mac doesn't use" |
 
 The old Mac draws its rows from the newest signed ask or End, never from the relay, so it can't show "Copied" for a project the new Mac didn't save. The new Mac sends an ask that wants nothing when a state changes and it has nothing to fetch.
 
@@ -297,7 +297,7 @@ Done when: tests show the following.
 - **Lost replies:** with the reply to any one record or chunk lost, on either Mac, the link still finishes.
 - **A silent old Mac:** with only the old Mac stopped or offline for 10 minutes, no project uses up a try, and copying goes on when it answers.
 - **Expiry:** a transfer that expires with 2 of 5 projects copied and one half received keeps the 2 and drops the half. Linking again with a new code asks for the other 3 only.
-- **Ending:** Cancel, sign-out and quitting on either Mac stop the other at its next read, also before the other, or either, has confirmed. With the two Confirms 4 minutes apart, the new Mac first or second, every project copies, and a link left unfinished ends on both when the relay's 30 minutes do. After any end, or a restart, neither Mac acts on that transfer. Confirm pressed more than 5 minutes after the code showed, sleep included, opens nothing. Cancel followed at once by a new link works. Linking a second new Mac while the first is still copying ends the first link on both of its Macs.
+- **Ending:** Cancel, sign-out and quitting on either Mac stop the other at its next read, also before the other, or either, has confirmed. With the two Confirms 4 minutes apart, the new Mac first or second, every project copies, and a link left unfinished ends on both when the relay's 30 minutes do. After any end, or a restart, neither Mac acts on that transfer. Confirm pressed more than 5 minutes after the code showed, sleep included, opens nothing. An old Mac that confirms and then stays offline past its 5 minutes sends an End and no Open when it is back. Cancel followed at once by a new link works. Linking a second new Mac while the first is still copying ends the first link on both of its Macs.
 - **A room already held:** one the new Mac can open isn't asked for. One it holds but can't open gets the keys it lacks. A hand-over that names another chain id or host key is refused, and what was held stays.
 - **Signed outcomes:** a relay that forges an outcome, or withholds a page, never makes either Mac show a project as copied or the list as whole.
 - **Stop:** nothing is sent, asked or read while everything is stopped, and Resume goes on within the 30 minutes.
