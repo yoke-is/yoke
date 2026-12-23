@@ -147,6 +147,8 @@ export interface Turn {
   cancelled?: boolean;
   /** Its writer deleted it; a message to several agents shows its words until each send is. */
   deleted?: boolean;
+  /** Yoke sent it under the host's name ([`yokeSentAsHost`]). */
+  yokes?: boolean;
   /** Its words are gone and only "Message deleted" stands above the answers it had. */
   wordsGone?: boolean;
   /** Typed into the cook's live session mid-task: "entered", or "typed" when Enter didn't go through. */
@@ -228,11 +230,12 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
+      if (yokeSentAsHost(e)) t.yokes = true;
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "bot" && e.role === "me") {
       // Bot exchanges are never polled for, so they count as answered.
-      const t: Turn = { id: e.id, at: e.at, text: e.text, to: "", label: `@${e.alias}`, replies: [], answered: true, bot: e.alias, author: e.author ?? HOST };
+      const t: Turn = { id: e.id, at: e.at, text: e.text, to: "", label: `@${e.alias}`, replies: [], answered: true, bot: e.alias, author: e.author ?? HOST, ...(yokeSentAsHost(e) ? { yokes: true } : {}) };
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "interrupted") {
@@ -1499,7 +1502,7 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
  *  src-tauri/src/chat.rs). What was said to Yoke's Help went to the Yoke team, not to a project. */
 export function canDelete(group: readonly Turn[], viewer: Author): boolean {
   // Sends an earlier delete already took are done: the rest may still be deleted.
-  return group.some((t) => !t.deleted) && group.every((t) => isMine(t, viewer) && !t.interrupted && t.bot !== "help");
+  return group.some((t) => !t.deleted) && group.every((t) => isMine(t, viewer) && !t.yokes && !t.interrupted && t.bot !== "help");
 }
 
 /** What the person is told before the message drawn for `group` is deleted: what goes and what stays. */

@@ -251,7 +251,8 @@ export class GuestRoom {
           if (this.memberRequests.has(opened.id)) memberReply = { id: opened.id, ack: body.ack };
         }
       }
-      if (f.type === 'event' || f.type === 'channel') blankDeleted(record.events);
+      // A dm can bring the key that opens a private channel's earlier messages.
+      if (['event', 'channel', 'dm'].includes(f.type)) blankDeleted(record.events);
       const shown = new Set(Object.values(record.events ?? {}).map(e => (e as { id?: string }).id));
       if (record.outbox) record.outbox = record.outbox.filter(p => p.ack?.status !== 'sent' || !shown.has(p.ack.message));
       if (typeof f.seq === 'number') record.last_seq = f.seq;

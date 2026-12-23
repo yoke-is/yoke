@@ -34,9 +34,20 @@ pub(super) fn check_folder(dir: &Path, c: &Credentials) -> Result<()> {
     Ok(())
 }
 
-// A retry may include new events. Only advance across the prefix already saved.
+// A retry may include new events, and lines whose words were deleted since they were saved. Only
+// advance across the prefix already saved.
 fn acknowledged(batch: &[u8], saved: &[u8]) -> Result<u64> {
-    if !saved.ends_with(b"\n") || !batch.starts_with(saved) {
+    let same = |now: &[u8]| {
+        let lines = |b: &'_ [u8]| -> Vec<Vec<u8>> {
+            b.split_inclusive(|&b| b == b'\n')
+                .map(<[u8]>::to_vec)
+                .collect()
+        };
+        let (was, now) = (lines(saved), lines(now));
+        was.len() == now.len()
+            && (was.iter().zip(&now)).all(|(w, n)| w == n || crate::chat::blanked_from(w, n))
+    };
+    if !saved.ends_with(b"\n") || !batch.get(..saved.len()).is_some_and(same) {
         return Err(refused(CONFLICT));
     }
     Ok(saved.len() as u64)
@@ -151,4 +162,10 @@ fn retries_only_acknowledge_a_matching_whole_prefix() {
     assert_eq!(acknowledged(b"a\nb\n", b"a\n").unwrap(), 2);
     assert!(acknowledged(b"a\nb\n", b"a").is_err());
     assert!(acknowledged(b"a\nb\n", b"c\n").is_err());
+    // A message deleted after it was saved is the same line without its words.
+    let was = b"{\"id\":\"m\",\"text\":\"secret\"}\n{\"id\":\"n\"}\n";
+    let now = b"{\"id\":\"m\",\"text\":\"\"}      \n{\"id\":\"n\"}\n";
+    assert_eq!(acknowledged(now, was).unwrap(), was.len() as u64);
+    let other = b"{\"id\":\"o\",\"text\":\"\"}      \n{\"id\":\"n\"}\n";
+    assert!(acknowledged(other, was).is_err());
 }

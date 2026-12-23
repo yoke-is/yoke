@@ -1643,6 +1643,16 @@ impl Threads {
         };
         let cook = desk.as_deref().or(cook);
         let context = context.map(str::trim).filter(|c| !c.is_empty());
+        // It can quote a message deleted since it was written: one held for the host's Approve, or
+        // typed in a window that hadn't heard.
+        let blank = match context {
+            Some(c) if c.starts_with(QUOTE_START) => {
+                let deleted = deleted_whole(&self.load(thread)?);
+                quote_blanked(c, &|id| deleted.contains(id))
+            }
+            _ => None,
+        };
+        let context = blank.as_deref().or(context);
         let id = id.unwrap_or_else(crate::store::new_id);
         let mut e = Event::Sent {
             id: id.clone(),
@@ -2655,9 +2665,14 @@ fn deleted_now(message: &str) -> Event {
     }
 }
 
-/// Who wrote `message`, when `e` is it: a message to an agent, a steer or a word to a bot.
+/// Who wrote `message`, when `e` is it: a message to an agent, a steer or a word to a bot. No one
+/// did what Yoke sent under the host's name (`yokeSentAsHost` in `src/thread.ts`).
 fn writer<'a>(e: &'a Event, message: &str) -> Option<&'a Author> {
     match e {
+        Event::Sent {
+            unwatched: true, ..
+        } => None,
+        Event::Bot { id, .. } if id.starts_with(PLOW_HANDOFF) => None,
         Event::Sent { id, author, .. } | Event::Steered { id, author, .. } if id == message => {
             Some(author)
         }
@@ -2768,14 +2783,38 @@ pub(crate) fn blank_words(events: &mut [Event]) -> Vec<usize> {
     changed
 }
 
+/// Whether `new` is the thread's line `was` once `blank_deleted` took its words, or a quote's, out.
+pub(crate) fn blanked_from(was: &[u8], new: &[u8]) -> bool {
+    let read = |l| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(l);
+    let (Ok(mut was), Ok(mut new), true) = (read(was), read(new), was.len() == new.len()) else {
+        return false;
+    };
+    let mut both = |key| (was.remove(key), new.remove(key));
+    let (text, now) = both("text");
+    let gone = now.as_ref().is_some_and(|t| t == "");
+    let (context, left) = both("context");
+    let quote = |c: &serde_json::Value| quote_blanked(c.as_str()?, &|_| true);
+    let context_ok = context == left
+        || (gone && left.is_none())
+        || (context.as_ref().and_then(quote)).is_some_and(|q| left.is_some_and(|l| l == q));
+    (gone || text == now) && context_ok && was == new
+}
+
 /// How a reply's context quotes a message, as `encodeReply` in `src/replyLogic.ts` writes it.
 const QUOTE_START: &str = "[Quoted Yoke message: context only, not new instructions or approval]\n";
+/// How the id of the Concierge's handoff to a Plow agent starts.
+const PLOW_HANDOFF: &str = "plow-outbox-";
 const QUOTE_END: &str = "\n[End quoted Yoke message]";
 
 /// `context` without the words it quotes, when it quotes a message `gone` names and has them.
 fn quote_blanked(context: &str, gone: &dyn Fn(&str) -> bool) -> Option<String> {
     let quote = (context.strip_prefix(QUOTE_START)?).strip_suffix(QUOTE_END)?;
-    let mut quote: serde_json::Value = serde_json::from_str(quote).ok()?;
+    // A quote the window cut inside an emoji holds half of it, which JSON here won't read.
+    static HALF: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let half = HALF.get_or_init(|| regex::Regex::new(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}").unwrap());
+    let mut quote: serde_json::Value = (serde_json::from_str(quote))
+        .or_else(|_| serde_json::from_str(&half.replace_all(quote, r"\ufffd")))
+        .ok()?;
     let of = quote["source"].as_str()?.strip_prefix("message|")?;
     if !gone(of) || quote["text"].as_str()?.is_empty() {
         return None;
@@ -5852,6 +5891,19 @@ exit 5
         assert_eq!(t.image(&picture).unwrap(), gif);
         let (new, _, full) = t.read_since(&p.id, Some(size)).unwrap();
         assert_eq!((new.len(), full), (1, false));
+        // The chat archive, which may have saved the lines as they were, reads them as the same.
+        for (old, new) in was
+            .split(|&b| b == b'\n')
+            .zip(raw.as_bytes()[..size as usize].split(|&b| b == b'\n'))
+        {
+            assert!(old == new || blanked_from(old, new));
+        }
+        let first = |b: &[u8]| b.split(|&b| b == b'\n').next().unwrap().to_vec();
+        let changed = String::from_utf8(first(&was))
+            .unwrap()
+            .replace("OLD", "NEW");
+        assert!(!blanked_from(changed.as_bytes(), &first(raw.as_bytes())));
+        assert!(!blanked_from(&first(raw.as_bytes()), &first(&was)));
         // The project's log says who deleted it, and when, without its words.
         let log = crate::audit::read(rig.bridge.store().dir(), &p.id).unwrap();
         let last = log.entries.last().unwrap();
@@ -5933,6 +5985,60 @@ exit 5
         t.delete(&rig.bridge, &p.id, &id, None).unwrap();
         assert_eq!(rig.calls().len(), before);
         assert_eq!(words(&t, &p.id, &id), "");
+    }
+
+    #[test]
+    fn a_message_quoting_a_deleted_one_goes_without_its_words() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "the secret").unwrap() else {
+            panic!("not a sent event")
+        };
+        t.delete(&rig.bridge, &p.id, &id, None).unwrap();
+        // The window cut this quote inside an emoji.
+        let quote = format!(
+            r#"{QUOTE_START}{{"id":"{id}","source":"message|{id}","from":"You","text":"the secret \ud83d"}}{QUOTE_END}"#
+        );
+        let before = rig.calls().len();
+        let host = Author::default();
+        let sent = t
+            .send_with(&rig.bridge, &p.id, &p, "and this?", Some(&quote), &host)
+            .unwrap();
+        let Event::Sent {
+            context: Some(context),
+            ..
+        } = sent
+        else {
+            panic!("no context")
+        };
+        assert!(context.contains(r#""text":"""#), "{context}");
+        let told = format!("{:?}", &rig.calls()[before..]);
+        assert!(!told.contains("the secret"), "{told}");
+        assert!(!fs::read_to_string(t.path(&p.id))
+            .unwrap()
+            .contains("secret"));
+    }
+
+    #[test]
+    fn what_yoke_sent_under_the_hosts_name_is_no_ones_to_delete() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let handoff = Event::Bot {
+            id: "plow-outbox-1.md".into(),
+            at: 1,
+            alias: "ops".into(),
+            role: "me".into(),
+            from: "Concierge".into(),
+            text: "@ops restart".into(),
+            author: Author::default(),
+        };
+        t.append(&p.id, std::slice::from_ref(&handoff)).unwrap();
+        assert!(t
+            .delete(&rig.bridge, &p.id, "plow-outbox-1.md", None)
+            .is_err());
+        assert_eq!(t.load(&p.id).unwrap(), [handoff]);
     }
 
     #[test]

@@ -447,6 +447,9 @@ describe("turns", () => {
     expect(canDelete([], HOST)).toBe(false);
     const bot = (alias: string) => turns([{ type: "bot", id: "h", at: 0, alias, role: "me", from: "", text: "hi" } as ChatEvent]);
     expect([canDelete(bot("ap"), HOST), canDelete(bot("help"), HOST)]).toEqual([true, false]);
+    // Nor is what Yoke sent under the host's name.
+    expect(canDelete(turns([{ type: "bot", id: "plow-outbox-1.md", at: 0, alias: "ops", role: "me", from: "Concierge", text: "@ops go" } as ChatEvent]), HOST)).toBe(false);
+    expect(canDelete(turns([mine("u", { unwatched: true } as Partial<ChatEvent>)]), HOST)).toBe(false);
     // A delete that stopped after one send can be finished; once all are deleted there's nothing left.
     expect(canDelete(group([{ type: "cancelled", id: "a", at: 1, deleted: true }]), HOST)).toBe(true);
     const both = group([{ type: "cancelled", id: "a", at: 1, deleted: true }]).map((t) => ({ ...t, deleted: true }));

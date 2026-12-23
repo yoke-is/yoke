@@ -79,6 +79,18 @@ it('sends a message in the channel it names, and refuses one they were not told 
   expect(now.channels.placed.s9).toBe('c-plans');
 });
 
+it('keeps none of a private message’s words when its delete was sealed until the channel’s key came', async () => {
+  const g = await joined();
+  const plans = parseKey(step(1).frames[1].key!)!;
+  g.frame('channel', 'e20', { type: 'sent', id: 's20', at: 1, text: 'the secret' }, plans);
+  g.frame('channel', 'e21', { type: 'cancelled', id: 's20', at: 2, deleted: true }, plans);
+  // The key comes in a dm, and nothing after it.
+  for (const f of step(1).frames as { type: string; id: string; plain: unknown }[]) if (f.type === 'dm') g.frame('dm', f.id, f.plain);
+  await g.settled();
+  const [row] = await g.store.rooms(person);
+  expect(row.events!.e20).toMatchObject({ id: 's20', text: '' });
+});
+
 it('takes channels only from the host, whole and addressed to this person', async () => {
   const g = await joined();
   const good = step(1).frames[0].plain as any;
