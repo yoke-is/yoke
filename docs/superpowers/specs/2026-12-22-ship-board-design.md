@@ -31,6 +31,7 @@ Three columns, named as DROdio did:
 - **A task in several PRs** shows under each, and says so: "1 of its 2 PRs is merged".
 - **A PR that names no task** stays on the board and says "No task named in this PR".
 - **Closed without merging:** not shown.
+- **Merged into a branch other than the default:** not shown once merged. Its work reaches production through the PR that brings that branch in, which is on the board.
 - Order: newest change first. A column draws 50 PRs and then Show more, with the count of all it holds in its heading. Nothing here waits on the person, so this hides no action.
 - At phone width the columns stack, as the Board's do.
 - **Before the first answer:** "Reading pull requests…". If that read fails: "Couldn't read pull requests from GitHub", with Try again. A repository with no pull requests says "No pull requests yet". Deploys is one press away in each case.
@@ -70,7 +71,7 @@ Rules 2 and 3 are today's (`shipped_point` in `src-tauri/src/pull_requests.rs`),
 
 Once settled, the column's second line says what was read, "In release v0.1.33" or "In the production deployment of Dec 22", with **Change** beside it, which offers the same list and None. The choice is saved on the Mac in `ship-target.json`, each change a line in `ship-target.jsonl` with who, when, before and after, and Undo.
 
-**The check.** One comparison, `compare/<shipped>...<default branch>`, lists the commits not shipped yet. A merged PR whose merge commit is in that list isn't delivered; one merged into the default branch and not in the list is. A PR merged into any other branch isn't covered by that list, so its merge commit is compared with the shipment directly, as `pull_request_stage` does. Tried here against v0.1.33: it found 14 PRs not in the release, agreed with a separate comparison for each of 12 PRs, and caught 2 that merged before the release was published but aren't in it, which comparing dates would have got wrong.
+**The check.** One comparison, `compare/<shipped>...<default branch>`, lists the commits not shipped yet. A merged PR whose merge commit is in that list isn't delivered; one that isn't in the list is. Tried here against v0.1.33: it found 14 PRs not in the release, agreed with a separate comparison for each of 12 PRs, and caught 2 that merged before the release was published but aren't in it, which comparing dates would have got wrong.
 
 **Unknown is said, not guessed.** Each of these leaves a merged PR under Merged, with the reason in the column's second line or on the PR:
 
@@ -96,13 +97,13 @@ A project with no GitHub repository has no Ship board in this version. Its tasks
 - Read when Ship's Board opens, then every 2 minutes while it is on screen, and on Refresh. Never while everything is stopped. The last answer stays up with its age; a failed read says so and keeps it.
 - The Mac keeps the last answer in memory only.
 - The host's window only, as Deploy is today. An invited person's Ship is a separate piece of work, because it decides what of the repository they see.
-- The build updates "GitHub PR state" under What leaves the Mac in `AGENTS.md`: what goes with these reads is the repository's name, PR numbers, environment names, the default branch's name, the shipped tag or commit, and merge commits.
+- The build updates "GitHub PR state" under What leaves the Mac in `AGENTS.md`: what goes with these reads is the repository's name, PR numbers, environment names, the default branch's name, the shipped tag or commit, deployment ids and, for the done-task line, merge commits.
 
-The done-task line on the Board (`pull_request_stage`) uses the same rule for what shipped, so the two can't disagree.
+The done-task line on the Board (`pull_request_stage`) uses the same shipment, including the host's choice. It still checks one PR at a time, so it can say In production where Ship, with a comparison cut short, says it can't tell.
 
 ## 7. Verification
 
-- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases (asks, and nothing is delivered until picked), a production environment under another name (asks), the recommendation with one marked environment (that one, ahead of Releases), with two (Releases), with none marked as in this repository (Releases), and with none marked and no releases (none), an empty `production` environment beside a release, nothing to pick from (says unknown, doesn't ask), a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, a cut-short comparison, a PR merged into a release branch, shipped and not, and a rollback. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
+- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases (asks, and nothing is delivered until picked), a production environment under another name (asks), the recommendation with one marked environment (that one, ahead of Releases), with two (Releases), with none marked as in this repository (Releases), and with none marked and no releases (none), an empty `production` environment beside a release, nothing to pick from (says unknown, doesn't ask), a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, a cut-short comparison, a PR merged into another branch (not shown) and a rollback. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
 - **TypeScript:** ids that aren't in the tracker are dropped; a task in two PRs; a PR with none; one whose commits weren't all read; the heading's notice at the 100 and 500 limits, and none when everything was read; counts match the cards.
 - **Headless check in the mock:** the three columns, folding, the task panel, the question, Change with Undo, Stop, a failed read, and 300 open PRs.
 - **Column overflow:** DROdio reported that some Board columns scroll sideways. `.lane-cards` sets only `overflow-y`, which lets the browser scroll the other way too. The check asserts that no column on Board or Ship is wider inside than out, with a long unbroken title, at 1280, 900 and 700 px, in Chromium and WebKit.
