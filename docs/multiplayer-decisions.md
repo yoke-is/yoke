@@ -123,8 +123,11 @@ is turned on there (`src/voicePrefs.ts`).
 
 ## D13. The host admits each person
 
-A person who redeems an invite waits until the host presses Admit. Only the host's own Admit sets
-it, whatever the relay says (`src-tauri/src/room.rs`). Someone the host removed waits for Admit
+A person who redeems a single-use invite waits until the host presses Admit. Only the host's own act
+lets them in: that press, or having made the invite for one person, who then gets in without it. That
+is the invite Admit on a request to join makes, for whoever asked, and one the host had emailed, for
+whoever the relay says owns the address (`admit_requester` and `admit_addressee` in
+`src-tauri/src/room.rs`). Someone the host removed waits for Admit
 again when they come back. On the server, someone invited by email address is let in without Admit when
 they take the invite, since Clerk has verified that address is theirs, unless the creator removed them before.
 

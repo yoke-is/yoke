@@ -70,8 +70,9 @@ export function underLimits(sends: number[], now: number, perHour: number, perDa
 
 const ROLE_LABELS: Record<string, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 
-/** The email: plain text, naming who invited them, to what, as which role. `to`: the address whose
- *  owner the invite lets in without waiting. */
+/** The email: plain text, naming who invited them, to what, as which role. `to`: the address to
+ *  sign in with, where the relay can say who owns it. It promises no more than that: one of the
+ *  server's sign-ins may not count. */
 export function inviteMail(i: { inviter: string; project: string; role: string; link: string; to?: string }) {
   const inviter = cleanName(i.inviter) || "Someone";
   const project = cleanName(i.project) || "a Yoke project";
