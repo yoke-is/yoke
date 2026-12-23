@@ -10,6 +10,7 @@ import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
 import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, h } from "../dom";
+import { holdForPress } from "../pressHold";
 import { isRemote, isRemoteAgent, type KitchenStatus, type Project, type UiError } from "../logic";
 import { admittedOwner, isGuestIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
@@ -756,7 +757,12 @@ function botsForm(): HTMLElement {
     if (renaming !== alias) label.title = "Rename";
     const c = chatOf(uid);
     const reach = c?.kind === "people" ? h("span", { class: "reaches" }, `Reaches ${andList(c.people)}`) : "";
-    return h("li", {}, label, h("span", { class: "chat-name" }, c?.name ?? "", reach), button("Remove", () => void save(() => call("remove_bot_alias", { alias }), `Removed @${alias}.`), "danger"));
+    return h("li", {}, label, h("span", { class: "chat-name" }, c?.name ?? "", reach), button("Remove", () => remove(alias, uid), "danger"));
+  };
+  const remove = (alias: string, uid: string) => {
+    // A row held on screen during a press can name an agent that was just renamed or removed.
+    if (bots?.aliases[alias] !== uid) return;
+    void save(() => call("remove_bot_alias", { alias }), `Removed @${alias}.`);
   };
   const renameField = (alias: string) => {
     const input = h("input", { class: "rename", value: alias, "aria-label": `New name for @${alias}`, autocomplete: "off", spellcheck: "false" });
@@ -787,7 +793,8 @@ function botsForm(): HTMLElement {
     return input;
   };
   const add = (c: PlowChat) => {
-    if (!bots || saving) return;
+    // A row held on screen during a press can offer a chat that was just added.
+    if (!bots || saving || Object.values(bots.aliases).includes(c.uid)) return;
     confirming = "";
     const alias = aliasFor(c, Object.keys(bots.aliases));
     void save(() => call("set_bot_alias", { alias, chat: c.uid }), `Added @${alias}, listed under Added. Type @${alias} in any chat to message it, or click its name to rename it.`);
@@ -830,11 +837,16 @@ function botsForm(): HTMLElement {
       h("ul", { class: "chat-picks", "aria-label": "Other chats" }, ...chats.map((c) => pick(c, byChat.get(c.uid)))),
     ) as HTMLDetailsElement;
     d.open = othersOpen;
+    // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
+    d.querySelector("summary")?.addEventListener("click", () => (othersOpen = !d.open));
     d.addEventListener("toggle", () => (othersOpen = d.open));
     return d;
   };
 
   const draw = () => {
+    // A click in progress would be lost to a redraw: it runs right after the click instead. The
+    // first draw has nothing on screen to lose.
+    if (box.hasChildNodes() && holdForPress(draw, box)) return;
     const added = Object.entries(bots?.aliases ?? {});
     const byChat = new Map(added.map(([a, c]) => [c, a]));
     const problem = listed && listProblem(listed);
