@@ -15,6 +15,7 @@ pub mod asks;
 pub mod attention;
 pub mod audit;
 pub mod auth;
+pub mod autonomy_policy;
 mod autoscale;
 pub mod bd_mirror;
 pub mod beads;

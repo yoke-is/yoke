@@ -14,8 +14,9 @@ pub fn forget_memory(b: &KitchenBridge, id: &str) {
 }
 
 /// Forgets what Yoke keeps of project `id`'s agents and channels: the agents' names, accounts,
-/// autonomy, model choices and ticket routes, the connected sessions and the channels. Its agents'
-/// owners move to the past. The project is gone either way, so what couldn't be cleared is logged.
+/// autonomy, model choices and ticket routes, the project's autonomy policy, the connected sessions
+/// and the channels. Its agents' owners move to the past. The project is gone either way, so what
+/// couldn't be cleared is logged.
 pub fn forget_records(b: &KitchenBridge, id: &str) {
     let (store, dir) = (b.store(), b.store().dir());
     let by = b.host_author().name;
@@ -34,6 +35,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
         (
             "agents' autonomy",
             crate::agent_autonomy::forget_project(dir, id),
+        ),
+        (
+            "autonomy policy",
+            crate::autonomy_policy::forget_project(dir, id).map_err(Into::into),
         ),
         (
             "ticket routes",
@@ -128,6 +133,8 @@ pub(crate) mod tests {
             0,
         )
         .unwrap();
+        std::fs::create_dir_all(dir.join("autonomy-policy")).unwrap();
+        std::fs::write(dir.join(format!("autonomy-policy/{id}.json")), "{}").unwrap();
         let route = crate::limit_move::TicketRoute {
             ticket: "t-2".into(),
             cook: "dev-2".into(),
@@ -161,6 +168,10 @@ pub(crate) mod tests {
             ("owners", names("owners.json", Some("projects"))),
             ("agents' accounts", names("hired-on.json", None)),
             ("autonomy", names("agent-autonomy.json", None)),
+            (
+                "autonomy policy",
+                dir.join(format!("autonomy-policy/{id}.json")).exists(),
+            ),
             ("ticket routes", names("limit-move-tickets.json", None)),
             ("model choices", names("agent-models.json", None)),
         ]
@@ -300,7 +311,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(items.len(), usize::from(held), "{id}'s Library");
         assert!(library(b, id).join("items.json").exists());
-        assert_eq!(records(b, id).len(), 9, "{id}: {:?}", records(b, id));
+        assert_eq!(records(b, id).len(), 10, "{id}: {:?}", records(b, id));
         assert_sketch_kept(b, id);
     }
 }
