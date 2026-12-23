@@ -9293,8 +9293,9 @@ pub fn run() {
                     as Arc<dyn stop::Halt>,
             );
             if !stop.is_stopped() {
+                let stop = Arc::clone(&stop);
                 // one-shot: tells each Concierge once that its old share of agents is gone
-                std::thread::spawn(move || shares.retire_shares());
+                std::thread::spawn(move || shares.retire_shares(&|| stop.is_stopped()));
             }
             let accounts_bridge = Arc::clone(app.state::<Bridge>().inner());
             if !stop.is_stopped() {

@@ -2256,8 +2256,9 @@ impl KitchenBridge {
 
     /// Earlier versions told each project's sous its share of the agents, and at 0% to pause. Tell
     /// each one that had a share, once, that it no longer applies, or a paused project would stay
-    /// paused. One that can't be reached is told on a later launch or Resume.
-    pub fn retire_shares(&self) {
+    /// paused. One that can't be reached, or is left when `stopped`, is told on a later launch or
+    /// Resume.
+    pub fn retire_shares(&self, stopped: &dyn Fn() -> bool) {
         let _one_at_a_time = self.shares_lock.lock().unwrap_or_else(|e| e.into_inner());
         let note = |what: String| crate::report::record(&format!("shares-gone notice: {what}"));
         let mut told = match self.store.told_shares_gone() {
@@ -2272,6 +2273,9 @@ impl KitchenBridge {
         for p in &projects {
             if !had.contains(&p.id) || told.contains(&p.id) {
                 continue;
+            }
+            if stopped() {
+                return;
             }
             let (_, agent) = chief_of_staff(p);
             let body = shares_gone_notice(&p.name);
@@ -2307,7 +2311,7 @@ impl crate::stop::Halt for ShareNotices {
         self.1.wait_for_reopens();
     }
     fn resume(&self) {
-        self.0.retire_shares();
+        self.0.retire_shares(&|| self.1.is_stopped());
     }
 }
 
@@ -6742,8 +6746,8 @@ esac
         let b = named_project(&rig, "Site", LOCAL, "site", "/work/site");
         named_project(&rig, "Later", LOCAL, "later", "/work/later");
         old_split(&rig, &a, &b);
-        rig.bridge.retire_shares();
-        rig.bridge.retire_shares();
+        rig.bridge.retire_shares(&|| false);
+        rig.bridge.retire_shares(&|| false);
         let n = notices(&rig);
         assert_eq!(n.len(), 2, "not the project that never had a share: {n:?}");
         assert_eq!((n[0].0.as_str(), n[1].0.as_str()), ("chef", "site"));
@@ -6760,10 +6764,10 @@ esac
         let b = named_project(&rig, "Site", LOCAL, "site", "/work/site");
         let split = |json: String| {
             fs::write(rig.bridge.store().dir().join("allocation.json"), json).unwrap();
-            rig.bridge.retire_shares();
+            rig.bridge.retire_shares(&|| false);
             notices(&rig).len()
         };
-        rig.bridge.retire_shares();
+        rig.bridge.retire_shares(&|| false);
         assert!(notices(&rig).is_empty(), "no split was ever saved");
         let one = format!(r#"{{"shares":{{"{}":100}},"agents":10}}"#, a.id);
         assert_eq!(split(one), 0, "one project was never split");
@@ -6779,8 +6783,8 @@ esac
         let a = named_project(&rig, "Away", "down", "chef", "/work/away");
         let b = named_project(&rig, "Here", LOCAL, "chef", "/work/chef");
         old_split(&rig, &a, &b);
-        rig.bridge.retire_shares();
-        rig.bridge.retire_shares();
+        rig.bridge.retire_shares(&|| false);
+        rig.bridge.retire_shares(&|| false);
         assert_eq!(notices(&rig).len(), 1, "{:?}", notices(&rig));
         let told = rig.bridge.store().told_shares_gone().unwrap();
         assert_eq!(
@@ -6788,6 +6792,19 @@ esac
             [b.id].into(),
             "the Mac that was down is still to tell"
         );
+    }
+
+    #[test]
+    fn a_stop_partway_leaves_the_other_concierges_to_be_told_later() {
+        let rig = Rig::new();
+        let a = named_project(&rig, "Docs", LOCAL, "chef", "/work/chef");
+        let b = named_project(&rig, "Site", LOCAL, "site", "/work/site");
+        old_split(&rig, &a, &b);
+        let told = || notices(&rig).into_iter().map(|n| n.0).collect::<Vec<_>>();
+        rig.bridge.retire_shares(&|| !told().is_empty());
+        assert_eq!(told(), ["chef"], "Stop was pressed after the first");
+        rig.bridge.retire_shares(&|| false);
+        assert_eq!(told(), ["chef", "site"], "each hears it once");
     }
 
     #[test]
