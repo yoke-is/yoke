@@ -48,7 +48,8 @@ GitHub App ──▶ review Worker ──▶ one instance per person or team ─
 - **One sandbox per review**: a Cloudflare Container with a new random name, no snapshot, and one hour
   at most. The clone, prompts and working files exist only there, and it is destroyed when the review
   ends, whatever the result. The instance keeps the sandbox's name and an alarm from before it starts,
-  so one left by a crash is destroyed too, and it checks that none is left.
+  so after a crash it destroys the sandbox, marks the review "didn't finish", settles it once and
+  releases the rest of its hold.
 
 ### Keeping a review's code harmless
 A pull request's code and text are untrusted, a teammate's included. KnightWatch runs Codex with its own
@@ -96,6 +97,9 @@ re-review step only in its log. The CLI prints NOT APPROVED with `review_infra_f
 
 Anything else, a missing record included, is "didn't finish": Yoke names the step, shows no verdict and
 posts nothing. If we ever run the CLI instead, either of those two reasons means the same.
+
+This catches failures, not attacks: the record is made in the sandbox, where a hostile pull request could
+forge it, as it could the verdict. That is one more reason a verdict is only advice.
 
 A verdict counts for `H` and no other commit. A push needs a new review; main moving on doesn't.
 
@@ -159,10 +163,10 @@ the rest (`relay/src/credits.ts`). A review does the same:
    arrives, the reservation stands. The sandbox never reports its own usage.
 3. **Settle once**, under the review's own id, so a retry can't charge twice. Then release the rest.
 
-**Who pays when there is no verdict:** the payer pays for what was used if someone stopped it, or if it
-reached its maximum, its time limit or an unusable answer, since a hostile pull request could cause those
-again and again. Yoke pays when a step didn't finish because our
-service or the model provider failed, with one free retry for a commit.
+**Who pays when there is no verdict:** the payer pays for what was used, because a hostile pull request
+could cause it again and again: someone stopped the review, it reached its maximum or time limit, a step
+timed out, or the model refused or gave an unusable answer. Yoke pays only when the Worker itself saw our
+service or the provider fail (a crash, an error reply), with one free retry for a commit.
 
 **The payer's own limits.** When turning it on, the payer approves a maximum for one review, a limit for
 the month, and who may ask. A request in Yoke shows the maximum again first. One made by a comment, or
@@ -192,12 +196,13 @@ want to use their own sign-ins and pay no credits.
 
 ## Steps
 Each one stops if the one before doesn't earn it.
-1. **Measure.** After yes 1 and 2: the image and sandbox on staging, run by hand on five of our own
+1. **Measure.** After yes 1 and 2: the image, sandbox and a bare instance on staging, run by hand on five of our own
    pull requests, posting nothing: three small, one of middle size and one large, smallest first. All five
    run on `gpt-6.2-sol`, and all but the large one on KnightWatch's models too. By the estimates that is
    under $90; it stops at $100 whatever is left. Record tokens, cost, time and which findings were
    right, beside a vendor's own review of the same five. Test that the refusals above
-   hold, that a review with one step made to fail posts nothing, and that a crash leaves no sandbox.
+   hold, that a review with one step made to fail is marked "didn't finish" with that step named, and that
+   the instance's alarm cleans up after a crash.
 2. **Our repository.** After yes 3: on request on yoke-is/yoke, posted by the App. Yoke pays.
 3. **Credits.** After yes 4: the hold, count and settle above, charged to our own accounts first.
 4. **Other people.** After yes 5: the public App, turning it on from the Deploy tab, automatic review.
