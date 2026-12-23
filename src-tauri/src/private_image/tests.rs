@@ -144,7 +144,7 @@ fn append(at: &Path) -> std::io::Result<()> {
         .write_all(b"private words\n")
 }
 
-const EVERY: [Step; 8] = [
+const EVERY: [Step; 9] = [
     Step::KeySaved,
     Step::Created,
     Step::Opened,
@@ -152,6 +152,7 @@ const EVERY: [Step; 8] = [
     Step::Reopened,
     Step::Checked,
     Step::KeyKept,
+    Step::Noted,
     Step::Named,
 ];
 
@@ -474,6 +475,7 @@ fn a_data_folders_id_isnt_made_anew_while_it_has_images() {
     let (d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
     std::fs::remove_file(d.path().join("private/id")).unwrap();
+    std::fs::remove_file(d.path().join("private/made")).unwrap();
     let gone = open(&p, &keys, &disk).unwrap_err();
     assert!(gone.contains("names the keys"), "{gone}");
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
@@ -486,41 +488,56 @@ fn a_data_folders_id_isnt_made_anew_while_it_has_images() {
 }
 
 #[test]
-fn with_the_id_and_the_only_image_gone_no_new_one_is_made_and_both_put_back_open() {
+fn with_the_id_and_the_only_image_gone_the_same_id_comes_back_and_no_image_is_made() {
     let (d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
     open(&p, &keys, &disk).unwrap();
     append(&p.at).unwrap();
     close(&p, &disk, false).unwrap();
     let (id, away) = (d.path().join("private/id"), d.path().join("away"));
-    std::fs::create_dir(&away).unwrap();
-    std::fs::rename(&id, away.join("id")).unwrap();
-    std::fs::rename(&p.bundle, away.join("image")).unwrap();
-    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
-    for of in [&p, &direct] {
-        let gone = make(of, &keys, &disk).unwrap_err();
-        assert!(gone.contains("names the keys"), "{gone}");
-    }
-    assert!(!id.exists() && !p.bundle.exists() && !p.making().exists());
+    let was = std::fs::read(&id).unwrap();
+    std::fs::remove_file(&id).unwrap();
+    std::fs::rename(&p.bundle, &away).unwrap();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::ImageMissing));
+    assert!(!p.bundle.exists() && !p.making().exists());
+    assert_eq!(std::fs::read(&id).unwrap(), was);
     assert_eq!(keys.items.borrow().len(), 1);
-    std::fs::rename(away.join("id"), &id).unwrap();
-    std::fs::rename(away.join("image"), &p.bundle).unwrap();
+    // The account's other images can still be made.
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    assert_eq!(make(&direct, &keys, &disk), Ok(State::Closed));
+    std::fs::rename(&away, &p.bundle).unwrap();
     open(&p, &keys, &disk).unwrap();
     let words = std::fs::read_to_string(p.at.join("thread.jsonl")).unwrap();
     assert_eq!(words, "private words\n");
 }
 
 #[test]
-fn an_image_is_never_named_before_it_is_noted_that_one_was_made() {
+fn an_image_is_never_named_before_the_id_has_its_copy() {
     for at in EVERY {
         let (d, keys, disk, p) = stand_ins();
         settle(&p, &keys, &disk).unwrap();
         steps(&p, &keys, &disk, &killed_at(at)).unwrap_err();
-        let noted = d.path().join("private").join(MADE).exists();
-        assert!(noted || !p.bundle.exists(), "{at:?}");
-        // A making that failed early leaves no note, so a lost id doesn't stop the next.
-        assert!(!noted || at == Step::Named, "{at:?}");
+        let copied = d.path().join("private/made").exists();
+        assert_eq!(copied, matches!(at, Step::Noted | Step::Named), "{at:?}");
+        assert_eq!(p.bundle.exists(), at == Step::Named, "{at:?}");
+        // An id lost then stops nobody.
+        std::fs::remove_file(d.path().join("private/id")).unwrap();
+        assert_eq!(make(&p, &keys, &disk), Ok(State::Closed), "{at:?}");
+        open(&p, &keys, &disk).unwrap();
     }
+}
+
+#[test]
+fn a_link_in_place_of_the_ids_copy_is_replaced_not_written_through() {
+    let (d, keys, disk, p) = stand_ins();
+    settle(&p, &keys, &disk).unwrap();
+    let theirs = d.path().join("theirs.txt");
+    std::fs::write(&theirs, "theirs").unwrap();
+    let copy = d.path().join("private/made");
+    std::os::unix::fs::symlink(&theirs, &copy).unwrap();
+    make(&p, &keys, &disk).unwrap();
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    assert!(copy.symlink_metadata().unwrap().is_file());
 }
 
 #[test]
@@ -628,7 +645,7 @@ fn nothing_can_be_written_where_a_closed_image_opens() {
     settle(&p, &keys, &disk).unwrap();
     refused();
     unlock(&p.at);
-    std::fs::remove_file(p.private.join("id")).unwrap();
+    std::fs::write(p.private.join("id"), "").unwrap();
     settle(&p, &keys, &disk).unwrap_err();
     refused();
 }
