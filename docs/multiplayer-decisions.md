@@ -65,17 +65,28 @@ What the server stores for a moved project in plain text, and which members can 
 | Stored | Who can read it | For how long |
 |---|---|---|
 | Tasks: every field the server takes (not the email bd records as a task's owner), every comment and every earlier version of each | Everyone let in | Until the project is deleted |
-| Channels and messages: the words, who sent them and when | Everyone let in; for a private channel, its people and the project's creator | Until the project is deleted |
-| Requests to agents: the message, whose agent it is for and how it ended | Whoever can read its channel | The message and each change stay until the project is deleted; once it has ended, its entry in the mailbox, with who sent it and the ids its answer named, stays at least 14 days (`PROJECT_ID_DAYS`) and goes at a later write |
+| Channels and messages: the words, who sent them and when | Everyone let in; for a private channel, its people and the project's creator | Until the project is deleted, or whoever wrote a message deletes it: then only its id, who deleted it and when stay |
+| Requests to agents: the message, whose agent it is for and how it ended | Whoever can read its channel | The message stays as long as any other, and each change until the project is deleted; once it has ended, its entry in the mailbox, with who sent it and the ids its answer named, stays at least 14 days (`PROJECT_ID_DAYS`) and goes at a later write |
 | Members: name, email, photo and role | Everyone let in, except emails and who still waits for Admit: those are for Owners, invited ones included | Until the creator removes them, they leave, or they give up waiting; the log keeps their id, name and each change of role |
 | Members' verified email addresses, as Clerk lists them | No one: the server only matches them against invites | Until they leave or are removed |
 | Invites to an email address: the address, role and when | The creator | Until the person joins, the creator withdraws it, or 30 days |
 | People who asked to join, kept by the project's room: name, email and photo | The creator | Until they join, or 30 days (`INVITE_KEEP_MS` in `relay/src/room.ts`) |
 | An unfinished import: its tasks and their comments | The creator | Until the import finishes or is tried again from the start, or the project is deleted |
 
-Nothing in the log is edited or removed on its own: changing a task adds a version and keeps the old one.
+A message's writer can delete it. Nothing else in the log is edited or removed on its own: changing a task adds a version and keeps the old one.
 Only deleting the project erases it, for everyone at once. Deleting the creator's account is to do the
 same (#1683).
+
+The log keeps a former member's name on purpose. Taking someone out of a project deletes the email and
+photo the server kept for them there, but any `member` event that recorded their name keeps it, with their
+id and role, and everyone let in can read those. The copy of a project that Delete account offers its
+creator names former members from there (`src/projectExportLogic.ts`), and a stream that hides sensitive
+data is to learn the name there, to hide it wherever others wrote it (`named` in
+`relay/src/projectLog.ts`; nothing serves a stream yet).
+
+While the log itself is kept, only deleting their account takes a person's name out of those events, in
+each project on that person's list (`forgetJoined` in `relay/src/room.ts`). What they wrote stays. A
+project they were taken out of earlier can be off that list by then, and then keeps the name.
 
 What keeps a private channel private is the server's access check, not a key. One rule, `channels()` in
 `relay/src/projectLog.ts`, decides which channels a person reads, and every read, replay and live event goes

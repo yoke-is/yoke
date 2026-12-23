@@ -27,4 +27,35 @@ try {
   for (const c of inLanes) {
     assert.equal(c.lane, c.status, `${c.id} sits in the lane its status names`);
   }
+  // An epic's card is tinted, a task's is white, whatever the Mac's appearance (the app has one theme).
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    const colours = (sel) => page.locator(sel).evaluateAll((cs) => [...new Set(cs.map((c) => getComputedStyle(c).backgroundColor))]);
+    assert.deepEqual(await colours('.board-view .lane .card:not(.epic-card)'), ['rgb(255, 255, 255)'], `task cards, ${colorScheme}`);
+    assert.deepEqual(await colours('.board-view .lane .epic-card'), ['rgb(229, 239, 250)'], `epic cards, ${colorScheme}`);
+    await page.screenshot({ path: `${out}/epic-lanes-${tag}-${colorScheme}.png` });
+  }
+  // It says EPIC, and its status badge names the lane it sits in.
+  const said = await page.locator('.board-view .lane .epic-card').evaluateAll((cs) => cs.map((c) => [c.dataset.status, c.querySelector('.epic-kind')?.textContent, c.querySelector('.epic-status')?.textContent]));
+  assert.deepEqual(said, [['backlog', 'EPIC', 'Backlog'], ['blocked', 'EPIC', 'Blocked']], 'each epic card says it is an epic, and its status');
+  // The copy that follows the pointer keeps its kind's colour. It is put back down where it was.
+  for (const [sel, want] of [['.epic-card[data-drag]', 'rgb(229, 239, 250)'], ['.card[data-drag]:not(.epic-card)', 'rgb(255, 255, 255)']]) {
+    const box = await page.locator(`.board-view .lane ${sel}`).first().boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height - 8];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 20, y + 10, { steps: 4 });
+    assert.equal(await page.locator('.card-ghost').evaluate((g) => getComputedStyle(g).backgroundColor), want, `the lifted ${sel}`);
+    if (want !== 'rgb(255, 255, 255)') {
+      // The lifted epic shows its title alone: what is seen in it, by class, with its words.
+      const shown = await page.locator('.card-ghost').evaluate((g) => {
+        const seen = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+        return [...g.children].filter(seen).map((e) => [e.className, e.innerText.trim()]);
+      });
+      console.log({ liftedEpic: shown });
+      assert.deepEqual(shown, [['t', 'Typo-tolerant queries']], 'the lifted epic-50 shows its title alone');
+    }
+    await page.screenshot({ path: `${out}/lifted-${want === 'rgb(255, 255, 255)' ? 'task' : 'epic'}-${tag}.png` });
+    await page.mouse.up();
+  }
 } finally { await browser.close(); }

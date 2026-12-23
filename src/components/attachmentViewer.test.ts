@@ -54,14 +54,14 @@ describe("the attachment viewer", () => {
     const help = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
     const bug = vi.fn();
     const open = (more: object) => openViewer({ name: "Selection", picture: page(0) }, null, { ...act, ...more })!;
-    let viewer = open({ help, bug });
+    let viewer = open({ help, bug, video: vi.fn() });
     const groups = [...viewer.querySelectorAll('.viewer-action-groups > [role="group"]')];
     expect(groups.map((g) => [g.getAttribute("aria-label"), ...[...g.querySelectorAll("button")].map((b) => b.title)]))
-      .toEqual([["Image actions", "Copy", "Download", "Annotate", "Share", "Chat"], ["Help and bugs", "Help", "Bug"]]);
+      .toEqual([["Image actions", "Copy", "Download", "Annotate", "Video", "Share", "Chat"], ["Help and bugs", "Help", "Bug"]]);
     const [helpButton, bugButton] = groups[1].querySelectorAll("button");
     expect([helpButton, bugButton].map((b) => b.querySelector("svg")!.innerHTML)).toEqual([icon(LifeBuoy).innerHTML, icon(Bug).innerHTML]);
     const tab = () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); return document.activeElement; };
-    for (let i = 0; i < 5; i++) tab();
+    for (let i = 0; i < 6; i++) tab();
     expect(tab()).toBe(helpButton);
     expect(tab()).toBe(bugButton);
     helpButton.click();
@@ -126,6 +126,16 @@ describe("the attachment viewer", () => {
     buttons[4].click();
     expect(chat).toHaveBeenCalledOnce();
     expect(chat).toHaveBeenCalledWith(page(1));
+    expect(viewer.isConnected).toBe(false);
+  });
+
+  it("offers Video for a selection, closing the viewer before the recording starts", () => {
+    const video = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn(), video })!;
+    const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Video", "Share", "Chat"]);
+    buttons[3].click();
+    expect(video).toHaveBeenCalledOnce();
     expect(viewer.isConnected).toBe(false);
   });
 

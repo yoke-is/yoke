@@ -8,6 +8,8 @@ import "./drag.css";
 import { call, selectedProject, state } from "../app";
 import { openViewer } from "../components/attachmentViewer";
 import { pngViewerActions } from "../components/pngViewerActions";
+import { startSelectionVideo } from "../components/selectionVideo";
+import { toast } from "../components/toast";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { h } from "../dom";
 import { bugReport, conciergeUp } from "../help";
@@ -238,7 +240,7 @@ export function installDragToChat(): void {
       };
       const report = bugReport();
       openViewer({ name: "Selection", picture }, opener, {
-        ...pngViewerActions(name, (shown) => ask(shown, "concierge"), block === null),
+        ...pngViewerActions(name, (shown) => ask(shown, "concierge"), block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))),
         // Help is the Concierge's to answer: with none running, there is no one to ask.
         ...(conciergeUp(p, roleIn(p.id), state.status.get(p.id)) && { help: (shown: string) => ask(shown, "help") }),
         ...(report && { bug: (shown: string) => {

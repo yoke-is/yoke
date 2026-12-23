@@ -229,6 +229,11 @@ describe("prepareSpeech", () => {
     expect(ps.map((p) => p.text)).toEqual(["Option A", "Option A"]);
   });
 
+  it("skips Yoke's note on an image it can't show, and reads the image's caption", () => {
+    const ps = prepareSpeech(reply(`<p>Option B</p><div class="message-media"><button class="message-image missing" disabled><img alt="Option B (couldn't load)"></button><span class="media-missing">This image can't be shown.</span><span class="media-caption">Option B: wide header</span></div>`));
+    expect(ps.map((p) => p.text)).toEqual(["Option B", "Option B: wide header"]);
+  });
+
   it("reads list items as separate sentences, each word mapped to its item", () => {
     const el = reply("<p>Shopping:</p><ul><li>Milk</li><li>Eggs and <strong>bread</strong></li><li>Done!</li></ul><ol start=\"3\"><li>Third</li></ol>");
     const ps = prepareSpeech(el);
