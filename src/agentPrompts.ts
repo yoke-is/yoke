@@ -36,6 +36,10 @@ export const prompts = {
 
 let firstSeen = 0;
 
+/** Where each card whose answer is on its way stood in `order`, by its prompt's id: a read may drop
+ *  the card before the press comes back, and that agent's next question still takes its place. */
+const pressing = new Map<string, { project: string; agent: string; place?: number }>();
+
 /** `list` in the order its prompts were first read. */
 export function inOrder(list: AgentPrompt[]): AgentPrompt[] {
   const at = (x: AgentPrompt) => prompts.order.get(x.id) ?? Infinity;
@@ -118,7 +122,8 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   for (const x of found) {
     if (prompts.order.has(x.id)) continue;
     const last = before.find((b) => b.agent === x.agent);
-    const place = last ? prompts.order.get(last.id) : x.agent === late ? missed?.place : undefined;
+    const sent = [...pressing.values()].find((s) => s.project === p.id && s.agent === x.agent);
+    const place = last ? prompts.order.get(last.id) : (sent?.place ?? (x.agent === late ? missed?.place : undefined));
     prompts.order.set(x.id, place ?? ++firstSeen);
   }
   if (found.length) prompts.open.set(p.id, found);
@@ -218,6 +223,7 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
   render();
   let late = false;
   const place = prompts.order.get(ask.id);
+  pressing.set(ask.id, { project: p.id, agent: ask.agent, place });
   try {
     const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
     bump(p.id);
@@ -247,6 +253,7 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
     if (late) prompts.missed.add(ask.id);
   } finally {
     prompts.sending.delete(ask.id);
+    pressing.delete(ask.id);
     if (late) prompts.late.set(p.id, { agent: ask.agent, at: Date.now(), place });
     render();
     // Whatever that agent's screen asks now takes the old card's place at once.

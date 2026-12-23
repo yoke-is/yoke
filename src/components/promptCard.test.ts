@@ -636,6 +636,35 @@ describe("a press that finds its prompt gone", () => {
     }
   });
 
+  it.each([
+    ["gone before the press", (r: (v: unknown) => void) => r("gone")],
+    ["gone at the press", (_: unknown, no: (e: unknown) => void) => no({ kind: "failed", message: "kitchen press: expected text not found" })],
+    ["pressed", (r: (v: unknown) => void) => r("pressed")],
+  ])("keeps that place too when reads bring the next question while the answer is on its way (%s)", async (_how, end) => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const bea = { ...ask, id: "pbea", agent: "bea" };
+    const shown = () => promptCards(p as never).map((e) => e.dataset.ask).filter(Boolean);
+    for (const screens of [[[bea, next]], [[bea], [bea, next]]]) {
+      prompts.open.clear();
+      prompts.order.clear();
+      prompts.answered.clear();
+      let finish = () => {};
+      const sent = new Promise((r, no) => (finish = () => end(r, no)));
+      let screen: unknown[] = [ask, bea];
+      app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screen : sent));
+      await readPrompts(p as never, busySous as never);
+      const answered = answerPrompt(p as never, ask, 1);
+      for (screen of screens) await readPrompts(p as never, busySous as never);
+      expect(shown()).toEqual(["pnext", "pbea"]);
+      expect(prompts.closed.has("p")).toBe(false);
+      finish();
+      await answered;
+      await settle();
+      expect(shown()).toEqual(["pnext", "pbea"]);
+    }
+  });
+
   it("waits for a read still out, which it makes stale, then reads again", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
