@@ -35,8 +35,8 @@ export function letter(kind: Kind): string {
 /** How much is hidden: `floor` is what no outside audience ever gets; `full` adds every other kind. */
 export type Level = "none" | "floor" | "full";
 
-/** The people the project knows by name. `names` are hidden at `full`, and `whole` too, only as
- *  written, not by first name; the host's and the agents' are not. */
+/** The people the project knows by name. `names` are hidden at `full`, and `whole` too, however
+ *  their words are joined but never by one word alone; the host's and the agents' are not. */
 export interface People {
   host?: string | null;
   names: string[];

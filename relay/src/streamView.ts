@@ -468,7 +468,7 @@ export class StreamView {
     // An import's names don't say which are agents. One the creator named is, so the words of its
     // name stay in view. One with no space is a handle, a person's or an agent's, so it is hidden
     // only whole, however its words are joined: `yoke-old` hides `yoke old`, but neither `yoke` nor a
-    // project id that starts with it, and `first.last` hides that person's full name. One that is
+    // project id that starts with it, and `first.last` hides that full name in the same spelling. One that is
     // the host's first name or handle is the host's own, under another tracker's name.
     const agents = new Set([...this.named.agents].map(bare));
     const hostWords = clean(ctx.host.name).toLowerCase().split(/\s+/).filter(Boolean);
