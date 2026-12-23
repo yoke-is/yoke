@@ -23,7 +23,7 @@ import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMes
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, mentionChannels, revealChannel, showChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -70,8 +70,10 @@ import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promp
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { channelsFrom, firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
+import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
+import { channelsFrom } from "../attention";
+import { mentionChannels } from "./channelsPanel";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
 import { listenButton, redrawListen } from "./listenButton";
 import { chatShown, readNewReply } from "./readAloudSwitch";
