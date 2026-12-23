@@ -32,6 +32,7 @@ import { readsSame, shows } from "./arrivalRedraw";
 import { chat, dropReviewStatus, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
+import { leaveThread, threadPanel } from "./components/threadPanel";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
@@ -249,6 +250,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) {
     chatHidden();
+    leaveThread();
     dropChannelSettings();
     // So are the mentions being read there.
     watchMentionsRead(null, [], () => false);
@@ -260,10 +262,12 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const parts = new Map<string, HTMLElement>();
   const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
+  const thread = p && main.classList.contains("chat") ? threadPanel(p, side ? `${side.dataset.panel}|${side.getAttribute("aria-label")}` : "") : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;
     if (panel) panel.dataset.askProject = p.id;
     if (taskPanel) taskPanel.dataset.askProject = p.id;
+    if (thread) thread.dataset.askProject = p.id;
   }
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board") && !taskPanel) stopBoard();
@@ -295,7 +299,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     const panelOpen = !projectsOpen && !taskPanel && !!(side || (agents && guestPane === "agents"));
     const taskOpen = !projectsOpen && !!taskPanel;
     // Keep the thread laid out so opening a pane preserves its scroll position and draft.
-    main.inert = projectsOpen || panelOpen || taskOpen;
+    const threadOpen = !projectsOpen && !panelOpen && !taskOpen && !!thread;
+    if (thread) thread.inert = !threadOpen;
+    main.inert = projectsOpen || panelOpen || taskOpen || threadOpen;
     nav.inert = !projectsOpen;
     if (panel) panel.inert = !panelOpen;
     if (taskPanel) taskPanel.inert = !taskOpen;
@@ -308,10 +314,11 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     main.inert = false;
     if (panel) panel.inert = false;
     if (taskPanel) taskPanel.inert = false;
+    if (thread) thread.inert = false;
   }
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
-    compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
+    compact ? bar : nav, compact ? nav : bar, main, panel, thread, taskPanel,
     settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side ? paneHandle("panel") : null), liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,

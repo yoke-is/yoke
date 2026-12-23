@@ -18,7 +18,7 @@ async function logPanel() {
 // The chat view's first import takes seconds on a loaded Mac. Loaded here, under its own limit,
 // it can't time out a test, or leave the next one a half-loaded module.
 beforeAll(async () => {
-  await import("./chatView");
+  await import("./threadTestHelpers");
 }, 60_000);
 
 beforeEach(() => {
@@ -33,7 +33,7 @@ beforeEach(() => {
 
 it("keeps routine agent lines out of the project chat and shows both directions in the agent-to-agent chat log", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const agentChatLogPanel = await logPanel();
   chat.threads.set("p", [
     { type: "sent", id: "human", at: 1, to: "p", label: "AD", text: "Coordinate this" },
@@ -117,7 +117,7 @@ it("separates unsigned guests from the local host", async () => {
 
 it("keeps overlapping human turns grouped with agent conversations out of the chat", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   chat.threads.set("p", [
     { type: "sent", id: "first", at: 1, to: "p", label: "AD", text: "First question" },
     { type: "sent", id: "second", at: 3, to: "p", label: "AD", text: "Second question" },
@@ -161,7 +161,7 @@ it("collapses routine activity to a native one-line summary and retains expansio
 
 it("keeps marked needs-you agent lines expanded and full-color even when routine activity is hidden", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
   chat.threads.set("p", [{ type: "agent_chat", id: "urgent", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `_Unreviewed: its reviewer is unavailable._\n\n${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt on Pool House iMac` }]);
   const view = chatView(p as never);
@@ -173,7 +173,7 @@ it("keeps marked needs-you agent lines expanded and full-color even when routine
 
 it("renders lifecycle and ticket/report labels with both Mac names in the log without changing human styling", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const agentChatLogPanel = await logPanel();
   chat.threads.set("p", [
     { type: "sent", id: "person", at: 1, to: "p", label: "AD", text: "Keep me informed" },
@@ -192,7 +192,7 @@ it("renders lifecycle and ticket/report labels with both Mac names in the log wi
 
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
   const agentChatLogPanel = await logPanel();
   const urgent = { type: "agent_chat" as const, id: "resolved", at: 50, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };

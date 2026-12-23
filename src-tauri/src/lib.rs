@@ -441,6 +441,7 @@ const HOST_ONLY: &[&str] = &[
     "library_preview",
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
+    "library_add_sketch",
     "library_download",
     // Whether this Mac's token use goes to the Builder Index is the host's choice.
     "forget_builder_index",
@@ -5526,6 +5527,27 @@ async fn library_add_attachment(
     .await
 }
 
+/// Keep the picture of `sketch`, one the composer just attached, in project `id`'s Library as
+/// `title`, under the host's name. None when the Library already took that sketch.
+#[tauri::command]
+async fn library_add_sketch(
+    b: State<'_, Bridge>,
+    id: String,
+    sketch: String,
+    title: String,
+) -> R<Option<library::Shown>> {
+    blocking(&b, move |b| {
+        let store = b.store();
+        let path = sketch::sent_pictures(store.dir(), &[sketch])
+            .pop()
+            .ok_or_else(|| BridgeError::Invalid("That sketch isn't saved on this Mac.".into()))?;
+        let by = b.host_author().name;
+        let kept = sketch::keep_in_library(store, &id, &path, &title, &by, chat::now_ms())?;
+        Ok(kept.map(|item| item.shown(true)))
+    })
+    .await
+}
+
 /// Open an item's saved file in its default app on this Mac.
 #[tauri::command]
 async fn library_open(b: State<'_, Bridge>, id: String, item: String) -> R<()> {
@@ -9890,6 +9912,7 @@ pub fn run() {
             library_preview,
             library_open,
             library_add_attachment,
+            library_add_sketch,
             library_download,
             library_edit,
             library_remove,

@@ -58,8 +58,8 @@ try {
   // Opening: from the page's start until the newest answer shows and the page goes quiet.
   await page.goto(`${process.env.YOKE_MOCK_URL}?bigthread=${EVENTS}&silent&signedin=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const last = `Paragraph 5 of answer ${turns - 1}.`;
-  await page.locator('main.chat .thread .msg', { hasText: last }).first().waitFor({ state: 'attached' });
+  const line = page.locator(`main.chat .thread .thread-bar[data-thread="big${turns - 1}"]`);
+  await line.waitFor({ state: 'attached' });
   const shownAt = Math.round(await now());
   results.push({ step: `opening a thread of ${turns * 4} events`, budget: OPEN_MS, ...(await longestSince(0)), shownAt });
 
@@ -78,8 +78,14 @@ try {
     const { call } = await import('/src/app.ts');
     await call('chat_record', { id: project, event: { type: 'reply', id: turn, at: Date.now(), file: `${turn}.more.md`, seq: null, is_final: true, text } });
   }, ['01SEEDLOCAL', `big${turns - 1}`, answer]);
-  await page.locator('main.chat .thread .msg', { hasText: answer }).first().waitFor({ state: 'attached' });
+  await line.filter({ hasText: '2 replies' }).waitFor({ state: 'attached' });
   results.push({ step: 'an answer arriving', budget: ADD_MS, ...(await longestSince(from)) });
+
+  // The person opens its thread.
+  from = await now();
+  await line.click();
+  await page.locator('.thread-panel .msg', { hasText: answer }).waitFor();
+  results.push({ step: 'opening a thread of answers', budget: ADD_MS, ...(await longestSince(from)) });
 
   if (out) await page.screenshot({ path: join(out, `large-thread-${tag}.png`) });
   for (const r of results) console.log(`${r.step}: longest block ${r.longest} ms, budget ${r.budget} ms (${r.count} long tasks, ${r.total} ms in all${r.shownAt ? `; newest answer drawn ${r.shownAt} ms after start` : ''})`);
