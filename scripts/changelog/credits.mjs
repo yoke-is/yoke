@@ -7,8 +7,8 @@
 // The evidence rule. A person is credited with a change when GitHub ties one of the commits they wrote for it
 // to an account in PEOPLE, as its author or in a Co-authored-by line. For a change that landed as a PR those
 // are the PR's own commits, up to its first 100: a squash merge names whoever opened the PR as its author, whoever wrote it.
-// Merges inside the PR don't count, since anyone can press Update branch. A commit pushed without a PR
-// speaks for itself. Everything else is "unknown", said openly:
+// Merges inside the PR don't count, since anyone can press Update branch, nor do commits it only carries from
+// another PR (a stacked branch, or main's commits replayed). A commit pushed without a PR speaks for itself. Everything else is "unknown", said openly:
 //   - SHARED accounts, which many people's agents commit from, so the account proves nothing;
 //   - AGENTS, and commits GitHub ties to no account;
 //   - a PR that was never merged. (Its merge commit isn't compared with the entry's: main's early history was
@@ -29,7 +29,7 @@ export const PEOPLE = new Map([[177688023, "marksamuelku"], [95421, "srosro"], [
 export const SHARED = new Map([[838698, "drodio"]]);
 export const AGENTS = new Map([[81847, "claude"]]);
 const LISTS = { people: PEOPLE, shared: SHARED, agents: AGENTS };
-// Raise this when creditFor changes what it credits.
+// Raise this with any change to who is credited or which commits count (creditFor, lookup, writtenIn).
 const RULE = 1;
 const BATCH = 40;   // entries in one GitHub request; yoke.is takes at most 100 in one post
 
@@ -46,11 +46,12 @@ export function creditFor(commits, { people, shared, agents } = LISTS) {
 }
 
 const USER = "user { login databaseId }";
-// GitHub charges by the lists a query could open: 1 point for 40 entries read this way, 40 if every PR commit's
-// co-authors were asked for too. CI has 1,000 points an hour.
+// GitHub charges by the lists a query could open: 1 point for 40 entries read with ONE, about 2 for each PR
+// read with ALL. CI has 1,000 points an hour. ALL's message is read for its first line only: it can hold
+// email addresses, which go nowhere from here.
 const ONE = `parents { totalCount } author { ${USER} }`;
-const ALL = `parents { totalCount } authors(first: 10) { nodes { ${USER} } }`;
-const commitsOf = (pr, fields) => `pullRequest(number: ${pr}) { merged commits(first: 100) { nodes { commit { ${fields} } } } }`;
+const ALL = `parents { totalCount } authors(first: 10) { nodes { ${USER} } } message associatedPullRequests(first: 5) { nodes { number mergedAt } }`;
+const commitsOf = (pr, fields) => `pullRequest(number: ${pr}) { number mergedAt commits(first: 100) { nodes { commit { ${fields} } } } }`;
 
 async function ask(fields, token, fetcher) {
   const res = await fetcher("https://api.github.com/graphql", {
@@ -69,9 +70,16 @@ async function ask(fields, token, fetcher) {
 }
 
 const usersOf = (commits) => commits.flatMap((c) => c.authors.nodes.map((a) => a.user)).filter(Boolean);
-// The commits people wrote in a PR that was merged, each with its authors.
-const writtenIn = (pull) => (pull?.merged ? pull.commits.nodes : [])
-  .map(({ commit: c }) => ({ parents: c.parents, authors: c.authors ?? { nodes: [c.author] } })).filter((c) => c.parents.totalCount < 2);
+// Whether a PR only carries this commit: it is another PR's squash, or was in a PR merged before this one.
+function carried(c, pull) {
+  const squash = c.message?.split("\n")[0].match(/\(#(\d+)\)\s*$/);
+  return (squash && Number(squash[1]) !== pull.number)
+    || (c.associatedPullRequests?.nodes ?? []).some((p) => p.number !== pull.number && p.mergedAt && p.mergedAt < pull.mergedAt);
+}
+
+// The commits people wrote for a PR that was merged, each with its authors.
+const writtenIn = (pull) => (pull?.mergedAt ? pull.commits.nodes.map((n) => n.commit) : [])
+  .filter((c) => c.parents.totalCount < 2 && !carried(c, pull)).map((c) => ({ authors: c.authors ?? { nodes: [c.author] } }));
 
 // The commits written for each entry ({ sha, pr }), in the order given; none when GitHub can't show any.
 export async function lookup(entries, token, fetcher = fetch, { shared, agents } = LISTS) {
@@ -80,15 +88,12 @@ export async function lookup(entries, token, fetcher = fetch, { shared, agents }
     ...(pr ? [`p${i}: ${commitsOf(pr, ONE)}`] : []),
   ]), token, fetcher);
   const written = entries.map(({ pr }, i) => (pr ? writtenIn(first(`p${i}`)) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
-  // The commit on main also names the PR's co-authors, but not which commit named them, and someone who only
-  // merged main into the PR is among them. So a person found only there is looked for in the PR's own commits.
-  const doubtful = entries.flatMap(({ pr }, i) => {
-    const seen = new Set(usersOf(written[i]).map((u) => u.databaseId));
-    const more = pr && usersOf([first(`c${i}`)].filter(Boolean)).some((u) => ![seen, shared, agents].some((l) => l.has(u.databaseId)));
-    return more ? [i] : [];
-  });
-  for (let n = 0; n < doubtful.length; n += 5) {
-    const part = doubtful.slice(n, n + 5);
+  // Where that, or the commit on main, names anyone but the shared accounts and agents, the PR's commits are read
+  // closely: the commit on main names co-authors and people who only merged or were carried in, all alike.
+  const close = entries.flatMap(({ pr }, i) =>
+    (pr && usersOf([first(`c${i}`), ...written[i]].filter(Boolean)).some((u) => ![shared, agents].some((l) => l.has(u.databaseId))) ? [i] : []));
+  for (let n = 0; n < close.length; n += 5) {
+    const part = close.slice(n, n + 5);
     const second = await ask(part.map((i) => `p${i}: ${commitsOf(entries[i].pr, ALL)}`), token, fetcher);
     for (const i of part) written[i] = writtenIn(second(`p${i}`));
   }

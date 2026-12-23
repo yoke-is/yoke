@@ -8,7 +8,7 @@ const lists = { people: new Map([[11, "ada"], [12, "bo"]]), shared: new Map([[21
 const commit = (author, coauthors = [], parents = 1) => ({ parents: { totalCount: parents }, authors: { nodes: [author, ...coauthors].map((user) => ({ user })) } });
 const ids = (...commits) => creditFor(commits, lists).contributors.map((p) => p.id);
 const answering = (repository, extra = {}) => async () => Response.json({ data: { repository }, ...extra });
-const pull = (commits, o = {}) => ({ merged: true, commits: { nodes: commits.map((c) => ({ commit: c })) }, ...o });
+const pull = (commits, o = {}) => ({ number: 7, mergedAt: "2026-12-10T00:00:00Z", commits: { nodes: commits.map((c) => ({ commit: c })) }, ...o });
 
 describe("creditFor", () => {
   it("credits the person whose own account wrote a commit, by account number", () => {
@@ -64,7 +64,7 @@ describe("lookup", () => {
   it("credits whoever wrote a PR's commits, also when the shared account opened it", async () => {
     expect(await credited(byPr, pull([commit(shared), commit(person)], { author: shared }))).toEqual(["gh-11"]);
   });
-  it("credits a co-author named in one of the PR's commits, asking for co-authors only then", async () => {
+  it("credits a co-author named in one of the PR's commits, asking for co-authors only when someone may be credited", async () => {
     const asked = [];
     const pr = pull([commit(shared, [person])]);
     const found = await lookup([byPr], "t", github(commit(shared, [person]), pr, asked), lists);
@@ -72,15 +72,27 @@ describe("lookup", () => {
     expect(asked).toHaveLength(2);
     asked.length = 0;
     await lookup([byPr], "t", github(commit(shared, [agent]), pull([commit(shared, [agent])]), asked), lists);
-    await lookup([byPr], "t", github(commit(person, [shared]), pull([commit(person), commit(shared)]), asked), lists);
-    expect(asked).toHaveLength(2);
+    expect(asked).toHaveLength(1);
     expect(asked.join()).not.toContain("authors(first: 10)");
+  });
+  it("doesn't credit another PR's squash that this PR carries", async () => {
+    const from = (message) => ({ ...commit(person), message });
+    expect(await credited(byPr, pull([commit(shared), from("Board: drag cards (#3)\n\nMore about (#7)")]))).toEqual([]);
+    expect(await credited(byPr, pull([commit(shared), from("Board: drag cards (#3)")]), commit(shared)), "nor when main's commit names only the shared account").toEqual([]);
+    expect(await credited(byPr, pull([from("Undo what #3 did")]))).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([from("Board: drag cards (#7)")]))).toEqual(["gh-11"]);
+  });
+  it("doesn't credit a stacked PR's base commits, which were merged with an earlier PR", async () => {
+    const also = (number, mergedAt) => ({ ...commit(person), message: "x", associatedPullRequests: { nodes: [{ number: 7, mergedAt: "2026-12-10T00:00:00Z" }, { number, mergedAt }] } });
+    expect(await credited(byPr, pull([commit(shared), also(6, "2026-12-09T00:00:00Z")]))).toEqual([]);
+    expect(await credited(byPr, pull([also(8, "2026-12-11T00:00:00Z")]))).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([also(8, null)]))).toEqual(["gh-11"]);
   });
   it("doesn't credit a merge inside the PR", async () => {
     expect(await credited(byPr, pull([commit(shared), commit(person, [], 2)]))).toEqual([]);
   });
   it("says unknown for a PR that was never merged", async () => {
-    expect(await credited(byPr, pull([commit(person)], { merged: false }))).toEqual([]);
+    expect(await credited(byPr, pull([commit(person)], { mergedAt: null }))).toEqual([]);
   });
   it("credits a PR whose merge commit was rewritten since", async () => {
     expect(await credited(byPr, pull([commit(person)], { mergeCommit: { oid: sha("b") } }))).toEqual(["gh-11"]);
@@ -89,7 +101,7 @@ describe("lookup", () => {
     expect(await credited(direct, commit(person))).toEqual(["gh-11"]);
     expect(await credited(direct, null)).toEqual([]);
   });
-  it("asks for no email, name or message", async () => {
+  it("asks for no email or name, nor a message in the first look", async () => {
     let body;
     await lookup([byPr, { sha: sha("b"), pr: null }], "t", async (_url, init) => { body = init.body; return Response.json({ data: { repository: { c0: null, p0: null, c1: null } } }); });
     expect(body).toContain("number: 7");
