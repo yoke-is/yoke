@@ -11,7 +11,8 @@ at Senior and YOLO, unless **Ask before other actions at** is set to High or low
 a Mac that has joined someone else's project as a guest, or for a project whose tasks aren't in bd.
 The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
 that was asleep, or whose check failed, is tried again after six hours. One checkout that can't be
-checked doesn't hold up the project's others.
+checked doesn't hold up the project's others, unless git can't list the worktrees of one an agent is
+in: a link from there would go unseen, so nothing of that project's goes until it can.
 
 Stop ends it. A look under way ends at once on this Mac; on another Mac it may finish. A look
 removes nothing; the only thing it can change is to undo a cut-off removal, as below. A removal under way finishes the one worktree it is on, and nothing more is removed until
@@ -43,8 +44,9 @@ folders. Source files, branches and the worktrees themselves stay.
 
 ## The record
 
-`build-cleanups.jsonl` in Yoke's folder has a line before each removal, with the command that brings
-the folder back (`npm ci` or `cargo build`), and one for each run, with the disk's own free space
+`build-cleanups.jsonl` in Yoke's folder has a line before each removal that names the folders it may
+take, which are the only ones it does take, with the command that brings each
+back (`npm ci` or `cargo build`), and one for each run, with the disk's own free space
 before and after. That is what the disk gained, other programs' writes included; it can be less than
 the folders' sizes, since copies on a Mac share their blocks. If that log can't be written, nothing is
 removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`. If a removal is cut off there, by a crash say, the next run

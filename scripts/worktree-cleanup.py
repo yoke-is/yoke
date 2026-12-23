@@ -80,6 +80,8 @@ def process_paths(text):
             rows[pid].append(line[1:])
             if descriptor == "cwd":
                 cwd.add(pid)
+        elif not kind and line.endswith(("FD unavailable", "process unavailable")):
+            pass  # closed, or its process over, while the list was made
         elif kind in (None, "", "REG", "DIR", "LINK") and line != "n(revoked)":
             # A socket or a pipe has no path. A file always has: one not given can't be placed.
             raise ValueError("a process has a file open whose path is unknown")
@@ -221,6 +223,17 @@ def swarm(folder, name):
     return folders, waiting
 
 
+def listed(folder, cwd):
+    """The worktrees of the checkout a folder is in, or was in if it's gone; none if it's in no
+    checkout. One git can't list raises: what it holds isn't known."""
+    # Git follows links, so the search for its checkout does too.
+    real = Path(os.path.realpath(folder))
+    near = next(place for place in (real, *real.parents) if place.is_dir())
+    if not any(os.path.lexists(place / ".git") for place in (near, *near.parents)):
+        return []
+    return worktrees(run(["git", "-C", str(near), "worktree", "list", "--porcelain", "-z"], cwd))
+
+
 class ProjectReader(Reader):
     """Worktrees of a checkout a project's agents work in. Agents name those as they like, so the
     tasks one belongs to are the ones the commits it adds to its base branch cite."""
@@ -247,12 +260,8 @@ class ProjectReader(Reader):
         # A build folder can be a link into another repo's worktree, so every repo's are looked at.
         sharing = [tree["path"] for tree in seen["worktrees"]]
         for folder in dict.fromkeys([str(self.root), *folders]):
-            sharing.append(folder)
-            # An agent's folder can be gone, or in no checkout. A checkout git can't list stops the run.
-            near = next(place for place in (Path(folder), *Path(folder).parents) if place.is_dir())
-            if any(os.path.lexists(place / ".git") for place in (near, *near.parents)):
-                sharing += [tree["path"] for tree in worktrees(run(["git", "-C", str(near), "worktree", "list", "--porcelain", "-z"], self.root))]
-        return {**seen, "agents": folders, "waiting": waiting, "sharing": list(dict.fromkeys(sharing))}
+            sharing += [folder, *(tree["path"] for tree in listed(folder, self.root))]
+        return {**seen, "agents": [*folders, *map(os.path.realpath, folders)], "waiting": waiting, "sharing": list(dict.fromkeys(sharing))}
 
     def cited(self, snapshot, tree):
         pr = merged_pr(snapshot, tree)
@@ -271,14 +280,17 @@ class ProjectReader(Reader):
             ids.setdefault(key.lower(), []).append(key)
         prefixes = sorted({key.rpartition("-")[0] for key in ids} - {""}, key=len, reverse=True)
         shaped = r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9][\w-]*(?:\.\d+)*" if prefixes else r"(?!)"
-        cited = set()
-        for word in re.findall(shaped, text.lower()):
+        cited, words, at = set(), text.lower(), 0
+        while match := re.compile(shaped).search(words, at):
+            word = match.group()
             known = next((word[:end] for end in range(len(word), 0, -1)
                           if word[:end] in ids and not re.match(r"[a-z0-9]|\.\d", word[end:])), None)
             # Anything shaped like a task counts as one: it may be open where this Mac can't look.
             if known is None:
                 raise ValueError("its commits cite a task no tracker here has")
             cited.update(ids[known])
+            # Another can follow in the same word: app-a1-app-b2.
+            at = match.start() + len(known)
         if not cited:
             raise ValueError("its commits cite no task")
         path = tree["path"]
@@ -439,7 +451,8 @@ def remove_artifact(path, expected, still_retired, marker):
         finally:
             if os.path.lexists(quarantine):
                 # Asked of the disk: a run told to end right after the rename has noted nothing yet.
-                if os.lstat(quarantine).st_ino == placeholder:
+                # The rename frees the placeholder's number for reuse, so that alone doesn't tell.
+                if os.lstat(quarantine).st_ino == placeholder and os.path.lexists(path.name):
                     os.rmdir(quarantine)
                 elif os.path.lexists(path.name):
                     raise RuntimeError(f"concurrent replacement; retained {path.parent / quarantine}")
@@ -452,7 +465,7 @@ def remove_artifact(path, expected, still_retired, marker):
                     os.rename(quarantine, path.name)
 
 
-def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manifest=None, only=None):
+def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manifest=None, only=None, artifacts=ARTIFACTS):
     now = time.time() if now is None else now
     if idle_seconds < 2 * DAY:
         raise ValueError("the inactivity window must be at least two days")
@@ -482,7 +495,7 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
             if blocked:
                 report["items"].append({"worktree": str(path), "action": "skip", "reason": blocked})
                 continue
-            for name in ARTIFACTS:
+            for name in artifacts:
                 item = {"worktree": str(path), "artifact": name, "action": "skip"}
                 deleting = False
                 try:
@@ -522,13 +535,17 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                                 if row != tree or reason(reader, latest, row, time.time(), inactivity) or used_elsewhere(latest, artifact):
                                     return False
                                 # Last, and under its new name: whoever still held it open may have written to it.
-                                moved = artifact_info(quarantine)
+                                try:
+                                    moved = artifact_info(quarantine)
+                                except FileNotFoundError:
+                                    return False  # something in it went while it was looked through
                                 return all(moved[key] == again[key] for key in ("inode", "content")) and reproducible(quarantine, name)
                             finally:
                                 reader._quarantine = None
+                        claim = {**item, "action": "removing", "head": tree["head"], "identity": identity(artifact), "at": int(time.time())}
                         # Written first: a run cut off here still says what it was removing.
                         try:
-                            record(manifest, {**item, "action": "removing", "head": tree["head"], "identity": identity(artifact), "at": int(time.time())})
+                            record(manifest, claim)
                         except OSError as error:
                             item["reason"] = report["stopped"] = f"the manifest can't be written: {error}"
                             report["items"].append(item)
@@ -554,22 +571,25 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
 
 
 def checkouts(folder, name):
-    """(main checkout, GitHub repo) of each repo with worktrees that the project's folder or one of
-    its agents' folders is in. A repo hosted elsewhere is left out: its merged PRs can't be read."""
-    found = {}
+    """(main checkout, GitHub repo, its worktrees) of each repo with worktrees that the project's
+    folder or one of its agents' folders is in, and what is wrong with those that can't be read. A
+    repo hosted elsewhere is left out: its merged PRs can't be read."""
+    found, unread = {}, []
     for one in dict.fromkeys([str(folder), *swarm(folder, name)[0]]):
         try:
-            rows = worktrees(run(["git", "-C", one, "worktree", "list", "--porcelain", "-z"], folder))
+            rows = listed(one, folder)
             if len(rows) < 2 or rows[0]["path"] in found:
                 continue
             # The address may hold a sign-in, so only the repo's name leaves this line.
-            address = run(["git", "-C", one, "remote", "get-url", "origin"], folder).strip()
-        except (OSError, subprocess.SubprocessError):
+            address = run(["git", "-C", rows[0]["path"], "remote", "get-url", "origin"], folder).strip()
+        except (OSError, subprocess.SubprocessError) as error:
+            if getattr(error, "returncode", None) != 2:  # git's answer when there is no origin
+                unread.append(f"{Path(one).name}: git can't read this checkout")
             continue
         match = re.fullmatch(r"(?:https://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+/[\w.-]+?)(?:\.git)?/?", address)
         if match:
-            found[rows[0]["path"]] = match.group(1)
-    return [(Path(path), repo) for path, repo in found.items()]
+            found[rows[0]["path"]] = match.group(1), {row["path"] for row in rows[1:]}
+    return [(Path(path), *rest) for path, rest in found.items()], unread
 
 
 @contextlib.contextmanager
@@ -609,7 +629,7 @@ def claims(manifest):
                     key = str(row.get("worktree")), str(row.get("artifact"))
                     if row.get("action") == "removing":
                         found[key] = row.get("identity")
-                    else:
+                    elif row.get("action") != "error":  # after one, it can still be set aside
                         found.pop(key, None)
     return found
 
@@ -627,25 +647,34 @@ def put_back(repo, manifest):
             for left in artifact.parent.glob(".yoke-cleanup-*"):
                 if left.is_symlink() or artifact.parent.is_symlink() or not left.is_dir() or os.path.lexists(artifact):
                     continue
-                if claimed.get((tree["path"], name)) != identity(left):
-                    continue
-                (left / MADE_BY[name]).touch()
-                left.rename(artifact)
+                try:
+                    if claimed.get((tree["path"], name)) != identity(left):
+                        continue
+                    (left / MADE_BY[name]).touch()
+                    left.rename(artifact)
+                except OSError:
+                    continue  # its own worktree is kept as changed; the others go on
                 # Written last: it ends the claim, without which the folder couldn't be put back.
                 record(manifest, {"worktree": tree["path"], "artifact": name, "action": "put-back", "at": int(time.time())})
 
 
-def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None):
+def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None, artifacts=ARTIFACTS):
     """One report for every checkout a project's agents work in. Removing takes one worktree at a
     time, so whoever asked can stop between two."""
     if apply and (only is None or manifest is None):
         raise ValueError("removing needs one worktree and a manifest")
     report = {"mode": "apply" if apply else "dry-run", "items": [], "failed": []}
     with alone():
-        for repo, name in checkouts(folder, swarm):
+        repos, unread = checkouts(folder, swarm)
+        if only is not None:
+            # Another repo's trouble is the look's to tell, and no reason to end the removals.
+            repos = [row for row in repos if only in row[2]]
+        if not repos or only is None:
+            report["failed"] += unread
+        for repo, name, _ in repos:
             try:
                 put_back(repo, manifest)
-                part = clean(ProjectReader(folder, repo, name, swarm), apply, most=most, manifest=manifest, only=only)
+                part = clean(ProjectReader(folder, repo, name, swarm), apply, most=most, manifest=manifest, only=only, artifacts=artifacts)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 report["failed"].append(f"{name}: {error}")
                 continue
@@ -657,7 +686,8 @@ def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None
                 break
     if apply and not report["items"] and not report["failed"] and "stopped" not in report:
         # Said, so an answer that names nothing can only be a broken one.
-        report["items"].append({"worktree": only, "action": "skip", "reason": "nothing to clear there any more"})
+        there = any(os.path.lexists(os.path.join(only, name)) for name in artifacts)
+        report["items"].append({"worktree": only, "action": "skip", "reason": "no longer a worktree this project can clear" if there else "nothing to clear there any more"})
     return report
 
 
@@ -668,6 +698,7 @@ def main():
     where.add_argument("--root", type=Path, help="managed worktree parent; also the Beads/Kitchen context")
     parser.add_argument("--swarm", help="with --project: the swarm's name, when it isn't the folder's own")
     parser.add_argument("--only", help="with --project: the one worktree to look at, which --apply needs")
+    parser.add_argument("--artifact", choices=ARTIFACTS, action="append", help="with --only: a folder in it to look at (repeatable; default: each)")
     parser.add_argument("--repo", type=Path, help="the checkout whose worktrees to look at (default: this script's own)")
     parser.add_argument("--github-repo", default="yoke-is/yoke")
     parser.add_argument("--retired-worktree", metavar="PATH=ISSUE", action="append", default=[],
@@ -682,15 +713,18 @@ def main():
         parser.error("invalid GitHub repository")
     if args.root is not None and (args.swarm or args.only):
         parser.error("--swarm and --only go with --project")
+    if args.artifact and not args.only:
+        parser.error("--artifact goes with --only")
     if args.project is not None and (args.repo or args.retired_worktree):
         parser.error("--repo and --retired-worktree go with --root")
     try:
         if args.project is not None:
             end_cleanly()
-            report = project(args.project.resolve(), args.swarm, args.apply, args.only, args.most, args.manifest)
+            report = project(args.project.resolve(), args.swarm, args.apply, args.only, args.most, args.manifest, args.artifact or ARTIFACTS)
         else:
             repo = args.repo or Path(__file__).resolve().parent.parent
-            report = clean(Reader(args.root.resolve(), repo.resolve(), args.github_repo, args.retired_worktree), args.apply, most=args.most, manifest=args.manifest)
+            with alone() if args.apply else contextlib.nullcontext():
+                report = clean(Reader(args.root.resolve(), repo.resolve(), args.github_repo, args.retired_worktree), args.apply, most=args.most, manifest=args.manifest)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(json.dumps({"mode": "refused", "reason": str(error)}))
         return 1

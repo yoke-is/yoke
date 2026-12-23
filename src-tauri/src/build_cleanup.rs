@@ -195,7 +195,8 @@ fn due(last: Option<&Run>, now: i64) -> bool {
     })
 }
 
-fn script(t: &Target, only: Option<&str>) -> String {
+/// A look, or with `only` the removal of those folders of one worktree.
+fn script(t: &Target, only: Option<(&str, &[Cleared])>) -> String {
     let mut args = format!(
         "--project {} --manifest \"$HOME/.yoke/build-cleanup.jsonl\"",
         sh_quote(&t.folder)
@@ -203,8 +204,11 @@ fn script(t: &Target, only: Option<&str>) -> String {
     if !t.swarm.is_empty() {
         args.push_str(&format!(" --swarm {}", sh_quote(&t.swarm)));
     }
-    if let Some(worktree) = only {
+    if let Some((worktree, folders)) = only {
         args.push_str(&format!(" --apply --only {}", sh_quote(worktree)));
+        for f in folders {
+            args.push_str(&format!(" --artifact {}", sh_quote(&f.folder)));
+        }
     }
     // `exec`, so ending the call ends the look itself and not only the shell around it.
     format!(
@@ -367,6 +371,9 @@ fn clean(
             run.outcome = Outcome::Stopped;
             return Ok((n > 0).then_some(run));
         }
+        // Only what the log names below, whatever else there has become ready to go since.
+        let remove = script(t, Some((&worktree, &folders)));
+        let named: Vec<_> = folders.iter().map(|f| f.folder.clone()).collect();
         append(
             dir,
             &Line::Removing {
@@ -377,7 +384,7 @@ fn clean(
             },
         )?;
         let removed = world
-            .run(&t.host, &script(t, Some(&worktree)), REMOVE, &|| false)
+            .run(&t.host, &remove, REMOVE, &|| false)
             .and_then(|out| out.ok_or_else(|| "the removal was cut off".into()))
             .map_err(NoReport::Lost)
             .and_then(|out| report(&out, "apply"))
@@ -385,7 +392,10 @@ fn clean(
                 let mut items = r.items.iter().flatten().peekable();
                 if items.peek().is_none() && r.stopped.is_none() && r.failed.is_empty() {
                     Err(NoReport::Lost("the report names no folder".into()))
-                } else if !items.all(|i| i.worktree == worktree) {
+                } else if !items.all(|i| {
+                    i.worktree == worktree
+                        && (i.action == Action::Skip || named.contains(&i.artifact))
+                }) {
                     Err(NoReport::Lost("the report is about another folder".into()))
                 } else {
                     Ok(r)
@@ -582,6 +592,9 @@ mod tests {
                 .iter()
                 .find(|w| script.contains(&format!("--only {} ", sh_quote(w))));
             assert_eq!(only.is_some(), script.contains("--apply"));
+            // A removal is told which folder the look found, and no other.
+            assert_eq!(only.is_some(), script.contains("--artifact node_modules "));
+            assert!(!script.contains("src-tauri/target"));
             self.calls
                 .borrow_mut()
                 .push(format!("{host} {}", only.unwrap_or(&"look")));
@@ -755,6 +768,7 @@ mod tests {
             (Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"node_modules","action":"would-remove"}]}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"apply","items":[{"worktree":"/b","artifact":"node_modules","action":"removed"}]}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"src","action":"removed"}]}"#.into()), Some("/a")),
+            (Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"src-tauri/target","action":"removed"}]}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"dry-run","items":[]}"#.into()), Some("/a")),
             (
                 Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"node_modules","action":"error","reason":"disk"}]}"#.into()),
@@ -789,6 +803,26 @@ mod tests {
         w.tick(d.path(), 1000).unwrap();
         let run = run_of(d.path());
         assert_eq!((run.outcome, run.cleared.len()), (Outcome::Done, 0));
+    }
+
+    #[test]
+    fn a_look_that_says_what_no_look_can_say_removes_nothing() {
+        for (artifact, action) in [
+            ("node_modules", "removed"),
+            ("node_modules", "error"),
+            ("src", "would-remove"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let mut w = fake(&["/a"]);
+            let good = r#"{"worktree":"/a","artifact":"node_modules","action":"would-remove"}"#;
+            w.look = Some(Ok(format!(
+                r#"{{"mode":"dry-run","items":[{good},{{"worktree":"/a","artifact":"{artifact}","action":"{action}"}}]}}"#
+            )));
+            w.tick(d.path(), 1000).unwrap();
+            assert_eq!(w.calls(), ["local look"], "{artifact} {action}");
+            let run = run_of(d.path());
+            assert_eq!((run.outcome, run.cleared.len()), (Outcome::Failed, 0));
+        }
     }
 
     #[test]

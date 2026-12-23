@@ -381,6 +381,21 @@ class CleanupTest(unittest.TestCase):
         self.clock_mock.return_value = self.now
         self.assertEqual(self.actions(True)[0]["action"], "removed", "a later run finishes it")
 
+    def test_a_folder_given_the_placeholders_number_is_not_taken_for_it(self):
+        # Some disks hand a freed number to the next folder made.
+        expected = cleanup.artifact_info(self.artifact)["inode"]
+        lstat, claimed = os.lstat, []
+        def reused(path):
+            info = lstat(path)
+            if not str(path).startswith(".yoke-cleanup-"):
+                return info
+            claimed.append(info.st_ino)
+            # The third look is the one that asks whether the rename happened.
+            return SimpleNamespace(st_ino=claimed[0]) if len(claimed) > 2 else info
+        with patch.object(cleanup.os, "lstat", side_effect=reused), self.assertRaises(ValueError):
+            cleanup.remove_artifact(self.artifact, expected, lambda _: False, ".package-lock.json")
+        self.assertEqual((self.artifact / "cache").read_text(), "generated")
+
     def test_concurrent_replacement_is_kept_alongside_the_claimed_artifact(self):
         expected = cleanup.artifact_info(self.artifact)["inode"]
         def replaced(_quarantine):
@@ -442,7 +457,7 @@ class ReaderTest(unittest.TestCase):
                 result.stdout = f"p424242\nfcwd\ntDIR\nn/work\nf3\n{odd}\n"
                 with self.assertRaisesRegex(ValueError, "path is unknown"):
                     reader.snapshot()
-            result.stdout = "p424242\nfcwd\ntDIR\nn/work\nf3\ntIPv4\nn127.0.0.1:80\nf4\ntPIPE\nn\nf5\nn(revoked)\n"
+            result.stdout = "p424242\nfcwd\ntDIR\nn/work\nf3\ntIPv4\nn127.0.0.1:80\nf4\ntPIPE\nn\nf5\nn(revoked)\nf6\nnFD unavailable\nf7\nnprocess unavailable\n"
             self.assertEqual(reader.snapshot()["paths"], ["/work"])
             result.stdout = "p424242\nfcwd\nn/work/a\u2028b\n"
             self.assertEqual(reader.snapshot()["paths"], ["/work/a\u2028b"])
@@ -563,7 +578,7 @@ class ProjectTest(unittest.TestCase):
 
     def reasons(self, report=None):
         return {Path(row["worktree"]).name: row.get("reason", row["action"]) for row in (report or self.look())["items"]
-                if row.get("reason") != "main, shared cache, or indirect path" or "wt" in row["worktree"] or ".build-cache" in row["worktree"]}
+                if row.get("reason") != "main, shared cache, or indirect path" or "wt" in Path(row["worktree"]).parts or ".build-cache" in row["worktree"]}
 
     def test_a_worktree_is_finished_when_every_task_its_commits_cite_is_closed(self):
         self.worktree("done", "Fix it\n\nTask: app-a1b.2.")
@@ -624,7 +639,8 @@ class ProjectTest(unittest.TestCase):
 
     def test_a_citation_counts_however_it_is_written(self):
         self.trackers[str(self.folder)] += [{"id": "app-Mixed_1", "status": "open", "issue_type": "task"}]
-        for n, cite in enumerate(("APP-OPEN", "App-open", "app-open-fix", "_app-open_", "(app-open).", "x/app-open.", "app-mixed_1", "app-nosuch-thing")):
+        for n, cite in enumerate(("APP-OPEN", "App-open", "app-open-fix", "_app-open_", "(app-open).", "x/app-open.", "app-mixed_1", "app-nosuch-thing",
+                                   "app-a1b-app-open", "app-a1b_app-open", "app-a1b.2-app-nosuch")):
             with self.subTest(cite):
                 self.worktree(f"w{n}", f"app-a1b and {cite}")
                 self.assertNotEqual(self.reasons()[f"w{n}"], "would-remove")
@@ -796,7 +812,107 @@ class ProjectTest(unittest.TestCase):
         self.agents[-1]["agent"]["cwd"] = str(plain)
         (plain / ".git").write_text("gitdir: /nowhere\n")
         report = self.look()
-        self.assertEqual((report["items"], len(report["failed"])), ([], 2))
+        self.assertEqual((report["items"], len(report["failed"])), ([], 3))
+
+    def test_an_agents_folder_that_is_a_link_counts_as_where_it_leads(self):
+        path = self.worktree("done", "app-a1b")
+        self.second_repo()
+        inner = self.home / "second" / "packages"
+        inner.mkdir()
+        linked = self.home / "linked"
+        linked.symlink_to(inner)
+        self.agents[-1]["agent"]["cwd"] = str(linked)
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        link = self.home / "second" / "wt" / "later" / "node_modules"
+        link.symlink_to(path / "src-tauri" / "target")
+        self.assertEqual(self.reasons()["done"], "another worktree uses it")
+        link.unlink()
+        linked.unlink()
+        linked.symlink_to(path / "src-tauri")
+        self.assertEqual(self.reasons()["done"], "an agent's folder is in it")
+
+    def test_another_repos_trouble_does_not_end_a_removal(self):
+        path = self.worktree("done", "app-a1b")
+        self.second_repo()
+        def refuse(args, cwd):
+            if args[0] == "gh" and "acme/second" in args or args[0] == "git" and "get-url" in args and str(self.home / "second") in args:
+                raise subprocess.CalledProcessError(1, args)
+            return self.fake_run(args, cwd)
+        with patch.object(cleanup, "run", side_effect=refuse):
+            self.assertEqual(self.look()["failed"], ["second: git can't read this checkout"])
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(([row["action"] for row in report["items"]], report["failed"]), (["removed"], []))
+
+    def test_a_worktree_whose_repo_cannot_be_read_is_not_said_to_be_cleared(self):
+        path = self.worktree("done", "app-a1b")
+        def refuse(args, cwd):
+            if args[0] == "git" and "get-url" in args:
+                raise subprocess.TimeoutExpired(args, 30)
+            return self.fake_run(args, cwd)
+        with patch.object(cleanup, "run", side_effect=refuse):
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual((report["items"], report["failed"]), ([], ["code: git can't read this checkout"]))
+        # Read, and not one of the project's: its folder is still there, so it isn't said to be gone.
+        self.git("remote", "remove", "origin")
+        report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual((report["items"][0]["reason"], report["failed"]), ("no longer a worktree this project can clear", []))
+
+    def test_only_the_folders_named_are_removed(self):
+        path = self.worktree("done", "app-a1b")
+        modules = path / "node_modules"
+        modules.mkdir()
+        (modules / ".package-lock.json").touch()
+        with patch.object(cleanup.time, "time", return_value=time.time() + 3 * cleanup.DAY):
+            self.assertEqual([row["action"] for row in self.look()["items"] if "artifact" in row], ["would-remove"] * 2)
+            cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl", artifacts=["src-tauri/target"])
+        self.assertFalse((path / "src-tauri" / "target").exists())
+        self.assertTrue(modules.exists())
+
+    def test_the_folder_set_aside_is_checked_to_be_the_same_one_at_the_end(self):
+        path = self.worktree("done", "app-a1b")
+        target = path / "src-tauri" / "target"
+        info = cleanup.artifact_info
+        def another(folder):
+            return {**info(folder), **({"inode": (0, 0)} if folder.name.startswith(".yoke-cleanup-") else {})}
+        with patch.object(cleanup, "artifact_info", side_effect=another):
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual([row["action"] for row in report["items"]], ["skip"])
+        self.assertTrue((target / "big").exists())
+
+    def test_a_file_gone_during_the_last_look_brings_the_folder_back_as_a_skip(self):
+        path = self.worktree("done", "app-a1b")
+        info = cleanup.artifact_info
+        def going(folder):
+            if folder.name.startswith(".yoke-cleanup-"):
+                raise FileNotFoundError(2, "gone")
+            return info(folder)
+        with patch.object(cleanup, "artifact_info", side_effect=going):
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual([row["action"] for row in report["items"]], ["skip"])
+        self.assertTrue((path / "src-tauri" / "target" / "big").exists())
+
+    def test_a_folder_gone_just_before_the_claim_is_not_blamed_on_the_manifest(self):
+        path = self.worktree("done", "app-a1b")
+        with patch.object(cleanup, "identity", side_effect=FileNotFoundError(2, "gone")):
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertNotIn("stopped", report)
+        self.assertEqual([row["action"] for row in report["items"]], ["skip"])
+
+    def test_a_leftover_is_put_back_after_an_error_and_one_that_cannot_be_holds_up_no_other(self):
+        path, other = self.worktree("done", "app-a1b"), self.worktree("other", "app-a1b")
+        target = path / "src-tauri" / "target"
+        left = target.parent / ".yoke-cleanup-abc"
+        target.rename(left)
+        row = {"worktree": str(path), "artifact": "src-tauri/target"}
+        manifest = self.home / "m.jsonl"
+        manifest.write_text(json.dumps({**row, "action": "removing", "identity": cleanup.identity(left)}) + "\n" +
+                            json.dumps({**row, "action": "error"}) + "\n")
+        with patch.object(cleanup.Path, "touch", side_effect=PermissionError(13, "no")):
+            report = self.look()
+        self.assertEqual((self.reasons(report)["other"], report["failed"]), ("would-remove", []))
+        self.assertTrue(left.exists() and other.exists())
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.assertTrue((target / "big").exists())
 
     def test_the_limit_is_for_all_repos_together(self):
         self.worktree("done", "app-a1b")
