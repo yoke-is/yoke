@@ -1279,13 +1279,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
-      // Their chain stays (K7). Deleting their account later doesn't reach a room they left, which
-      // drops off their project list, so it stays then too until a removal.
-      const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
-      await this.unnote(ended ?? []);
-      await this.schedule();
-      return new Response(null, { status: 204 });
+      return this.leaveProject(caller.user);
     }
     try {
       this.log.expire(Date.now());
@@ -1298,6 +1292,17 @@ export class Room extends DurableObject<RoomEnv> {
       if (e instanceof Refused) return json({ error: e.code, ...(e.task && { task: e.task }) }, e.status);
       throw e;
     }
+  }
+
+  /** Someone let in to a project on the server leaves it: they are taken out, and the host is told. */
+  private async leaveProject(member: string): Promise<Response> {
+    // Their chain stays (K7). Deleting their account later doesn't reach a room they left, which
+    // drops off their project list, so it stays then too until a removal.
+    const ended = this.takeOut(member, 4001, "unauthorized", "keep");
+    this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
+    await this.unnote(ended ?? []);
+    await this.schedule();
+    return new Response(null, { status: 204 });
   }
 
   /** Moving a project's tasks here from bd is its creator's alone, and happens once. */
@@ -2061,12 +2066,15 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** A guest gives up waiting for Admit: they stop being a member, what they sent while waiting goes,
-   *  and the host is told. An admitted member's leave changes nothing here: the host removes them.
+   *  and the host is told. An admitted member's leave changes nothing here while the project is on
+   *  its host's Mac: the host removes them. Once it is on the server, it takes them out as the
+   *  project's own `/leave` does; the Mac app calls this one either way.
    *  Clerk isn't asked, so leaving works while it is down. */
   private async leave(request: Request): Promise<Response> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
     const member = token.user;
+    if (this.holdsProject() && member !== this.meta("owner") && this.access(member)) return this.leaveProject(member);
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     this.openLog()?.forget(member);

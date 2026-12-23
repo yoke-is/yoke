@@ -291,7 +291,8 @@ pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> 
 }
 
 /// Tell a room the signed-in guest left it, so a host who hadn't admitted them yet stops
-/// waiting on them. A member already admitted stays until the host removes them.
+/// waiting on them. A member already admitted stays until the host removes them, unless the
+/// project is on the server: there it takes them out.
 pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
     agent()
         .post(&format!("{base}/api/rooms/{room}/leave"))
