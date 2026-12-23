@@ -5,11 +5,12 @@
 
 use crate::chat::Event;
 use crate::store::{read_json, write_json};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 const BASE: &str = "https://api.sparkle.ai/public/v1";
@@ -319,6 +320,32 @@ pub struct Origin {
     pub human: Option<String>,
 }
 
+/// `text` without what Yoke or a reply's reviewer put around the words: Yoke's markers, a notice
+/// that the reply wasn't reviewed, and a reviewer's edit note with the original it replaced.
+fn words_said(text: &str) -> String {
+    static MARKERS: OnceLock<Regex> = OnceLock::new();
+    static NOTICE: OnceLock<Regex> = OnceLock::new();
+    static ORIGINAL: OnceLock<Regex> = OnceLock::new();
+    static EDIT: OnceLock<Regex> = OnceLock::new();
+    let re = |cell: &'static OnceLock<Regex>, pattern: &str| {
+        cell.get_or_init(|| Regex::new(pattern).unwrap())
+    };
+    let markers = re(&MARKERS, r"(?s)<!--\s*yoke:.*?(?:-->|\z)");
+    let notice = re(
+        &NOTICE,
+        r"\A\s*_(?:Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.|Shown before review\.)_(?:\r?\n|\z)",
+    );
+    let original = re(
+        &ORIGINAL,
+        r"(?s)(?:\A|\n)_Reviewer edit: [^\n]*_\n\n\*\*Original reply\*\*\n.*\z",
+    );
+    let edit = re(&EDIT, r"(?m)^_Reviewer edit: [^\n]*_$");
+    let text = markers.replace_all(text, "");
+    let text = notice.replace(&text, "");
+    let text = original.replace(&text, "");
+    edit.replace_all(&text, "").trim().to_string()
+}
+
 /// A thread's turns, oldest first, keyed `person:<name>` or `agent:<name>`, with each
 /// turn's origin by id. `host` names the Mac's own person.
 pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin>) {
@@ -507,7 +534,10 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => {}
         }
     }
-    said.retain(|(_, _, t, ..)| !t.trim().is_empty());
+    for (_, _, text, ..) in &mut said {
+        *text = words_said(text);
+    }
+    said.retain(|(_, _, t, ..)| !t.is_empty());
     let session = |id: &str| {
         id.strip_prefix("agent-")
             .is_some_and(|rest| rest.starts_with(crate::transcripts::ID_PREFIX))
@@ -2084,6 +2114,42 @@ mod tests {
         out[0].text = text.into();
         assert!(!screened(&out)[0].text.contains("base64,"));
         assert!(matches!(&events[0], Event::Sent { text: original, .. } if original == text));
+    }
+
+    #[test]
+    fn lines_go_without_yokes_own_markup_and_one_that_is_only_markup_does_not_go() {
+        for (text, goes) in [
+            ("<!-- yoke:quiet -->\nShipped the relay.", vec!["Shipped the relay."]),
+            (
+                "Two parts.\n\n<!-- yoke:needs-answer -->\nMay I push?",
+                vec!["Two parts.\n\n\nMay I push?"],
+            ),
+            (
+                "_Shown before review._\n\nIt is live.",
+                vec!["It is live."],
+            ),
+            (
+                "<!-- yoke:urgent -->\n_Unreviewed: its reviewer is unavailable._\n\nIt is down.",
+                vec!["It is down."],
+            ),
+            (
+                "_Reviewer edit: names the wrong_file._\n\nThe fix is in relay.ts.",
+                vec!["The fix is in relay.ts."],
+            ),
+            // The words the edit replaced were found wrong, so they aren't the project's to remember.
+            (
+                "The fix is in relay.ts.\n\n_Reviewer edit: wrong file._\n\n**Original reply**\n\nThe fix is in room.ts.",
+                vec!["The fix is in relay.ts."],
+            ),
+            ("<!-- yoke:quiet -->", vec![]),
+            // Someone's own comment and emphasis stay.
+            ("<!-- todo --> _Reviewer_ says no", vec!["<!-- todo --> _Reviewer_ says no"]),
+        ] {
+            let events = vec![sent("m1", 1000, text, Author::default(), None)];
+            let (out, _) = turns(&events, "You");
+            let said: Vec<_> = out.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(said, goes, "{text}");
+        }
     }
 
     #[test]

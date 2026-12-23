@@ -815,7 +815,7 @@ it("keeps the focused thought while the history author filter changes", async ()
 });
 
 it("dismisses a found moment and restores persistent Undo after reopening Memory", async () => {
-  memory = { state: "ready", moments: [moment("found-a", "memory", "Keep release receipts", "person:Ada", 1000)], feedback: [] };
+  memory = { state: "ready", moments: [moment("found-a", "memory", "<!-- yoke:quiet --> Keep release receipts", "person:Ada", 1000)], feedback: [] };
   let el = await drawn();
   const dismiss = [...el.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Dismiss find");
   expect(dismiss).toBeDefined();
@@ -826,7 +826,8 @@ it("dismisses a found moment and restores persistent Undo after reopening Memory
   resetMemory();
   el = await drawn();
   expect(el.textContent).toContain("Dismissed finds (1)");
-  expect(el.textContent).toContain("dismissed by Ada");
+  expect(el.textContent).toContain("Keep release receipts — dismissed by Ada");
+  expect(el.textContent).not.toContain("yoke:quiet");
   const undo = [...el.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Undo dismissal");
   expect(undo).toBeDefined();
   undo!.click();

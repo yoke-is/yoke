@@ -29,6 +29,26 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
     expect(headline(m)).toBe("ok let's ship it");
   });
 
+  it("shows a find without the markup Yoke put in the line it came from", () => {
+    const m = moment("1", "decision", "", "agent:ranker", "ranker");
+    for (const [found, shown] of [
+      ["<!-- yoke:quiet --> Ship at 5% tonight", "Ship at 5% tonight"],
+      ["Ship at 5% tonight <!-- yoke:needs-ans", "Ship at 5% tonight"],
+      ["_Shown before review._ Ship at 5% tonight", "Ship at 5% tonight"],
+      ["_Unreviewed: reply review is paused._\n\nShip at 5% tonight", "Ship at 5% tonight"],
+      ["_Reviewer edit: names the wrong_file._ Ship at 5% tonight", "Ship at 5% tonight"],
+      ["Ship at 5% tonight\n\n_Reviewer edit: wrong number._\n\n**Original reply**\n\nShip at 50%", "Ship at 5% tonight"],
+      ["<!-- todo --> _Reviewer_ says no", "<!-- todo --> _Reviewer_ says no"],
+    ]) {
+      expect(headline({ ...m, text: found })).toBe(shown);
+      expect(headline({ ...m, title: `ranker · ${found}` })).toBe(shown);
+      expect(memoryItems([{ ...m, title: found }], new Set(), "all")[0].text).toBe(shown);
+    }
+    // A title that is only markup gives way to the words, and a find that is only markup says so.
+    expect(headline({ ...m, title: "<!-- yoke:quiet -->", text: "Ship it" })).toBe("Ship it");
+    expect(headline({ ...m, text: "<!-- yoke:quiet -->" })).toBe("Found moment");
+  });
+
   it("carries a found memory's Library source into its timeline item", () => {
     const m = moment("1", "memory", "Ship on Tuesday", "person:Lena Ortiz", "Lena Ortiz");
     const library_item = "01JFDEMQ000000000000000002";

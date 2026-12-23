@@ -132,12 +132,20 @@ export function beadFinder(known: Set<string>): (text: string) => string[] {
   return (text) => [...new Set([...text.matchAll(re)].map((m) => byLower.get(m[2].toLowerCase())!))];
 }
 
+/** `text` without what Yoke or a reply's reviewer put around the words. Sparkle quotes a line in part
+ *  and may run its lines together, so a marker can lack its end and a note can share a line with the words. */
+const wordsFound = (text: string): string => text
+  .replace(/<!--\s*yoke:[\s\S]*?(?:-->|$)/g, "")
+  .replace(/^\s*_(?:Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.|Shown before review\.)_/, "")
+  .replace(/_Reviewer edit: [^\n]*?_\s+\*\*Original reply\*\*[\s\S]*$/, "")
+  .replace(/_Reviewer edit: [^\n]*?_(?=\s|$)/g, "")
+  .trim();
+
 /** Sparkle's title without the "Name · " it starts with (the view credits the speaker itself), else the words said. */
 export function headline(m: Moment): string {
-  const t = m.title?.trim();
-  if (!t) return m.text;
+  const t = m.title?.trim() ?? "";
   const prefix = `${m.speaker.name} · `;
-  return t.startsWith(prefix) ? t.slice(prefix.length) : t;
+  return wordsFound(t.startsWith(prefix) ? t.slice(prefix.length) : t) || wordsFound(m.text) || "Found moment";
 }
 
 /** The moments the view shows, for `filter`, newest first. */
