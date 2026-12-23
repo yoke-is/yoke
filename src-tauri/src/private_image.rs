@@ -435,10 +435,18 @@ fn flush_names(folder: &Path) -> Result<(), String> {
         .map_err(|e| format!("couldn't flush {}: {e}", folder.display()))
 }
 
-/// Keeps the id's copy ([`MADE`]), for good.
-fn note_made(private: &Path) -> Result<(), String> {
+/// Keeps `id`'s copy ([`MADE`]), for good. A copy of another id may be the last word on what names
+/// the keys of the images here, so it is never written over; a damaged one is.
+fn note_made(private: &Path, id: &str) -> Result<(), String> {
     let copy = private.join(MADE);
-    (write_id(private, &folder_id(private)?)?.persist(&copy))
+    if there(&copy)? && read_id(&copy).is_ok_and(|kept| kept != id) {
+        return Err(format!(
+            "{} names different keys than {}: put back the right one from a backup",
+            private.join("id").display(),
+            copy.display()
+        ));
+    }
+    (write_id(private, id)?.persist(&copy))
         .map_err(|e| format!("couldn't keep {}: {}", copy.display(), e.error))?;
     flush_names(private)
 }
@@ -576,8 +584,12 @@ fn steps(
     disk: &dyn Disk,
     stop: &dyn Fn(Step) -> Result<(), String>,
 ) -> Result<(), String> {
+    // Read once: were it lost partway, what is made here still goes by one id.
+    let folder = folder_id(&place.private)?;
+    let id = format!("{folder}/{}", place.whose);
+    let making_id = format!("{id}/making");
     let key = new_key()?;
-    save_key(keys, &place.making_id()?, &key)?;
+    save_key(keys, &making_id, &key)?;
     stop(Step::KeySaved)?;
 
     let making = place.making();
@@ -591,9 +603,7 @@ fn steps(
     unmount(place, disk, &making, true).map_err(|e| format!("{e:?}"))?;
     stop(Step::Marked)?;
 
-    let again = keys
-        .get(&place.making_id()?)?
-        .ok_or("the Keychain lost the key")?;
+    let again = keys.get(&making_id)?.ok_or("the Keychain lost the key")?;
     mount(place, disk, &making, &again)?;
     stop(Step::Reopened)?;
     check_mark(place).map_err(Mark::words)?;
@@ -601,10 +611,10 @@ fn steps(
     flush(&making).map_err(|e| format!("couldn't flush the image to the disk: {e}"))?;
     stop(Step::Checked)?;
 
-    save_key(keys, &place.id()?, &again)?;
+    save_key(keys, &id, &again)?;
     stop(Step::KeyKept)?;
 
-    note_made(&place.private)?;
+    note_made(&place.private, &folder)?;
     stop(Step::Noted)?;
 
     std::fs::rename(&making, &place.bundle).map_err(|e| e.to_string())?;

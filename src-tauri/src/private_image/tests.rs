@@ -528,6 +528,59 @@ fn an_image_is_never_named_before_the_id_has_its_copy() {
 }
 
 #[test]
+fn an_id_and_a_copy_that_disagree_are_both_left_as_they_are() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
+    let first = std::fs::read(&id).unwrap();
+    // Another data folder's, from a backup say.
+    let other = "0123456789abcdef0123456789abcdef";
+    std::fs::write(&id, other).unwrap();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    let why = make(&direct, &keys, &disk).unwrap_err();
+    assert!(why.contains("names different keys"), "{why}");
+    assert!(!direct.bundle.exists());
+    assert_eq!(std::fs::read_to_string(&id).unwrap(), other);
+    assert_eq!(std::fs::read(&copy).unwrap(), first);
+    // The copy still leads to the first image's key.
+    std::fs::remove_file(&id).unwrap();
+    open(&p, &keys, &disk).unwrap();
+}
+
+#[test]
+fn a_damaged_copy_is_never_taken_for_an_id_and_is_mended_from_a_good_one() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
+    let good = std::fs::read(&id).unwrap();
+    std::fs::write(&copy, "cut sh").unwrap();
+    std::fs::remove_file(&id).unwrap();
+    let why = open(&p, &keys, &disk).unwrap_err();
+    assert!(why.contains("can't be read as an id"), "{why}");
+    assert!(!id.exists());
+    std::fs::write(&id, &good).unwrap();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    make(&direct, &keys, &disk).unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), good);
+}
+
+#[test]
+fn an_id_lost_while_an_image_is_made_doesnt_part_it_from_its_key() {
+    for at in EVERY {
+        let (d, keys, disk, p) = stand_ins();
+        let lost = |s: Step| {
+            if s == at {
+                std::fs::remove_file(d.path().join("private/id")).unwrap();
+            }
+            Ok(())
+        };
+        let _ = make_until(&p, &keys, &disk, &lost);
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap_or_else(|e| panic!("{at:?}: {e}"));
+    }
+}
+
+#[test]
 fn a_link_in_place_of_the_ids_copy_is_replaced_not_written_through() {
     let (d, keys, disk, p) = stand_ins();
     settle(&p, &keys, &disk).unwrap();
