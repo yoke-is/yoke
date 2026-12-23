@@ -65,16 +65,7 @@ class Sketch {
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(readonly id: string, readonly io: SketchIO) {
-    const keep = button("Keep draft", () => {
-      if (this.discarding) return;
-      this.open = false;
-      if (this.editor) {
-        const draft = this.draft();
-        this.persist(true);
-        if (draftInProgress(draft)) void this.remember("draft", draft);
-      }
-      io.changed();
-    }, "btn");
+    const keep = button("Keep draft", () => this.keep(), "btn");
     const discard: HTMLButtonElement = iconButton(X, "Discard sketch", () => {
       if (this.busy) return;
       if (this.editor && this.empty && !this.note.value.trim()) { void this.discard(); return; }
@@ -89,6 +80,18 @@ class Sketch {
     this.attach.disabled = this.snapshot.disabled = this.note.disabled = true;
     this.note.addEventListener("input", () => { this.revision++; this.persist(); });
     void this.start();
+  }
+
+  /** Close it with its drawing kept, to go on with later. */
+  keep() {
+    if (this.discarding) return;
+    this.open = false;
+    if (this.editor) {
+      const draft = this.draft();
+      this.persist(true);
+      if (draftInProgress(draft)) void this.remember("draft", draft);
+    }
+    this.io.changed();
   }
 
   private async start() {
@@ -379,6 +382,8 @@ export function openInlineSketch(id: string, io: SketchIO) {
   sketch.open = true;
   io.changed();
 }
+/** Close `id`'s open sketch as its Keep draft button does. */
+export function keepInlineSketch(id: string) { const sketch = sketches.get(id); if (sketch?.open) sketch.keep(); }
 export function inlineSketch(id: string): HTMLElement | null { const sketch = sketches.get(id); return sketch?.open ? sketch.root : null; }
 export function hasSketchDrafts(): boolean { return [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value); }
 export function dropSketches(keep: Set<string>) { for (const [id, sketch] of sketches) if (!keep.has(id)) { sketch.destroy(); sketches.delete(id); } }

@@ -42,7 +42,7 @@ export function messageFor(id: string, text: string): Outgoing {
 }
 
 /** A Viewer in a joined project only views it. */
-const viewing = (id: string) => isGuestIn(id) && state.joined?.access === "viewer";
+export const viewing = (id: string) => isGuestIn(id) && state.joined?.access === "viewer";
 
 export interface Outgoing {
   message: string;

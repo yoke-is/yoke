@@ -14,7 +14,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   const drawer = page.locator(".drawer");
   const section = drawer.locator(".epic-discussion");
@@ -34,7 +34,7 @@ try {
   await section.scrollIntoViewIfNeeded();
   await drawer.screenshot({ path: `${out}/epic-discussion.png` });
   // In the project chat, the post carries the epic's pill.
-  await page.getByText("Chat", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label="Discuss"]').click();
   const sentMsg = page.locator(".msg.me").filter({ hasText: "What should we build first" }).last();
   await sentMsg.waitFor();
   assert.match(await sentMsg.textContent(), /re: epic-7k2/);

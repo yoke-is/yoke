@@ -88,7 +88,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         await projectsToggle.click();
         await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
         await page.locator('main.board').waitFor();
-        await page.getByRole('button', { name: 'Chat', exact: true }).click();
+        await page.locator('.view-toggle button[aria-label="Discuss"]').click();
         await projectsToggle.click();
         await shot('projects');
       }
@@ -100,7 +100,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         await page.getByRole('combobox', { name: 'Search commands' }).fill('Open Board');
         await page.getByRole('option', { name: /^Open Board/ }).click();
       } else {
-        await page.getByRole('button', { name: /^Board/ }).first().click();
+        await page.locator('.view-toggle button[aria-label^="Build"]').click();
       }
       await page.locator('main.board').waitFor({ timeout: 5000 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width);

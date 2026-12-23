@@ -16,7 +16,7 @@
   { "id": "chat", "accel": "Cmd+Shift+C", "label": "Chat", "group": "View", "menu": "Go" },
   { "id": "board", "accel": "Cmd+Shift+B", "label": "Board", "group": "View", "menu": "Go" },
   { "id": "memory", "accel": "Cmd+Shift+M", "label": "Memory", "group": "View", "menu": "Go" },
-  { "id": "deploy", "accel": "Cmd+Shift+D", "label": "Deploy", "group": "View", "menu": "Go" },
+  { "id": "deploy", "accel": "Cmd+Shift+D", "label": "Ship", "group": "View", "menu": "Go" },
   { "id": "message-box", "accel": "Cmd+L", "label": "Message Box", "group": "View", "menu": "Go" },
   { "id": "new-project", "accel": "Cmd+N", "label": "New Project…", "group": "Project", "menu": "File" },
   { "id": "add-agent", "accel": "Cmd+Shift+A", "label": "Add Agents…", "group": "Project", "menu": "File" },

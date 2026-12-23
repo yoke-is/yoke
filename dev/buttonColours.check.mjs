@@ -22,7 +22,7 @@ const PAGES = [
   ['deploy-stop', '?site=live&ci=pr', view('deploy'), { '.deploy-take-down': RED, '.ci-close': RED }],
   ['waiting', '?members=1&relay=up', async () => {}, { '.agent-prompt[aria-label$="waiting to join"] .options .btn:not(.primary)': RED }],
   ['node-agent', '', async (page) => {
-    await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+    await page.locator('.panel-add-agent').click();
     const dialog = page.getByRole('dialog', { name: 'Add agents' });
     await dialog.locator('.where-here').click();
     await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();

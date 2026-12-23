@@ -41,7 +41,7 @@ import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
 import { browserGuest } from "../platform";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
-import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
+import { withShortcut } from "../shortcuts";
 import { leadsList } from "./leadsView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
@@ -138,11 +138,10 @@ export function agentsPanel(p: Project): HTMLElement {
   // While this project's own agents can't be listed, the person's other Macs still are.
   const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
-  // The room never carries what agents say to each other, so a guest's log would always be empty.
-  const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE);
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
-  const add = canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent") : null;
-  head.firstElementChild!.append(...[log, add].filter((x) => x !== null));
+  const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
+  if (add) withShortcut(add, "add-agent");
+  if (add) head.firstElementChild!.append(add);
   const total = agentsTotal(p);
   const counts = total ? countsBadge(total) : null;
   if (counts) head.append(counts);
@@ -270,7 +269,7 @@ function serverAgents(p: Project): HTMLElement {
       : h("p", { class: "note" }, "An agent shows here once it has written in the chat."));
 }
 
-/** Whether this window may open Add agents for `p`: the toolbar's Add agents asks the same. */
+/** Whether this window may open Add agents for `p`. */
 function canAddAgents(p: Project): boolean {
   return featuresIn(p.id).addAgents && !browserGuest;
 }

@@ -192,7 +192,7 @@ afterAll(async () => {
 it("keeps the Claude account picker attached and focused through a roster refresh", TESTS, async () => {
   const { refreshProject } = await import("./app");
   await open("Harbor");
-  press(".app-bar", "Add agents");
+  press(".panel", "Add agents to Harbor");
   press('[role="dialog"][aria-label="Add agents to Yoke"]', "Claude");
   const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents to Yoke"]')!;
   try {
@@ -245,12 +245,12 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
     expect(has("", "Leave project…")).toBe(true);
-    for (const control of ["Deploy", "Shipped"]) expect(has(".app-bar", control), control).toBe(true);
+    for (const control of ["Ship", "Use"]) expect(has(".app-bar", control), control).toBe(true);
     expect(has(".side", "Invite people"), "Invite people beside People").toBe(true);
     // The host's app answers an admitted Owner's Memory with what its own Memory found.
     expect(has("", "Memory")).toBe(true);
     // Enabled: the host's app adds an Owner's agent on the host's Mac.
-    expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(false);
+    expect(buttons(".panel").find(named("Add agents to Rocket"))?.disabled).toBe(false);
     for (const control of ["Terminal", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
     // A picture, screenshot or sketch from this Mac goes inside the message.
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
@@ -262,7 +262,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     expect(texts(".app-bar .meta")).toEqual([]);
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
-    for (const control of ["Invite people", "Add agents", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
+    for (const control of ["Invite people", "Add agents to Harbor", "Ship", "Use", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
     // Its Keep improving switch is in Settings now, not the agents panel.
     expect(root().querySelector('.panel input[name="keep-improving"]')).toBeNull();
   });

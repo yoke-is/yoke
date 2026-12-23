@@ -42,7 +42,7 @@ try {
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
       // What each case adds arrives with the mock's data; the quiet window starts after it.
       if (relay === 'up') await page.locator('.side button.people-invite').waitFor({ state: 'attached' });
-      if (variant && !folded) await page.locator('.build-bar button[aria-label^="Board, "][aria-label*=" need you"]').waitFor({ state: 'attached' });
+      if (variant && !folded) await page.locator('.view-toggle button[aria-label^="Build, "][aria-label*=" need you"]').waitFor({ state: 'attached' });
       if (folded) await page.locator('.app-bar button.agents-panel-open .agent-count.count-red').waitFor({ state: 'attached' });
       if (variant === 'folded-unreachable') await page.locator('.app-bar button.agents-panel-open .agents-unread-mark').waitFor({ state: 'attached' });
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
@@ -57,13 +57,14 @@ try {
           circles: ((row) => { const r = row?.getBoundingClientRect(); const on = [...(row?.querySelectorAll('.member-avatar') ?? [])].map((c) => c.getBoundingClientRect()).filter((c) => c.top < r.bottom - 1); return { shown: on.length, cut: on.some((c) => c.right > r.right + 0.5 || c.bottom > r.bottom + 0.5) }; })(bar.querySelector('.member-avatars')),
           tabs: [...bar.querySelectorAll('.view-toggle button')].map((b) => b.getAttribute('aria-label')),
           words: [...bar.querySelectorAll('.view-toggle .view-word')].every(shown),
-          actions: [...bar.querySelectorAll('.bar-act')].map((b) => b.getAttribute('aria-label')),
           invite: ((b) => b && ((r) => r.width >= 22 && r.right <= bar.getBoundingClientRect().right)(b.getBoundingClientRect()))(bar.querySelector('.bar-invite')),
           modeWords: ((w) => w.length === 2 && w.every(shown))([...bar.querySelectorAll('.availability-modes .mode-word')]),
           chips: bar.querySelectorAll('.needs-you-review, .review-needs-you').length,
           modes: [...bar.querySelectorAll('.availability-modes button')].map((b) => b.getAttribute('aria-label')),
-          buildCounts: document.querySelectorAll('.build-bar .badge').length,
-          boardLabel: [...document.querySelectorAll('.build-bar button')].map((b) => b.getAttribute('aria-label')).find((l) => l?.startsWith('Board')),
+          buildLabel: [...bar.querySelectorAll('.view-toggle button')].map((b) => b.getAttribute('aria-label')).find((l) => l?.startsWith('Build')),
+          // How far the tabs' middle is from the bar's.
+          off: ((t, b) => Math.abs((t.left + t.right) / 2 - (b.left + b.right) / 2))(bar.querySelector('.view-toggle').getBoundingClientRect(), bar.getBoundingClientRect()),
+          active: ((b) => b && getComputedStyle(b).backgroundColor)(bar.querySelector('.view-toggle button[aria-pressed="true"]')),
           barCounts: bar.querySelectorAll('.badge').length,
           sub: ((b) => b && { scroll: b.scrollWidth, client: b.clientWidth })(document.querySelector('.build-bar')),
           // The button that opens a folded agents panel, and its red count: each whole inside the bar.
@@ -79,11 +80,10 @@ try {
       if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: 70 } });
       if (folded) assert.deepEqual(m.opener, { whole: true, red: true, ...(variant === 'folded-unreachable' ? { mark: true } : {}) }, `${at}: the button that opens the agents panel, its red count or its mark is cut off or missing`);
       else assert.equal(m.opener, null, `${at}: the bar has a button to open an agents panel that is open`);
-      if (variant && !folded) assert.equal(m.buildCounts, 0, `${at}: Build's bar shows a count beside Board`);
-      if (variant && !folded) assert.match(m.boardLabel ?? '', /^Board, \d\d tasks need you/, `${at}: the Board tab's name should say how many tasks need you`);
+      if (variant && !folded) assert.match(m.buildLabel ?? '', /^Build, \d\d tasks need you/, `${at}: the Build tab's name should say how many tasks need you`);
       assert.equal(m.barCounts, 0, `${at}: the app bar shows a count`);
-      assert.equal(m.chips, 0, `${at}: a separate needs-you chip repeats the Board tab's count`);
-      assert.ok(m.sub && m.sub.scroll <= m.sub.client, `${at}: Build's bar is missing or cut off (${JSON.stringify(m.sub)})`);
+      assert.equal(m.chips, 0, `${at}: a separate needs-you chip repeats the Build tab's count`);
+      assert.ok(m.sub && m.sub.scroll <= m.sub.client, `${at}: Discuss's bar is missing or cut off (${JSON.stringify(m.sub)})`);
       if (variant === 'members') {
         assert.ok(!m.circles.cut, `${at}: a member circle is cut off part-way`);
         if (width >= 1200) assert.ok(m.circles.shown >= 3, `${at}: only ${m.circles.shown} member circles show`);
@@ -91,7 +91,9 @@ try {
       assert.equal(m.invite, relay === 'up' ? true : null, `${at}: the plus after the people is whole while sharing is up, and gone while it isn't`);
       assert.ok(m.scroll <= m.client, `${at}: app bar content is ${m.scroll}px in ${m.client}px`);
       assert.ok(m.tabs.every(Boolean), `${at}: a view tab has no name`);
-      assert.ok(m.actions.every(Boolean), `${at}: an action button has no name`);
+      assert.deepEqual(m.tabs.map((t) => t.split(',')[0]), ['Discuss', 'Build', 'Ship', 'Use'], `${at}: the tabs`);
+      if (width >= 1200) assert.ok(m.off <= 1, `${at}: the tabs' middle is ${m.off}px from the bar's`);
+      assert.equal(m.active, 'rgb(255, 178, 0)', `${at}: the open tab isn't amber`);
       assert.deepEqual(m.modes, ['Here', 'Away'], `${at}: a Here/Away choice has no name`);
       // The narrowest, a mid-width and the widest window pin when Here/Away shows its words.
       const shownWords = { hereAway: m.modeWords };

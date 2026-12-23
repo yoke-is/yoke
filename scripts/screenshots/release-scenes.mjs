@@ -237,7 +237,7 @@ export const SCENES = {
       { text: 'Copy the setup command and run it in the session’s working folder.', at: '.session-setup button[aria-label="Copy code"]' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Session' }).click();
@@ -381,16 +381,16 @@ export const SCENES = {
     },
   },
   'build-deploy-shipped': {
-    alt: 'The Build, Deploy and Shipped tabs in the top bar, with Chat and Board under Build',
+    alt: 'The Discuss, Build, Ship and Use tabs in the top bar, with Chat and Sketch under Discuss',
     steps: [
-      { text: 'Chat and Board sit under Build. Click either one to switch.', at: '.build-bar .build-views' },
-      { text: 'Deploy shows how this project ships.', at: ".app-bar .view-toggle > button[aria-label='Deploy']" },
-      { text: 'Shipped lists what your projects have deployed.', at: ".app-bar .view-toggle > button[aria-label='Shipped']" },
+      { text: 'Chat and Sketch sit under Discuss. Click either one to switch.', at: '.build-bar .discuss-views' },
+      { text: 'Ship shows how this project ships.', at: ".app-bar .view-toggle > button[aria-label='Ship']" },
+      { text: 'Use lists what your projects have deployed.', at: ".app-bar .view-toggle > button[aria-label='Use']" },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      // Wide enough to take in Chat | Board in Build's bar below the tabs.
-      return { selector: '.app-bar .view-toggle', pad: 80 };
+      // The whole bar, with Chat | Sketch in Discuss's bar below its left end.
+      return { selector: '.app-bar', pad: 60 };
     },
   },
   'memory-sidebar': {
@@ -577,7 +577,7 @@ export const SCENES = {
       { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agents to Yoke"] select[aria-label="Effort"]' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
@@ -762,10 +762,10 @@ export const SCENES = {
     },
   },
   'sidebar-unread': {
-    alt: 'The Agents panel, with the agent-to-agent chat log by its heading',
+    alt: 'The Agents panel, with Add agents and the count of agents by its heading',
     query: 'agentactivity',
     steps: [
-      { text: 'The button by Agents opens what the project’s agents said to each other.', at: 'aside.panel > .panel-head .agent-log-button' },
+      { text: 'The button by Agents adds agents to the project.', at: 'aside.panel > .panel-head .panel-add-agent' },
       { text: 'Beside it, the count of the project’s agents, working and idle.', at: 'aside.panel > .panel-head > .agent-counts' },
     ],
     run: async ({ page }) => {
@@ -1098,7 +1098,7 @@ export const SCENES = {
       { text: 'Press this to write a CLAUDE.md that points at it. Undo is in the project’s chat.', at: '.claude-pointer button' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
@@ -1660,7 +1660,7 @@ export const SCENES = {
       { text: 'Each running one has its own Stop.', at: '.node-agents .node-agent-row-stop' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();

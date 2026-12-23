@@ -13,7 +13,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?update=none&silent=1`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   const drawer = page.locator(".drawer");
   await drawer.locator(".title-edit").waitFor();

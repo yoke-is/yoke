@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py --timeout 300 [--base origin/main] -- node dev/reviewPills.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { openAgentLog } from './openAgentLog.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -27,7 +28,7 @@ try {
   const pills = (scope) => scope.locator('[data-msg]').evaluateAll((rows) =>
     Object.fromEntries(rows.map((row) => [row.dataset.msg, row.querySelector('.review-badge')?.textContent ?? null])));
 
-  await page.getByRole('button', { name: 'Agent-to-agent chat log', exact: true }).first().click();
+  await openAgentLog(page);
   const log = page.locator('.agent-chat-log');
   await log.locator('[data-msg="01AC3"]').waitFor();
   await page.locator('.side-panel').first().screenshot({ path: `${out}/${tag}-agent-log.png` });

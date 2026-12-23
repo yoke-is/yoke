@@ -75,17 +75,20 @@ input, select { font: inherit; color: inherit; }
 .window.compact-guest > .side-panel { width: 100%; max-width: none; }
 .compact-guest .side-panel-resize { display: none; }
 .compact-guest > .app-bar { grid-column: 1; padding-inline: 8px; gap: 5px; }
-.compact-guest .app-bar h1 { flex-shrink: 1; max-width: 44%; }
+/* A narrow guest bar has no room to keep the tabs in its middle: its two sides lay out as one row. */
+.compact-guest .app-bar .bar-side { display: contents; }
+.compact-guest > .app-bar:not(.joined-owner) .view-toggle { margin-right: auto; }
+.compact-guest .app-bar .bar-side h1 { max-width: 44%; }
 /* The sidebar names the project on a wide window; behind the pane toggle, or folded to its icon tiles, it doesn't, so the bar shows the name. */
 :is(.compact-guest, .window:has(> .side.collapsed)) > .app-bar h1.visually-hidden { position: static; width: auto; height: auto; clip-path: none; }
 .compact-guest .app-bar .meta { text-overflow: ellipsis; }
 .window.compact-guest:has(> .joined-owner) { --bar-h: 92px; }
 .compact-guest > .app-bar.joined-owner { flex-wrap: wrap; align-content: center; row-gap: 0; }
 .compact-guest > .joined-owner::after { content: ""; flex-basis: 100%; height: 0; order: 2; }
-.compact-guest > .joined-owner h1 { flex: 1; max-width: none; }
+.compact-guest > .joined-owner .bar-side h1 { flex: 1; max-width: none; }
 .compact-guest > .joined-owner .guest-pane-toggle { order: 1; }
-.compact-guest > .joined-owner :is(.view-toggle, .bar-invite, .availability, .bar-acts) { order: 3; }
-.compact-guest > .joined-owner :is(.meta, .spacer) { display: none; }
+.compact-guest > .joined-owner :is(.view-toggle, .bar-invite, .availability) { order: 3; }
+.compact-guest > .joined-owner .meta { display: none; }
 .guest-pane-toggle { min-height: 44px; padding-inline: 8px; border-radius: var(--radius-control); font-weight: 600; cursor: pointer; }
 .guest-pane-toggle:hover, .guest-pane-toggle[aria-expanded="true"] { background: var(--side-sel); }
 .compact-guest .chat .col { width: min(680px, 100% - 24px); }
@@ -96,7 +99,7 @@ input, select { font: inherit; color: inherit; }
   /* The segment's border and padding take 4px of --sub-h, so its buttons are 44px. */
   .compact-guest { --sub-bar-h: 61px; }
   .compact-guest .sub-bar { --sub-h: 48px; }
-  .compact-guest .app-bar :is(.modes button, .bar-act, .page-invite, .bar-invite) { min-width: 44px; min-height: 44px; justify-content: center; }
+  .compact-guest .app-bar :is(.modes button, .page-invite, .bar-invite) { min-width: 44px; min-height: 44px; justify-content: center; }
   .compact-guest .sub-seg button { min-width: 44px; justify-content: center; }
   .compact-guest :is(dd button.link, .agent .caret.agent-pill, .channel-row) { min-height: 44px; }
   /* A card's id pill: the row under it moves down by the pill's extra reach, so nothing covers it. */
@@ -252,10 +255,11 @@ input, select { font: inherit; color: inherit; }
 .whats-new .notes ul { padding-left: 20px; }
 .whats-new .actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 
-/* Toolbar: a project's bar on Chat, Board, Deploy and Shipped (with "Project › Deploy" or "› Shipped"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page */
+/* Toolbar: a project's bar on Discuss, Build, Ship and Use (with "Project › Ship" or "› Use"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page */
 .app-bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }
-/* A project's bar starts where the General channel's highlight does, as Build's Chat | Board does. */
-.app-bar:has(> .view-toggle) { padding-left: var(--channel-inset); }
+/* A project's bar starts where the General channel's highlight does, as Discuss's Chat | Sketch does. */
+/* The same on the right keeps the tabs in the middle. */
+.app-bar:has(> .view-toggle) { padding-inline: var(--channel-inset); }
 .app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
 /* In a narrow bar only the first crumb (the project's name) shortens; the section and the page you
    are on keep their words (a person's name past 24ch ends in …, whole in its tooltip), and
@@ -266,28 +270,33 @@ input, select { font: inherit; color: inherit; }
 .app-bar .breadcrumb-back { cursor: pointer; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-bar .breadcrumb-back:hover { text-decoration: underline; }
 .app-bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; flex-shrink: 0; max-width: 28%; overflow: hidden; text-overflow: ellipsis; }
+/* The tabs keep the bar's middle: what is before and after them shares the rest evenly. */
+.app-bar .bar-side { display: flex; align-items: center; gap: 10px; flex: 1 1 0; min-width: 0; }
+.app-bar .bar-end { justify-content: flex-end; }
+.app-bar .bar-side h1 { max-width: 100%; flex-shrink: 1; }
 .app-bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .spacer { flex: 1; }
 /* A narrower bar drops the action buttons' words first, then the view tabs' words; each keeps its
    name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
-/* The action words need about 1053px with the relay up and a two-digit needs-you count. */
-@container app-bar (max-width: 1060px) { .app-bar .bar-act .bar-word { display: none; } }
 @container app-bar (max-width: 930px) { .app-bar .view-toggle button { padding-inline: 7px; } }
 /* Under 800px the bar's controls tighten so the tabs keep their words. */
-@container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar :is(.bar-act, .page-invite) { padding-inline: 6px; } .app-bar .page-invite .bar-word { display: none; } }
+@container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .page-invite { padding-inline: 6px; } .app-bar .page-invite .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
+.view-toggle { flex: none; }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
 /* Inline after the tab's name: a corner badge would sit over the next tab. */
-.build-bar .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
+.view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 /* Amber is never text, so a waiting count is ink on amber. */
-.build-bar .badge.waiting { background: var(--warn, #e07b00); color: var(--ink, #15140f); }
-/* A view's own bar under the app bar (Build's Chat | Board, Memory's History filters): one slim row
+.view-toggle .badge.waiting { background: var(--warn, #e07b00); color: var(--ink, #15140f); }
+/* On the open tab, already amber, the count is ink. */
+.view-toggle button[aria-pressed="true"] .badge.waiting { background: var(--ink); color: var(--white); }
+/* A view's own bar under the app bar (Discuss's Chat | Sketch, Build's filters, Memory's History filters): one slim row
    whose controls are all the select's height. */
 .sub-bar { --sub-h: 24px; display: flex; align-items: center; gap: 12px; flex: none; padding: 6px 22px; border-bottom: 1px solid var(--rule); background: var(--white); }
-/* The Chat/Board bar is as tall as the Agents panel's title band beside it, so their lines meet. */
+/* That bar on Discuss and Build is as tall as the Agents panel's title band beside it, so their lines meet. */
 .window .build-bar { box-sizing: border-box; height: var(--sub-bar-h); padding-left: var(--channel-inset); }
 /* Board's filters wrap onto a second line in a narrow window, and the bar grows to hold them. */
 .window .build-bar:has(.board-filters) { height: auto; min-height: var(--sub-bar-h); }
@@ -298,10 +307,9 @@ input, select { font: inherit; color: inherit; }
 .sub-seg button { display: inline-flex; align-items: center; gap: 6px; padding: 0 11px; border-radius: var(--radius-chip); color: var(--muted); }
 .sub-seg button:not([aria-pressed="true"]):hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .sub-seg button[aria-pressed="true"] { background: var(--ink); color: var(--white); }
-.bar-acts { display: inline-flex; gap: 4px; }
-.bar-act, .page-invite { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
-.bar-act:enabled:hover, .page-invite:enabled:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
-.bar-act:disabled, .page-invite:disabled { color: var(--faint); }
+.page-invite { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
+.page-invite:enabled:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.page-invite:disabled { color: var(--faint); }
 .bar-icon { display: inline-flex; align-items: center; padding: 6px; border-radius: var(--radius-control); color: var(--muted); }
 .bar-icon:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .bar-icon[aria-pressed="true"] { background: rgba(21, 20, 15, 0.08); color: var(--ink); }
@@ -416,6 +424,8 @@ input, select { font: inherit; color: inherit; }
 .dialog .jobs-form .hire-status:empty { display: none; }
 .dialog .jobs-form .job-rules { margin: 0; padding-left: 20px; }
 .modes button[aria-pressed="true"] { background: var(--white); color: var(--ink); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
+/* The open section is amber, at the host's request; amber elsewhere means waiting. */
+.view-toggle button[aria-pressed="true"] { background: var(--amber); box-shadow: none; }
 .actions { display: flex; align-items: center; gap: 6px; }
 
 /* Chat view: one centred column, thread above the composer */
@@ -929,12 +939,12 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .agents-unread-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
 /* A narrow guest window opens and closes its Agents pane from the bar, so the panel has no fold there. */
 .compact-guest .agents-collapse { display: none; }
-.agent-log-button, .panel-add-agent, .agents-collapse, .agents-panel-open { flex: none; display: inline-flex; padding: 5px; border-radius: var(--radius-control); color: var(--muted); }
-.agent-log-button:hover, .panel-add-agent:hover, .agents-collapse:hover, .agents-panel-open:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
-.agent-log-button .icon, .panel-add-agent .icon, .agents-collapse .icon, .agents-panel-open .icon { width: 14px; height: 14px; }
+.panel-add-agent, .agents-collapse, .agents-panel-open { flex: none; display: inline-flex; padding: 5px; border-radius: var(--radius-control); color: var(--muted); }
+.panel-add-agent:hover, .agents-collapse:hover, .agents-panel-open:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.panel-add-agent .icon, .agents-collapse .icon, .agents-panel-open .icon { width: 14px; height: 14px; }
 /* The total sits at the band's far end, as each Mac's count does on its row. */
 .panel-head > .agent-counts { margin-left: auto; }
-/* The panel's title sits in a band as tall as the Chat/Board bar beside it, so that bar's line runs
+/* The panel's title sits in a band as tall as Discuss's Chat | Sketch bar beside it, so that bar's line runs
    on across the panel; it stays put while the list scrolls under it. */
 .panel > .panel-head {
   position: sticky; top: -18px; z-index: 1; box-sizing: border-box; height: var(--sub-bar-h);

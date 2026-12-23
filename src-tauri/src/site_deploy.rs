@@ -1125,7 +1125,7 @@ pub fn deployed_here(store: &Store) -> Vec<String> {
 /// Mac never deployed it (`logged` is `deployed_here`).
 pub fn refuse_orphan_take_down(projects: &[&str], id: &str, logged: &[String]) -> Option<String> {
     if projects.contains(&project_of(id)) {
-        Some("This preview's project is in Yoke. Take it down from its Deploy tab.".into())
+        Some("This preview's project is in Yoke. Take it down from its Ship tab.".into())
     } else if !logged.iter().any(|l| l == id) {
         Some(
             "This Mac never deployed this preview. Take it down from the Mac whose project it is."

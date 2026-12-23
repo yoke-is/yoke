@@ -90,7 +90,7 @@ try{
  // A sent picture shows as a tile in the message's attachment strip.
  await sent.locator('.attach-image img.attach-thumb').waitFor();
  console.log(engine+': draft, matching attachments and normal Send passed; task media');
- await page.getByRole('button',{name:/^Board(?:,|$)/}).click();
+ await page.locator('.view-toggle button[aria-label^="Build"]').click();
  await page.locator('[data-bead="yoke-7k2.6"] button.t').click();
  const media=page.locator('.task-media');await media.waitFor();
  assert.equal(await media.locator('.message-image').count(),4,'three seeded alternatives plus the sent sketch');assert.equal(await media.locator('.page-preview').count(),1);

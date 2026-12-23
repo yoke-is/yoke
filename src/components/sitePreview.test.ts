@@ -18,7 +18,7 @@ it("asks before a preview goes public, and claims nothing until it has", () => {
   const draw = () => previewSection(s, vi.fn(), vi.fn(), null, vi.fn(), changed, open)!;
   const answer = (label: string) => [...draw().querySelectorAll<HTMLButtonElement>(".ask-public button")].find((b) => b.textContent === label)!.click();
   const view = draw();
-  expect(view.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it.");
+  expect(view.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Use, can open it.");
   expect(pick(view, "public").value).toBe("permissioned");
   expect(changed).not.toHaveBeenCalled();
   expect(draw().querySelector(".ask-public")!.textContent).toContain("Once public, anyone with the link can open it.");
@@ -102,7 +102,7 @@ it("says a Worker project's static site goes without its Worker where the relay 
 it("says what Deploy again sends for a live Worker project, after who can open it", () => {
   const live = { local: true, live: "https://example.workers.dev", can_roll_back: true } as const;
   const worker = previewSection({ ...idle, value: { ...live, site: "public", worker: "wrangler.jsonc", access: "permissioned", pack: { state: "live", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
-  expect(worker.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it. Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/.");
+  expect(worker.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Use, can open it. Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/.");
   const without = previewSection({ ...idle, value: { ...live, site: "public", without_worker: "wrangler.toml", access: "public", pack: { state: "live", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
   expect(without.textContent).toContain("Public: anyone with the address can open it. Deploy again publishes public/ without the Worker in wrangler.toml: Yoke's relay can't host a project's own Worker yet.");
   // A preview that is down or paused is brought back by Deploy again too, so it says the same.

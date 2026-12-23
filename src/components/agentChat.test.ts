@@ -61,35 +61,10 @@ it("keeps routine agent lines out of the project chat and shows both directions 
   expect(chat.threads.get("p")).toHaveLength(5);
 });
 
-it("opens the log from its monitor button, and closes it by X and by Escape, back to that button", async () => {
+it("opens the log, and closes it by X and by Escape, back to the project's row", async () => {
   const log = await import("./agentChatLogPanel");
   const { closeSidePanel } = await import("./sidePanel");
   log.dropAgentChatLogs(new Set());
-  const button = log.agentChatLogButton(p as never) as HTMLButtonElement;
-  expect(button.title).toBe("Agent-to-agent chat log");
-  document.body.replaceChildren(button);
-  expect(log.agentChatLogPanel(p as never)).toBeNull();
-  button.click();
-  expect(app.render).toHaveBeenCalled();
-  const open = log.agentChatLogPanel(p as never)!;
-  document.body.append(open);
-  expect(open.getAttribute("aria-label")).toBe("Agent-to-agent chat log");
-  // The same monitor starts the panel's heading.
-  expect(open.querySelector(".side-panel-head")?.firstElementChild?.innerHTML).toBe(button.querySelector("svg")!.innerHTML);
-  expect(open.querySelector(".side-panel-resize")).not.toBeNull();
-  // The panel stays the same element across redraws, so focus and a drag survive a poll.
-  expect(log.agentChatLogPanel(p as never)).toBe(open);
-  open.querySelector<HTMLButtonElement>('button[aria-label="Close Agent-to-agent chat log"]')!.click();
-  expect(log.agentChatLogPanel(p as never)).toBeNull();
-  expect(document.activeElement).toBe(button);
-  button.blur();
-  button.click();
-  document.body.append(log.agentChatLogPanel(p as never)!);
-  // The app's one Escape handler (shortcuts.ts closePanel) closes the newest side panel.
-  expect(closeSidePanel()).toBe(true);
-  expect(log.agentChatLogPanel(p as never)).toBeNull();
-  expect(document.activeElement).toBe(button);
-  // Opened from the command palette in a view without the agents panel, it gives the focus to the project's row.
   const row = document.createElement("button");
   row.className = "proj";
   row.setAttribute("aria-current", "true");
@@ -97,9 +72,25 @@ it("opens the log from its monitor button, and closes it by X and by Escape, bac
   side.className = "side";
   side.append(row);
   document.body.replaceChildren(side);
+  expect(log.agentChatLogPanel(p as never)).toBeNull();
+  log.openAgentChatLog("p");
+  expect(app.render).toHaveBeenCalled();
+  const open = log.agentChatLogPanel(p as never)!;
+  document.body.append(open);
+  expect(open.getAttribute("aria-label")).toBe("Agent-to-agent chat log");
+  expect(open.querySelector(".side-panel-head")?.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+  expect(open.querySelector(".side-panel-resize")).not.toBeNull();
+  // The panel stays the same element across redraws, so focus and a drag survive a poll.
+  expect(log.agentChatLogPanel(p as never)).toBe(open);
+  open.querySelector<HTMLButtonElement>('button[aria-label="Close Agent-to-agent chat log"]')!.click();
+  expect(log.agentChatLogPanel(p as never)).toBeNull();
+  expect(document.activeElement).toBe(row);
+  row.blur();
   log.openAgentChatLog("p");
   document.body.append(log.agentChatLogPanel(p as never)!);
-  closeSidePanel();
+  // The app's one Escape handler (shortcuts.ts closePanel) closes the newest side panel.
+  expect(closeSidePanel()).toBe(true);
+  expect(log.agentChatLogPanel(p as never)).toBeNull();
   expect(document.activeElement).toBe(row);
   // A project that is gone takes its open log with it.
   log.openAgentChatLog("p");

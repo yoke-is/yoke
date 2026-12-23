@@ -22,7 +22,7 @@ try {
   // The epic has one canvas added, as the backend records it: a scene and a comment naming it.
   const linked = await page.evaluate((s) => window.__TAURI_INTERNALS__.invoke("canvas_save", { id: "p1", bead: "yoke-7k2", canvas: "plan", scene: s }), scene);
   assert.equal(linked, "linked");
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
   const drawer = page.locator(".drawer");
   const from = drawer.locator(".from-epic");

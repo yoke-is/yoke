@@ -6,6 +6,7 @@ import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { openProjectMenu } from './projectMenu.mjs';
+import { openAgentLog } from './openAgentLog.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -41,20 +42,21 @@ try {
   const side = page.getByRole('navigation', { name: 'Projects' });
   assert.equal(await side.locator('.agent-talk, [aria-label="Agent conversations"]').count(), 0, 'the sidebar lists no agent conversations');
 
-  const open = head.getByRole('button', { name: /^Agent-to-agent chat log$/ });
-  assert.equal(await head.locator('.unread-badge').count(), 0, 'the panel puts no count of what is new between the agents on its button');
+  assert.equal(await page.getByRole('button', { name: /^Agent-to-agent chat log/ }).count(), 0, 'no button opens it');
+  assert.equal(await head.locator('.unread-badge').count(), 0, 'the panel puts no count of what is new between the agents on its heading');
   await head.screenshot({ path: `${out}/${tag}-2-panel-head.png` });
-  await open.click();
+  await openAgentLog(page);
   const log = page.getByRole('complementary', { name: 'Agent-to-agent chat log' });
   await log.getByText('Line 5').waitFor();
   await page.screenshot({ path: `${out}/${tag}-3-log-open.png` });
 
-  // Another project's log is one click on its row and one on its panel's button.
+  // Another project's log, with that project on screen.
   await page.keyboard.press('Escape');
   const openProjects = () => openProjectMenu(page);
   await openProjects();
   await side.locator('.proj', { has: page.locator('.name', { hasText: 'Relay' }) }).click();
-  await page.locator('aside.panel > .panel-head', { hasText: 'Agents in Relay' }).getByRole('button', { name: /^Agent-to-agent chat log/ }).click();
+  await page.locator('aside.panel > .panel-head', { hasText: 'Agents in Relay' }).waitFor();
+  await openAgentLog(page, 'Relay');
   await log.getByText('Line 5').waitFor();
 
   // From the Board, where there is no agents panel, the command palette opens it.
@@ -70,7 +72,7 @@ try {
   await log.getByText('Line 5').waitFor();
   await page.screenshot({ path: `${out}/${tag}-5-board-log.png` });
   assert.deepEqual(errors, []);
-  console.log(`${tag}: agent conversations open from the agents panel`);
+  console.log(`${tag}: agent conversations open from Search`);
 } finally {
   await browser.close();
 }

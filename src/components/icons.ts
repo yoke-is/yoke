@@ -1,9 +1,12 @@
 // UI icons from Lucide (lucide 1.90.0, ISC; see LICENSES/ISC-lucide.txt), drawn as inline SVG.
 import { createElement, type IconNode } from "lucide";
 import canvasSvg from "../assets/canvas.svg?raw";
+import chatSvg from "../assets/chat-bubble-left.svg?raw";
 import exportSvg from "../assets/export.svg?raw";
+import discussSvg from "../assets/light-bulb.svg?raw";
 import memorySvg from "../assets/memory.svg?raw";
 import shareBoxSvg from "../assets/share-box.svg?raw";
+import sketchSvg from "../assets/sketching.svg?raw";
 import { button } from "../dom";
 import { trustedSvg } from "../trustedMarkup";
 
@@ -14,6 +17,11 @@ export const ShareBoxIcon = shareBoxSvg;
 export const CanvasIcon = canvasSvg;
 // Phosphor Icons regular/export (PiExport), MIT. The asset carries its source and license.
 export const ExportIcon = exportSvg;
+// Heroicons, MIT; see NOTICE-heroicons.
+export const DiscussIcon = discussSvg;
+export const ChatIcon = chatSvg;
+// Tabler Icons, MIT; see NOTICE-tabler-icons.
+export const SketchIcon = sketchSvg;
 export type Icon = IconNode | typeof MemoryIcon;
 
 /** A Lucide icon as a CSS mask image: a button draws it with one pseudo-element instead of an

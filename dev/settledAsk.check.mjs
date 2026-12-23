@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py -- node dev/settledAsk.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openAgentLog } from './openAgentLog.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -25,7 +26,7 @@ try {
     await note.locator('.msg-pill').click();
     await page.locator('[data-msg^="01MA7K4A30SQ542A3WYBX82W3B"].shown').waitFor({ timeout: 5000 });
     // In the agents' log, the pill opens the line that settled it, in the log itself.
-    await page.getByRole('button', { name: /^Agent-to-agent chat log/ }).first().click();
+    await openAgentLog(page);
     const mark = page.locator('details[data-msg="01MA7K4A30SQ542A3WYBX82W3C"] .agent-chat-settled');
     await mark.waitFor();
     assert.equal(await mark.textContent(), 'Settled in msg-BX82W3D');

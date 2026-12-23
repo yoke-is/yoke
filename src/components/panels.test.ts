@@ -359,14 +359,8 @@ describe("agents panel", () => {
     }
   });
 
-  it("offers the agent-to-agent log only on the host's Mac, since the room never carries it", async () => {
-    expect((await panel()).querySelector(".panel-head .agent-log-button")).not.toBeNull();
-    app.state.role = "guest";
-    try {
-      expect((await panel()).querySelector(".panel-head .agent-log-button")).toBeNull();
-    } finally {
-      app.state.role = "host";
-    }
+  it("has no button for the agents' own chat, whose log the command palette opens", async () => {
+    expect((await panel()).querySelector('[aria-label*="gent-to-agent"]')).toBeNull();
   });
 
   /** The items in `name`'s ⋯ menu, opened. */
@@ -1320,38 +1314,19 @@ describe("remote agents", () => {
     expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1", "  eng2", "@ Pool House iMac"]);
   });
 
-  it("puts a speech-bubbles icon for the agent-to-agent chat log by the Agents heading, and on each of the person's other Macs that has one", async () => {
+  it("orders the Agents header, and shows no way into the agents' own chat on it, the bar or another Mac's row", async () => {
     const chat = await import("../chat");
-    const saved = vi.spyOn(chat, "savedThread");
     const { agentsPanel } = await import("./agentsPanel");
-    const logs = (heading: string) => {
-      const head = [...agentsPanel(p as never).querySelectorAll(".panel-head")].find((h) => h.querySelector("h2")?.textContent === heading)!;
-      return [...head.querySelectorAll<HTMLButtonElement>("button.agent-log-button")].map((b) => b.title);
-    };
-    const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
-    expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
+    // The other Mac's agents have talked, so its log has lines.
+    vi.spyOn(chat, "savedThread").mockReturnValue([{ type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" }]);
     const panel = agentsPanel(p as never);
     expect([panel.classList.contains("help-ask-host"), panel.querySelector(".panel-head h2 > button.help-ask")?.getAttribute("aria-label")], "the heading's ? asks about the whole panel").toEqual([true, "Ask about the agents list"]);
-    // The header reads, in order: fold it away, its name, the log, Add agents, then the total.
-    const head = agentsPanel(p as never).querySelector(".panel-head")!;
-    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Agent-to-agent chat log", "Add agents to Yoke", "1 working, 1 idle"]);
-    // Lines the agents wrote since the person last looked put no count on it.
-    const inbox = await import("./inboxView");
-    const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 120 : 0));
-    expect([logs("Agents in Yoke"), agentsPanel(p as never).querySelector(".panel-head .unread-badge")]).toEqual([["Agent-to-agent chat log"], null]);
-    unread.mockRestore();
-    const macLogs = () => [...agentsPanel(p as never).querySelectorAll<HTMLElement>(".remote-mac .acts button.agent-log-button")].map((b) => b.title);
-    saved.mockReturnValue([{ ...line, activity: "hired" }]);
-    expect(macLogs()).toEqual([]);
-    saved.mockReturnValue([line]);
-    expect(macLogs()).toEqual(["Agent-to-agent chat log: Pool House iMac"]);
+    // The header reads, in order: fold it away, its name, Add agents, then the total.
+    const head = panel.querySelector(".panel-head")!;
+    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Add agents to Yoke", "1 working, 1 idle"]);
+    expect(panel.querySelector(".remote-mac")).not.toBeNull();
     const { toolbar } = await import("./toolbar");
-    expect(toolbar().querySelector('[title^="Agent-to-agent"]')).toBeNull();
-    // It opens that Mac's own log.
-    click(agentsPanel(p as never).querySelector(".remote-mac .agent-log-button"));
-    expect(app.select).toHaveBeenCalledWith("ph");
-    const { agentChatLogOpen } = await import("./agentChatLogPanel");
-    expect([agentChatLogOpen("ph"), agentChatLogOpen("p")]).toEqual([true, false]);
+    for (const el of [panel, toolbar()]) expect(el.querySelector('[title^="Agent-to-agent"], [aria-label^="Agent-to-agent"]')).toBeNull();
   });
 
   it("never offers to turn a project into a Mac or a Mac into a project", async () => {

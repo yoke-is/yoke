@@ -33,7 +33,7 @@ try {
     await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&relay=up&one-mac`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     // From Board: at 760 px Chat's agents panel leaves the sidebar too narrow to show the shares.
-    await page.getByRole('group', { name: 'Build views' }).getByRole('button', { name: /^Board/ }).click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     await openProjectMenu(page);
     await page.locator('.alloc-badge').first().click();
     const dialog = page.locator('.dialog.alloc');

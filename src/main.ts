@@ -225,7 +225,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (state.view === "shipped" && !guest) main = shippedView(p);
   else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
     const deploy = state.view === "deploy";
-    main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Deploy" : "Shipped"), h("p", { class: "note" }, deploy
+    main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Ship" : "Use"), h("p", { class: "note" }, deploy
       ? "Deploy settings for this project are on the host’s Mac."
       : "Shipped products for this project are listed on the host’s Mac."));
   }
@@ -287,7 +287,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
   // The fold's button is part of the bar before it is compared with the last draw's.
   const freshBar = toolbar();
-  if (folded && p) freshBar.append(agentsPanelOpener(p));
+  if (folded && p) (freshBar.querySelector(".bar-end") ?? freshBar).append(agentsPanelOpener(p));
   const bar = compact ? freshBar : settled(parts, "toolbar", came, freshBar);
   if (compact) {
     const agents = side ? null : panel;

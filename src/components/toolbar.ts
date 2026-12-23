@@ -7,24 +7,25 @@ import { chat } from "../chat";
 import { conciergeName } from "../agentLogic";
 import type { Project } from "../logic";
 import { openDialog } from "./dialogs";
-import { icon, type Icon } from "./icons";
+import { draw, viewing } from "./attachments";
+import { ChatIcon, DiscussIcon, icon, SketchIcon, type Icon } from "./icons";
+import { inlineSketch, keepInlineSketch } from "./inlineSketch";
 import { needsYouTasks } from "./needsYouTasks";
 import { withShortcut } from "../shortcuts";
-import { BotPlus, Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
+import { Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
 import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
 import type { Author } from "../thread";
 import { admittedOwner, featuresIn, guestHere } from "../role";
-import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
 
-/** A project's Chat, Board, Deploy and Shipped: "Project › Section" on Deploy and Shipped, the
- *  Build | Deploy | Shipped tabs, the people in the project with a plus to invite another, and the
- *  host's Add agent. Agents aren't among the people: the Agents panel shows each with its state.
- *  Every other page has a breadcrumb bar; People's also has Invite people, which the sidebar
- *  offers too, beside People.
- *  The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
+/** A project's bar: the Discuss | Build | Ship | Use tabs in its middle, "Project › Section" before
+ *  them on Ship and Use, and after them the people in the project, with a plus to invite another,
+ *  and Here/Away. Agents aren't among the people: the Agents panel shows each with its state and
+ *  adds more. Every other page has a breadcrumb bar; People's also has Invite people, which the
+ *  sidebar offers too, beside People.
+ *  The Yoke logo stays in the sidebar; Chat | Sketch is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   const owner = !!admittedOwner(p?.id);
@@ -44,46 +45,49 @@ export function toolbar(): HTMLElement {
     if (key) withShortcut(b, key);
     return withContext(b, controlContext(says, p));
   };
-  toggle.append(tab(Hammer, "Build", "Show Chat or Board", buildView() !== null, () => setView(lastBuildView())));
+  const shown = projectView();
+  toggle.append(tab(DiscussIcon, "Discuss", "Show Chat and Sketch", shown === "chat", () => setView("chat")));
+  toggle.append(boardTab(p, tab(Hammer, "Build", "Show this project's task board", shown === "board", () => setView("board"), "board")));
   const can = featuresIn(p.id);
-  if (can.deploy) toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
-  if (can.shipped) toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
+  if (can.deploy) toggle.append(tab(Rocket, "Ship", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
+  if (can.shipped) toggle.append(tab(PackageCheck, "Use", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
 
-  const action = (glyph: Icon, label: string, shortcut: string, run: () => void, description: string, unavailable?: string) => {
-    const b = focusKeyed(button([icon(glyph), h("span", { class: "bar-word" }, label)], run, "bar-act"), `bar-${shortcut}`);
-    b.title = unavailable ?? label;
-    b.setAttribute("aria-label", label);
-    if (unavailable) {
-      b.disabled = true;
-      b.setAttribute("aria-description", unavailable);
-    } else withShortcut(b, shortcut);
-    return withContext(b, controlContext(description, p));
-  };
-
-  const bar = h(
+  return h(
     "header",
     { class: owner ? "app-bar joined-owner" : "app-bar" },
-    // Deploy and Shipped say where you are as "Project › Section", like every other page.
-    buildView() === null && (state.view === "deploy" || state.view === "shipped")
-      ? crumbNav([projectCrumb(p), state.view === "deploy"
-        ? { label: "Deploy", go: () => setView("deploy"), says: `Show how ${p.name} ships` }
-        : { label: "Shipped", go: () => setView("shipped"), says: `Show what ${p.name} has shipped` }])
-      // The sidebar already names the project, so on Build the name is the page's heading for screen readers only.
-      : h("h1", { class: "visually-hidden" }, p.name),
+    h("div", { class: "bar-side" },
+      // Ship and Use say where you are as "Project › Section", like every other page.
+      shown === null && (state.view === "deploy" || state.view === "shipped")
+        ? crumbNav([projectCrumb(p), state.view === "deploy"
+          ? { label: "Ship", go: () => setView("deploy"), says: `Show how ${p.name} ships` }
+          : { label: "Use", go: () => setView("shipped"), says: `Show what ${p.name} has shipped` }])
+        // The sidebar already names the project, so elsewhere the name is the page's heading for screen readers only.
+        : h("h1", { class: "visually-hidden" }, p.name)),
     toggle,
-    guest ? null : memberAvatars(p, {
-      open: (m) => togglePersonPanel(p, memberAuthor(m)),
-      pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
-    }),
-    guest && state.joined ? h("span", { class: "meta" }, `You're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}`) : null,
-    inviteButton(p, [icon(Plus, 14)], "bar-invite"),
-    h("span", { class: "spacer" }),
-    availability(),
-    can.invite ? h("span", { class: "bar-acts" },
-      action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", !can.addAgents ? "The project host adds agents in Yoke for Mac." : browserGuest ? "Add agents from Yoke for Mac." : undefined),
-    ) : null,
+    h("div", { class: "bar-side bar-end" },
+      guest && state.joined ? h("span", { class: "meta" }, `You're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}`) : null,
+      guest ? null : memberAvatars(p, {
+        open: (m) => togglePersonPanel(p, memberAuthor(m)),
+        pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
+      }),
+      inviteButton(p, [icon(Plus, 14)], "bar-invite"),
+      availability()),
   );
-  return bar;
+}
+
+/** Build's tab, with the tasks that need a person or wait on work. */
+function boardTab(p: Project, tab: HTMLElement): HTMLElement {
+  const blocked = chat.blocked.get(p.id) ?? 0;
+  const needs = needsYouTasks(p.id).length;
+  const summary = [needs ? `${needs} task${needs === 1 ? " needs" : "s need"} you` : "", blocked ? `${blocked} blocked` : ""].filter(Boolean).join(", ");
+  if (summary) {
+    tab.setAttribute("aria-label", `Build, ${summary}`);
+    tab.setAttribute("title", `Build, ${summary}`);
+  }
+  // Amber counts tasks waiting on work. Tasks a person must act on get no count here: the Inbox
+  // lists them, and the tab's label still says how many.
+  if (blocked && !needs) tab.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
+  return tab;
 }
 
 /** One part of a breadcrumb: what it says and where pressing it goes. */
@@ -98,7 +102,7 @@ function projectCrumb(p: Project): Crumb {
       setView(lastBuildView());
       if (state.mode.kind !== "view") setMode({ kind: "view" });
     },
-    says: `Open ${p.name}'s Build`,
+    says: `Open ${p.name}`,
   };
 }
 
@@ -179,8 +183,8 @@ function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | n
   return withContext(b, controlContext(`Invite someone to ${p.name}'s chat`, p));
 }
 
-/** Chat or Board when Build is open. A guest without Owner tabs falls back to Chat. */
-function buildView(): "chat" | "board" | null {
+/** Chat or Board when one of them is open. A guest without Owner tabs falls back to Chat. */
+function projectView(): "chat" | "board" | null {
   const { view, selected } = state;
   if (view === "chat" || view === "board") return view;
   if (view === "library" || (view === "memory" && featuresIn(selected).memory)) return null;
@@ -188,29 +192,36 @@ function buildView(): "chat" | "board" | null {
   return null;
 }
 
-/** Build's own bar under the app bar: Chat | Board, then Board's counts. */
+/** The bar under the app bar: Chat | Sketch on Discuss, the board's filters on Build. */
 export function buildBar(p: Project): HTMLElement {
-  const view = buildView() ?? "chat";
-  const blocked = chat.blocked.get(p.id) ?? 0;
-  const needs = needsYouTasks(p.id).length;
-  const summary = [needs ? `${needs} task${needs === 1 ? " needs" : "s need"} you` : "", blocked ? `${blocked} blocked` : ""].filter(Boolean).join(", ");
-  const tab = (word: string, label: string, says: string, key: "chat" | "board") => {
-    const b = button(word, () => setView(key), "");
-    b.setAttribute("aria-label", label);
-    b.setAttribute("title", label);
-    b.setAttribute("aria-pressed", String(view === key));
-    return withContext(withShortcut(b, key), controlContext(says, p));
+  if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, boardFilters(p.id));
+  const sketching = !!inlineSketch(p.id);
+  const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void) => {
+    const b = button([icon(glyph, 14), word], go, "");
+    b.setAttribute("title", word);
+    b.setAttribute("aria-pressed", String(pressed));
+    return withContext(b, controlContext(says, p));
   };
-  const board = tab("Board", summary ? `Board, ${summary}` : "Board", `Show this project's task board${summary ? ` (${summary})` : ""}`, "board");
-  // Amber counts tasks waiting on work. Tasks a person must act on get no count here: the Inbox
-  // lists them, and the tab's label still says how many.
-  if (blocked && !needs) board.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
-  const seg = h("div", { class: "sub-seg build-views", role: "group", "aria-label": "Build views" }, tab("Chat", "Chat", `Show the chat with ${conciergeName(p)}`, "chat"), board);
-  // Board's filters sit to the right of its tab, so no filter row is open over the lanes.
-  return h("div", { class: "sub-bar build-bar" }, seg, view === "board" ? boardFilters(p.id) : null);
+  return h("div", { class: "sub-bar build-bar" },
+    h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
+      withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
+      // A Viewer can't attach a sketch.
+      viewing(p.id) ? null : tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p))));
 }
 
-/** Puts Build's bar at the top of a project's Chat or Board; every other main is left as it is. */
+/** Discuss's Sketch: the drawing canvas over `p`'s message box, whose Attach puts it in the next message. */
+function openSketch(p: Project): Promise<unknown> {
+  if (state.view !== "chat") setView("chat");
+  return draw(p);
+}
+
+/** Back to the chat from an open sketch, which is kept for the next press of Sketch. */
+function showChat(p: Project) {
+  keepInlineSketch(p.id);
+  setView("chat");
+}
+
+/** Puts that bar at the top of a project's Chat or Board; every other main is left as it is. */
 export function withBuildBar(main: HTMLElement, p: Project | undefined): HTMLElement {
   if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) main.prepend(buildBar(p));
   return main;

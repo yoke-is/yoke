@@ -2,17 +2,15 @@
 // reads the thread the chat already polls, so opening it starts no new polling.
 import { MessagesSquare } from "lucide";
 import { agentChatLog } from "../agentChatLogic";
-import { render, select, state } from "../app";
+import { render } from "../app";
 import { agentThreadPost, chat, writableAgents } from "../chat";
-import { controlContext, withContext } from "../context";
-import { button, focusKeyed, h } from "../dom";
+import { button, h } from "../dom";
 import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import type { Project } from "../logic";
 import { isGuestIn, viewerIn } from "../role";
 import { waitingAsks } from "../thread";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { agentLogWorld, agentMessage } from "./chatView";
-import { iconButton } from "./icons";
 import { rereadPrPills } from "./prPill";
 import { sidePanel } from "./sidePanel";
 
@@ -38,28 +36,17 @@ export function openAgentChatLog(project: string): void {
   render();
 }
 
-/** The button beside a heading that opens `p`'s log. */
-export function agentChatLogButton(p: Project, label = AGENT_CHAT_LOG_TITLE): HTMLElement {
-  const b = iconButton(MessagesSquare, label, () => {
-    if (state.selected !== p.id) select(p.id);
-    openAgentChatLog(p.id);
-  }, "agent-log-button");
-  return withContext(focusKeyed(b, `agent-log:${p.id}`), controlContext("Show what the agents in this project said to each other", p));
-}
-
 /** Closes the log without drawing, for a panel that takes the column in its place. */
 export function hideAgentChatLog(): void {
   openFor = null;
 }
 
 function closeAgentChatLog(): void {
-  const project = openFor;
   openFor = null;
   render();
-  const at = (key: string) => document.querySelector<HTMLElement>(`[data-focus-key="${key}:${project}"]`);
-  // The panel's X is gone with it: the button that opens the log takes the focus, or, in a view
-  // without the agents panel (the log opened from the command palette), the project's sidebar row.
-  (at("agent-log") ?? document.querySelector<HTMLElement>("nav.side .proj[aria-current]"))?.focus({ preventScroll: true });
+  // The panel's X is gone with it: the project in the sidebar takes the focus, on its row or, with
+  // the projects menu closed, the button that opens it.
+  document.querySelector<HTMLElement>("nav.side .proj[aria-current], nav.side .project-switch")?.focus({ preventScroll: true });
 }
 
 /** Rows drawn at first, and added by each "Show earlier" press. A long project's log holds

@@ -418,7 +418,7 @@ try {
       await banner.focus();
       await banner.waitFor();
       await shot('banner');
-      await page.getByRole('button', { name: /^Board(?:,|$)/ }).first().click();
+      await page.locator('.view-toggle button[aria-label^="Build"]').click();
       await page.locator('main.board').getByText(bead.title, { exact: true }).waitFor();
       await shot('board');
 

@@ -155,7 +155,7 @@ try {
   assert.equal((await lastTarget()).text, text);
   await closeDialog();
 
-  await page.getByText('Board', { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   const drawer = page.locator('.drawer');
   const talk = drawer.getByRole('button', { name: 'Write about this in the chat', exact: true });
   async function boardItem(kind, id, title) {

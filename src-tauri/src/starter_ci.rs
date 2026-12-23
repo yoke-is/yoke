@@ -451,7 +451,7 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
         return refused(why("add the workflow file", &e));
     }
     let body = format!(
-        "Adds `{}`: runs this project's tests and build on every push and pull request, on `{}` with your account's GitHub Actions minutes. Proposed from Yoke's Deploy tab; nothing runs until this is merged.",
+        "Adds `{}`: runs this project's tests and build on every push and pull request, on `{}` with your account's GitHub Actions minutes. Proposed from Yoke's Ship tab; nothing runs until this is merged.",
         plan.path, plan.runner
     );
     match gh(&[

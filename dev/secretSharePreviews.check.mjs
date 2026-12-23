@@ -67,7 +67,7 @@ try {
   await dialog.screenshot({ path: join(output, 'message-dialog-previews-closed.png') });
   await close();
 
-  await page.getByText('Board', { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   const drawer = page.locator('.drawer');
   await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   await share(drawer).click();
