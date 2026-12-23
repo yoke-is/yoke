@@ -1138,6 +1138,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("site_access_set", "change preview access"),
     ("site_deploy", "deploy a preview"),
     ("site_preview_open", "open a preview"),
+    ("site_product_plan", "check what a folder deploys"),
     ("site_roll_back", "roll a preview back"),
     ("site_take_down", "take a preview down"),
     ("start_plow_chat", "ask a bot"),
@@ -1169,6 +1170,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_link_revoke", "manage sharing"),
     ("guest_links", "manage sharing"),
     ("guest_members", "manage sharing"),
+    ("guest_offer_agent", "offer an agent"),
+    ("guest_withdraw_agent", "withdraw an agent"),
     ("item_share_create", "share an item"),
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
@@ -1295,6 +1298,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "node_agent_stop",
     // Reads the node's list of its agents; it starts nothing, not even the node.
     "node_agents",
+    "own_agents_here",
     // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
     "bd_mirror_seen",
     "site_deploy_state",

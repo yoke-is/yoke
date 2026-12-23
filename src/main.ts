@@ -58,6 +58,7 @@ import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { shortClipModal } from "./components/shortClip";
+import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
@@ -155,6 +156,7 @@ function render(came?: ReadonlySet<string>) {
       dialog.dataset.scrollScope = `dialog:${project}:${dialog.getAttribute("aria-label") ?? dialog.className}`;
     }
   });
+  announceRestarts(root);
   noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0);
 }
 
