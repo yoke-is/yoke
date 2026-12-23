@@ -4078,6 +4078,32 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
     }
 
+    /// Each Viewer let in, by id and name, for the project's other people to @mention. One whose
+    /// name is an email address, or who has none, is left out: an address goes to no one. They
+    /// take at most `VIEWERS_BYTES` of the frame, whatever their names' length: the rest of it is
+    /// the tasks'. One that doesn't fit is skipped, so an endless name hides no one else.
+    fn viewer_names(&self) -> Vec<Entry> {
+        // Each takes a comma too; the list has one bracket more than the last one's comma pays for.
+        let mut left = VIEWERS_BYTES - 1;
+        (self.room.members.iter())
+            .filter(|m| m.role == RoomRole::Viewer && self.let_in(&m.id))
+            .map(|m| (m, m.name.trim()))
+            .filter(|(_, name)| !name.is_empty() && *name != NO_NAME && !holds_address(name))
+            .map(|(m, name)| Entry::Person {
+                id: m.id.clone(),
+                name: name.into(),
+            })
+            .filter(|e| {
+                let size = serde_json::to_string(e).map_or(usize::MAX, |s| s.len() + 1);
+                let fits = size <= left;
+                if fits {
+                    left -= size;
+                }
+                fits
+            })
+            .collect()
+    }
+
     /// The people let in whose Yoke has said it can read private channels; `None` until the relay
     /// is known to carry both that and those channels, as silence says nothing before.
     pub fn channel_readers(&self) -> Option<Vec<String>> {
@@ -6195,10 +6221,11 @@ impl HostRoom {
     }
 
     /// As `snapshot`; the beads carry `accountable`, the host's name and picks, when given:
-    /// `{host, people, chosen, defaults}`, `people` being who may be Accountable by the host's
-    /// record. `defaults` holds, for each task whose default turns on a chat message it cites,
-    /// that default as the host's Mac works it out from `events`: a guest's copy of the chat may
-    /// lack the message or read its author differently.
+    /// `{host, people, chosen, defaults, viewers}`, `people` being who may be Accountable by the
+    /// host's record and `viewers` the Viewers to @mention (`viewer_names`). `defaults` holds, for
+    /// each task whose default turns on a chat message it cites, that default as the host's Mac
+    /// works it out from `events`: a guest's copy of the chat may lack the message or read its
+    /// author differently.
     fn snapshot_with(
         &mut self,
         kind: &str,
@@ -6255,6 +6282,10 @@ impl HostRoom {
                 });
                 if !defaults.is_empty() {
                     a["defaults"] = serde_json::json!(defaults);
+                }
+                let viewers = self.viewer_names();
+                if !viewers.is_empty() {
+                    a["viewers"] = serde_json::json!(viewers);
                 }
                 a
             });
@@ -7074,6 +7105,9 @@ pub struct SharedHost {
     #[serde(skip)]
     pub user: Option<String>,
 }
+
+/// The most the Viewers' names take of the frame they share with the tasks: about 200 of them.
+const VIEWERS_BYTES: usize = 16_000;
 
 /// What guests are told for a person whose only name is an email address.
 const NO_NAME: &str = "Someone with no name";

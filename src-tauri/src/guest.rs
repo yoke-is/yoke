@@ -2753,7 +2753,8 @@ impl GuestRoom {
         }
     }
 
-    /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen, defaults}`.
+    /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen, defaults}`,
+    /// and `viewers`, the Viewers' ids and names, when there are any.
     pub fn accountable(&self) -> Option<serde_json::Value> {
         self.j
             .beads
@@ -10296,6 +10297,77 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn guests_are_sent_the_names_of_the_viewers_let_in_and_never_an_email() {
+        use crate::room::{Member, RoomRole};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
+        *sous.accountable.borrow_mut() = Some(picks);
+        let relay = people(RoomRole::Collaborator, RoomRole::Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        let mut seq = 0;
+        let mut sent = |h: &mut HostRoom| {
+            let frames: Vec<_> = (h.tick(&sous, true).into_iter())
+                .filter(|f| f.kind == "beads")
+                .collect();
+            assert_eq!(frames.len(), 1, "a change in who is let in is sent");
+            g.on_frame(relayed(frames, HOST, &mut seq).remove(0), Instant::now());
+            g.accountable().unwrap()["viewers"].clone()
+        };
+        assert_eq!(sent(&mut h), serde_json::Value::Null, "Kim still waits");
+        h.admit("m2", &sous, &relay).1.unwrap();
+        let kim = serde_json::json!({"id": "m2", "name": "Kim"});
+        assert_eq!(sent(&mut h), serde_json::json!([kim]));
+
+        let viewer = |id: &str, name: &str, admitted: bool| Member {
+            id: id.into(),
+            name: name.into(),
+            photo: Some("https://img.clerk.com/x".into()),
+            role: RoomRole::Viewer,
+            admitted,
+            ..Default::default()
+        };
+        h.room.members.extend([
+            viewer("m0", &"Endless ".repeat(2500), true),
+            viewer("m3", " Lee Park ", true),
+            viewer("m4", "Waiting", false),
+            viewer("m5", "ann@example.com", true),
+            viewer("m6", "Ann (ann@example.com)", true),
+            viewer("m7", "Someone with no name", true),
+            viewer("m8", " ", true),
+            viewer("m9", "Removed", true),
+        ]);
+        h.room.revoked.push("m9".into());
+        assert_eq!(
+            sent(&mut h),
+            serde_json::json!([kim, {"id": "m3", "name": "Lee Park"}]),
+            "names and ids alone, of those let in"
+        );
+        h.room.members.retain(|m| m.id != "m2");
+        assert_eq!(
+            sent(&mut h),
+            serde_json::json!([{"id": "m3", "name": "Lee Park"}]),
+            "someone who left goes from the list"
+        );
+        assert!(h.tick(&sous, true).iter().all(|f| f.kind != "beads"));
+
+        // A crowd of them never costs people the tasks they come with.
+        let long = "n".repeat(4000);
+        h.room.members.extend(
+            (0..4000).map(|i| viewer(&format!("user_{i:028}"), &format!("{long} {i}"), true)),
+        );
+        let crowd = sent(&mut h);
+        assert_eq!(crowd.as_array().unwrap().len(), 4, "Lee and three more");
+        assert!(crowd.to_string().len() <= 16_000);
+        assert_eq!(crowd[1]["id"], format!("user_{:028}", 0), "first come");
+    }
+
+    #[test]
     fn the_beads_snapshot_tells_guests_who_is_accountable() {
         use crate::room::RoomRole::{Collaborator, Viewer};
         let d = tempfile::tempdir().unwrap();
@@ -10354,6 +10426,7 @@ pub(crate) mod tests {
                 "chosen": {"demo-1": "Sam"},
                 "chosen_ids": {"demo-1": "m1"},
                 "project": {"name": "Dan", "chosen": false},
+                "viewers": [{"id": "m2", "name": "Kim"}],
             }))
         );
         assert_eq!(g.beads().as_array().unwrap().len(), 1);
