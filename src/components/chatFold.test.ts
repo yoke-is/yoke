@@ -9,7 +9,7 @@ afterEach(async () => {
   const { chat } = await import("../chat");
   chat.threads.delete("p");
 });
-beforeAll(async () => { await import("./chatView"); }, 60_000);
+beforeAll(async () => { await import("./threadTestHelpers"); }, 60_000);
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const lead = { name: "AD", role: "sous" as const, backend: "claude", state: "busy", active: null };
 const asked = (id: string, at: number, text: string, author?: object) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...(author ? { author } : {}) });
@@ -18,7 +18,7 @@ const answer = (id: string, at: number, text: string) => ({ type: "reply", id, a
 
 async function setup(events: unknown[]) {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [project];
   app.state.status.set("p", { kitchen_id: "k", agents: [lead] });
   chat.threads.set("p", events as never);
@@ -117,7 +117,7 @@ it("stays open when the answer joins it to an earlier line, and closes when pres
 
 it("opens the fold that holds a message asked for from elsewhere", async () => {
   const { draw } = await setup([asked("a", 1, "Write the launch page"), ...updates, answer("a", 20, "Done.")]);
-  const { showInChat } = await import("./chatView");
+  const { showInChat } = await import("./threadTestHelpers");
   draw();
   showInChat("p", "a#1");
   const el = draw();
