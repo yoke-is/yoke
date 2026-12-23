@@ -141,11 +141,20 @@ def main(argv):
         signal.signal(sig, on_signal)
 
     def run(echo):
+        """Run the command with a Python bytecode cache of its own: a .pyc is matched to its source by
+        size and whole-second mtime, so a shared cache could serve one run the other's code."""
+        pycache = tempfile.mkdtemp(prefix="yoke-mutate-pycache.")
+        try:
+            return run_with({**os.environ, "PYTHONPYCACHEPREFIX": pycache}, echo)
+        finally:
+            shutil.rmtree(pycache, ignore_errors=True)
+
+    def run_with(env, echo):
         """Run the command to its end, or to an interrupt's: its status and its output."""
         nonlocal child
         status, captured = 1, []
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, start_new_session=True)
+                                 stderr=subprocess.STDOUT, start_new_session=True, env=env)
 
         def stream():
             for chunk in iter(child.stdout.readline, b""):

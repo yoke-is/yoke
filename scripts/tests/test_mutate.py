@@ -165,6 +165,23 @@ class MutateTest(unittest.TestCase):
                       "  test_mutate.MutateTest.test_waits\n", out.stdout)
         self.assert_restored()
 
+    def test_a_same_length_mutation_of_an_imported_python_module_is_caught(self):
+        module = self.dir / "subject.py"
+        module.write_text("value = 1\n")
+        (self.dir / "test_subject.py").write_text(
+            "import unittest\nimport subject\n\n\nclass SubjectTest(unittest.TestCase):\n"
+            "    def test_value(self):\n        self.assertEqual(subject.value, 1)\n")
+        # Both runs see the same mtime, as they do when they start within one second.
+        command = f'cd "{self.dir}" && touch -t 202601010000 subject.py && "{sys.executable}" -m unittest test_subject'
+        env = {k: v for k, v in self.env.items() if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+        out = subprocess.run([sys.executable, str(SCRIPT), str(module), "value = 1", "value = 2", "--", "sh", "-c", command],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertIn("mutate: CAUGHT by:\n  test_subject.SubjectTest", out.stdout)
+        self.assertNotIn("NOT PROVEN", out.stdout)
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(module.read_text(), "value = 1\n")
+        self.assert_restored()
+
     def test_survived_mutation_exits_zero_and_says_so(self):
         out = self.run_helper("!stopped()", "true", "echo 'test result: ok. 2 passed'")
         self.assertEqual(out.returncode, 0)
