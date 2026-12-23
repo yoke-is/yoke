@@ -33,6 +33,8 @@
 //   autonomy-unreadable Settings can't read the saved autonomy instructions
 //   calm                HIDES every blocked agent from status, so a blocked agent looks gone
 //                       and can't be routed to or listed in @-menus
+//   busylead            the Concierge is mid-turn: busy, with each message sent to it waiting as a ticket
+//                       behind that turn (with silent, so no reply takes them)
 //   capacity-unavailable  no Mac's agent capacity could be read
 //   bdcopy              the first project moved to its server, and its bd copy put a task back
 //   blogs               one blog is connected for Share's Draft on
@@ -44,6 +46,7 @@
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   doclinks            a Concierge post linking to two documents in the project's folder, one of them missing
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
 //                       with members=N the People list shows Kim as having left ibm.com
 //   channelagents       with demochannels, a fourth channel, build, that holds only the agent mock
@@ -71,6 +74,8 @@
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
+//   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
+//   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -116,6 +121,7 @@
 //   noauto              automatic updates are off
 //   nobatch             background reads redraw at the next frame (benchmarks)
 //   nocred              Plow has no agent credential on this Mac
+//   nodeagents=running  this Mac's node runs two agents, Atlas and Birch
 //   nodeagents=unconfirmed  Agents: this Mac's node lists two agents that may not have started, one
 //                       saved before spawns had tags of their own (so it has no Stop)
 //   nokey               Memory has no saved global Sparkle key
@@ -150,13 +156,16 @@
 //                       pending; failed: a copy failed), no chat chosen yet, or one copy pending
 //   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
 //   project=NAME        the name of the room a guest sees
-//   prompt[=cut|multi|offer]  the Concierge waits at a prompt (cut: its options are missing;
-//                       offer: an optional tip, dismissed by its Not now); __promptLeaves() clears it
+//   prompt[=cut|multi|offer|two]  the Concierge waits at a prompt (cut: its options are missing;
+//                       offer: an optional tip, dismissed by its Not now; two: ops waits at one too,
+//                       which stays); __promptLeaves() clears the Concierge's
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
 //   bareprs             an agent's reply names pull requests by bare number, in bold and in list items
 //   quota=full          sharing a project fails: 50 are shared already
 //   realthread          the local thread is read from dev/thread.local.jsonl
+//   bigthread=N         the local thread is N made-up events (asks, progress notes and long
+//                       answers, about 3.5 KB each on average), held in memory
 //   relay=up            the relay answers, so Share and Invite people show
 //   release=VERSION     What's new shows the bundled release notes for VERSION
 //   revoked[=deleted]   the relay said the host removed the guest (mode=guest or joined), or the
@@ -176,6 +185,7 @@
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
+//   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
 //   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
@@ -183,12 +193,14 @@
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
+//   nopush              no word when a line is saved: only the 4-second poll brings it
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
+//   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
@@ -214,6 +226,7 @@
 //   worker-low-disk     Worker setup: the worker is low on disk
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
+//   worker-no-password=proxied|not_own_key  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
@@ -317,9 +330,9 @@ if (params.has("members") && params.has("held"))
 // `&heldhire`: an admitted Owner's new agent waits for the host's Approve.
 if (params.has("members") && params.has("heldhire"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-hire-1", text: "Add a Codex agent called Finch", hire: { name: "Finch", backend: "codex" } });
-// `&heldoffer`: an admitted Owner's own agent, on their Mac, waits for the host's Approve of its first join.
+// `&heldoffer`: an admitted Owner's own agent, on their Mac, waits for the host's Approve to return, after they removed it.
 if (params.has("members") && params.has("heldoffer"))
-  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-offer-1", text: "Let scout, a Gemini agent on their Mac, join", offer: { name: "scout", runtime: "gemini" }, held_at: Date.now() - 5 * 60_000 });
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-offer-1", text: "Let scout, a Gemini agent on their Mac, join again", offer: { name: "scout", runtime: "gemini" }, held_at: Date.now() - 5 * 60_000 });
 // The Owners' agents the host's window lists: `&owneragent` approved, and a waiting `&heldoffer`.
 if (params.has("members") && (params.has("owneragent") || params.has("heldoffer"))) {
   const r = rooms.get("01SEEDLOCAL") as { members: { id: string; name: string }[]; owner_agents?: unknown[] };
@@ -343,6 +356,11 @@ if (params.has("members") && params.has("requests"))
     room.held = room.held.filter((m) => m.member !== member);
     void emit("room-changed", id);
   }
+};
+// `__askToAdd("finch")`: with members, an admitted Owner asks to add an agent while the window is open.
+(window as unknown as { __askToAdd: (name: string) => void }).__askToAdd = (name) => {
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "m0", id: `held-${name}`, text: `Add a Claude agent called ${name}`, hire: { name, backend: "claude" }, held_at: Date.now() });
+  void emit("room-changed", "01SEEDLOCAL");
 };
 const unreachable = params.has("unreachable");
 /** `?restart=`: the local project's kitchen, or with `mac-` the other Mac's, as Yoke starts it again
@@ -418,7 +436,9 @@ const mockNodeAgents: { id: string; name: string; project: string; life: string;
         // Saved before each spawn had a tag of its own.
         { id: "mock-Birch", name: "Birch", project: "01SEEDLOCAL", life: "unconfirmed", runtime: "claude", at: Date.now() - 1 },
       ]
-    : [];
+    : params.get("nodeagents") === "running"
+      ? [{ id: "mock-Atlas", name: "Atlas", project: "01SEEDLOCAL", life: "running", runtime: "claude", at: Date.now() }, { id: "mock-Birch", name: "Birch", project: "01SEEDLOCAL", life: "running", runtime: "codex", at: Date.now() - 1 }]
+      : [];
 const mockModels = new Map<string, { model?: string; effort?: string }>();
 /** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
 const mockCopy = params.has("bdcopy")
@@ -565,6 +585,8 @@ const foundMoments = (project: string) => [...hooliMoments(), ...(libraryFinds.g
 
 const hooli = params.has("hooli");
 let attachFailed = false;
+let mockTitle = "Yoke";
+let mockBadge = 0;
 const MEMORIES_KEY = "yoke-mock-memories";
 const memories = (): SavedMemory[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
 
@@ -921,7 +943,11 @@ const mockRegistry = (id: string) => {
 let rejoined = false;
 /** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
 const guestHires: { id: string; name: string; state: "waiting" }[] = [];
-const guestView = () => ({ hires: [...guestHires], registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
+/** This Mac's own agents an Owner guest's Yoke offered to the project (`mode=guest&access=owner&myagents`). */
+const guestOffers: { name: string; runtime: string; state: string; error?: string }[] = params.has("myagents")
+  ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }]
+  : [];
+const guestView = () => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -1004,6 +1030,8 @@ let lastMove: Record<string, unknown> | null = params.has("moved")
 /** After Move back the watcher holds the moved-back agents, as the core's log says. */
 let movedBack = false;
 const onLiveServer = { relay: "https://yoke.is", test_server: false };
+/** How often `room_owned` was asked, for `?sharedlist=once`. */
+let ownedReads = 0;
 let ownedRooms = [
   { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke", ...onLiveServer },
   { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null, ...onLiveServer },
@@ -1030,11 +1058,33 @@ if (params.has("realthread")) {
   const lines = r?.ok ? (await r.text()).split("\n").filter(Boolean) : [];
   heldThreads.set(seed[0].id, lines.map((l) => JSON.parse(l) as ChatEvent));
 }
+// `?bigthread=N`: a thread as long as a busy project's after months, but all questions and answers,
+// the heaviest kind for the chat (a real one is mostly agents' tickets and reports): each turn is
+// an ask, two progress notes and a final answer of several paragraphs, all answered, and an hour
+// apart from the next turn back from now.
+if (params.has("bigthread")) {
+  const n = Math.max(4, Number(params.get("bigthread")) || 30_000);
+  const turns = Math.floor(n / 4);
+  const paragraph = (i: number, k: number) => `Paragraph ${k} of answer ${i}. ${"The change is in, the tests pass, and the next step is written down on the task. ".repeat(8)}`;
+  const events: ChatEvent[] = [];
+  for (let i = 0; i < turns; i++) {
+    const at = Date.now() - (turns - i) * 3_600_000;
+    const id = `big${i}`;
+    events.push(
+      { type: "sent", id, at, to: seed[0].id, label: "Concierge", text: `Question ${i}: ${"what changed, and what is left? ".repeat(3)}` },
+      { type: "reply", id, at: at + 1_000, file: `${id}.p1.md`, seq: 1, is_final: false, text: `Looking into question ${i}.` },
+      { type: "reply", id, at: at + 2_000, file: `${id}.p2.md`, seq: 2, is_final: false, text: `Still on question ${i}: reading the code.` },
+      { type: "reply", id, at: at + 3_000, file: `${id}.md`, seq: null, is_final: true, text: [1, 2, 3, 4, 5].map((k) => paragraph(i, k)).join("\n\n") },
+    );
+  }
+  heldThreads.set(seed[0].id, events);
+}
 const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
 const record = (id: string, e: ChatEvent) => {
   const held = heldThreads.get(id);
   if (held) held.push(e);
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+  if (!params.has("nopush")) void emit("thread-changed", id);
 };
 // window.__agentMentions(project, text): Sam asks something and the agent Dragon answers with
 // `text`, which can @-mention the host, as a check of mention banners needs.
@@ -1414,6 +1464,12 @@ if (params.has("onereading") && !thread(seed[0].id).some((e) => e.id === "01MA2R
 if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
   const text = "Run `bd ready` to see what's next. To check a change before you push:\n\n```sh\nnpm ci\nnpm test\n```\n\nThen `git push -u origin HEAD`.";
   record(seed[0].id, { type: "posted", id: "01CODE", at: Date.now(), file: "code.md", text });
+}
+
+// `?doclinks`: a Concierge post that links to documents by their paths, as agents write them.
+if (params.has("doclinks") && !thread(seed[0].id).some((e) => e.id === "01DOCLINKS")) {
+  const text = "The evaluation is written up in [autonomy-by-role-evaluation.md](/Users/ada/yoke/docs/autonomy-by-role-evaluation.md). An [older draft](docs/gone.md) and [the site](https://yoke.is) are there too, but not [this one](file:///etc/notes.md).";
+  record(seed[0].id, { type: "posted", id: "01DOCLINKS", at: Date.now(), file: "doclinks.md", text });
 }
 
 function due(id: string): ChatEvent[] {
@@ -1824,10 +1880,9 @@ mockIPC(async (cmd, args) => {
       return { issues: 12, github: a.tracker === "beads" ? { pulled: 3, created: 2, updated: 1, pushed: 4, conflicts: 0 } : null };
     case "open_local_web": return null;
     case "change_task_tracker": {
-      const task_tracker = a.selection ? "linear" : "beads";
-      const storage = { ...mockRegistry(a.id).storage, tasks: task_tracker } as Project["storage"];
-      save(load().map(p => p.id === a.id ? { ...p, task_tracker, storage } : p));
-      return task_tracker;
+      const storage = { ...mockRegistry(a.id).storage, tasks: "beads" } as Project["storage"];
+      save(load().map(p => p.id === a.id ? { ...p, task_tracker: "beads", storage } : p));
+      return null;
     }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
@@ -2026,6 +2081,8 @@ mockIPC(async (cmd, args) => {
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
+      // `?busylead`: the lead in a turn of its own, each message sent to it a ticket behind that turn.
+      const busyLead = (x: KitchenStatus["agents"][number]) => (params.has("busylead") && x.role === "sous" ? { ...x, state: "busy", queued: tickets.filter((t) => t.to === a.id && !t.cook).length } : x);
       // `?researchers`: the lead's researchers, one on a person's question and one waiting.
       const researchers = params.has("researchers") && !added(a.id) ? [
         { name: "researcher-1", role: "researcher", state: "busy", active: "424d9c61", backend: "claude", owner: DROdio },
@@ -2039,7 +2096,7 @@ mockIPC(async (cmd, args) => {
         const task = /^\s*([A-Za-z0-9_.-]+)/.exec(MOCK_TICKETS[x.active ?? ""] ?? "")?.[1].replace(/\.+$/, "");
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
-      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
+      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
@@ -2049,6 +2106,8 @@ mockIPC(async (cmd, args) => {
       if (cmd === "worker_trust" && workerContact === "trust") { workerContact = "login"; workerContactUndo = ["trust"]; }
       if (cmd === "worker_authorize" && workerContact === "login") { workerContact = "ready"; workerContactUndo = [...workerContactUndo, "authorize"]; }
       if (cmd === "worker_contact_undo") { workerContactUndo = workerContactUndo.filter((w) => w !== a.what); workerContact = a.what === "trust" ? "trust" : "login"; }
+      const noPassword = workerContact === "login" ? params.get("worker-no-password") : null;
+      if (noPassword) return { step: "own_key", no_password: noPassword, address: a.host, fingerprint: null, key_type: null, undo: workerContactUndo };
       return { step: workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
@@ -2076,8 +2135,10 @@ mockIPC(async (cmd, args) => {
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
+      // `window.__slowHistory = ms`: a chat so long that reading it takes that long.
+      await new Promise((r) => setTimeout(r, (window as unknown as { __slowHistory?: number }).__slowHistory ?? 0));
       // `cursor`: with the cursor the first poll reads on from, as the core answers the host.
-      if ((args as { cursor?: unknown }).cursor === true && !guestIn(a.id)) return polled("chat_history", a.id, asRead(a.id, thread(a.id)), undefined);
+      if ((args as { cursor?: unknown }).cursor === true && !guestIn(a.id)) return polled("chat_history", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
       return wire("chat_history", referImages(a.id, asRead(a.id, thread(a.id))));
     case "chat_image":
       if (params.has("slowimages")) await new Promise((r) => setTimeout(r, Number(params.get("slowimages")) || 1500));
@@ -2273,15 +2334,20 @@ mockIPC(async (cmd, args) => {
       }
       return agentSnapshot("chat_agent_action", input.id, thread(input.id), (args as { since?: unknown }).since);
     }
-    // The dock badge shows in the tab title; banners are kept in window.__banners, and
+    // The window's title and the dock badge both show in the tab's title; banners are kept in window.__banners, and
     // window.__clickBanner(i) stands in for a click on one.
     case "set_badge":
-      document.title = args && (args as { count: number | null }).count ? `(${(args as { count: number }).count}) Yoke` : "Yoke";
+      mockBadge = (args as { count: number | null } | undefined)?.count ?? 0;
+      document.title = mockBadge ? `(${mockBadge}) ${mockTitle}` : mockTitle;
+      return null;
+    case "set_title":
+      mockTitle = (args as { title: string }).title;
+      document.title = mockBadge ? `(${mockBadge}) ${mockTitle}` : mockTitle;
       return null;
     case "notify": {
       const w = window as unknown as { __banners?: unknown[]; __clickBanner?: (i: number) => void };
       (w.__banners ??= []).push(args);
-      w.__clickBanner = (i) => { const b = w.__banners![i] as { thread: string; message?: string }; void emit("attention://open", { thread: b.thread, message: b.message ?? null }); };
+      w.__clickBanner = (i) => { const b = w.__banners![i] as { thread: string; message?: string; inbox?: boolean }; void emit("attention://open", { thread: b.thread, message: b.message ?? null, inbox: !!b.inbox }); };
       return null;
     }
     case "beads_list": {
@@ -2703,8 +2769,11 @@ mockIPC(async (cmd, args) => {
       return null;
     // Your rooms: one for an open project, one opened elsewhere, one on the test server; ?quota=full refuses a new one.
     case "room_owned":
+      if (params.get("sharedlist") === "down" || (params.get("sharedlist") === "once" && ownedReads++ > 0))
+        throw { kind: "failed", message: "Projects shared on Yoke's server aren't listed: Yoke can't reach the sharing service. Check your connection, then try again." };
       return { rooms: ownedRooms, quota: 50, unlisted: [] };
     case "room_delete":
+      if (params.get("stopsharing") === "lost") throw { kind: "failed", message: "Yoke can't reach the sharing service. Check your connection, then try again." };
     {
       const old = ownedRooms.some((r) => r.room === a.room && "old_room" in r);
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
@@ -2791,6 +2860,32 @@ mockIPC(async (cmd, args) => {
       registerMockAgent(a.id, a.name, a.backend);
       void emit("guest-changed", null);
       return { state: "added", name: a.name };
+    }
+    // As GuestRoom::withdraw_offer and offer_again: Withdraw waits for the host's Yoke to take the
+    // agent out (never with myagents=away). Offer again puts it back at once, except one the host
+    // removed, which the mock host holds for its Approve.
+    case "guest_withdraw_agent":
+    case "guest_offer_agent": {
+      const o = guestOffers.find((x) => x.name.toLowerCase() === String(a.name).toLowerCase());
+      const running = mockNodeAgents.find((n) => n.life === "running" && n.name.toLowerCase() === String(a.name).toLowerCase());
+      if (!o && cmd === "guest_offer_agent" && running) {
+        guestOffers.push({ name: running.name, runtime: running.runtime, state: "approved" });
+        return guestOffers.map((x) => ({ ...x }));
+      }
+      if (!o) throw { kind: "invalid", message: "That agent isn't one you offered to this project." };
+      if (cmd === "guest_offer_agent") o.state = o.state === "removed" ? "waiting" : "approved";
+      else if (o.state === "declined" || o.state === "removed") o.state = "withdrawn";
+      else if (o.state !== "withdrawn") {
+        o.state = "withdrawing";
+        if (params.get("myagents") !== "away") {
+          setTimeout(() => {
+            if (o.state !== "withdrawing") return;
+            o.state = "withdrawn";
+            void emit("guest-changed", null);
+          }, 1500);
+        }
+      }
+      return guestOffers.map((x) => ({ ...x }));
     }
     case "guest_dismiss": {
       const at = guestHires.findIndex((x) => x.id === a.msg);
@@ -3367,6 +3462,8 @@ mockIPC(async (cmd, args) => {
       agent.life = "stopped";
       return "cancelled";
     }
+    case "own_agents_here":
+      return mockNodeAgents.filter((n) => n.life === "running").map((n) => [n.name, n.runtime]);
     case "node_agents":
       return mockNodeAgents.filter((n) => n.project === a.id);
     // A project moved to its server: its bd copy, as the app's last pass left it.
@@ -3407,7 +3504,7 @@ mockIPC(async (cmd, args) => {
     }
     case "plugin:dialog|open": {
       const options = a.options as { directory?: boolean; title?: string; defaultPath?: string } | undefined;
-      if (options?.title === "Choose a product folder") return `${options.defaultPath}/dashboard`;
+      if (options?.title === "Choose a product folder") return `${options.defaultPath}/${siteMode === "worker" ? "apps/api" : "dashboard"}`;
       if (options?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
       return "/Users/me/projects/new-thing";
     }
@@ -3456,6 +3553,17 @@ mockIPC(async (cmd, args) => {
       // A check holds the recording open with `window.__clipHold`, a promise it settles itself.
       await (window as unknown as { __clipHold?: Promise<void> }).__clipHold;
       return `/tmp/yoke-clips/Yoke-short-${++shots}.mp4`;
+    // A screen video: recording starts at once and Stop answers the saved file; the global Stop
+    // refuses a start as the app's gate does, and a stop after it keeps nothing.
+    case "screen_video_start":
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
+      return { cap: 180, sound: true };
+    case "screen_video_stop":
+      return mockStop.stopped ? null : { path: `/tmp/yoke-videos/Yoke-video-${++shots}.mp4`, early: false };
+    case "screen_video_recording":
+      return !mockStop.stopped;
+    case "screen_video_reveal":
+      return null;
     case "page_preview_open": {
       const url = new URL(String(a.url));
       if (url.origin !== location.origin) throw {kind:"invalid",message:"The browser mock previews its local fixture only."};
@@ -3472,8 +3580,8 @@ mockIPC(async (cmd, args) => {
     case "sketch_history_keep": {
       const key = `yoke-mock-sketches-${a.id}`;
       const keep = a.keep as unknown as { id: string | null; name: string; kind: string; scene: string };
-      const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string }[];
-      const id = keep.id ?? `01MOCK${String(Date.now()).padStart(20, "0")}`;
+      const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string; kind: string }[];
+      const id = keep.id && !list.some((e) => e.id === keep.id && e.kind === "attached") ? keep.id : `01MOCK${String(Date.now()).padStart(20, "0")}`;
       const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now() };
       localStorage.setItem(key, JSON.stringify([{ ...entry, scene: keep.scene, thumb: `data:image/png;base64,${a.thumb}` }, ...list.filter((e) => e.id !== id)]));
       return entry;
@@ -3500,6 +3608,10 @@ mockIPC(async (cmd, args) => {
       // A PDF: a picture of its first page, as sips draws one.
       if (/\.pdf$/i.test(path)) return { path, name: path.split("/").pop(), thumb: mockPdfPage(0, 160), image: mockPdfPage(0, 792) };
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
+    }
+    case "document_read": {
+      if (String(a.path).endsWith("gone.md")) throw { kind: "refused", message: "There is no such document in the project's folder." };
+      return { name: String(a.path).split("/").pop(), text: "# Autonomy by role\n\n**Verdict:** go ahead, one role at a time.\n\n| Role | Level |\n|---|---|\n| Owner | YOLO |\n| Guest | Intern |\n\n- Caps only ever lower a level.\n- An unknown role gets nothing.\n\nNext: [the plan](plan.md)." };
     }
     case "reveal_file": {
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to show a file in Finder." };
@@ -3541,6 +3653,13 @@ mockIPC(async (cmd, args) => {
       return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" || siteMode === "unreadable" ? null : siteMode === "worker" || siteMode === "without-worker" ? "public" : "dist"), worker: siteMode === "worker" && !named ? "wrangler.jsonc" : null, without_worker: siteMode === "without-worker" && !named ? "wrangler.jsonc" : null, refused: siteMode === "unreadable" && !named ? "wrangler.jsonc couldn't be read as a wrangler config." : null, live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [],
         unlisted: siteMode === "unlisted" && id === project && previewOnline.get(`${project}.0123456789abcdef`) !== false
           ? [{ id: `${project}.0123456789abcdef`, url: previewUrl(`${project}.0123456789abcdef`), state: "live", paid_until: Date.now() + 27 * 86_400_000, price_credits: 5 }] : [] };
+    }
+    // A picked product folder: one with a wrangler config in its name deploys as that Worker.
+    case "site_product_plan": {
+      const prefix = `${find(String(a.id))?.folder}/`, folder = String(a.folder);
+      if (!folder.startsWith(prefix)) throw { kind: "invalid", message: "Pick a folder inside this project." };
+      const picked = folder.slice(prefix.length);
+      return /worker|api/i.test(picked) ? { site: `${picked}/public`, worker: "wrangler.toml", refused: null, without_worker: null } : { site: picked, worker: null, refused: null, without_worker: null };
     }
     // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
     case "products": {

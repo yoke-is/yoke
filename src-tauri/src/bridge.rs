@@ -795,6 +795,7 @@ impl KitchenBridge {
             builder_index::record_consent(&mut next, has_key, crate::limit_move::now_secs());
         } else {
             next.builder_index_consented_at = None;
+            next.builder_index_consent_terms = None;
         }
         self.save_config(&next)?;
         *config = next;
@@ -851,6 +852,20 @@ impl KitchenBridge {
         Ok(Some(id.to_string()))
     }
 
+    /// Record that the Builder Index stored the 180-day backfill for `client_id`, unless that is
+    /// no longer the pinned id.
+    pub fn mark_builder_index_backfilled(&self, client_id: &str) -> Result<()> {
+        let mut config = self.config.lock().unwrap();
+        if config.builder_index_client_id.as_deref() != Some(client_id) {
+            return Ok(());
+        }
+        let mut next = config.clone();
+        next.builder_index_backfilled = Some(client_id.to_string());
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
+    }
+
     /// Turn the Builder Index report off and forget its account: the key leaves the Keychain
     /// first, and nothing else changes if it can't.
     pub fn forget_builder_index(&self, keys: &dyn builder_index::Keys) -> Result<()> {
@@ -865,7 +880,9 @@ impl KitchenBridge {
         next.builder_index = false;
         next.builder_index_username = None;
         next.builder_index_consented_at = None;
+        next.builder_index_consent_terms = None;
         next.builder_index_client_id = None;
+        next.builder_index_backfilled = None;
         self.save_config(&next)?;
         *config = next;
         Ok(())
@@ -1971,6 +1988,7 @@ impl KitchenBridge {
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
+        scope.owner = self.asked_by_owner(project, author);
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -2072,6 +2090,20 @@ impl KitchenBridge {
             eprintln!("yoke: who asked for the tasks a message names: {e}");
             Vec::new()
         })
+    }
+
+    /// Whether `author` is an invited person let in to `project` as an Owner, by the host or by
+    /// another Owner.
+    pub(crate) fn asked_by_owner(&self, project: &Project, author: &Author) -> bool {
+        author.role == Role::Guest
+            && crate::room::is_admitted_owner(self.store.dir(), &project.id, &author.id)
+    }
+
+    /// Whether a PR for what `author` asks of `project` merges under the host's threshold though
+    /// they are invited. Settings that can't be read say no.
+    pub(crate) fn owner_merges(&self, project: &Project, author: &Author) -> bool {
+        self.asked_by_owner(project, author)
+            && crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge())
     }
 
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
@@ -3005,6 +3037,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         asked: Vec::new(),
         waiting: None,
         hand_off: false,
+        owner: false,
     }
 }
 
@@ -7974,7 +8007,7 @@ esac
     }
 
     /// A project whose embedded store the test changes by hand: rig, project, manifest file.
-    fn embedded_project(gap: Duration) -> (Rig, Project, PathBuf) {
+    pub(crate) fn embedded_project(gap: Duration) -> (Rig, Project, PathBuf) {
         let mut rig = Rig::new();
         rig.bridge.bead_list_gap = gap;
         let folder = rig.dir.path().join("proj");
@@ -7988,15 +8021,73 @@ esac
     }
 
     /// The tasks as the window, the phone and guests are shown them.
-    fn shown(rig: &Rig, p: &Project) -> Result<Vec<crate::beads::Bead>> {
+    pub(crate) fn shown(rig: &Rig, p: &Project) -> Result<Vec<crate::beads::Bead>> {
         crate::beads::recent(&rig.bridge, p, crate::beads::READ_TIMEOUT)
     }
 
-    fn lists_run(rig: &Rig) -> usize {
+    pub(crate) fn lists_run(rig: &Rig) -> usize {
         rig.calls()
             .iter()
             .filter(|c| c.first().is_some_and(|a| a == "list"))
             .count()
+    }
+
+    /// `look`, begun while a list from before another agent's write runs, reads the changed store
+    /// in a list of its own, after that one ends.
+    pub(crate) fn reads_in_turn(rig: &Rig, p: &Project, manifest: &Path, look: impl FnOnce()) {
+        rig.kitchen_cases(
+            r#"  list) log="$(dirname "$0")/turns"; echo start >> "$log"; sleep 2; echo end >> "$log"; exit 99 ;;"#,
+        );
+        let turns = || fs::read_to_string(rig.dir.path().join("turns")).unwrap_or_default();
+        std::thread::scope(|s| {
+            let before = s.spawn(|| shown(rig, p));
+            let began = Instant::now();
+            while turns().is_empty() && began.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(turns(), "start\n", "the first list is running");
+            fs::write(manifest, "root-2").unwrap();
+            look();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(turns(), "start\nend\nstart\nend\n");
+    }
+
+    #[test]
+    fn a_background_look_shares_a_running_bead_list_of_an_unchanged_store() {
+        let (rig, p, _) = embedded_project(Duration::from_secs(3600));
+        fs::write(rig.dir.path().join("list-delay"), "2").unwrap();
+        // Long enough that the first reader is still parsing it when a waiter would look for it.
+        let task = r#"{"id":"r-1","title":"Remote bead","status":"open","issue_type":"task"}"#;
+        let many = format!("[{}]", vec![task; 50_000].join(","));
+        fs::write(rig.dir.path().join("list.json"), many).unwrap();
+        std::thread::scope(|s| {
+            let before = s.spawn(|| shown(&rig, &p));
+            std::thread::sleep(Duration::from_millis(700));
+            assert_eq!(lists_run(&rig), 1, "the first list is running");
+            crate::beads::list_in_turn(&rig.bridge, &p).unwrap();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(lists_run(&rig), 1);
+    }
+
+    #[test]
+    fn a_bead_list_that_ends_late_doesnt_replace_one_started_after_it() {
+        let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        let delay = rig.dir.path().join("list-delay");
+        fs::write(&delay, "4").unwrap();
+        std::thread::scope(|s| {
+            let late = s.spawn(|| shown(&rig, &p));
+            std::thread::sleep(Duration::from_millis(1000));
+            fs::remove_file(&delay).unwrap();
+            fs::write(&manifest, "root-2").unwrap();
+            crate::beads::list(&rig.bridge, &p).unwrap();
+            assert!(!late.is_finished(), "the newer list ended first");
+            late.join().unwrap().unwrap();
+        });
+        assert_eq!(lists_run(&rig), 2);
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists_run(&rig), 2, "the newer list is still the kept one");
     }
 
     #[test]

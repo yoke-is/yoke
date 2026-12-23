@@ -313,6 +313,16 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
+/** What a busy lead's waiting line says about a message sent to it that no word yet shows it
+ *  started on. `queued` is how many tickets its swarm says wait behind its current turn, from a read
+ *  that began after the message was sent (`null` when there is none yet). That count is the lead's,
+ *  not the message's place: its current turn may be this very message, so the line says what the
+ *  count says about the lead and nothing about which ticket comes next. */
+export function busyLeadLine(name: string, queued: number | null | undefined): string {
+  if (queued && queued > 0) return `${name} has it, busy with ${queued} ${queued === 1 ? "ticket" : "tickets"} waiting`;
+  return `${name} has it and is busy`;
+}
+
 /** How many times Yoke asks again on its own for an unanswered message (`RETRY_MINUTES` in
  *  src-tauri/src/chat/ask_again.rs). */
 export const AUTO_RETRIES = 6;
