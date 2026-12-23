@@ -1,0 +1,25 @@
+import { describe, expect, it } from "vitest";
+import written from "../test-fixtures/written-mentions.json";
+import { authoredMentions, oldestWaiting, queuedBehind, turns, type Author } from "./thread";
+
+describe("messages to people", () => {
+  const dana = (more = {}) => turns([{ type: "sent", id: "m1", at: 0, text: "@Dana hi", to: "Y", label: "AD", unwatched: true, ...more }])[0];
+  const guest: Author = { id: "g", name: "Lee", role: "guest" };
+  it("are the ones Yoke saves unwatched that a person wrote", () => {
+    expect(dana().toPeople).toBe(true);
+    expect(dana({ author: guest }).toPeople).toBe(true);
+    expect(dana({ unwatched: undefined }).toPeople).toBeUndefined();
+    expect(dana({ text: "Keep improving is on." }).toPeople).toBeUndefined();
+    expect(dana({ author: { id: "", name: "Yoke", role: "notice" } }).toPeople).toBeUndefined();
+  });
+  it("are told by the mentions the backend reads in the same words", () => {
+    for (const { text, mentions } of written) expect([text, authoredMentions(text)]).toEqual([text, mentions]);
+  });
+  it("aren't in the Concierge's queue, and put nobody else's message behind them", () => {
+    expect(oldestWaiting([dana()], "Y", 5000)).toBeNull();
+    expect(oldestWaiting([dana({ unwatched: undefined })], "Y", 5000)).toBe(5000);
+    const mine = { id: "m2", at: 10, to: "Y" };
+    expect(queuedBehind([dana()], mine, guest, 20)).toBeNull();
+    expect(queuedBehind([dana({ unwatched: undefined })], mine, guest, 20)?.id).toBe("m1");
+  });
+});

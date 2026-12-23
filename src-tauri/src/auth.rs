@@ -1079,6 +1079,12 @@ pub fn person() -> Result<Option<Person>, AuthError> {
     with(|a| a.person())
 }
 
+/// Who is signed in, if this launch has read it already: never the Keychain or a request.
+pub fn known_person() -> Option<Person> {
+    let auth = AUTH.lock().unwrap_or_else(|e| e.into_inner());
+    auth.as_ref().and_then(|a| a.person.clone())
+}
+
 pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
 }

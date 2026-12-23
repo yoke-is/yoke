@@ -129,27 +129,30 @@ fn free_of_agents(context: Option<&str>) -> bool {
 }
 
 /// The handles that reach the people named `names`, and everyone. A first name two of them share
-/// reaches neither, as in `personMentions` in src/peopleMentionLogic.ts.
-fn reachable(names: &[String]) -> HashSet<String> {
-    let mut each: Vec<Vec<String>> = names.iter().map(|n| handles(n)).collect();
-    each.sort();
-    each.dedup();
-    let first = |person: &[String]| person.last().cloned();
-    let shared = |h: &String| each.iter().filter(|p| first(p).as_ref() == Some(h)).count() > 1;
-    (each.iter())
-        .flat_map(|p| {
-            let whole = p.first().cloned();
-            whole.into_iter().chain(first(p).filter(|h| !shared(h)))
-        })
+/// reaches neither, as in `personMentions` in src/peopleMentionLogic.ts. `mac`, the name of the
+/// owner's account on this Mac, reaches the owner too, where it isn't one of those.
+fn reachable(names: impl Iterator<Item = String>, mac: &str) -> HashSet<String> {
+    let each: HashSet<Vec<String>> = names.map(|n| handles(&n)).collect();
+    let mut firsts = HashSet::new();
+    let mut shared = HashSet::new();
+    for first in each.iter().filter_map(|p| p.last()) {
+        if !firsts.insert(first) {
+            shared.insert(first);
+        }
+    }
+    (each.iter().flatten().cloned())
+        .chain(handles(mac))
+        .filter(|h| !shared.contains(h))
         .chain(["all-people".to_string()])
         .collect()
 }
 
-/// Whether `text` says `name` as a word of its own, in any case. An agent spoken to that way is
-/// sent the message with no @-mention (`addressedCook` in src/thread.ts); one named only in
-/// passing counts too, so the message is waited on as usual.
+/// Whether `text` says `name` as a word of its own, in any case, outside code and @-mentions. An
+/// agent spoken to that way is sent the message with no @-mention (`addressedCook` in
+/// src/thread.ts); one named only in passing counts too, so the message is waited on as usual.
 pub(super) fn says_name(text: &str, name: &str) -> bool {
-    let (text, name) = (text.to_lowercase(), name.trim().to_lowercase());
+    let text = MENTION.replace_all(&outside_code(text), " ").to_lowercase();
+    let name = name.trim().to_lowercase();
     let part = |c: char| c.is_alphanumeric() || c == '_';
     !name.is_empty()
         && text.match_indices(&name).any(|(at, _)| {
@@ -167,23 +170,19 @@ pub(super) fn only_people(
     context: Option<&str>,
     author: &Author,
 ) -> bool {
-    // The name in the project owner's profile, which everyone in the project sees them under.
-    let profile = || {
-        let mac = bridge.host_author().name;
-        crate::room::shared_host(crate::auth::person().ok().flatten(), &mac).name
-    };
-    only_people_by(bridge, project, text, context, author, profile)
+    let mac = bridge.host_author().name;
+    let shown = crate::room::shared_host(crate::auth::known_person(), &mac).name;
+    only_people_by(bridge, project, text, context, author, shown)
 }
 
-/// [`only_people`], with the project owner's profile name read by `profile`, which can take a
-/// request the first time, so it is read only when a name isn't known without it.
+/// [`only_people`], where everyone in the project sees its owner under the name `shown`.
 fn only_people_by(
     bridge: &KitchenBridge,
     project: &Project,
     text: &str,
     context: Option<&str>,
     author: &Author,
-    profile: impl FnOnce() -> String,
+    shown: String,
 ) -> bool {
     let named = mentioned(text);
     if named.is_empty()
@@ -199,18 +198,10 @@ fn only_people_by(
             return false;
         }
     };
-    let mut names: Vec<String> = (members.into_iter())
-        .filter(|m| m.admitted)
-        .map(|m| m.name)
-        .chain([bridge.host_author().name])
-        .collect();
-    let mut people = reachable(&names);
+    let names = (members.into_iter()).filter(|m| m.admitted).map(|m| m.name);
+    let people = reachable(names.chain([shown]), &bridge.host_author().name);
     if !named.iter().all(|n| people.contains(n)) {
-        names.push(profile());
-        people = reachable(&names);
-        if !named.iter().all(|n| people.contains(n)) {
-            return false;
-        }
+        return false;
     }
     // A name an agent answers to stays the agent's, as in `personMentions`.
     let lead = ["Concierge", project.chief.as_str(), project.name.as_str()];
@@ -343,6 +334,7 @@ mod tests {
         crate::agents::set_alias(store, &s.project.id, "otter", "Builder").unwrap();
         for (text, context, people) in [
             ("@Lee can you look?", None, true),
+            ("@Lee, is `otter` a name?", None, true),
             ("can you look?", None, false),
             // Spoken to by name, or by the name it is shown under, or answered.
             ("otter, ask @Lee about it", None, false),
@@ -369,6 +361,14 @@ mod tests {
     }
 
     #[test]
+    fn a_persons_handle_does_not_speak_to_an_agent_it_starts_with() {
+        assert!(!says_name("@Lee-Wong ready?", "lee"));
+        assert!(!says_name("believe me", "lee"));
+        assert!(says_name("@Dana, Lee?", "lee"));
+        assert!(says_name("lee, ask @Lee-Wong", "lee"));
+    }
+
+    #[test]
     fn mentions_are_read_as_the_window_reads_them() {
         #[derive(serde::Deserialize)]
         struct Case {
@@ -387,8 +387,8 @@ mod tests {
     fn the_projects_owner_is_known_by_their_profile_and_their_macs_name() {
         let s = shared();
         let by = |text: &str| {
-            let profile = || "DROdio".to_string();
-            only_people_by(&s.rig.bridge, &s.project, text, None, &guest(), profile)
+            let shown = "DROdio".to_string();
+            only_people_by(&s.rig.bridge, &s.project, text, None, &guest(), shown)
         };
         assert!(by("@DROdio ready?"));
         assert!(by("@Pat and @Lee, ready?"));
@@ -397,12 +397,15 @@ mod tests {
 
     #[test]
     fn a_first_name_two_people_share_names_neither() {
-        let names = ["Mark Ku", "Mark Lee", "Dana", "Dana"].map(String::from);
-        let people = reachable(&names);
+        let of = |names: &[&str], mac: &str| reachable(names.iter().map(|n| n.to_string()), mac);
+        let people = of(&["Mark Ku", "Mark Lee", "Dana", "Dana"], "Mark Lee");
         assert!(!people.contains("mark"));
         for known in ["mark-ku", "mark-lee", "dana", "all-people"] {
             assert!(people.contains(known), "{known}");
         }
+        // Shared by the names people see, whatever the owner's Mac calls them.
+        assert!(!of(&["Mark Ku", "Mark Lee"], "mlee").contains("mark"));
+        assert!(of(&["Mark Ku", "DROdio"], "Mark Lee").contains("mark"));
     }
 
     #[test]
@@ -416,7 +419,7 @@ mod tests {
             "@Lee hi",
             None,
             &guest(),
-            String::new
+            "Pat".into()
         ));
         assert!(
             started.elapsed() < ROSTER_WAIT * 4,
