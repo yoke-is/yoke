@@ -92,7 +92,7 @@ try {
   await screenshot('needs-you-compact.png', true);
 
   await needsYou.getByRole('button', { name: 'Approve', exact: true }).click();
-  await drawer.locator('.comment').getByText('Approved. Go ahead.', { exact: true }).waitFor();
+  await drawer.locator('.card-comment').getByText('Approved. Go ahead.', { exact: true }).waitFor();
   await needsYou.getByRole('button', { name: 'Approve', exact: true }).waitFor({ state: 'hidden' });
   assert.equal(await needsYou.locator('.how').textContent(), 'Approve the staging deploy.');
   assert.deepEqual(errors, []);
