@@ -210,18 +210,11 @@ impl Disk for Hdiutil {
 
     fn detach(&self, at: &Path, force: bool) -> Result<(), Closing> {
         let last: &[&str] = if force { &["-force"] } else { &[] };
-        let mut tries = 10;
-        loop {
-            match Self::run(&["detach", "-quiet"], &[at], last, None) {
-                Ok(()) => return Ok(()),
-                // EBUSY: a program holds a file open there.
-                Err((Some(16), _)) if !force => return Err(Closing::Busy),
-                // Even a forced one gets it for a moment, while macOS itself looks at a volume. What
-                // is still open after these tries is said to be.
-                Err((Some(16), _)) if tries > 0 => tries -= 1,
-                Err((_, e)) => return Err(Closing::Failed(e)),
-            }
-            std::thread::sleep(Duration::from_millis(300));
+        match Self::run(&["detach", "-quiet"], &[at], last, None) {
+            Ok(()) => Ok(()),
+            // EBUSY: a program holds a file open there, or macOS itself is looking at the volume.
+            Err((Some(16), _)) => Err(Closing::Busy),
+            Err((_, e)) => Err(Closing::Failed(e)),
         }
     }
 
@@ -720,7 +713,21 @@ fn first_in(dir: &Path) -> std::io::Result<Option<String>> {
 /// Closes `bundle`, open at `place` or not, and locks its folder. What `hdiutil` says doesn't settle
 /// it, since it can be given up on partway or after closing the image all the same: closed is when
 /// nothing is open there, the folder is locked, and the image isn't left unlocked on the Mac.
+///
+/// Even a forced one can be told the volume is busy, for a moment after it opened, sometimes with
+/// the volume out of its folder already: then what is left to do is tried again, ten times.
 fn unmount(place: &Place, disk: &dyn Disk, bundle: &Path, force: bool) -> Result<(), Closing> {
+    let mut tries = if force { 10 } else { 0 };
+    loop {
+        match unmount_once(place, disk, bundle, force) {
+            Err(Closing::Busy) if tries > 0 => tries -= 1,
+            done => return done,
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn unmount_once(place: &Place, disk: &dyn Disk, bundle: &Path, force: bool) -> Result<(), Closing> {
     let said = match disk.mounted(&place.at) {
         true => disk.detach(&place.at, force),
         false => Ok(()),
@@ -780,7 +787,8 @@ fn check_mark(place: &Place) -> Result<(), Mark> {
 }
 
 /// Close the image. Without `force` it stays open while a program uses a file in it
-/// ([`Closing::Busy`]); with it, those programs' next read or write fails and the image closes.
+/// ([`Closing::Busy`]); with it, those programs' next read or write fails and the image closes,
+/// unless macOS goes on saying it is busy.
 pub fn close(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing> {
     let _held = place.hold().map_err(|e| match e == IN_USE {
         true => Closing::InUse,

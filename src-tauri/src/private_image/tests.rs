@@ -51,6 +51,8 @@ struct FakeDisk {
     attached: RefCell<std::collections::HashSet<PathBuf>>,
     /// Set: an image left unlocked can't be ejected.
     stays: Cell<bool>,
+    /// How many more times even a forced close or eject is told the volume is busy.
+    held: Cell<u32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -65,6 +67,8 @@ enum FakeClosing {
     Stuck,
     /// It says it closed, and it is still open.
     SaysSo,
+    /// It says the volume is busy, which it took out of its folder all the same.
+    BusyButOut,
 }
 
 fn covered(at: &Path) -> PathBuf {
@@ -97,6 +101,10 @@ impl Disk for FakeDisk {
         if self.busy.get() && !force {
             return Err(Closing::Busy);
         }
+        if self.held.get() > 0 {
+            self.held.set(self.held.get() - 1);
+            return Err(Closing::Busy);
+        }
         let timed_out = Err(Closing::Failed("timed out".into()));
         match self.closing.get() {
             FakeClosing::Stuck => return timed_out,
@@ -111,6 +119,10 @@ impl Disk for FakeDisk {
         }
         match self.closing.get() {
             FakeClosing::LeftUnlocked => return timed_out,
+            FakeClosing::BusyButOut => {
+                self.held.set(2);
+                return Err(Closing::Busy);
+            }
             _ => self.attached.borrow_mut().remove(&bundle),
         };
         match self.closing.get() {
@@ -121,6 +133,10 @@ impl Disk for FakeDisk {
     fn eject(&self, bundle: &Path, force: bool) -> Result<(), Closing> {
         if self.attached.borrow().contains(bundle) {
             if self.busy.get() && !force {
+                return Err(Closing::Busy);
+            }
+            if self.held.get() > 0 {
+                self.held.set(self.held.get() - 1);
                 return Err(Closing::Busy);
             }
             if self.stays.get() {
@@ -790,6 +806,23 @@ fn closing_goes_by_what_happened_not_by_what_hdiutil_says() {
 }
 
 #[test]
+fn a_forced_close_told_the_volume_is_busy_goes_on_until_it_is_closed() {
+    for closing in [FakeClosing::Honest, FakeClosing::BusyButOut] {
+        let (_d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap();
+        disk.closing.set(closing);
+        disk.held.set(2);
+        // One not forced doesn't wait.
+        assert_eq!(close(&p, &disk, false), Err(Closing::Busy));
+        assert_eq!(disk.held.get(), 1);
+        assert_eq!(close(&p, &disk, true), Ok(()));
+        assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
+        assert!(append(&p.at).is_err());
+    }
+}
+
+#[test]
 fn an_image_that_opens_after_its_opening_was_given_up_on_still_covers_a_locked_folder() {
     let (_d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
@@ -1032,7 +1065,7 @@ mod real {
                 let kept = cut.at.join("incoming/p-1");
                 assert_eq!(moving::read(&kept), moving::as_copied(&words), "{step:?}");
             }
-            Hdiutil.detach(&cut.at, true).unwrap();
+            unmount(&cut, &Hdiutil, &cut.bundle, true).unwrap();
         }
     }
 
