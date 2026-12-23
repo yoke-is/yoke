@@ -983,7 +983,13 @@ impl Record {
             }
             Place::Withdrawn => self.to(State::Withdrawn, h),
             // It may be at work on it, so that turn finishes first.
-            Place::Nowhere if turn == Turn::Running => Ok(()),
+            Place::Nowhere if turn == Turn::Running => {
+                if self.attention {
+                    self.attention = false;
+                    h.save(self)?;
+                }
+                Ok(())
+            }
             // Nobody can take it now, and a person asked for it again.
             Place::Nowhere if asked && !self.last_turn => self.to(State::Withdrawn, h),
             Place::Nowhere if self.last_turn => self.end(Why::Unanswered, h),

@@ -1981,6 +1981,22 @@ fn a_file_gone_from_the_queue_is_sent_again_only_when_a_person_asks() {
     assert_eq!((w.state(), w.n(), w.to()), (Some(Queued), 3, "eng2".into()));
     assert_eq!(w.tickets(), 2);
 
+    // Seen at work after all, so it needs no one.
+    let (_d, mut w) = gone();
+    w.tick();
+    assert!(w.record().attention);
+    w.turns.insert(1, Turn::Running);
+    w.tick();
+    assert!(!w.record().attention);
+
+    // No word on its turn, and nothing more may be sent: it ends, and the host sees that.
+    let (_d, mut w) = gone();
+    w.author = sam();
+    w.access = Access::Removed;
+    w.tick();
+    assert_eq!((w.state(), w.tickets()), (Some(Ended), 1));
+    assert!(w.record().left_unanswered());
+
     // Its turn is running, so it may have it: that turn finishes first, whoever lost access.
     for lost in [false, true] {
         let (_d, mut w) = gone();
