@@ -5,6 +5,7 @@
 //! node's private key never leaves it. Every failure is told in fixed words.
 
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// One of the person's Macs, as the server lists it.
@@ -135,14 +136,24 @@ pub fn record(dir: &std::path::Path, action: &str, user: &str, node: &str) -> st
 }
 
 /// The room ids of the projects this Mac hosts on `server`, from the saved rooms in `app_dir`:
-/// what a node paired with `server` follows. A room kept only for item links isn't a project.
+/// what a node paired with `server` follows. A room kept only for item links isn't a project, and
+/// neither is one left by a removed project, which stays until the relay confirms its close. While
+/// the project list can't be read, which were removed can't be told, so every room counts.
 pub fn hosted_rooms(app_dir: &std::path::Path, server: &str) -> Vec<String> {
     let same = |relay: &str| relay.trim_end_matches('/') == server.trim_end_matches('/');
+    let listed = crate::store::Store::new(app_dir.to_path_buf()).load_projects();
+    let known = |project: &str| match &listed {
+        Ok(Some(projects)) => projects.iter().any(|p| p.id == project),
+        _ => true,
+    };
     let mut rooms: Vec<String> = std::fs::read_dir(app_dir.join("rooms"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.strip_suffix(".json").is_some_and(known)
+        })
         .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
         .filter(|r| r["item_shares_only"] != true && same(r["relay"].as_str().unwrap_or("")))
         .filter_map(|r| r["room"].as_str().map(str::to_string))
@@ -156,6 +167,23 @@ pub fn hosted_rooms(app_dir: &std::path::Path, server: &str) -> Vec<String> {
     rooms.sort();
     rooms.dedup();
     rooms
+}
+
+/// Which of the app's projects each of `rooms` is, by the id its agents are started under. Only
+/// those on the app's list: while it can't be read, [`hosted_rooms`] keeps every room, but none
+/// of them is matched to a project, so no agent's output goes to one.
+fn project_ids(app_dir: &std::path::Path, rooms: &[String]) -> BTreeMap<String, String> {
+    let projects = crate::store::Store::new(app_dir.to_path_buf()).load_projects();
+    (projects.ok().flatten().unwrap_or_default().into_iter())
+        .filter_map(|p| {
+            let saved = std::fs::read(crate::room::path(app_dir, &p.id)).ok()?;
+            let saved: Value = serde_json::from_slice(&saved).ok()?;
+            let room = saved["room"]
+                .as_str()
+                .filter(|r| rooms.iter().any(|x| x == r))?;
+            Some((room.to_string(), p.id))
+        })
+        .collect()
 }
 
 /// [`follow`] on a thread of its own, for a change in this Mac's rooms. The node keeps what it
@@ -206,7 +234,13 @@ pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), S
         return Ok(());
     };
     let projects = hosted_rooms(app_dir, &paired.server);
-    crate::node_local::ask(&dir, "node.follow", json!({ "projects": projects })).map(|_| ())
+    let ids = project_ids(app_dir, &projects);
+    crate::node_local::ask(
+        &dir,
+        "node.follow",
+        json!({ "projects": projects, "project_ids": ids }),
+    )
+    .map(|_| ())
 }
 
 /// The person's Macs, as the server lists them, revoked ones left out; `this_node` marks this Mac's.
@@ -463,5 +497,35 @@ mod tests {
             vec![c]
         );
         assert!(hosted_rooms(&d.path().join("none"), "https://yoke.is").is_empty());
+    }
+
+    #[test]
+    fn a_removed_projects_leftover_room_isnt_followed_but_a_bad_project_list_drops_none() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("rooms")).unwrap();
+        let (kept, gone) = ("a".repeat(32), "b".repeat(32));
+        for (project, room) in [("KEEP", &kept), ("GONE", &gone)] {
+            std::fs::write(
+                d.path().join("rooms").join(format!("{project}.json")),
+                json!({"project": project, "relay": "https://yoke.is", "room": room}).to_string(),
+            )
+            .unwrap();
+        }
+        let followed = || hosted_rooms(d.path(), "https://yoke.is");
+        let list = d.path().join("projects.json");
+        std::fs::write(
+            &list,
+            r#"{"projects": [{"id": "KEEP", "name": "Keep", "folder": "/keep",
+                "kitchen": {"host": "local", "name": "k"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(followed(), vec![kept.clone()]);
+        std::fs::write(&list, r#"{"projects": []}"#).unwrap();
+        assert!(followed().is_empty());
+        // Which projects were removed can't be told, so none is dropped.
+        std::fs::write(&list, "{ torn").unwrap();
+        assert_eq!(followed(), vec![kept.clone(), gone.clone()]);
+        std::fs::remove_file(&list).unwrap();
+        assert_eq!(followed(), vec![kept, gone]);
     }
 }

@@ -37,6 +37,52 @@ it("keeps an answered turn's elements across redraws that change nothing it show
   expect(msg("a")).toBe(msg("a"));
 });
 
+it("puts another invited person's photo on their message in an invited Owner's window, in a chat first drawn when the list couldn't be read", async () => {
+  const { msg } = await setup([{ ...asked("a", 1, "Is French next?"), author: { id: "kim", name: "Kim Lee", role: "guest" } }, answer("a", 2, "Yes")]);
+  const photo = "data:image/png;base64,a2lt";
+  let fails = true;
+  const asks = () => (app.call.mock.calls as unknown[][]).filter(([cmd]) => cmd === "guest_members").length;
+  app.call.mockClear();
+  app.call.mockImplementation((async (cmd: string) => {
+    if (cmd === "person_photo") return photo;
+    if (cmd !== "guest_members") return null;
+    if (fails) throw { message: "The project owner's Yoke didn't answer." };
+    return [{ id: "kim", name: "Kim Lee", admitted: true, role: "viewer", photo: "https://img.clerk.com/kim" }];
+  }) as never);
+  const face = () => msg("a")!.querySelector(".who .member-avatar")!;
+  const joined = app.state.joined;
+  const owner = { room: "p", member: "me", name: "Sam", connected: true, host_online: false, admitted: true, access: "owner", outbox: [] };
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    app.state.role = "guest";
+    app.state.joined = owner;
+    expect(face().textContent).toBe("KL");
+    expect(asks()).toBe(0);
+    // The owner's Yoke comes online, and the first ask fails.
+    app.state.joined = Object.assign({}, owner, { host_online: true });
+    face();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asks()).toBe(1);
+    face();
+    expect(asks()).toBe(1);
+    // A minute on, the window redraws by itself, and the list and then the photo arrive.
+    fails = false;
+    app.render.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(app.render).toHaveBeenCalled();
+    for (let i = 0; i < 3; i++) {
+      face();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(asks()).toBe(2);
+    expect(face().querySelector("img")?.getAttribute("src")).toBe(photo);
+  } finally {
+    vi.useRealTimers();
+    app.state.joined = joined;
+    app.call.mockImplementation(async () => null);
+  }
+});
+
 it("puts the host's photo on their messages to a guest, also on ones drawn before it loaded", async () => {
   const { chat, msg } = await setup([
     { ...asked("a", 1, "Ship it"), author: { name: "DROdio", role: "host" } }, answer("a", 2, "Shipped"),
@@ -107,15 +153,25 @@ it("rebuilds every turn when something it is drawn from changes: task ids, the r
   app.state.role = "guest";
   expect(msg("a#0")).not.toBe(kept);
   app.state.role = "host";
+  // A new message in the thread draws the turn again; it comes out the same, so it keeps its nodes.
   const before = msg("a#0")!;
   chat.threads.set("p", [...chat.threads.get("p")!, asked("b", 3, "next")] as never);
-  expect(chatView(project).querySelector('[data-msg="a#0"]')).not.toBe(before);
+  expect(chatView(project).querySelector('[data-msg="a#0"]')).toBe(before);
 });
 
 it("never keeps a turn still waiting for its answer: its clock and wait line are redrawn", async () => {
   const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
   const first = msg("w")!;
-  expect(msg("w")).not.toBe(first);
+  const wait = (m: HTMLElement) => m.parentElement?.textContent ?? "";
+  const was = wait(first);
+  vi.setSystemTime(Date.now() + 10 * 60_000);
+  try {
+    const now = msg("w")!;
+    expect(wait(now)).not.toBe(was);
+    expect(now).not.toBe(first);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("still gives the prompt rail and read-aloud every kept turn on each draw", async () => {

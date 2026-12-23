@@ -4,7 +4,7 @@
 // to hide from who can watch it. Each stream ends 7 days after it starts unless stopped sooner.
 
 export const STREAMS_TABLE =
-  "CREATE TABLE IF NOT EXISTS streams (id TEXT PRIMARY KEY, visibility TEXT NOT NULL, domain TEXT, hide INTEGER NOT NULL, level TEXT NOT NULL, token_hash TEXT, state TEXT NOT NULL DEFAULT 'live', created_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0)";
+  "CREATE TABLE IF NOT EXISTS streams (id TEXT PRIMARY KEY, visibility TEXT NOT NULL, domain TEXT, hide INTEGER NOT NULL, level TEXT NOT NULL, token_hash TEXT, state TEXT NOT NULL DEFAULT 'live', created_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0, state_change INTEGER NOT NULL DEFAULT 0, visibility_change INTEGER NOT NULL DEFAULT 0)";
 
 /** Live streams a project may have at once. */
 export const STREAMS_MAX = 3;
@@ -14,7 +14,7 @@ export const STREAM_LIFE_MS = 7 * 24 * 3600_000;
 export type StreamVisibility = "anyone" | "members";
 export type StreamState = "live" | "paused";
 type Level = "none" | "floor" | "full";
-type Row = { id: string; visibility: StreamVisibility; hide: number; level: Level; token_hash: string | null; state: StreamState; ends_at: number; ended: number };
+type Row = { id: string; visibility: StreamVisibility; hide: number; level: Level; token_hash: string | null; state: StreamState; ends_at: number; ended: number; state_change: number; visibility_change: number };
 
 /** What a route answers: a status, a JSON body unless it is 204, and the change members are told
  *  of, when there is one. */
@@ -61,6 +61,9 @@ function ready(sql: SqlStorage) {
     return;
   }
   sql.exec(STREAMS_TABLE);
+  for (const c of ["state_change", "visibility_change"]) {
+    if (columns.length && !columns.includes(c)) sql.exec(`ALTER TABLE streams ADD COLUMN ${c} INTEGER NOT NULL DEFAULT 0`);
+  }
 }
 
 /** Ends what reached its end: its token goes, so it never opens again. */
@@ -69,7 +72,7 @@ function expire(sql: SqlStorage, now: number) {
 }
 
 function row(sql: SqlStorage, id: string): Row | undefined {
-  return sql.exec<Row>("SELECT id, visibility, hide, level, token_hash, state, ends_at, ended FROM streams WHERE id = ?", id).toArray()[0];
+  return sql.exec<Row>("SELECT id, visibility, hide, level, token_hash, state, ends_at, ended, state_change, visibility_change FROM streams WHERE id = ?", id).toArray()[0];
 }
 
 /** The project's streams that haven't ended, for its creator's Mac: who can watch each, whether it
@@ -116,11 +119,17 @@ export function createStream(sql: SqlStorage, id: string, body: Record<string, u
 
 /** Changes who can watch stream `id`, or pauses or resumes it. Each read is redacted at the
  *  stream's level then, so widening exposes nothing it sent before; anyone with the link still
- *  needs Hide, so a members stream never widens to anyone. */
+ *  needs Hide, so a members stream never widens to anyone. `change` numbers the Mac's changes to
+ *  the stream. A pause, and a narrowing to members, end exposure, so they are always taken, whatever
+ *  their number: a clock can be set back, or be another Mac's. Each moves the newest number of its
+ *  kind on. A resume or a widening must be above that, so one held up on the way can't undo a Stop. */
 export function changeStream(sql: SqlStorage, id: string, body: Record<string, unknown>, now: number): StreamAnswer {
-  const { visibility, state } = body;
+  const { visibility, state, change } = body;
   const keys = Object.keys(body);
-  if (keys.length !== 1 || (visibility === undefined && state === undefined)) return refused("bad_stream", 400);
+  if (keys.some((k) => k !== "visibility" && k !== "state" && k !== "change") || (visibility === undefined) === (state === undefined)) return refused("bad_stream", 400);
+  const closes = state === "paused" || visibility === "members";
+  const numbered = Number.isSafeInteger(change) && (change as number) >= 1;
+  if (!numbered && !closes) return refused("bad_stream", 400);
   if (visibility === "domain") return refused("visibility_unavailable", 400);
   if (visibility !== undefined && visibility !== "anyone" && visibility !== "members") return refused("bad_stream", 400);
   if (state !== undefined && (typeof state !== "string" || !STATES.includes(state))) return refused("bad_stream", 400);
@@ -128,11 +137,19 @@ export function changeStream(sql: SqlStorage, id: string, body: Record<string, u
   expire(sql, now);
   const current = row(sql, id);
   if (!current || current.ended) return refused("not_found", 404);
+  // Each kind has its own order: a pause doesn't replace a change of who can watch, nor the reverse.
+  const kind = visibility !== undefined ? "visibility_change" : "state_change";
+  const at = numbered ? (change as number) : 0;
+  if (!closes && at <= current[kind]) return refused("late_change", 409);
+  // Counted also when it changes nothing: an older one may still be on its way.
+  const count = () => sql.exec(`UPDATE streams SET ${kind} = ? WHERE id = ?`, closes ? Math.max(at, current[kind] + 1) : at, id);
   if (visibility !== undefined) {
     if (WIDTH[visibility] > WIDTH[current.visibility] && current.hide !== 1) return refused("needs_hide", 409);
+    count();
     if (visibility === current.visibility) return { status: 200, body: view(current) };
     sql.exec("UPDATE streams SET visibility = ?, level = ? WHERE id = ?", visibility, levelFor(visibility, current.hide === 1), id);
   } else {
+    count();
     if (state === current.state) return { status: 200, body: view(current) };
     sql.exec("UPDATE streams SET state = ? WHERE id = ?", state as string, id);
   }

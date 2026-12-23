@@ -83,11 +83,11 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 
 /** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
  *  step, an access the agents lack, work whose merge waits on the host, two people's asks that
- *  wait for one agreed reading, a design question waiting for a person's decision, or a hold
+ *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, or a hold
  *  that puts the task in Blocked (`BLOCK_LABELS`, which `bd ready` doesn't weigh). The claim
  *  command's own list is `PULL_SKIPS` in
  *  src-tauri/src/preamble.rs; a test keeps the two the same. */
-export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", "discussion", ...BLOCK_LABELS];
+export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
  *  open task, carrying none of the labels above, under nothing held for one reading, without an
@@ -210,12 +210,13 @@ export interface UnblockPlan {
   /** The request contains internal terminology that may need explanation. */
   needsExplanation?: boolean;
   /** What it asks the person to do is a change Yoke makes itself, so it offers a button for it:
-   *  moving the project to the live server. */
+   *  moving the project's sharing to the live server. */
   appAction?: "move-live";
 }
 
-/** An ask to move the project to the live server, as Share's button names it. */
-const MOVE_LIVE = /\bmove (?:it |the project |this project )?to the live server\b/i;
+/** An ask to move the project's sharing to the live server, as Share's button names it now or did
+ *  before ("Move to the live server"). */
+const MOVE_LIVE = /\bmove (?:it |(?:the |this )project |(?:(?:the |this )project's |its |the )?sharing )?to (?:the|yoke's) live server\b/i;
 /** Words that make an ask conditional or its opposite: the move can't be undone, so no button then. */
 const HOLD_OFF = /\b(?:don't|do not|not|never|until|unless)\b/i;
 
@@ -258,8 +259,8 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     // repeat action, but plain comment text cannot confirm who made the decision.
     const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
     const asksApproval = /^approve(\s|$)/i.test(action);
-    const asked = action.replace(/\s+/g, " ");
-    const movesLive = MOVE_LIVE.test(asked) && !HOLD_OFF.test(asked.replace(/’/g, "'"));
+    const asked = action.replace(/\s+/g, " ").replace(/’/g, "'");
+    const movesLive = MOVE_LIVE.test(asked) && !HOLD_OFF.test(asked);
     return {
       blocked, why, how: action, blockers, approve: asksApproval && !approved,
       // Agents write the three fields on any blocked task, not only one that needs the person.

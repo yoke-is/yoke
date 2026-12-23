@@ -527,6 +527,46 @@ describe('a Mac Yoke has never reached', () => {
   expect(view.textContent).toContain('still asks for a password');
   expect(buttons(view)).toContain("Remove this Mac's key there");
  });
+ it("keeps to 'I'll set up the key myself' when the folder is left empty", async () => {
+  const view=await form();
+  view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='';
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  expect(app.call).not.toHaveBeenCalled();
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:false});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,"I'll set up the key myself");await flush();
+  expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder','worker_setup']);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'the password step isn\'t asked again').toBe(1);
+  expect(view.querySelector('.worker-password')).toBeNull();
+ });
+ it.each([['proxied','through another machine'],['not_own_key','shared list']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'own_key',no_password});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe("Set up this Mac's key on fake-worker.local yourself");
+  expect(view.querySelector('.worker-contact')!.textContent).toContain(says);
+  expect(view.querySelector('.worker-password'),'no password field').toBeNull();
+  expect(buttons(view)).not.toContain('Connect');
+  app.call.mockRejectedValueOnce({kind:'unreachable',message:'Permission denied'});
+  click(view,"I'll set up the key myself");await flush();
+  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize')).toEqual([]);
+ });
+ it('drops the password step as soon as another Mac is typed, and never sends the password to the one checked before', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  const field=view.querySelector<HTMLInputElement>('.worker-password')!;field.value='pw';
+  const connect=[...view.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='Connect')!;
+  const address=view.querySelectorAll<HTMLInputElement>('input')[0];
+  address.value='other-worker.local';address.dispatchEvent(new Event('input'));
+  expect(view.querySelector('.worker-password'),'the step goes at once').toBeNull();
+  expect(field.value,'the typed password goes with it').toBe('');
+  expect(buttons(view)).not.toContain('Connect');
+  field.value='pw';connect.click();await flush();
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize'),'a Connect left over from the other Mac sends nothing').toEqual([]);
+ });
  it('lets a Mac that takes no password go on to setup\'s own check', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'login'});
@@ -685,4 +725,26 @@ it('keeps the line above the sign-in step still while it checks in the backgroun
   // Still waiting: the line stays empty and the next check is on its way.
   expect(view.querySelector('.worker-error')!.textContent).toBe('');expect(poll.count()).toBe(before+1);
  } finally {poll.stop();}
+});
+describe('once agents run there',()=>{
+ const running={phase:'running',free_gb:40,tools:[],detail:'Workers running',project:'mac-1'};
+ async function started(check:object,add?:(project:string,part:'providers'|'existing')=>Promise<string|null>){
+  const {workerSetup}=await import('./workerSetup');const view=workerSetup(add);document.body.append(view);
+  const inputs=view.querySelectorAll('input');['fake-worker.local','/Users/fake/project','Worker'].forEach((v,i)=>inputs[i].value=v);
+  app.call.mockResolvedValueOnce(check);click(view,'Check this Mac');await flush();return view;}
+ it('offers AI providers and existing agents for that Mac, each opening its own part',async()=>{
+  const add=vi.fn(async()=>null as string|null);const view=await started(running,add);
+  expect(view.querySelector('.worker-more h4')!.textContent).toBe('Add more agents on fake-worker.local');
+  click(view,'Connect AI providers');await flush();click(view,'Connect existing agents');await flush();
+  expect(add.mock.calls).toEqual([['mac-1','providers'],['mac-1','existing']]);
+  expect(view.querySelector('[role="alert"]')?.textContent??'').toBe('');
+ });
+ it('says why when the step could not open',async()=>{
+  const view=await started(running,async()=>'Not listed.');click(view,'Connect AI providers');await flush();expect(view.textContent).toContain('Not listed.');
+ });
+ it('offers neither before agents run, nor without a Mac to add them to',async()=>{
+  const add=vi.fn(async()=>null);
+  expect(buttons(await started({...running,phase:'ready'},add))).not.toContain('Connect AI providers');
+  expect(buttons(await started({...running,project:undefined},add))).not.toContain('Connect AI providers');
+ });
 });

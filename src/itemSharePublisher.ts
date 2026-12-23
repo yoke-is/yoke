@@ -115,6 +115,8 @@ export const itemSharePublisher = {
           return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
         openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
+          addressLink: (visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide }),
           // A message's link may be made again from its words, sealed for its new audience.
@@ -127,13 +129,13 @@ export const itemSharePublisher = {
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;
-        if (fromClick && signInAgain(e, "share this item", () => void load(false), true)) return false;
+        if (fromClick && signInAgain(e, "share this item", () => void load(false))) return false;
         showNotice("Couldn't read this item's shared link. Try again.");
         return false;
       }
     }
 
-    signedIn("share this item", () => void load(true), true);
+    signedIn("share this item", () => void load(true));
     return clip?.copied ?? Promise.resolve(false);
   },
 };
