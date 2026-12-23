@@ -2017,7 +2017,7 @@ impl KitchenBridge {
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));
                     }
-                    self.wait_in_folder(&k, project, agent, id, &body, thread, &ticket);
+                    self.wait_first(project, agent, id, &body, thread, &ticket);
                 }
                 sent
             }
@@ -2155,6 +2155,7 @@ impl KitchenBridge {
             body: body.into(),
             resent: false,
             first: false,
+            copied: false,
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2162,7 +2163,7 @@ impl KitchenBridge {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            let _ = crate::waiting::forget(dir, id);
+            let _ = crate::waiting::take(dir, id);
             return None;
         }
         Some(Sent {
@@ -2171,13 +2172,11 @@ impl KitchenBridge {
         })
     }
 
-    /// While message `id`, just sent as `ticket`, waits behind others, a copy of it is in
-    /// `agent`'s waiting folder, which the tickets Yoke sends say to answer first. The message
-    /// itself went, so a copy that can't be written only leaves it to wait its turn.
-    #[allow(clippy::too_many_arguments)]
-    fn wait_in_folder(
+    /// Keeps message `id`, just sent as `ticket`, so that while it waits behind others the chat's
+    /// poll puts a copy in `agent`'s waiting folder ([`Self::copy_waiting`]), which the tickets
+    /// Yoke sends say to answer first.
+    fn wait_first(
         &self,
-        k: &KitchenRef,
         project: &Project,
         agent: &str,
         id: &str,
@@ -2185,11 +2184,7 @@ impl KitchenBridge {
         thread: &str,
         ticket: &str,
     ) {
-        if !matches!(self.ticket_status(k, ticket), Ok(Some(s)) if s == crate::waiting::QUEUED) {
-            return;
-        }
         let dir = self.store.dir();
-        let at = crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms);
         let kept = crate::waiting::keep(
             dir,
             crate::waiting::Entry {
@@ -2198,22 +2193,39 @@ impl KitchenBridge {
                 project: project.id.clone(),
                 agent: agent.into(),
                 ticket: ticket.into(),
-                at,
+                at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
                 body: body.into(),
                 resent: false,
                 first: true,
+                copied: false,
             },
         );
-        // Kept first: a file nothing here knows of would never be deleted. One that may have been
-        // written stays kept, so settling deletes it.
-        let written = kept.map_err(|e| e.to_string()).and_then(|()| {
-            self.write_waiting(k, &project.id, agent, at, id, body)
-                .map_err(|e| e.to_string())
-        });
-        if let Err(e) = written {
+        if let Err(e) = kept {
             crate::report::record(&format!(
                 "waiting messages: {id} waits only as its ticket: {e}"
             ));
+        }
+    }
+
+    /// Writes the copy of `e`, whose own ticket is queued, in its agent's waiting folder. The
+    /// message itself went, so one that can't be written only leaves it to wait its turn.
+    pub(crate) fn copy_waiting(&self, k: &KitchenRef, e: &crate::waiting::Entry) {
+        let dir = self.store.dir();
+        // Said first: a file nothing here knows of would never be deleted.
+        if !matches!(crate::waiting::set_copied(dir, e, true), Ok(true)) {
+            return;
+        }
+        let written = self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body);
+        // Cancelled, or sent again, while it was being written. One that joined another ticket
+        // meanwhile has its own file under this name.
+        let stale = !crate::waiting::is_kept(dir, e)
+            && crate::waiting::kept(dir, &e.id).is_none_or(|now| now.own_ticket());
+        let done = match written {
+            _ if stale => self.delete_waiting(k, e),
+            written => written,
+        };
+        if let Err(err) = done {
+            crate::report::record(&format!("waiting messages: the copy of {}: {err}", e.id));
         }
     }
 
@@ -2332,15 +2344,30 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
         let body = format!(
-            "{}\n\n{}",
+            "{}\n\n{} Message {message_id} is cancelled: skip its file if it is still there.",
             cancel_notice(message_id, text, cook, guest),
             crate::waiting::ahead(&project.id, agent)
         );
-        self.kitchen_call(
+        // Out of the folder before the agent is told to answer what is there.
+        let dir = self.store.dir();
+        let kept = crate::waiting::take(dir, message_id).unwrap_or_else(|e| {
+            crate::report::record(&format!("waiting messages: {message_id} stays kept: {e}"));
+            None
+        });
+        let deleted = kept.as_ref().map(|e| self.delete_waiting(&k, e));
+        let told = self.kitchen_call(
             &k.host,
             &k.name,
             &["ticket", "--notice", "--", agent, &body],
-        )?;
+        );
+        // Not cancelled after all, or its file is still there: the poll goes on with it.
+        if let Some(e) = kept.filter(|_| told.is_err() || matches!(deleted, Some(Err(_)))) {
+            let again = crate::waiting::Entry { copied: false, ..e };
+            if let Err(e) = crate::waiting::keep(dir, again) {
+                crate::report::record(&format!("waiting messages: {message_id} isn't kept: {e}"));
+            }
+        }
+        told?;
         Ok(())
     }
 

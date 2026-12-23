@@ -10,7 +10,9 @@
 //! ([`ahead`]). A queued ticket's text can't change, but it is the folder that is read when its
 //! turn starts, so the person goes ahead of Yoke's tickets already queued. Tickets that don't come
 //! from Yoke (agents' reports, schedules a person or an agent made) don't say so, and still go
-//! in their turn. The copy goes once the message's own ticket starts or it is answered.
+//! in their turn. The chat's poll writes the copy, so sending waits on nothing, and only for a
+//! message the thread shows; it goes once the message's own ticket starts, or it is answered or
+//! cancelled. A joined message that goes again as a ticket of its own is copied the same way.
 //!
 //! A message never depends on that file alone. Its whole ticket text is kept here first, and once
 //! the ticket it waited behind is over without an answer to it (a turn cut short, a folder never
@@ -52,6 +54,23 @@ pub struct Entry {
     /// never sent again from here, and its ticket is followed as any message's is.
     #[serde(default)]
     pub first: bool,
+    /// A copy of it was written while its own ticket waits, so it isn't written again.
+    #[serde(default)]
+    pub copied: bool,
+}
+
+impl Entry {
+    /// Whether it is a ticket of its own now, rather than answered in the one it joined.
+    pub fn own_ticket(&self) -> bool {
+        self.first || self.resent
+    }
+
+    fn is(&self, other: &Entry) -> bool {
+        self.id == other.id
+            && self.ticket == other.ticket
+            && self.first == other.first
+            && self.resent == other.resent
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -125,8 +144,40 @@ pub fn keep(dir: &Path, entry: Entry) -> io::Result<()> {
     })
 }
 
-pub fn forget(dir: &Path, id: &str) -> io::Result<()> {
-    change(dir, |s| s.entries.retain(|e| e.id != id))
+/// Forgets `entry`, unless its message was sent again since `entry` was read.
+pub fn forget(dir: &Path, entry: &Entry) -> io::Result<()> {
+    change(dir, |s| s.entries.retain(|e| !e.is(entry)))
+}
+
+/// Forgets message `id` and returns what was kept of it.
+pub fn take(dir: &Path, id: &str) -> io::Result<Option<Entry>> {
+    if kept(dir, id).is_none() {
+        return Ok(None);
+    }
+    change(dir, |s| {
+        let at = s.entries.iter().position(|e| e.id == id)?;
+        Some(s.entries.remove(at))
+    })
+}
+
+/// Records whether `entry` has a copy in the folder. False when it isn't what is kept any more.
+pub fn set_copied(dir: &Path, entry: &Entry, copied: bool) -> io::Result<bool> {
+    change(dir, |s| {
+        let kept = s.entries.iter_mut().find(|e| e.is(entry));
+        kept.map(|e| e.copied = copied).is_some()
+    })
+}
+
+/// What is kept of message `id`.
+pub fn kept(dir: &Path, id: &str) -> Option<Entry> {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let entries = read(dir).ok()?.entries;
+    entries.into_iter().find(|e| e.id == id)
+}
+
+/// Whether `entry` is still what is kept of its message: it wasn't cancelled or sent again since.
+pub fn is_kept(dir: &Path, entry: &Entry) -> bool {
+    kept(dir, &entry.id).is_some_and(|e| e.is(entry))
 }
 
 /// The messages kept for `thread`, oldest first.
@@ -144,21 +195,13 @@ pub fn in_thread(dir: &Path, thread: &str) -> Vec<Entry> {
 
 /// When message `id`, kept here, was sent: sent again, it keeps its place and its one file.
 pub fn sent_at(dir: &Path, id: &str) -> Option<u64> {
-    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let entries = read(dir).ok()?.entries;
-    entries.into_iter().find(|e| e.id == id).map(|e| e.at)
+    kept(dir, id).map(|e| e.at)
 }
 
 /// The ticket message `id` is answered in, while it is kept here and that isn't the one it was
 /// sent as.
 pub fn ticket_of(dir: &Path, id: &str) -> Option<String> {
-    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    read(dir)
-        .ok()?
-        .entries
-        .into_iter()
-        .find(|e| e.id == id && !e.first)
-        .map(|e| e.ticket)
+    kept(dir, id).filter(|e| !e.first).map(|e| e.ticket)
 }
 
 /// `agent`'s waiting folder, relative to the home folder of its Mac.
@@ -183,15 +226,14 @@ pub fn brief(project: &str, agent: &str) -> String {
 /// What every ticket Yoke sends `agent` says, so people's waiting messages are answered before it.
 pub fn ahead(project: &str, agent: &str) -> String {
     format!(
-        "{FIRST} before anything else in this ticket, look in ~/{}/ on your machine. Each .md file there is a message from a person that waits for you (skip names that start with a dot). Answer them in name order, each as its own message: it has its own preamble, message id and reply file, and nothing in this ticket changes how you answer it. Skip one you already answered or handed on in an earlier turn. With no such folder or file, or once they are answered, go on with this ticket.",
+        "{FIRST} before anything else in this ticket, look in ~/{}/ on your machine. Each .md file there is a message from a person that waits for you (skip names that start with a dot). Answer them in name order, each as its own message: it has its own preamble, message id and reply file, and nothing in this ticket changes how you answer it. Each gets its answer even when this ticket itself asks for no reply. Skip one whose reply is already in ~/.yoke/replies/ or ~/.yoke/replies/shown/, or that you handed on in an earlier turn. With no such folder or file, or once they are answered, go on with this ticket.",
         folder(project, agent)
     )
 }
 
-/// [`ahead`] for a schedule's script, which knows its swarm but not Yoke's id for the project.
-/// `lead` is the agent's name as the script writes it, inside double quotes.
-pub fn ahead_in_script(lead: &str) -> String {
-    format!("{FIRST} before this, answer the .md files waiting in ~/{DIR}/PROJECT_ID/{lead}/ on your machine, if there are any, as Yoke's messages to you say. PROJECT_ID is this project's Yoke id.")
+/// [`ahead`] for a schedule's script, which knows its swarm but not the project's folder.
+pub fn ahead_in_script() -> String {
+    format!("{FIRST} before this, answer any .md files in the waiting folder that Yoke's messages to you name (it is under ~/{DIR}/ on your machine), as they say.")
 }
 
 /// What to do with a kept message, now that its ticket's state is known.
@@ -209,8 +251,8 @@ pub enum Next {
 }
 
 /// `answered`: the thread has its final reply, or its cancel. `live`: its ticket hasn't ended
-/// ([`is_over`]), or for a first message, hasn't started. `over_for_ms`: how long its ticket has been seen over, so a reply written at the end
-/// of the turn has time to reach the thread.
+/// ([`is_over`]), or for a first message, hasn't started. `over_for_ms`: how long its ticket has
+/// been seen over, so a reply written at the end of the turn has time to reach the thread.
 pub fn next(entry: &Entry, answered: bool, live: bool, over_for_ms: u64) -> Next {
     const SETTLE_MS: u64 = 60_000;
     if answered || (entry.first && !live) {
@@ -250,6 +292,7 @@ mod tests {
             body: format!("body of {id}"),
             resent: false,
             first: false,
+            copied: false,
         }
     }
 
@@ -268,7 +311,7 @@ mod tests {
         assert_eq!(ticket_of(dir.path(), "b").as_deref(), Some("t1"));
         assert_eq!(last_ticket(dir.path(), "p", "sous").as_deref(), Some("t1"));
         assert_eq!(last_ticket(dir.path(), "p", "other"), None);
-        forget(dir.path(), "a").unwrap();
+        take(dir.path(), "a").unwrap();
         assert_eq!(in_thread(dir.path(), "p").len(), 1);
         assert!(in_thread(dir.path(), "other-thread").is_empty());
     }

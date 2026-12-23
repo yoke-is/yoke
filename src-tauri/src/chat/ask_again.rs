@@ -669,6 +669,7 @@ mod tests {
                 body: "Fix the login page".into(),
                 resent: false,
                 first: false,
+                copied: false,
             },
         )
         .unwrap();
@@ -694,6 +695,7 @@ mod tests {
                         body: "Fix the login page".into(),
                         resent: false,
                         first: true,
+                        copied: false,
                     },
                 )
                 .unwrap();
