@@ -25,6 +25,8 @@ it("leaves a refusal about another project, or one with no known owner, as it wa
   expect(await said("library_list", { id: "own" })).toBe(refusal);
   expect(await said("host_name")).toBe(refusal);
   expect(await said("guest_join", { link: "x" })).toBe(refusal);
+  state.role = "guest";
+  expect(await said("chat_send", { id: "left" })).toBe(refusal);
   state.joined = { room: "r1", host: null } as never;
   expect(await said("library_list", { id: "r1" })).toBe(refusal);
 });
