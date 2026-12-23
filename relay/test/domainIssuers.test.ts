@@ -7,7 +7,7 @@ import { verifiedDomains } from "../src/clerk";
 import worker, { type Env } from "../src/index";
 import type { Room } from "../src/room";
 import { connect, nodeKey, pair } from "./nodeFixture";
-import { addresses, clerk, gone, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { addresses, clerk, gone, mockClerk, person, project, rings, socket, type Msg, type Someone } from "./projectFixture";
 
 const NEXT = "https://clerk.next.test";
 const FIRST = env.CLERK_ISSUER;
@@ -20,7 +20,7 @@ beforeAll(async () => {
   two = { ...env, CLERK_ALT_ISSUER: NEXT, CLERK_ALT_AUDIENCE: "yoke-next", CLERK_ALT_SECRET_KEY: "sk_test_next_fake", CLERK_ALT_JWT_KEY: await exportSPKI(pair.publicKey) } as Env;
 });
 beforeEach(mockClerk);
-afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); });
+afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); rings.clear(); });
 
 /** `who`, signed in with the second instance instead. */
 const next = async ({ user }: Someone): Promise<Someone> => ({
@@ -96,15 +96,17 @@ describe("which instances' addresses count", () => {
     expect((await p.join(ada)).status).toBe(201);
   });
 
-  it("someone joining an org's room has their own record read once", async () => {
+  it("someone joining an org's room has their own record read once, their colour with it", async () => {
     const p = await open(FIRST);
     await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
     const ada = await person("ada");
     holds(ada, "ada@ibm.com");
+    rings.set(ada.user, "#7c3aed");
     const asked = clerk.asked;
     expect((await p.join(ada)).status).toBe(201);
     // Their record, then their membership.
     expect(clerk.asked - asked).toBe(2);
+    expect(await runInDurableObject(p.stub, (_, ctx) => ctx.storage.sql.exec("SELECT ring FROM people WHERE id = ?", ada.user).one().ring)).toBe("#7c3aed");
   });
 
   it("both when both are named, and the second alone when only it is", async () => {

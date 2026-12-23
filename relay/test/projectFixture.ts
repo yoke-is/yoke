@@ -14,6 +14,8 @@ export const gone = new Set<string>();
 export const named = new Map<string, { first_name?: string | null; last_name?: string | null; username?: string | null }>();
 /** More addresses Clerk has for someone, besides their verified primary one. */
 export const addresses = new Map<string, { id: string; email_address: string; verification: { status: string; strategy?: string } | null }[]>();
+/** The colours people chose. */
+export const rings = new Map<string, string>();
 /** People Clerk says are banned. */
 export const banned = new Set<string>();
 /** `gate`: while set, Clerk's answers wait on it, so a test can act while a request is mid-await.
@@ -34,7 +36,7 @@ export function mockClerk() {
     const here = !gone.has(user);
     const name = named.get(user) ?? { first_name: user.slice(5) };
     if (url.pathname.startsWith("/v1/users/")) {
-      return here ? Response.json({ id: user, ...name, ...(banned.has(user) && { banned: true }), email_addresses: [{ id: "e", email_address: `${user}@example.com`, verification: { status: "verified" } }, ...(addresses.get(user) ?? [])], primary_email_address_id: "e" }) : Response.json({}, { status: 404 });
+      return here ? Response.json({ id: user, ...name, ...(banned.has(user) && { banned: true }), public_metadata: { ring: rings.get(user) }, email_addresses: [{ id: "e", email_address: `${user}@example.com`, verification: { status: "verified" } }, ...(addresses.get(user) ?? [])], primary_email_address_id: "e" }) : Response.json({}, { status: 404 });
     }
     return Response.json({ data: here ? [{ role: "org:admin", public_user_data: { user_id: user, ...name, identifier: `${user}@example.com` } }] : [] });
   });
