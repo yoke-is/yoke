@@ -243,6 +243,12 @@ export function isUnreachable(e: UiError): boolean {
   return e.kind === "unreachable" || e.kind === "timeout";
 }
 
+/** Yoke asked for the change and can't tell whether it was made: never said to have failed, and
+ *  what was there before isn't put back until a new read says so. */
+export function isUnconfirmed(e: unknown): boolean {
+  return toUiError(e).kind === "unconfirmed";
+}
+
 /** The error text without a leading "can't reach <host>:" the banner already says. */
 export function problemDetail(host: string, message: string): string {
   const prefix = `can't reach ${host}:`;

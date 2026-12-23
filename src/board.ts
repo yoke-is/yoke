@@ -101,7 +101,7 @@ import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { docLink } from "./components/docLink";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
-import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
+import { isUnconfirmed, isUnreachable, plainWords, type Project, type UiError } from "./logic";
 import { attachedCanvases, canvasPath, hasCanvas, newCanvasId, sendTicket } from "./canvas/canvasLogic";
 import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
@@ -189,6 +189,9 @@ function h<K extends keyof HTMLElementTagNameMap>(
 function nobody(): HTMLElement {
   return h("span", { class: "muted arci-nobody", title: "Nobody", "aria-label": "Nobody" }, "—");
 }
+
+/** Left undone after a change nobody can tell was made. */
+const UNTOLD = ", so it didn't tell the Concierge";
 
 function asUiError(e: unknown): UiError {
   if (e && typeof e === "object" && "message" in e) {
@@ -660,9 +663,10 @@ class Board {
     this.assigning.add(b.id);
     set(to);
     this.render();
-    const ok = (await this.write(b.id, { kind: "assignee", assignee: to })) !== null;
+    const { by, unsure } = await this.attempt(b.id, { kind: "assignee", assignee: to });
+    const ok = by !== null;
     this.assigning.delete(b.id);
-    if (!ok) set(before);
+    if (!ok && !unsure) set(before);
     this.render();
     if (!ok) return;
     this.toast(to ? `Assigned to ${to}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
@@ -937,13 +941,26 @@ class Board {
     }
   }
 
-  /** Write to a bead; returns the name it was recorded under, or null after showing why not. */
-  private async write(bead: string, write: Record<string, string | number | null>): Promise<string | null> {
+  /** Write to a bead; returns the name it was recorded under, or null after showing why not.
+   *  `unsaid`: what the caller leaves undone when nobody can tell whether it was made. */
+  private async write(bead: string, write: Record<string, string | number | null>, unsaid = ""): Promise<string | null> {
+    return (await this.attempt(bead, write, unsaid)).by;
+  }
+
+  /** `write`, telling a change that wasn't made from one that may have been (`unsure`), whose bead
+   *  is read again at once. */
+  private async attempt(bead: string, write: Record<string, string | number | null>, unsaid = ""): Promise<{ by: string | null; unsure?: true }> {
     try {
-      return await this.call<string>("bead_write", { id: this.project.id, bead, write });
+      return { by: await this.call<string>("bead_write", { id: this.project.id, bead, write }) };
     } catch (e) {
-      this.toast(`Couldn't change ${this.label(bead)}: ${plainWords(this.call, e)}`);
-      return null;
+      if (!isUnconfirmed(e)) {
+        this.toast(`Couldn't change ${this.label(bead)}: ${plainWords(this.call, e)}`);
+        return { by: null };
+      }
+      this.toast(`Yoke can't tell whether that change to ${this.label(bead)} was made${unsaid}.`);
+      void this.reread();
+      if (this.detail?.id === bead) void this.reload(bead);
+      return { by: null, unsure: true };
     }
   }
 
@@ -966,7 +983,7 @@ class Board {
       return false;
     }
     const before = b.status;
-    const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] });
+    const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] }, UNTOLD);
     if (actor === null) return false;
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
@@ -1019,7 +1036,7 @@ class Board {
     if (!text.trim() || this.posting) return;
     this.posting = true;
     this.render();
-    const actor = await this.write(b.id, { kind: "comment", text });
+    const actor = await this.write(b.id, { kind: "comment", text }, UNTOLD);
     this.posting = false;
     if (actor !== null) {
       // bd holds it now: it shows on the task at once, whatever the read back or the ticket take.
@@ -2038,21 +2055,26 @@ class Board {
   /** Show `writes` at once, then store them one by one after any earlier batch, so two quick
    *  moves land in order. A batch that fails partway puts back what it wrote (the failed write
    *  too: it may have landed), and batches queued behind it are dropped, since they assumed it
-   *  landed. Once none is left, the board reads what bd has. */
+   *  landed. One nobody can tell was stored ends its batch the same way, with nothing put back:
+   *  that would undo a change that may have been made. Once none is left, the board reads what
+   *  bd has. */
   private writeRanks(writes: RankWrite[]): Promise<boolean> {
     const before = new Map((this.beads ?? []).map((b) => [b.id, b.rank ?? null]));
     for (const w of writes) this.pendingRanks.set(w.id, w.rank);
     this.beads = this.beads?.map((b) => this.withPending(b));
     this.render();
     this.rankBatches += 1;
+    const unsaid = writes.length > 1 ? ", so the new order may be only partly saved" : "";
     const run = async () => {
       if (this.rankFailed) return false;
       const tried: RankWrite[] = [];
       try {
         for (const w of writes) {
           tried.push(w);
-          if ((await this.write(w.id, { kind: "rank", rank: w.rank })) !== null) continue;
+          const { by, unsure } = await this.attempt(w.id, { kind: "rank", rank: w.rank }, unsaid);
+          if (by !== null) continue;
           this.rankFailed = true;
+          if (unsure) return false;
           for (const u of undoRankWrites(tried, before).reverse()) await this.write(u.id, { kind: "rank", rank: u.rank });
           return false;
         }
@@ -2178,7 +2200,7 @@ class Board {
     }
     if (drop.kind === "withdraw") return void (await this.withdrawStart(epic.id));
     // Its own status records the start; the lane still follows its tasks (epicColumn).
-    const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress });
+    const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress }, UNTOLD);
     if (actor === null) return;
     await this.write(epic.id, { kind: "comment", text: moveComment("in_progress", actor) });
     const told = await this.tell(epicStartTicket(epic, drop.tasks));
@@ -2195,7 +2217,7 @@ class Board {
     if (!epic || epicDrop(epic, "backlog", [...byId.values()], byId).kind !== "withdraw") {
       return this.toast(`${this.label(id)} was left as it is: its work has started, or it changed meanwhile.`);
     }
-    const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog });
+    const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog }, UNTOLD);
     if (actor === null) return;
     await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor, "not started yet") });
     const told = await this.tell(epicWithdrawTicket(epic));
@@ -2235,21 +2257,28 @@ class Board {
     }
     const stopped: Bead[] = [];
     let actor: string | null = null;
+    let unsure = 0;
     for (const t of now.tasks) {
-      const by = await this.write(t.id, { kind: "status", status: DROP_STATUS.backlog });
+      const { by, unsure: maybe } = await this.attempt(t.id, { kind: "status", status: DROP_STATUS.backlog }, UNTOLD);
+      if (maybe) unsure++;
       if (by === null) continue;
       actor = by;
       stopped.push(t);
       await this.write(t.id, { kind: "comment", text: moveComment("backlog", by, `work on ${this.label(epic)} stopped`) });
     }
-    if (!stopped.length) return void (await this.reread());
+    const doubt = unsure ? ` Yoke can't tell whether ${unsure} moved${UNTOLD}.` : "";
+    const missed = now.tasks.length - stopped.length - unsure;
+    const missing = missed ? ` ${missed} couldn't be moved.` : "";
+    if (!stopped.length) {
+      if (unsure) this.toast(`Stopped nothing on ${this.label(epic)} for certain.${missing}${doubt}`);
+      return void (await this.reread());
+    }
     const wasStarted = epic.status === "in_progress";
     if (wasStarted) await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog });
     await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor!, `stopped ${stopped.map((t) => this.label(t)).join(", ")}`) });
     const told = await this.tell(epicStopTicket(epic, stopped));
-    const missed = now.tasks.length - stopped.length;
     const undo = () => void this.restartEpic(epic, stopped, wasStarted);
-    this.toast(`Stopped ${stopped.length} ${stopped.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.${missed ? ` ${missed} couldn't be moved.` : ""}${told ? "" : " Couldn't tell the Concierge."}`, undo);
+    this.toast(`Stopped ${stopped.length} ${stopped.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.${missing}${doubt}${told ? "" : " Couldn't tell the Concierge."}`, undo);
     await this.reread();
   }
 
@@ -2258,18 +2287,21 @@ class Board {
     const byId = await this.fresh();
     if (!byId) return this.toast(`Couldn't read the board, so nothing on ${this.label(epic)} was restarted.`);
     const back: Bead[] = [];
+    let unsure = 0;
     for (const t of stopped) {
       const cur = byId.get(t.id);
       if (!cur || cur.status !== "open" || cur.assignee !== t.assignee) continue;
-      const by = await this.write(t.id, { kind: "status", status: DROP_STATUS.in_progress });
+      const { by, unsure: maybe } = await this.attempt(t.id, { kind: "status", status: DROP_STATUS.in_progress }, UNTOLD);
+      if (maybe) unsure++;
       if (by === null) continue;
       back.push(t);
       await this.write(t.id, { kind: "comment", text: moveComment("in_progress", by, "the stop was undone") });
     }
     if (back.length && wasStarted && byId.get(epic.id)?.status === "open") await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress });
     const told = back.length ? await this.tell(`Undid the stop on ${epic.id}: ${back.map((t) => t.id).join(", ")} ${back.length === 1 ? "is" : "are"} In progress again. Have their agents resume.`) : true;
-    const left = stopped.length - back.length;
-    this.toast(`${back.length ? `Restarted ${back.length} ${back.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.` : `Restarted nothing on ${this.label(epic)}.`}${left ? ` ${left} changed since the stop and ${left === 1 ? "was" : "were"} left as ${left === 1 ? "it is" : "they are"}.` : ""}${told ? "" : " Couldn't tell the Concierge."}`);
+    const left = stopped.length - back.length - unsure;
+    const doubt = unsure ? ` Yoke can't tell whether ${unsure} moved${UNTOLD}.` : "";
+    this.toast(`${back.length ? `Restarted ${back.length} ${back.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.` : `Restarted nothing on ${this.label(epic)}${unsure ? " for certain" : ""}.`}${left ? ` ${left} changed since the stop and ${left === 1 ? "was" : "were"} left as ${left === 1 ? "it is" : "they are"}.` : ""}${doubt}${told ? "" : " Couldn't tell the Concierge."}`);
     await this.reread();
   }
 
@@ -2416,7 +2448,8 @@ class Board {
   }
 
   /** Shown at once and kept over polls until bd answers; put back, with a note, if bd refuses
-   *  and no later change replaced it. Then a fresh poll shows what bd has. */
+   *  and no later change replaced it. One that may have been made stays. Then a fresh poll shows
+   *  what bd has. */
   private async setPriority(id: string, priority: number) {
     this.menu = null;
     const before = this.beads?.find((b) => b.id === id)?.priority ?? null;
@@ -2435,9 +2468,12 @@ class Board {
     // A later change owns the pill now; its own answer settles it.
     if (this.pending.get(id) !== priority) return;
     this.pending.delete(id);
-    if (failed) {
+    if (isUnconfirmed(failed)) {
+      this.flash = `Yoke can't tell whether ${this.label(id)}'s priority was changed.`;
+      this.render();
+    } else if (failed) {
       set(before);
-      this.flash = `Couldn't change ${id}'s priority: ${plainWords(this.call, failed)}`;
+      this.flash = `Couldn't change ${this.label(id)}'s priority: ${plainWords(this.call, failed)}`;
       this.render();
     }
     this.reread();
