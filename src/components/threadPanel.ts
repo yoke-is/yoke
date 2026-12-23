@@ -7,12 +7,12 @@ import { repliesLabel } from "../threadLogic";
 import { dropThread, markThreadRead, openThread } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./chatReply";
-import { SHOWN_MS, threadMessages, watchMentions } from "./chatView";
+import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
 
-interface Drawn { key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; count: number; beside: string }
+interface Drawn { key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; count: number; beside: string }
 let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
@@ -37,7 +37,7 @@ function make(key: string, beside: string): Drawn {
     e.preventDefault();
     close();
   });
-  return { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, count: -1, beside };
+  return { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, count: -1, beside };
 }
 
 /** The open thread of `p`, over its chat. `beside`: the side panel on screen, if any; another one
@@ -69,6 +69,13 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   d.kicker.textContent = channelName(p.id, currentChannel(p.id));
   d.line.textContent = sum?.count ? repliesLabel(sum.count) : "";
   d.line.hidden = !sum?.count;
+  // Kept while it is there, so its "Link copied" and focus outlast a redraw.
+  const link = threadSecretLink(p, open.root);
+  if (!link || !d.link) {
+    d.link?.remove();
+    if (link) d.panel.querySelector(".side-panel-close")!.before(link);
+    d.link = link;
+  }
   mount(d.list, [...top, d.line, ...rest]);
   mount(d.box, [composer(p, open.root)]);
   redrawListen(d.list);
