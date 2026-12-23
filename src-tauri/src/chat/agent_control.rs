@@ -340,10 +340,10 @@ impl Threads {
                 }
                 let quoted = format!("Agent request from {}: {}", from.name, text);
                 let told = if to.session {
-                    let notice = crate::bridge::cancel_notice(message, &quoted, None);
+                    let notice = crate::bridge::cancel_notice(message, &quoted, None, None);
                     crate::session_inbox::cancel(bridge, &target, &to.name, message, &notice)
                 } else {
-                    bridge.cancel_to_sous(&target, message, &quoted, cook)
+                    bridge.cancel_to_sous(&target, message, &quoted, cook, None)
                 };
                 let confirmed = told.is_ok();
                 crate::store::write_json(&self.cancellation_path(message), &confirmed)?;

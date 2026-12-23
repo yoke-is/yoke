@@ -20,7 +20,7 @@ const { accountMenu, resetAccountMenu } = await import("./components/accountMenu
 const personChip = () => (signedInPerson() ? accountMenu() : null);
 /** Open the account menu from its row. */
 const openMenu = () => accountMenu().querySelector<HTMLButtonElement>(".account-row")!.click();
-const { roomFacts } = await import("./room");
+const { prepareInvite, roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
 const ANA: { user_id: string; name: string; email: string; org: string | null; org_name: string | null } = {
@@ -84,6 +84,19 @@ describe("sign-in", () => {
     expect(calls()).toContain("room_create");
   });
 
+  it("draws Share's cards behind Sign in, and the way to start again after Cancel", async () => {
+    const p = { ...project, id: "behind-sign-in" };
+    await loadRoom(null, p.id);
+    const shown = () => [...roomFacts(p).querySelectorAll("h3, button.link")].map((x) => x.textContent);
+    void prepareInvite(p);
+    await settle();
+    expect(signInOverlay()).not.toBeNull();
+    expect(shown()).toEqual(["Share a secret link", "Invite by email"]);
+    signInOverlay()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
+    expect(signInOverlay()).toBeNull();
+    expect(shown()).toEqual(["Invite someone to this project"]);
+  });
+
   it("puts Sign in before a secret link, then copies it", async () => {
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
@@ -109,7 +122,7 @@ describe("sign-in", () => {
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
     if (signInOverlay()) await signInFromStep("Share the Site project");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site" });
+    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site", lasts: null });
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s&b=t-1");
   });
 
@@ -544,6 +557,7 @@ describe("Remove this Mac and Delete account", () => {
     projects = () => [garden, { project: "b".repeat(32), name: null, people: 0 }];
     click(await menu(), "Delete account");
     expect(dialog().textContent).toContain("Checking which of your projects");
+    expect(dialog().textContent).toContain("what it was sent with your own Sparkle key, which stays in your Sparkle account");
     expect(dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled, "nothing to agree to before the list").toBe(true);
     await settle();
     expect(confirmButton("Delete account permanently").disabled).toBe(true);
