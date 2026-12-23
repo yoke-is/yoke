@@ -162,6 +162,10 @@ impl Threads {
             return Ok(false);
         }
         let events = self.load(thread)?;
+        // Told that its agent is gone, the person may have sent it elsewhere.
+        if pickup::told_left(&events, message) {
+            return Ok(false);
+        }
         let Some((text, context)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id, text, context, ..
@@ -601,6 +605,31 @@ mod tests {
             from: None,
         });
         assert_eq!(retries(&s, 4, 120), Vec::<f64>::new());
+    }
+
+    #[test]
+    fn telling_the_person_their_agent_is_gone_ends_them() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        assert_eq!(retries(&s, 0, 1), vec![1.0]);
+        let minute = |n: u64| s.sent + n * MINUTE;
+        s.threads
+            .say_agent_left(&s.project.id, "m1", minute(2))
+            .unwrap();
+        assert_eq!(retries(&s, 2, 120), Vec::<f64>::new());
+        // One that loses its agent again after that has a line of its own.
+        s.threads
+            .say_agent_left(&s.project.id, "m1", minute(3))
+            .unwrap();
+        let events = s.threads.load(&s.project.id).unwrap();
+        let ids: HashSet<_> = (events.iter())
+            .filter_map(|e| match e {
+                Event::AgentChat { id, .. } if id.starts_with("cut-short-") => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
     }
 
     #[test]

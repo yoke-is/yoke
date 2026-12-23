@@ -26,15 +26,18 @@ const AGENT_LEFT: &str = "cut-short-left-";
 const LEFT: &str = "has left the swarm";
 
 /// Whether the person was told that the agent of `message` is gone, and hasn't asked again since.
-fn told_left(events: &[Event], message: &str) -> bool {
+pub(super) fn told_left(events: &[Event], message: &str) -> bool {
+    // A note quotes the message after saying what became of it, and the message may say anything.
+    let says = |note: &str| note.split('“').next().is_some_and(|s| s.contains(LEFT));
     let last = events.iter().rev().find_map(|e| match e {
         Event::AskedAgain { id, .. } if id == message => Some(false),
         Event::AgentChat {
             from,
             reply_to: Some(about),
             text,
+            file: None,
             ..
-        } if about == message && from.name == "Yoke" && text.contains(LEFT) => Some(true),
+        } if about == message && from.name == "Yoke" && says(text) => Some(true),
         _ => None,
     });
     last.unwrap_or(false)
@@ -725,9 +728,11 @@ impl Threads {
 
     /// Tells the person that the agent kept message `id` is for has left. The ticket it joined may
     /// have ended well, so the pickup check has nothing to say about it.
-    fn say_agent_left(&self, thread: &str, id: &str, now: u64) -> Result<()> {
+    pub(super) fn say_agent_left(&self, thread: &str, id: &str, now: u64) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        self.line_about(thread, id, None, now, AGENT_LEFT, |agent, message| {
+        // Asked again, it can lose another agent: each note is its own line.
+        let line = format!("{AGENT_LEFT}{now}-");
+        self.line_about(thread, id, None, now, &line, |agent, message| {
             format!("{NEEDS_ANSWER}\n{agent} {LEFT}, so it isn't working on {message}. Send it to another agent.")
         })
     }
@@ -3116,5 +3121,41 @@ pub(crate) mod tests {
         let again = sent_again(&s);
         assert_eq!(again.len(), 2, "{again:?}");
         assert_eq!(again[1].0, "eng-2");
+    }
+
+    #[test]
+    fn a_note_counts_as_told_only_for_what_yoke_says_not_for_the_words_it_quotes() {
+        let note = |text: &str| Event::AgentChat {
+            id: "cut-short-m2".into(),
+            at: 1,
+            from: AgentPeer {
+                name: "Yoke".into(),
+                project: "p".into(),
+                mac: None,
+                session: false,
+                person: false,
+            },
+            to: AgentPeer {
+                name: "you".into(),
+                project: "p".into(),
+                mac: None,
+                session: false,
+                person: false,
+            },
+            text: text.into(),
+            file: None,
+            reply_to: Some("m2".into()),
+            is_final: false,
+            request_hash: None,
+            activity: None,
+            observed: None,
+            resend_of: None,
+            thread: None,
+        };
+        let quoted = "eng isn't working on your message “Why has it said eng has left the swarm?”.";
+        assert!(!told_left(&[note(quoted)], "m2"));
+        let left = "eng has left the swarm, so it isn't working on your message “Hi”.";
+        assert!(told_left(&[note(left)], "m2"));
+        assert!(!told_left(&[note(left)], "m3"));
     }
 }
