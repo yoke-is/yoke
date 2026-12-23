@@ -138,15 +138,15 @@ it("takes a shown message's highlight away after two seconds, and does nothing o
   chat.threads.set("w", thread(3));
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    const highlit = () => chatView(p as never).querySelector('[data-msg="t1#0"]')!.classList.contains("shown");
+    const highlit = () => chatView(p as never).querySelector('[data-msg="t1"]')!.classList.contains("shown");
     chatView(p as never);
     // A message is shown only once the project's channels are read.
     for (let i = 0; i < 5; i++) await Promise.resolve();
-    showInChat("w", "t1#0");
+    showInChat("w", "t1");
     expect(highlit()).toBe(true);
     vi.advanceTimersByTime(2000);
     expect(highlit()).toBe(false);
-    showInChat("w", "t1#0");
+    showInChat("w", "t1");
     expect(highlit()).toBe(true);
     // As a test file's environment is torn down: what was scheduled still runs, with no page to look at.
     vi.stubGlobal("document", undefined);

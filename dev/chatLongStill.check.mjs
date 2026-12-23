@@ -1,8 +1,9 @@
 // python3 scripts/check-ui.py --timeout 240 -- node dev/chatLongStill.check.mjs
 // The message being read never moves by itself. In this Mac's own WebKit (dev/webkitHost.swift;
 // macOS only), a reader glides up and down a long chat, stopping to read, while everything a busy
-// project sends arrives: answers and progress notes above them and below, messages, pictures,
-// status lines, notices, a reviewer's edits, redraws, and a page that freezes. It fails if
+// project sends arrives: answers and progress above them and below, which show as the line of a
+// question's thread, messages, pictures, status lines, notices, redraws, and a page that freezes.
+// It fails if
 //  - in any frame, the chat grew above the message being read by more than 1 px that the app didn't
 //    make up for in the same frame, or
 //  - after any glide, the reader wasn't scrolled by all of the glide's own steps, within 1 px, or
@@ -32,17 +33,15 @@ function inPage(ID, TURNS, WAITING_AFTER) {
   };
   const words = (n) => 'The relay keeps what it was sent for a day, then lets it go. '.repeat(n);
   const reply = (i) => [
-    `Answer ${i}. ${words(1 + (i % 3))}`,
+    `Post ${i}. ${words(1 + (i % 3))}`,
     ...(i % 5 === 2 ? [`![Picture ${i}](${picture(120 + (i % 4) * 60)})`] : []),
     `- First point of ${i}\n- Second point of ${i}`,
     words(1 + (i % 4)),
-    ...(i % 3 === 0 ? [`\`\`\`\n${Array.from({ length: 2 + (i % 5) }, (_, n) => `line ${n} of answer ${i}`).join('\n')}\n\`\`\``] : []),
+    ...(i % 3 === 0 ? [`\`\`\`\n${Array.from({ length: 2 + (i % 5) }, (_, n) => `line ${n} of post ${i}`).join('\n')}\n\`\`\``] : []),
   ].join('\n\n');
   const BOTS = [100, 104, 108, 112, 128, 132];
-  const shownFirst = (i) => i % 3 === 1;
   localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(Array.from({ length: TURNS }, (_, i) => [
-    { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
-    { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `${shownFirst(i) ? '_Shown before review._\n\n' : ''}${reply(i)}` },
+    { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: reply(i) },
     ...(WAITING_AFTER.includes(i) ? [{ type: 'sent', id: `w${i}`, at: Date.now() - 3_600_000 + i, to: ID, label: 'Concierge', text: `Still waiting on ${i}` }] : []),
     // Exchanges with another chat's agent, which status notes join later.
     ...(BOTS.includes(i) ? [{ type: 'bot', id: `bot${i}`, at: 1_002 + i * 10, alias: 'helper', role: 'me', from: 'me', text: `@helper look at ${i}` }] : []),
@@ -166,25 +165,23 @@ function inPage(ID, TURNS, WAITING_AFTER) {
       const [{ call, render, showNotice, state }] = app;
       const record = (event) => void call('chat_record', { id: ID, event: { at: Date.now(), ...event } });
       const waiting = WAITING_AFTER.map((i) => `w${i}`);
-      const edits = Array.from({ length: TURNS }, (_, i) => i).filter((i) => i >= WAITING_AFTER[0] && shownFirst(i));
       let n = 0;
       // Each kind takes the next of what it changes from above the reader, then from below, in turn.
       const taken = {};
       const take = (kind, from) => {
         const id = (taken[kind] = (taken[kind] ?? 0) + 1) % 2 ? from.shift() : from.pop();
-        const m = id !== undefined && thread().querySelector(`[data-msg^="${typeof id === 'number' ? `q${id}` : id}#"], [data-msg="${id}"]`);
+        const m = id !== undefined && thread().querySelector(`[data-msg="${id}"]`);
         if (m && m.getBoundingClientRect().bottom < thread().getBoundingClientRect().top) above[kind] = (above[kind] ?? 0) + 1;
         return id;
       };
-      const answer = (kind, extra) => { const w = take(kind, waiting); if (w) record({ type: 'reply', id: w, file: `${w}.md`, seq: null, is_final: true, text: `The answer to ${w}.${extra}\n\n${words(3 + (n % 4))}` }); return !!w; };
+      const answer = () => { const w = take('answer', waiting); if (w) record({ type: 'reply', id: w, file: `${w}.md`, seq: null, is_final: true, text: `The answer to ${w}.` }); return !!w; };
       const kinds = {
         status: () => { const agents = state.status.get(ID)?.agents ?? []; const a = agents[n % Math.max(1, agents.length)]; if (!a) return false; a.state = a.state === 'busy' ? 'idle' : 'busy'; render(); return true; },
         progress: () => { const w = waiting[(n * 7) % waiting.length]; if (!w) return false; record({ type: 'reply', id: w, file: `${w}.${n}.md`, seq: n, is_final: false, text: `Working on it, step ${n}. ${words(1 + (n % 3))}` }); return true; },
-        answer: () => answer('answer', ''),
+        answer,
         message: () => { record({ type: 'posted', id: `post${n}`, file: `post${n}.md`, text: `A message while you read, number ${n}. ${words(1 + (n % 3))}` }); return true; },
         notice: () => { showNotice(state.notice ? null : `Yoke couldn't reach the relay. ${words(1 + (n % 3))}`); return true; },
-        picture: () => answer('picture', `\n\n![Picture](${picture(200)})`),
-        edit: () => { const i = take('edit', edits); if (i === undefined) return false; record({ type: 'reply', id: `q${i}`, file: `q${i}.edit.md`, seq: null, is_final: true, text: `_Reviewer edit: too long_\n\nAnswer ${i}, shorter.\n\n<!-- yoke:reviews q${i}.md -->` }); return true; },
+        picture: () => { record({ type: 'posted', id: `picture${n}`, file: `picture${n}.md`, text: `![Picture](${picture(200)})` }); return true; },
         note: () => { const i = BOTS[n % BOTS.length]; record({ type: 'bot', id: `bot${i}`, alias: 'helper', role: 'note', from: '', text: `helper stopped listening ${n}` }); return true; },
         redraw: () => { render(); webkit.messageHandlers.check.postMessage('redraw'); return true; },
         freeze: () => { render(); for (const from = performance.now(); performance.now() - from < 350;); return true; },
@@ -203,7 +200,7 @@ function inPage(ID, TURNS, WAITING_AFTER) {
     stop: () => { window.check.stopped = true; },
     /** So far: how far the reader scrolled, what the app's corrections left over, and how many there were. */
     sums: () => JSON.stringify({ scrolled, left, grew: grewAbove }),
-    result: () => JSON.stringify({ frames, grewAbove, clamped, blind, strays, arrived, above, broke, notes: thread().textContent.includes('stopped listening'), shorter: (thread().textContent.match(/, shorter\./g) ?? []).length }),
+    result: () => JSON.stringify({ frames, grewAbove, clamped, blind, strays, arrived, above, broke, threads: thread().querySelectorAll('.thread-bar').length }),
   };
 }
 
@@ -259,7 +256,7 @@ try {
   await page.js('check.stop()');
   await sleep(1500);
   const r = JSON.parse(await page.js('check.result()'));
-  console.log(`${r.frames} frames, ${GLIDES.length * ROUNDS} glides, the app made up for growth above in ${grew.join(' and ')} frames of its two rounds; arrived: ${Object.entries(r.arrived).map(([k, n]) => `${n} ${k}${r.above[k] ? ` (${r.above[k]} above)` : ''}`).join(', ')}; drawn: ${r.shorter} edits, notes ${r.notes}; at an end in ${r.clamped} frames, no message followed in ${r.blind.length}; at most ${worst.toFixed(1)}px of rounding in a glide`);
+  console.log(`${r.frames} frames, ${GLIDES.length * ROUNDS} glides, the app made up for growth above in ${grew.join(' and ')} frames of its two rounds; arrived: ${Object.entries(r.arrived).map(([k, n]) => `${n} ${k}${r.above[k] ? ` (${r.above[k]} above)` : ''}`).join(', ')}; drawn: ${r.threads} threads' lines; at an end in ${r.clamped} frames, no message followed in ${r.blind.length}; at most ${worst.toFixed(1)}px of rounding in a glide`);
   for (const line of off) console.log(`FAIL ${line}`);
   for (const s of r.strays.slice(0, process.env.TRACE ? 99 : 5)) console.log(`FAIL ${s.key} moved ${s.px}px by itself at ${s.at} ms (the reader ${s.reader}px, the app ${s.app}px) after ${s.after}`);
   failed = off.length + r.strays.length;
@@ -267,10 +264,10 @@ try {
   assert.deepEqual(r.broke, [], 'everything could be sent');
   assert.ok(r.frames > 500, `this Mac drew enough frames to tell (${r.frames})`);
   assert.ok(grew.every((n) => n >= 8), `the chat grew above the reader often enough to tell, in every round (${grew.join(', ')} times)`);
-  for (const kind of ['answer', 'picture', 'edit']) assert.ok(r.above[kind] >= 5 && r.arrived[kind] - r.above[kind] >= 5, `${kind}s landed above the reader and below (${r.above[kind] ?? 0} of ${r.arrived[kind]} above)`);
+  assert.ok(r.above.answer >= 5 && r.arrived.answer - r.above.answer >= 5, `answers landed above the reader and below (${r.above.answer ?? 0} of ${r.arrived.answer} above)`);
   assert.equal(r.clamped, 0, 'the reader never came to an end of the chat, where a glide stops');
   assert.deepEqual(r.blind, [], 'every frame had a message to follow');
-  assert.ok(r.shorter > 0 && r.notes && Object.keys(r.arrived).length === 10, 'every kind arrived');
+  assert.ok(r.threads > 0 && Object.keys(r.arrived).length === 9, 'every kind arrived');
 } finally {
   page.close();
 }
