@@ -13,7 +13,9 @@
 # you to resolve.
 #
 # On success it commits the merge and checks that your changes against MAIN are exactly your
-# changes against BASE_HEAD. Run again after that, it checks the same merge again.
+# changes against BASE_HEAD. Run again after that, it checks the same merge again; after a
+# fast-forward there is no merge to check. It can't check a branch that merged an earlier main newer
+# than BASE_HEAD, or didn't hold BASE_HEAD when it merged MAIN.
 # Exit: 0 merged and checked; 1 conflicts left, or the check failed or could not be made;
 # 2 usage or setup, or copies of the base PR's commits it can't match to BASE_HEAD.
 #
@@ -193,30 +195,34 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
 fi
 
 # Your work is what you changed on top of the base PR; after the merge, main plus that same work.
-# A branch that already held main merged nothing this run, and its work now holds main's other PRs.
-# The merge that brought this main in can still be checked as the run that made it did, but only when
-# all of main the branch held before it is in the base PR's head too: a main merged in earlier would
-# hide what that merge, or this one, lost or doubled. On any other branch both diffs end at the same
-# commit, so even equal ones prove nothing: it says what it didn't check, and doesn't pass.
-before=$mine; tip=HEAD
+# A branch that already held main merged nothing this run, and its work now holds main's other PRs,
+# so the check goes back to the merge that brought this main in.
+before=$mine; tip=HEAD; unchecked=
 if git merge-base --is-ancestor "$main_sha" "$mine"; then
   merged=$(git rev-list --first-parent --merges --parents "$mine" | awk -v m="$main_sha" '$3 == m && !c { c = $1 } END { print c }')
-  if [ -n "$merged" ]; then
-    for held in $(git merge-base --all "$merged^1" "$main_sha" || true); do
-      git merge-base --is-ancestor "$held" "$base" || merged=
-    done
-  fi
-  if [ -n "$merged" ]; then
-    before=$(git rev-parse "$merged^1"); tip=$merged
-    echo "stack-merge: $main is already in your branch, so this checks the merge that brought it in (${merged:0:9})"
-    later=$(git rev-list --count "$merged..HEAD")
-    [ "$later" -eq 0 ] || echo "stack-merge: the $later commit(s) on your branch since that merge aren't part of this check"
-  else
-    echo "stack-merge: not checked. $main is already in your branch, and not by a merge this can check on its own; compare by hand, where lines other PRs landed on main can show too:"
-    echo "  $(compare "$mine")"
-    echo "$build"
-    exit 1
-  fi
+  if [ -n "$merged" ]; then before=$(git rev-parse "$merged^1"); tip=$merged; else unchecked="$main is already in your branch, and not by a merge this can check"; fi
+fi
+# The two diffs prove something only when the branch held, before that merge, all of the base PR's
+# head and nothing of main beyond it. Without the head, a review fix the merge lost shows in both;
+# with a main merged in earlier, so can lines that either merge lost or doubled.
+if [ -z "$unchecked" ] && ! git merge-base --is-ancestor "$base" "$before"; then
+  unchecked="your branch didn't hold the base PR's last head when it merged $main"
+fi
+if [ -z "$unchecked" ]; then
+  for held in $(git merge-base --all "$before" "$main_sha" || true); do
+    git merge-base --is-ancestor "$held" "$base" || unchecked="your branch had already merged a main newer than the base PR's head"
+  done
+fi
+if [ -n "$unchecked" ]; then
+  echo "stack-merge: not checked: $unchecked. Compare by hand, where lines other PRs landed on main can show too:"
+  echo "  $(compare "$mine")"
+  echo "$build"
+  exit 1
+fi
+if [ "$tip" != HEAD ]; then
+  echo "stack-merge: $main is already in your branch, so this checks the merge that brought it in (${merged:0:9})"
+  later=$(git rev-list --count "$merged..HEAD")
+  [ "$later" -eq 0 ] || echo "stack-merge: the $later commit(s) on your branch since that merge aren't part of this check"
 fi
 if [ "$(changes "$main_sha" "$tip")" = "$(changes "$base" "$before")" ]; then
   if [ "$tip" = HEAD ]; then what="the diff against $main"; else what="that merge's diff against $main"; fi
