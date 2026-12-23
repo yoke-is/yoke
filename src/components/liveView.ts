@@ -20,7 +20,7 @@ import { macOverChat } from "./macOverChat";
 import { isGuestIn } from "../role";
 import { openAutonomy } from "./dialogs";
 import { kindIcon } from "./kindIcon";
-import { markColor } from "./agentColor";
+import { shownMark } from "./agentColor";
 import { questionsLink } from "./agentQuestions";
 import { withoutStatusLine } from "../previewLogic";
 import { attachInTerminal } from "./terminalDrawer";
@@ -182,7 +182,7 @@ function paint() {
   refreshAsks?.();
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
-  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
+  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${shownMark(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
   const guest = isGuestIn(live.project.id);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);

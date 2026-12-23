@@ -243,6 +243,49 @@ it("loads remote ticket and task facts through existing commands, while guests i
   expect(app.call).not.toHaveBeenCalled();
 });
 
+it("colours another Mac's agent alike on its row, in its live view's header and on its chat pill", async () => {
+  const { agents } = await import("../agents");
+  const { chat, noteBeads } = await import("../chat");
+  const { agentPill, repaintAgentPills } = await import("./agentReference");
+  const { closeLive, liveOverlay, openLive } = await import("./liveView");
+  // The Mac's own project has no task list: ph-1's ticket names a task on the open project's board.
+  app.call.mockImplementation(async (cmd: unknown) => {
+    if (cmd === "beads_list") throw { kind: "failed", message: "no beads database found" };
+    return cmd === "agent_brief" ? brief : null;
+  });
+  agents.briefs.set(remote.id, brief);
+  const ph1 = cooks[1];
+  const pill = agentPill(remote as never, ph1 as never, "@ph-1", () => {});
+  const chatLine = document.createElement("p");
+  chatLine.append(pill);
+  openLive(remote as never, "ph-1");
+  const mark = (el: Element | null | undefined) => [...(el?.classList ?? [])].find((c) => c.startsWith("mark-"));
+  const drawn = async () => {
+    repaintAgentPills(local as never, [chatLine], [], () => [remote as never, [ph1 as never]]);
+    const row = (await view(false)).querySelector('.remote-cook[data-cook="ph-1"]');
+    return { row: mark(row), live: mark(liveOverlay()!.querySelector(".live-name")), pill: mark(pill) };
+  };
+  try {
+    const task = beads[0];
+    noteBeads("local", [task] as never);
+    expect(await drawn()).toEqual({ row: "mark-green", live: "mark-green", pill: "mark-green" });
+    noteBeads("local", [{ ...task, status: "blocked" }] as never);
+    expect(await drawn()).toEqual({ row: "mark-amber", live: "mark-amber", pill: "mark-amber" });
+    expect(pill.title).toMatch(/blocked/i);
+    noteBeads("local", [{ ...task, labels: ["needs-you"] }] as never);
+    expect(await drawn()).toEqual({ row: "mark-red", live: "mark-red", pill: "mark-red" });
+    // With its own project open, its row is drawn from that project's board alone, and so are they.
+    app.state.selected = remote.id;
+    const { agentsPanel } = await import("./agentsPanel");
+    repaintAgentPills(remote as never, [chatLine], [ph1 as never]);
+    const own = [...agentsPanel(remote as never).querySelectorAll(".agent")].find((x) => x.querySelector(".name")?.textContent === "ph-1");
+    expect([mark(own), mark(liveOverlay()!.querySelector(".live-name")), mark(pill)]).toEqual(["mark-green", "mark-green", "mark-green"]);
+  } finally {
+    closeLive();
+    for (const m of [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadClaims]) m.delete("local");
+  }
+});
+
 it("deduplicates ticket and task reads across repeated renders", async () => {
   await view(false); await view(false);
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("agent_brief", { id: remote.id }));
