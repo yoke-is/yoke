@@ -42,6 +42,9 @@ jobs:
       # (src-tauri-ios/src/auth.rs). Without them Settings says sign-in isn't set up.
       YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
       YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+      # The https sign-in address and its entitlement, which TestFlight builds only once Apple and
+      # Clerk are set up for it (testflight.yml): on here, so every pull request builds it.
+      YOKE_IOS_HTTPS_CALLBACK: "1"
       # The Apple team signs only from a secret, never the repo. A fork's pull request has none,
       # so it is exported only when set: Tauri reads APPLE_DEVELOPMENT_TEAM at init and at build.
       YOKE_IOS_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}

@@ -14,7 +14,7 @@ mod reinstall;
 mod seal;
 mod store;
 
-use auth::{Attempt, Auth, AuthError, Config, Person};
+use auth::{Attempt, Auth, AuthError, Callback, Config, Person};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use store::Secret;
@@ -291,7 +291,13 @@ async fn sign_in(
 }
 
 async fn sign_in_with(app: tauri::AppHandle, session: &Session) -> Result<Account, String> {
-    let attempt = Attempt::new();
+    let sheet = app.clone();
+    let callback = tauri::async_runtime::spawn_blocking(move || {
+        Callback::pick(auth::HTTPS_CALLBACK, || sheet.web_auth().takes_https())
+    })
+    .await
+    .unwrap_or(Callback::Scheme);
+    let attempt = Attempt::new(callback);
     let url = with(
         session,
         |a| Ok(attempt.url(a.config(), auth::SIGN_IN_RELAY)),
@@ -299,7 +305,7 @@ async fn sign_in_with(app: tauri::AppHandle, session: &Session) -> Result<Accoun
     .map_err(|e| e.to_string())?;
     // The sheet blocks until the person finishes with it.
     let redirect = tauri::async_runtime::spawn_blocking(move || {
-        app.web_auth().authenticate(&url, auth::SCHEME)
+        app.web_auth().authenticate(&url, callback.url())
     })
     .await
     .map_err(|_| AuthError::Failed("the sign-in sheet stopped".into()).to_string())?;

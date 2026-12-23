@@ -1,5 +1,5 @@
 //! Signing in to Yoke on the phone with Clerk: the OAuth 2.0 authorization-code grant
-//! with PKCE, shown in iOS's sign-in sheet and redirected to the app's own scheme.
+//! with PKCE, shown in iOS's sign-in sheet and redirected to an address only this app takes.
 //! The refresh token lives in the Keychain; the access token only in memory.
 //! Nothing here prints, and errors never carry a token or a response body.
 
@@ -11,9 +11,39 @@ use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
 const SCOPES: &str = "openid profile email offline_access user:org:read";
-/// Where Clerk sends the person back: the app's own URL scheme (its bundle id).
-pub const SCHEME: &str = "is.yoke.ios";
-pub const REDIRECT: &str = "is.yoke.ios://oauth/callback";
+/// "1" in a build whose sign-in may end on yoke.is. Such a build is signed with the entitlement
+/// that lets it claim that address (scripts/ios-project.sh), and Clerk must list the address:
+/// without either, no sign-in on iOS 17.4 or newer finishes.
+pub const HTTPS_CALLBACK: Option<&str> = option_env!("YOKE_IOS_HTTPS_CALLBACK");
+
+/// Where Clerk sends the person back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Callback {
+    /// The app's own URL scheme (its bundle id), which another app could register too.
+    Scheme,
+    /// An address on yoke.is that iOS hands only to this app.
+    Https,
+}
+
+impl Callback {
+    /// `built`: this build's `HTTPS_CALLBACK`. `supported`: whether this iOS takes an https
+    /// callback, asked only of a build that would use one.
+    pub fn pick(built: Option<&str>, supported: impl FnOnce() -> bool) -> Callback {
+        if built == Some("1") && supported() {
+            Callback::Https
+        } else {
+            Callback::Scheme
+        }
+    }
+
+    pub fn url(self) -> &'static str {
+        match self {
+            Callback::Scheme => "is.yoke.ios://oauth/callback",
+            Callback::Https => "https://yoke.is/signed-in/iphone",
+        }
+    }
+}
+
 /// Every sign-in opens this relay's sign-in page first, as the Mac's does: it gives an account
 /// without a team its first one, and asks someone in several which to use, before resuming
 /// Clerk's authorization. The page serves both of Yoke's Clerk instances.
@@ -68,28 +98,25 @@ impl Config {
     }
 }
 
-/// One sign-in attempt's secrets: the PKCE verifier and the state that must come back.
+/// One sign-in attempt: where it ends, and its secrets, the PKCE verifier and the state that must
+/// come back.
 pub struct Attempt {
+    callback: Callback,
     verifier: String,
     state: String,
 }
 
-impl Default for Attempt {
-    fn default() -> Attempt {
-        Attempt::new()
-    }
-}
-
 impl Attempt {
-    pub fn new() -> Attempt {
+    pub fn new(callback: Callback) -> Attempt {
         Attempt {
+            callback,
             verifier: random_b64(32),
             state: random_b64(16),
         }
     }
 
     /// The page the sign-in sheet opens: `relay`'s sign-in page, which resumes this attempt's
-    /// authorization once the person is signed in. The redirect stays the app's own scheme.
+    /// authorization once the person is signed in.
     pub fn url(&self, cfg: &Config, relay: &str) -> String {
         format!(
             "{}/sign-in?resume={}",
@@ -104,7 +131,7 @@ impl Attempt {
             "{}/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
             cfg.issuer,
             enc(&cfg.client_id),
-            enc(REDIRECT),
+            enc(self.callback.url()),
             enc(SCOPES),
             B64.encode(Sha256::digest(self.verifier.as_bytes())),
             self.state
@@ -114,7 +141,7 @@ impl Attempt {
     /// The authorization code from the sheet's redirect, if it is this attempt's.
     pub fn code(&self, redirect: &str) -> Result<String, AuthError> {
         let query = redirect
-            .strip_prefix(REDIRECT)
+            .strip_prefix(self.callback.url())
             .and_then(|rest| rest.strip_prefix('?'))
             .ok_or_else(|| AuthError::Failed("Clerk sent you back to the wrong place".into()))?;
         let param = |name: &str| {
@@ -206,7 +233,7 @@ impl Auth {
         let tokens = self.token(&[
             ("grant_type", "authorization_code"),
             ("code", &code),
-            ("redirect_uri", REDIRECT),
+            ("redirect_uri", attempt.callback.url()),
             ("code_verifier", &attempt.verifier),
         ])?;
         if tokens.refresh_token.as_deref().unwrap_or("").is_empty() {
@@ -509,13 +536,13 @@ mod tests {
     }
 
     fn redirect(a: &Attempt, rest: &str) -> String {
-        format!("{REDIRECT}?state={}&{rest}", enc(&a.state))
+        format!("{}?state={}&{rest}", a.callback.url(), enc(&a.state))
     }
 
     #[test]
     fn the_page_asks_for_a_pkce_code_back_at_the_apps_own_scheme() {
         let cfg = Config::from(Some("https://clerk.yoke.is/"), Some("abc")).unwrap();
-        let a = Attempt::new();
+        let a = Attempt::new(Callback::Scheme);
         let url = dec(a.url(&cfg, SIGN_IN_RELAY).split_once("?resume=").unwrap().1);
         assert!(url.starts_with(
             "https://clerk.yoke.is/oauth/authorize?response_type=code&client_id=abc&"
@@ -530,6 +557,7 @@ mod tests {
     fn every_sign_in_opens_the_relays_sign_in_page_first() {
         let cfg = Config::from(Some("https://clerk.yoke.is/"), Some("abc")).unwrap();
         let a = Attempt {
+            callback: Callback::Scheme,
             verifier: "verifier-1".into(),
             state: "state-1".into(),
         };
@@ -540,6 +568,47 @@ mod tests {
             a.url(&cfg, "https://yoke.is/"),
             "https://yoke.is/sign-in?resume=https%3A%2F%2Fclerk.yoke.is%2Foauth%2Fauthorize%3Fresponse_type%3Dcode%26client_id%3Dabc%26redirect_uri%3Dis.yoke.ios%253A%252F%252Foauth%252Fcallback%26scope%3Dopenid%2520profile%2520email%2520offline_access%2520user%253Aorg%253Aread%26code_challenge%3DxTYRBLTDt1gS3-rw_3FBVafZ0iNg9bZYBbG8fRPvkEs%26code_challenge_method%3DS256%26state%3Dstate-1"
         );
+    }
+
+    #[test]
+    fn only_a_build_made_for_it_on_an_ios_that_takes_it_ends_on_yoke_is() {
+        assert_eq!(Callback::pick(Some("1"), || true), Callback::Https);
+        assert_eq!(Callback::pick(Some("1"), || false), Callback::Scheme);
+        for built in [None, Some(""), Some("0")] {
+            let asked = || panic!("this build never asks iOS");
+            assert_eq!(Callback::pick(built, asked), Callback::Scheme);
+        }
+    }
+
+    #[test]
+    fn a_sign_in_that_ends_on_yoke_is_uses_that_address_throughout() {
+        let (cfg, log) = clerk(good);
+        let a = Attempt::new(Callback::Https);
+        let url = dec(a.url(&cfg, SIGN_IN_RELAY).split_once("?resume=").unwrap().1);
+        assert!(url.contains("&redirect_uri=https%3A%2F%2Fyoke.is%2Fsigned-in%2Fiphone&"));
+        let back = |to: &str, query: &str| format!("{to}?state={}&{query}", enc(&a.state));
+        // An answer at the app's scheme, which another app could have sent, is refused.
+        for elsewhere in [
+            "is.yoke.ios://oauth/callback",
+            "https://yoke.is/signed-in/iphone/x",
+            "https://yoke.is.evil.example/signed-in/iphone",
+        ] {
+            assert!(matches!(
+                a.code(&back(elsewhere, "code=c-1")),
+                Err(AuthError::Failed(_))
+            ));
+        }
+        let here = "https://yoke.is/signed-in/iphone";
+        assert_eq!(
+            a.code(&back(here, "error=access_denied")),
+            Err(AuthError::Cancelled)
+        );
+        let vault = Memory::default();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.finish(&a, &back(here, "code=c-1")).unwrap();
+        assert_eq!(vault.text().as_deref(), Some("rt-1"));
+        assert!(log.lock().unwrap()[0]
+            .contains("redirect_uri=https%3A%2F%2Fyoke.is%2Fsigned-in%2Fiphone"));
     }
 
     #[test]
@@ -555,9 +624,9 @@ mod tests {
 
     #[test]
     fn only_this_attempts_redirect_gives_a_code() {
-        let a = Attempt::new();
+        let a = Attempt::new(Callback::Scheme);
         assert_eq!(a.code(&redirect(&a, "code=c-1")), Ok("c-1".into()));
-        let other = Attempt::new();
+        let other = Attempt::new(Callback::Scheme);
         assert!(matches!(
             a.code(&redirect(&other, "code=c-1")),
             Err(AuthError::Failed(_))
@@ -588,7 +657,7 @@ mod tests {
         let (cfg, log) = clerk(good);
         let vault = Memory::default();
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
-        let a = Attempt::new();
+        let a = Attempt::new(Callback::Scheme);
         let person = auth.finish(&a, &redirect(&a, "code=c-1")).unwrap();
         assert_eq!(
             person,
@@ -650,7 +719,7 @@ mod tests {
         let vault = Memory::default();
         vault.set(b"rt-someone-else").unwrap();
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
-        let a = Attempt::new();
+        let a = Attempt::new(Callback::Scheme);
         assert!(matches!(
             auth.finish(&a, &redirect(&a, "code=c-1")),
             Err(AuthError::Failed(_))
@@ -731,7 +800,7 @@ mod tests {
         let vault = Memory::default();
         vault.set(b"rt-secret").unwrap();
         let mut auth = Auth::new(cfg, Box::new(vault));
-        let a = Attempt::new();
+        let a = Attempt::new(Callback::Scheme);
         let e = auth.finish(&a, &redirect(&a, "code=c")).unwrap_err();
         assert_eq!(e, AuthError::Refused("invalid_client".into()));
         assert!(!e.to_string().contains("rt-secret"));

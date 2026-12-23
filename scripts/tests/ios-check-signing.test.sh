@@ -8,6 +8,7 @@ cd "$(dirname "$0")/../.."
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+unset YOKE_IOS_HTTPS_CALLBACK
 pb=/usr/libexec/PlistBuddy
 mkdir -p "$tmp/bin"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$tmp/bin/xcodebuild"
@@ -30,7 +31,7 @@ app() {
   echo "$dir"
 }
 run() { PATH="$tmp/bin:$PATH" bash scripts/ios-check-signing.sh "$@" 2>&1; }
-# signed NAME [APS]: a production app whose executable is signed ad hoc, with an aps-environment
+# signed NAME [APS] [DOMAIN]: DOMAIN is an associated domain the signature holds beside APS; a production app whose executable is signed ad hoc, with an aps-environment
 # entitlement of APS when given (as the Tauri CLI signs the archived app with the entitlements
 # file as written), with no signature at all when APS is "unsigned", and with Apple's own certificate
 # signature and no entitlements when APS is "apple".
@@ -45,6 +46,8 @@ signed() {
     "") codesign --force -s - "$dir" 2>/dev/null ;;
     *)
       "$pb" -c "Add :aps-environment string $2" "$tmp/$1.entitlements" >/dev/null
+      [ -z "${3:-}" ] || "$pb" -c 'Add :com.apple.developer.associated-domains array' \
+        -c "Add :com.apple.developer.associated-domains:0 string $3" "$tmp/$1.entitlements" >/dev/null
       codesign --force -s - --entitlements "$tmp/$1.entitlements" "$dir" 2>/dev/null
       ;;
   esac
@@ -75,6 +78,13 @@ check "a signed app with the development entitlement fails" \
   "aps-environment is 'development', expected 'production'" "$(run "$(signed dev development)" production 12)"
 out=$(run "$(signed prod production)" production 12)
 refute "a signed app with the production entitlement passes the signature check" "aps-environment is" "$out"
+check "and goes on to the project's settings" "xcodebuild couldn't read the Release settings" "$out"
+refute "nor does it need an associated domain in a build that doesn't use one" "associated domain" "$out"
+check "a build that ends sign-in on yoke.is fails when signing dropped the domain" \
+  "the signed app's associated domain is '', expected 'webcredentials:yoke.is'" \
+  "$(YOKE_IOS_HTTPS_CALLBACK=1 run "$(signed nodomain production)" production 12)"
+out=$(YOKE_IOS_HTTPS_CALLBACK=1 run "$(signed domain production webcredentials:yoke.is)" production 12)
+refute "and passes with it" "associated domain" "$out"
 check "and goes on to the project's settings" "xcodebuild couldn't read the Release settings" "$out"
 out=$(run "$(signed unsigned unsigned)" production 12)
 refute "an unsigned app has no signature to check" "aps-environment is" "$out"

@@ -7,6 +7,7 @@ cd "$(dirname "$0")/../.."
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+unset YOKE_IOS_HTTPS_CALLBACK
 pb=/usr/libexec/PlistBuddy
 mkdir -p "$tmp/bin" "$tmp/repo/scripts"
 cp scripts/ios-project.sh "$tmp/repo/scripts/"
@@ -17,6 +18,10 @@ mkdir -p yoke-ios.xcodeproj yoke-ios_iOS
 echo 'YOKE_APNS_ENVIRONMENT = production;' > yoke-ios.xcodeproj/project.pbxproj
 rm -f yoke-ios_iOS/yoke-ios_iOS.entitlements
 /usr/libexec/PlistBuddy -c 'Add :aps-environment string $(YOKE_APS_ENTITLEMENT)' yoke-ios_iOS/yoke-ios_iOS.entitlements >/dev/null
+if grep -q signing-https-callback.yml project.yml; then
+  /usr/libexec/PlistBuddy -c 'Add :com.apple.developer.associated-domains array' \
+    -c 'Add :com.apple.developer.associated-domains:0 string webcredentials:yoke.is' yoke-ios_iOS/yoke-ios_iOS.entitlements >/dev/null
+fi
 EOF
 chmod +x "$tmp/bin/xcodegen"
 export XCODEGEN_LOG="$tmp/xcodegen.log"
@@ -35,12 +40,25 @@ fresh() {
 }
 aps() { "$pb" -c 'Print :aps-environment' "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" 2>&1; }
 
+domain() { "$pb" -c 'Print :com.apple.developer.associated-domains:0' "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" 2>/dev/null; }
+again() { PATH="$tmp/bin:$PATH" bash "$tmp/repo/scripts/ios-project.sh" 2>&1; }
+
 fresh >/dev/null
 check "the stand-in xcodegen ran" ran "$(cat "$XCODEGEN_LOG")"
 check "a project for every build keeps the setting Xcode expands" '$(YOKE_APS_ENTITLEMENT)' "$(aps)"
 check "signing.yml is included in the spec" "include:" "$(head -1 "$apple/project.yml")"
 fresh --app-store >/dev/null
 check "a project for App Store Connect has production written in the file" production "$(aps)"
+check "a build that ends sign-in at the app's scheme claims no domain" "" "$(domain)"
+YOKE_IOS_HTTPS_CALLBACK=1 fresh --app-store >/dev/null
+check "one that ends it on yoke.is claims that domain" webcredentials:yoke.is "$(domain)"
+check "and keeps the production APNs entitlement" production "$(aps)"
+check "a project made for the domain is refused for a build without it" \
+  "the generated project's associated domain is 'webcredentials:yoke.is', expected '': run npx tauri ios init again" "$(again)"
+fresh >/dev/null
+check "and one made without it for a build that needs it" \
+  "the generated project's associated domain is '', expected 'webcredentials:yoke.is': run npx tauri ios init again" \
+  "$(YOKE_IOS_HTTPS_CALLBACK=1 again)"
 out=$(fresh --app-stor)
 check "an unknown argument is refused" "usage: scripts/ios-project.sh [--app-store]" "$out"
 check "before anything is generated" "" "$(cat "$XCODEGEN_LOG" 2>/dev/null)"

@@ -7,6 +7,8 @@
 # signing off and then signs the archived app with that file as written (tauri-cli 2.13.0,
 # crates/tauri-cli/src/mobile/ios/build.rs), so Xcode never expands $(YOKE_APS_ENTITLEMENT) in it;
 # the export keeps only the entitlements in that signature.
+# With YOKE_IOS_HTTPS_CALLBACK=1, which the Rust build reads too (src-tauri-ios/src/auth.rs), it also
+# merges signing-https-callback.yml, the entitlement for a sign-in that ends on yoke.is.
 set -euo pipefail
 app_store=""
 case "${1:-}" in
@@ -18,7 +20,11 @@ apple="$(cd "$(dirname "$0")/.." && pwd)/src-tauri-ios/gen/apple"
 spec="$apple/project.yml"
 test -f "$spec" || { echo "no $spec: run npx tauri ios init first" >&2; exit 1; }
 if ! grep -q '^include:' "$spec"; then
-  { printf 'include:\n  - ../../signing.yml\n'; cat "$spec"; } > "$spec.tmp"
+  {
+    printf 'include:\n  - ../../signing.yml\n'
+    [ "${YOKE_IOS_HTTPS_CALLBACK:-}" != 1 ] || printf '  - ../../signing-https-callback.yml\n'
+    cat "$spec"
+  } > "$spec.tmp"
   mv "$spec.tmp" "$spec"
 fi
 command -v xcodegen >/dev/null || { echo "xcodegen is missing: brew install xcodegen" >&2; exit 1; }
@@ -26,6 +32,12 @@ command -v xcodegen >/dev/null || { echo "xcodegen is missing: brew install xcod
 grep -q 'YOKE_APNS_ENVIRONMENT = production;' "$apple/yoke-ios.xcodeproj/project.pbxproj" &&
   grep -q 'YOKE_APS_ENTITLEMENT' "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" ||
   { echo "the generated project lacks the APNs settings from signing.yml" >&2; exit 1; }
+domains=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.associated-domains:0' \
+  "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" 2>/dev/null || true)
+want=""
+[ "${YOKE_IOS_HTTPS_CALLBACK:-}" != 1 ] || want=webcredentials:yoke.is
+[ "$domains" = "$want" ] ||
+  { echo "the generated project's associated domain is '$domains', expected '$want': run npx tauri ios init again" >&2; exit 1; }
 if [ -n "$app_store" ]; then
   /usr/libexec/PlistBuddy -c 'Set :aps-environment production' "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements"
 fi

@@ -24,24 +24,39 @@ pub struct WebAuth<R: Runtime> {
 }
 
 impl<R: Runtime> WebAuth<R> {
-    /// Shows `url` and waits for its redirect to `scheme:`. Blocks: call it off the main thread.
-    pub fn authenticate(&self, url: &str, scheme: &str) -> Result<String, WebAuthError> {
+    /// Whether this iOS can end a sign-in on an https address (17.4 or newer). Blocks: call it off
+    /// the main thread.
+    pub fn takes_https(&self) -> bool {
+        #[cfg(target_os = "ios")]
+        {
+            #[derive(serde::Deserialize)]
+            struct Answer {
+                supported: bool,
+            }
+            self.handle
+                .run_mobile_plugin::<Answer>("takesHttps", ())
+                .is_ok_and(|a| a.supported)
+        }
+        #[cfg(not(target_os = "ios"))]
+        false
+    }
+
+    /// Shows `url` and waits for its redirect to `callback`: an address at the app's own scheme,
+    /// or an https one the app is entitled to claim, where `takes_https`. Blocks: call it off the
+    /// main thread.
+    pub fn authenticate(&self, url: &str, callback: &str) -> Result<String, WebAuthError> {
         #[cfg(target_os = "ios")]
         {
             #[derive(serde::Serialize)]
-            #[serde(rename_all = "camelCase")]
             struct Args<'a> {
                 url: &'a str,
-                callback_scheme: &'a str,
+                callback: &'a str,
             }
             #[derive(serde::Deserialize)]
             struct Redirect {
                 url: String,
             }
-            let args = Args {
-                url,
-                callback_scheme: scheme,
-            };
+            let args = Args { url, callback };
             match self
                 .handle
                 .run_mobile_plugin::<Redirect>("authenticate", args)
@@ -55,7 +70,7 @@ impl<R: Runtime> WebAuth<R> {
         }
         #[cfg(not(target_os = "ios"))]
         {
-            let _ = (url, scheme);
+            let _ = (url, callback);
             Err(WebAuthError::Failed(
                 "this sign-in sheet exists only on iOS".into(),
             ))
