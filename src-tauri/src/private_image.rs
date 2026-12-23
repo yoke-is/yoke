@@ -216,7 +216,8 @@ impl Disk for Hdiutil {
                 Ok(()) => return Ok(()),
                 // EBUSY: a program holds a file open there.
                 Err((Some(16), _)) if !force => return Err(Closing::Busy),
-                // Even a forced one gets it for a moment, while macOS itself looks at a volume.
+                // Even a forced one gets it for a moment, while macOS itself looks at a volume. What
+                // is still open after these tries is said to be.
                 Err((Some(16), _)) if tries > 0 => tries -= 1,
                 Err((_, e)) => return Err(Closing::Failed(e)),
             }
@@ -346,19 +347,24 @@ impl Place {
     /// Hold this image for one maker, opener or closer at a time, in this Yoke or another process.
     /// It lets go when dropped, a kill included.
     fn hold(&self) -> Result<Held, String> {
+        self.hold_as("lock", IN_USE)
+    }
+
+    /// Holds the file beside the image that ends in `name`; `taken` is said when another has it.
+    fn hold_as(&self, name: &str, taken: &str) -> Result<Held, String> {
         use std::os::fd::AsRawFd;
         private_folder(self.bundle.parent().expect("in a folder"))?;
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.bundle.with_extension("lock"))
+            .open(self.bundle.with_extension(name))
             .map_err(|e| format!("couldn't hold the image: {e}"))?;
         // SAFETY: flock on a descriptor this function owns.
         match unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } {
             0 => Ok(Held(lock)),
             _ => Err(match std::io::Error::last_os_error() {
-                e if e.kind() == std::io::ErrorKind::WouldBlock => IN_USE.into(),
+                e if e.kind() == std::io::ErrorKind::WouldBlock => taken.into(),
                 e => format!("couldn't hold the image: {e}"),
             }),
         }
@@ -367,6 +373,7 @@ impl Place {
 
 /// A held image. Dropping it lets go at once, also of a copy of the file that a child forked
 /// meanwhile still has.
+#[derive(Debug)]
 struct Held(std::fs::File);
 
 impl Drop for Held {

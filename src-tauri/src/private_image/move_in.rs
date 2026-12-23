@@ -5,7 +5,7 @@
 //!
 //! Files that hold several projects at once, and the tracker, aren't in these lists.
 
-use super::{close, flush, make_until, open, there, Closing, Disk, Keys, Place, State};
+use super::{close, flush, make_until, open, there, Closing, Disk, Held, Keys, Place, State};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +31,9 @@ pub struct Roots<'a> {
 pub struct Source {
     pub from: PathBuf,
     pub to: PathBuf,
+    /// Whether it was there when it was listed. A project needn't have one of each, but one that
+    /// comes or goes later, with its disk say, must not pass for one it never had.
+    found: bool,
 }
 
 /// What belongs to `project` alone and holds its words, for its image. `account` is whose image it
@@ -62,7 +65,11 @@ pub fn project_sources(
         format!("channels/{project}.jsonl"),
         format!("audit/{project}.jsonl"),
     ];
-    let mut yoke = vec![format!("outbox/{project}"), format!("sessions/{project}")];
+    let mut yoke = vec![
+        format!("outbox/{project}"),
+        format!("sessions/{project}"),
+        format!("waiting/{project}"),
+    ];
     yoke.extend(room.map(|r| format!("yoked/projects/{r}.jsonl")));
     let mut all = under(roots.app, "app", app)?;
     all.extend(under(roots.yoke, "yoke", yoke)?);
@@ -93,22 +100,24 @@ fn named(id: &str) -> Result<(), String> {
 }
 
 /// `paths` in the folder `root`, which must be there: a missing one, on a disk that isn't plugged in
-/// say, would pass for a project with no files. So must no folder on the way be a link, which could
-/// lead to files that aren't the project's.
+/// say, would pass for a project with no files. It can be a link, since a person can keep a project
+/// behind one. No folder below it can, since that could lead to files that aren't the project's.
 fn under(
     root: &Path,
     name: &str,
     paths: impl IntoIterator<Item = String>,
 ) -> Result<Vec<Source>, String> {
-    let folder = |at: &Path| match std::fs::symlink_metadata(at) {
-        Ok(is) if is.is_dir() => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && at != root => Ok(false),
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("couldn't look for {}: {e}", at.display()))
-        }
-        _ => Err(format!("{} isn't a folder", at.display())),
+    let not = |at: &Path| format!("{} isn't a folder", at.display());
+    if !root.is_dir() {
+        return Err(not(root));
+    }
+    let folder = |at: &Path| match there(at)? {
+        false => Ok(false),
+        true => match std::fs::symlink_metadata(at) {
+            Ok(is) if is.is_dir() => Ok(true),
+            _ => Err(not(at)),
+        },
     };
-    folder(root)?;
     (paths.into_iter())
         .map(|p| {
             let mut at = root.to_path_buf();
@@ -118,8 +127,10 @@ fn under(
                     break;
                 }
             }
+            let from = root.join(&p);
             Ok(Source {
-                from: root.join(&p),
+                found: there(&from)?,
+                from,
                 to: Path::new(name).join(&p),
             })
         })
@@ -141,18 +152,24 @@ pub enum Step {
     Reopened,
 }
 
-/// How much was copied and found the same.
-#[derive(Debug, PartialEq)]
+/// How much was copied and found the same. While this is kept, no other copy starts in the image, so
+/// what it vouches for stays there: keep it until the files are in use.
+#[derive(Debug)]
 pub struct Copied {
     pub files: usize,
     pub bytes: u64,
+    _held: Held,
 }
 
 /// Copies `sources` of `project` into `place`'s image, made if there is none, then closes it, opens
 /// it again and compares every file with its original. What writes the originals must be stopped
-/// first: one that changed meanwhile fails the copy. The image is left open.
+/// first and stay stopped: a change seen while comparing fails the copy, but one after its own file
+/// was compared isn't seen, so whatever deletes originals compares again.
 ///
-/// A stop anywhere leaves the originals as they were, and the next run starts the copy again.
+/// The image is left open when this succeeds. When it fails it can be open or closed: the caller
+/// closes it. A stop anywhere leaves the originals as they were, and the next run, with the files
+/// listed afresh, starts the copy again. So an original must not be deleted before its copy is in
+/// [`FILES`], which no copy touches. A file's lock in Finder and a folder's own mode aren't kept.
 pub fn copy_in(
     place: &Place,
     keys: &dyn Keys,
@@ -173,6 +190,8 @@ pub(super) fn copy_until(
     stop: &dyn Fn(Step) -> Result<(), String>,
 ) -> Result<Copied, String> {
     named(project)?;
+    let _held = place.hold_as("copying", "files are being copied into the image already")?;
+    unmoved(sources)?;
     match make_until(place, keys, disk, &|_| Ok(()))? {
         State::Closed | State::Open => open(place, keys, disk)?,
         State::KeyMissing => return Err("the image's key isn't in the Keychain".into()),
@@ -186,6 +205,7 @@ pub(super) fn copy_until(
             return Err(format!("{} is in the image already", s.to.display()));
         }
     }
+    unmoved(sources)?;
     let incoming = place.at.join(INCOMING).join(project);
     if there(&incoming)? {
         std::fs::remove_dir_all(&incoming)
@@ -195,12 +215,10 @@ pub(super) fn copy_until(
 
     let failed = |e| format!("couldn't write in the image: {e}");
     std::fs::create_dir_all(&incoming).map_err(failed)?;
-    for s in sources {
-        if there(&s.from)? {
-            let to = incoming.join(&s.to);
-            std::fs::create_dir_all(to.parent().expect("in a folder")).map_err(failed)?;
-            copy(&s.from, &to)?;
-        }
+    for s in sources.iter().filter(|s| s.found) {
+        let to = incoming.join(&s.to);
+        std::fs::create_dir_all(to.parent().expect("in a folder")).map_err(failed)?;
+        copy(&s.from, &to)?;
     }
     flush(&place.at.join(INCOMING))
         .and_then(|()| std::fs::File::open(&place.at)?.sync_all())
@@ -213,7 +231,25 @@ pub(super) fn copy_until(
 
     open(place, keys, disk)?;
     stop(Step::Reopened)?;
-    compare(&incoming, sources)
+    let sizes = compare(&incoming, sources)?;
+    Ok(Copied {
+        files: sizes.len(),
+        bytes: sizes.iter().sum(),
+        _held,
+    })
+}
+
+/// Whether what was there when `sources` were listed still is, and nothing else came.
+fn unmoved(sources: &[Source]) -> Result<(), String> {
+    for s in sources {
+        if there(&s.from)? != s.found {
+            return Err(format!(
+                "{} came or went after the files were listed",
+                s.from.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Closes the image without cutting anyone off. macOS itself can look at new files for a moment, so
@@ -244,10 +280,35 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
         }
         Ok(())
     } else if kind.is_file() {
-        std::fs::copy(from, to).map(drop).map_err(failed)
+        std::fs::copy(from, to).map_err(failed)?;
+        unlock(to).map_err(failed)
     } else {
         Err(format!("{} isn't a file or a folder", from.display()))
     }
+}
+
+/// Takes off a lock set in Finder, which is copied with the file and would keep the copy from being
+/// cleared.
+#[cfg(target_os = "macos")]
+fn unlock(copy: &Path) -> std::io::Result<()> {
+    use std::os::macos::fs::MetadataExt;
+    use std::os::unix::ffi::OsStrExt;
+    let flags = std::fs::symlink_metadata(copy)?.st_flags();
+    let open = flags & !(libc::UF_IMMUTABLE | libc::UF_APPEND);
+    if open == flags {
+        return Ok(());
+    }
+    let path = std::ffi::CString::new(copy.as_os_str().as_bytes())?;
+    // SAFETY: `path` is a string that ends in a zero byte and outlives the call.
+    match unsafe { libc::chflags(path.as_ptr(), open) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn unlock(_: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Every file and folder in `path`, by its path from `base`: a file's size and SHA-256, none for a folder.
@@ -273,23 +334,21 @@ fn list(path: &Path, base: &Path, all: &mut Listing) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the copy in `incoming` holds what `sources` hold now, no more and no less.
-fn compare(incoming: &Path, sources: &[Source]) -> Result<Copied, String> {
+/// The size of each file in `incoming`, when it holds what `sources` hold now, no more and no less.
+fn compare(incoming: &Path, sources: &[Source]) -> Result<Vec<u64>, String> {
     let (mut theirs, mut ours) = (Listing::new(), Listing::new());
     for s in sources {
         list(&s.from, &s.to, &mut theirs)?;
         list(&incoming.join(&s.to), &s.to, &mut ours)?;
     }
+    // After reading them: a disk that went meanwhile would leave both sides without its files.
+    unmoved(sources)?;
     let differs = (theirs.keys().chain(ours.keys())).find(|p| theirs.get(*p) != ours.get(*p));
-    if let Some(path) = differs {
-        return Err(format!(
+    match differs {
+        Some(path) => Err(format!(
             "{} in the image isn't the same as its original",
             path.display()
-        ));
+        )),
+        None => Ok(ours.values().flatten().map(|(size, _)| *size).collect()),
     }
-    let files: Vec<u64> = ours.values().flatten().map(|(size, _)| *size).collect();
-    Ok(Copied {
-        files: files.len(),
-        bytes: files.iter().sum(),
-    })
 }

@@ -24,7 +24,7 @@ pub(super) fn read(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// The files that belong to project `p-1` alone, and where each is in the image.
-const OWN: [(&str, &str); 19] = [
+const OWN: [(&str, &str); 20] = [
     ("data/threads/p-1.jsonl", "app/threads/p-1.jsonl"),
     (
         "data/threads/agent-audit/p-1.json",
@@ -66,6 +66,7 @@ const OWN: [(&str, &str); 19] = [
         "yoke/sessions/p-1/ann/inbox/a.json",
         "yoke/sessions/p-1/ann/inbox/a.json",
     ),
+    ("yoke/waiting/p-1/ann/1-a.md", "yoke/waiting/p-1/ann/1-a.md"),
     (
         "yoke/yoked/projects/room-1.jsonl",
         "yoke/yoked/projects/room-1.jsonl",
@@ -110,6 +111,10 @@ pub(super) fn originals(dir: &Path) -> Vec<Source> {
     // Big enough to cross the image's bands, with a last line a kill cut short.
     let chat = "{\"text\":\"private words\"}\n".repeat(500_000) + "{\"text\":\"pri";
     std::fs::write(dir.join("mac/data/threads/p-1.jsonl"), chat).unwrap();
+    listed(dir)
+}
+
+fn listed(dir: &Path) -> Vec<Source> {
     with_roots(dir, |r| project_sources(r, "p-1", "acct-1", Some("room-1"))).unwrap()
 }
 
@@ -139,7 +144,7 @@ fn a_projects_own_files_are_copied_whole_and_nothing_elses() {
     let sources = originals(d.path());
     let before = contents(d.path());
     let copied = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
-    assert_eq!(copied.files, 19);
+    assert_eq!(copied.files, 20);
     let want = as_copied(&before);
     assert_eq!(
         copied.bytes,
@@ -197,12 +202,13 @@ fn a_copy_killed_at_any_step_leaves_the_originals_and_starts_again() {
             }
         };
         let done = copy_until(&p, &keys, &disk, "p-1", &sources, &kill);
-        assert_eq!(done, Err("killed".into()), "{at:?}");
+        assert_eq!(done.unwrap_err(), "killed", "{at:?}");
         assert_eq!(contents(d.path()), before, "{at:?}");
         // A file gone from the originals by then is gone from the copy too.
         std::fs::remove_file(d.path().join("mac/data/memory/p-1.json")).unwrap();
+        let sources = listed(d.path());
         let copied = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
-        assert_eq!(copied.files, 18, "{at:?}");
+        assert_eq!(copied.files, 19, "{at:?}");
         assert!(!p.at.join("incoming/p-1/app/memory/p-1.json").exists());
     }
 }
@@ -211,6 +217,13 @@ fn a_copy_killed_at_any_step_leaves_the_originals_and_starts_again() {
 fn an_original_that_changed_meanwhile_or_a_copy_that_came_out_wrong_fails_by_name() {
     type Change<'a> = &'a dyn Fn(&Path, &Place);
     let changes: [(&str, Change); 4] = [
+        // As long as before, so only its bytes tell.
+        ("app/channels/p-1.json", &|_, p| {
+            let at = p.at.join("incoming/p-1/app/channels/p-1.json");
+            let mut bytes = std::fs::read(&at).unwrap();
+            bytes[0] ^= 1;
+            std::fs::write(at, bytes).unwrap()
+        }),
         ("app/threads/p-1.jsonl", &|mac, _| {
             std::fs::write(mac.join("data/threads/p-1.jsonl"), "one more line").unwrap()
         }),
@@ -219,9 +232,6 @@ fn an_original_that_changed_meanwhile_or_a_copy_that_came_out_wrong_fails_by_nam
         }),
         ("app/audit/p-1.jsonl", &|_, p| {
             std::fs::write(p.at.join("incoming/p-1/app/audit/p-1.jsonl"), "bad").unwrap()
-        }),
-        ("app/rooms/p-1.json", &|mac, _| {
-            std::fs::remove_file(mac.join("data/rooms/p-1.json")).unwrap()
         }),
     ];
     for (name, change) in changes {
@@ -279,13 +289,17 @@ fn an_image_a_program_is_using_isnt_closed_under_it() {
 #[test]
 fn an_id_that_could_name_a_whole_folder_is_refused() {
     let (d, keys, disk, p) = stand_ins();
+    originals(d.path());
     with_roots(d.path(), |r| {
         for bad in ["", "..", "a/b", ".hidden"] {
-            assert!(project_sources(r, bad, "acct-1", None).is_err(), "{bad}");
-            assert!(project_sources(r, "p-1", bad, None).is_err(), "{bad}");
-            assert!(project_sources(r, "p-1", "acct-1", Some(bad)).is_err());
-            assert!(direct_sources(r, bad).is_err(), "{bad}");
-            assert!(copy_in(&p, &keys, &disk, bad, &[]).is_err(), "{bad}");
+            let all = [
+                project_sources(r, bad, "acct-1", None).unwrap_err(),
+                project_sources(r, "p-1", bad, None).unwrap_err(),
+                project_sources(r, "p-1", "acct-1", Some(bad)).unwrap_err(),
+                direct_sources(r, bad).unwrap_err(),
+                copy_in(&p, &keys, &disk, bad, &[]).unwrap_err(),
+            ];
+            assert_eq!(all, [(); 5].map(|_| format!("{bad:?} can't name a file")));
         }
     });
 }
@@ -323,4 +337,94 @@ fn a_link_on_the_way_to_a_file_is_refused_by_name() {
     std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
     let why = with_roots(d.path(), |r| project_sources(r, "p-1", "acct-1", None)).unwrap_err();
     assert_eq!(why, format!("{} isn't a folder", linked.display()));
+}
+
+#[test]
+fn a_projects_folder_that_is_itself_a_link_is_followed_and_a_broken_one_refused() {
+    let (d, keys, disk, p) = stand_ins();
+    originals(d.path());
+    let (code, disk2) = (d.path().join("mac/code"), d.path().join("other-disk"));
+    std::fs::rename(&code, &disk2).unwrap();
+    std::os::unix::fs::symlink(&disk2, &code).unwrap();
+    let sources = || with_roots(d.path(), |r| project_sources(r, "p-1", "acct-1", None));
+    copy_in(&p, &keys, &disk, "p-1", &sources().unwrap()).unwrap();
+    let canvas = "incoming/p-1/folder/.yoke/canvas/b-1/c.excalidraw";
+    assert!(p.at.join(canvas).exists());
+    std::fs::rename(&disk2, d.path().join("unplugged")).unwrap();
+    let why = sources().unwrap_err();
+    assert_eq!(why, format!("{} isn't a folder", code.display()));
+}
+
+#[test]
+fn files_that_vanish_after_they_were_listed_fail_the_copy_and_keep_an_earlier_one() {
+    for at in [
+        None,
+        Some(Step::Opened),
+        Some(Step::Copied),
+        Some(Step::Reopened),
+    ] {
+        let (d, keys, disk, p) = stand_ins();
+        let sources = originals(d.path());
+        copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
+        let earlier = read(&p.at.join("incoming/p-1"));
+        let (code, away) = (d.path().join("mac/code"), d.path().join("unplugged"));
+        let unplug = |s: Option<Step>| {
+            if s == at {
+                std::fs::rename(&code, &away).unwrap();
+            }
+        };
+        unplug(None);
+        let done = copy_until(&p, &keys, &disk, "p-1", &sources, &|s| {
+            unplug(Some(s));
+            Ok(())
+        });
+        let gone = code.join(".yoke/canvas");
+        let why = format!(
+            "{} came or went after the files were listed",
+            gone.display()
+        );
+        assert_eq!(done.unwrap_err(), why, "{at:?}");
+        if matches!(at, None | Some(Step::Opened)) {
+            assert_eq!(read(&p.at.join("incoming/p-1")), earlier, "{at:?}");
+        }
+    }
+}
+
+#[test]
+fn no_second_copy_starts_in_an_image_while_a_first_is_vouched_for() {
+    let (d, keys, disk, p) = stand_ins();
+    let sources = originals(d.path());
+    let first = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
+    for project in ["p-1", "p-2"] {
+        let why = copy_in(&p, &keys, &disk, project, &sources).unwrap_err();
+        assert_eq!(why, "files are being copied into the image already");
+    }
+    assert_eq!(read(&p.at.join("incoming/p-1")).len(), first.files);
+    // Opening and closing it is still free to happen.
+    close(&p, &disk, false).unwrap();
+    open(&p, &keys, &disk).unwrap();
+    drop(first);
+    copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_file_locked_in_finder_doesnt_stop_the_next_copy() {
+    let (d, keys, disk, p) = stand_ins();
+    let sources = originals(d.path());
+    let locked = d.path().join("mac/data/library/p-1/files/a.pdf");
+    let flags = |flag: &str| {
+        let done = std::process::Command::new("/usr/bin/chflags")
+            .arg(flag)
+            .arg(&locked)
+            .status();
+        assert!(done.unwrap().success());
+    };
+    flags("uchg");
+    let twice = [(); 2].map(|_| copy_in(&p, &keys, &disk, "p-1", &sources).map(|c| c.files));
+    // Still locked itself.
+    let kept = std::fs::write(&locked, "x").is_err();
+    flags("nouchg");
+    assert_eq!(twice, [Ok(20), Ok(20)]);
+    assert!(kept);
 }
