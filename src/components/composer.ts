@@ -6,7 +6,7 @@ import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
 import { andList } from "../addAgent";
-import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
+import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage, threadTurns } from "../chat";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
@@ -584,7 +584,8 @@ function label(b: Built, p: Project) {
   // With no agent named, a message in a project on the server is to its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
-  const whom = answered?.source.startsWith("reply|") ? ` to ${answered.from}` : "";
+  // A helper's answer has the helper's name on it, but a reply goes to whoever was asked first.
+  const whom = answered?.source.startsWith("reply|") ? ` to ${threadTurns(p.id).find((t) => t.id === answered.id)?.label || answered.from}` : "";
   b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
@@ -723,8 +724,11 @@ function draftFor(p: Project, key: string, edit: (draft: string) => string) {
   const id = key.split("#")[0];
   const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
   const about = root ? sourceAt(chat.threads.get(p.id) ?? [], key) : null;
-  if (about && !about.source.startsWith("message|")) {
-    chooseReply(heldAt(p.id, root), about);
+  if (root) {
+    const held = heldAt(p.id, root);
+    if (about && !about.source.startsWith("message|")) chooseReply(held, about);
+    // As a press of Reply does, this replaces what an earlier one left chosen there.
+    else clearReply(held);
     if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
   }
   if (root && placeOf(p.id) !== root) {

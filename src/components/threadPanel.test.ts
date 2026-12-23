@@ -315,7 +315,34 @@ describe("the thread panel", () => {
       expect(quoted).toMatchObject({ id: "a", source: "reply|a|a.md" });
       expect(quoted).not.toHaveProperty("thread");
     }
-    // A person's own words quoted are no answer to an agent.
+    // The same for an answer a reviewer edited, and one a helper wrote.
+    chat.threads.set("p", [...events,
+      { type: "posted", id: "o", at: 6, file: "o.md", text: "Ship Monday.\n\n_Reviewer edit: wrong day_\n\n**Original reply**\n\nShip Friday." },
+      { type: "sent", id: "h", at: 7, text: "Which day?", to: "k", label: "AD", author: { role: "host", kind: "host", name: "You" } },
+      { type: "reply", id: "h", at: 8, file: "h.md", seq: null, is_final: true, text: "Monday.", from: "Grok" },
+    ] as never);
+    draw();
+    const { replyTo } = await import("./composer");
+    const { sourceAt } = await import("../replySources");
+    for (const [key, source] of [["o#0", "posted|o"], ["h#0", "reply|h|h.md"]]) {
+      for (const stage of [
+        () => writeDecisionChange(p as never, key, "Ship Monday"),
+        () => replyQuoting(p as never, "Monday.", key),
+        () => { replyTo(p as never, sourceAt(chat.threads.get("p")!, key)!); write("My choice: "); },
+      ]) {
+        await to(key[0]);
+        // The helper's name stays on its words; the message goes to whoever was asked first.
+        if (key === "h#0") expect(box().placeholder).toMatch(/^Reply to AD…/);
+        const answered = await press(stage, wait);
+        expect(answered).toMatchObject({ id: key[0], source });
+        expect(answered).not.toHaveProperty("thread");
+      }
+    }
+    // A person's own words quoted are no answer to an agent, even one chosen there before.
+    await to(null);
+    replyTo(p as never, sourceAt(chat.threads.get("p")!, "a#0")!);
+    app.render();
+    await flush();
     await to(null);
     expect(await press(() => replyQuoting(p as never, "Nice", "b"), "@Lee look")).toMatchObject({ thread: true });
   });

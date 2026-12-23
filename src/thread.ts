@@ -68,6 +68,10 @@ export function talkIn(events: ChatEvent[]): { talk: ChatEvent[]; at: readonly n
 /** The event each drawn message's or reply's words came from, which `readPart` keeps its readings by. */
 const behind = new WeakMap<ReplyPart | Turn, ChatEvent>();
 
+/** The event a drawn message or reply is, whatever a reviewer's edit or a published page put in place
+ *  of its words. */
+export const eventOf = (r: ReplyPart | Turn): ChatEvent | undefined => behind.get(r);
+
 /** `readOnce` for a message or a reply as the chat draws it. */
 export const readPart = <T>(r: ReplyPart | Turn, what: string, read: (text: string) => T): T => readOnce(behind.get(r) ?? r, r.text, what, read);
 
