@@ -616,6 +616,23 @@ describe("the Memory view", () => {
       expect(memoryView(p).querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe(saved[0].text);
     });
 
+    it("scrolls to a pill's memory once while it is old, then opens it for editing", async () => {
+      const { render } = await import("../app");
+      const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+      vi.mocked(render).mockImplementation(() => document.body.replaceChildren(memoryView(p)));
+      try {
+        focusMemory("crawl-cap");
+        document.body.replaceChildren(memoryView(p));
+        await flush();
+        expect(document.querySelector('[data-id="mem:crawl-cap"]')!.textContent).toContain("Cap it at 9x");
+        expect(scroll).toHaveBeenCalledTimes(1);
+        answer();
+        await flush();
+        expect(document.querySelector('.mem-edit[data-id="mem:crawl-cap"] textarea')).not.toBeNull();
+        expect(scroll).toHaveBeenCalledTimes(2);
+      } finally { vi.mocked(render).mockReset(); scroll.mockRestore(); }
+    });
+
     it("keeps showing it, and says why, when the new read fails", async () => {
       listFails = true;
       try {

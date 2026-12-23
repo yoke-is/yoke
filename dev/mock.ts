@@ -103,6 +103,7 @@
 //                       bar's member circles, room reads and the Share dialog also need relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
 //   memory=sessions     agents' terminal sessions can't be kept on this Mac
+//   slowmemories        saved memories take 20 s to read, with a copy from the last launch (all but one)
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
