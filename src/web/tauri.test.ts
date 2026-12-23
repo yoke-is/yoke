@@ -427,6 +427,14 @@ describe('projects on the server', () => {
     return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
 
+  it("passes on which of the person's own addresses can't use an invite", async () => {
+    const f = await serverBridge();
+    f.net.list = async () => ({ projects: [], invites: [], uncounted: ['alice@acme.example'] });
+    try {
+      expect(await f.bridge.invoke('web_invites', {})).toEqual({ invites: [], failed: false, uncounted: ['alice@acme.example'] });
+    } finally { f.end(); }
+  });
+
   it('opens a joined project from the answer itself, whatever an older list still says', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const f = await serverBridge();
