@@ -162,6 +162,37 @@ it("hides an imported handle only whole, and never the host's own name given by 
     expect(view.tasks(ctx("full")).tasks.map((t) => t.id)).toEqual(["yoke-26fvy.1", "yoke-26fvy.2"]);
   }));
 
+it("hides an imported first.last handle as the full name it stands for, in text and in a task's id", () =>
+  withLog((log) => {
+    people(log);
+    imported(log, [{ id: "yoke-1", title: "Ask Priya Natarajan", created_by: "priya.natarajan" }, { id: "priya_natarajan.1", title: "Hers" }]);
+    log.post({ user: HOST }, rid(), { text: "Priya Natarajan and priya_natarajan say yoke" }, () => true);
+    const view = new StreamView(log, "s1");
+    const said = view.messages(ctx("full"), "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text;
+    expect(said).toBe("\uE000n16\uE001 and \uE000n16\uE001 say yoke");
+    expect(everything(view, ctx("full"))).not.toMatch(/natarajan/i);
+    expect(view.tasks(ctx("full")).tasks.map((t) => t.id)).toEqual(["yoke-1", undefined]);
+  }));
+
+it("sends an id that ends in a separator, unless a name is in it", () =>
+  withLog((log) => {
+    people(log);
+    imported(log, [{ id: "yoke-26fvy.4.", title: "Dot" }, { id: "abc-", title: "Dash" }, { id: "dana_example_", title: "Named" }]);
+    expect(new StreamView(log, "s1").tasks(ctx("full")).tasks.map((t) => t.id)).toEqual(["yoke-26fvy.4.", "abc-", undefined]);
+  }));
+
+it("withholds a later change to a task whose id is a name, which only the event's ref carries", () =>
+  withLog((log) => {
+    people(log);
+    imported(log, [{ id: "dana.example", title: "Named" }]);
+    log.changeTask({ user: HOST }, "dana.example", { priority: 1 });
+    const view = new StreamView(log, "s1");
+    const last = view.since(ctx("full"), 0).events.at(-1)!;
+    expect(last).toMatchObject({ kind: "task", withheld: true, data: {} });
+    expect(last).not.toHaveProperty("ref");
+    expect(view.since(ctx("none"), 0).events.at(-1)).toMatchObject({ kind: "task", ref: "dana.example" });
+  }));
+
 it("hides a member whose name holds a placeholder delimiter or a marker", () =>
   withLog((log) => {
     const odd = [host, { id: "user_a", name: "Da\uE000na Example", role: "viewer" }, { id: "user_b", name: "Rowan <!-- yoke:x --> Fakename", role: "viewer" }];

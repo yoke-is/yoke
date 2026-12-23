@@ -127,7 +127,8 @@ export class Projection {
     if (!ok(value)) throw new Withheld("bad shape");
     const v = value as string;
     if (this.level === "none" || VOCABULARY.has(v) || MINTED.test(v)) return v;
-    if (this.text(v) !== v || this.text(v.replace(/[_.-]+/g, " ")) !== v.replace(/[_.-]+/g, " ")) throw new Withheld("hidden in a value");
+    const apart = v.replace(/[_.-]+/g, " ").trim();
+    if (this.text(v) !== v || this.text(apart) !== apart) throw new Withheld("hidden in a value");
     return v;
   }
 
@@ -466,7 +467,8 @@ export class StreamView {
     for (const m of ctx.members) if (m.id !== ctx.host.id) this.named.people.add(m.name);
     // An import's names don't say which are agents. One the creator named is, so the words of its
     // name stay in view. One with no space is a handle, a person's or an agent's, so it is hidden
-    // only whole: `yoke-old` hides neither `yoke` nor a project id that starts with it. One that is
+    // only whole, however its words are joined: `yoke-old` hides `yoke old`, but neither `yoke` nor a
+    // project id that starts with it, and `first.last` hides that person's full name. One that is
     // the host's first name or handle is the host's own, under another tracker's name.
     const agents = new Set([...this.named.agents].map(bare));
     const hostWords = clean(ctx.host.name).toLowerCase().split(/\s+/).filter(Boolean);

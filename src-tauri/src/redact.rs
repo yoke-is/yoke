@@ -594,7 +594,7 @@ fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)
 const NAMES_LIMIT: usize = 10 * (1 << 20);
 
 /// The forms of the known people's names to hide: each full name and first
-/// name, and each of `whole` as written, longest first, without the host's or an agent's, without most case
+/// name, and each of `whole` with its words joined any way, longest first, without the host's or an agent's, without most case
 /// duplicates and without any that hold no letter or digit.
 fn name_forms(people: &People) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
@@ -614,6 +614,15 @@ fn name_forms(people: &People) -> Vec<String> {
         let name = name.trim();
         forms.push(name.to_string());
         forms.extend(crate::mention::handles(name).into_iter().take(1));
+        // The same words joined another way: `first.last` is often someone's full name.
+        let words: Vec<&str> = name
+            .trim_start_matches('@')
+            .split(['.', '_', '-'])
+            .filter(|w| !w.is_empty())
+            .collect();
+        if words.len() > 1 {
+            forms.extend([" ", ".", "_", "-"].map(|joint| words.join(joint)));
+        }
     }
     forms.retain(|f| {
         f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
@@ -1224,6 +1233,34 @@ mod tests {
                 placeholder(Kind::Person, 8)
             )
         );
+    }
+
+    #[test]
+    fn a_handle_of_several_words_is_hidden_however_they_are_joined() {
+        let people = People {
+            whole: vec![
+                "priya.natarajan".into(),
+                "yoke-old".into(),
+                "hollis_q".into(),
+            ],
+            host: Some("Hollis Q".into()),
+            ..people()
+        };
+        let hidden = placeholder(Kind::Person, "priya.natarajan".len());
+        for said in [
+            "Priya Natarajan",
+            "priya_natarajan",
+            "priya-natarajan",
+            "@priya.natarajan",
+        ] {
+            let at = if said.starts_with('@') { "@" } else { "" };
+            let out = redact(&format!("{said} said so"), Level::Full, &people);
+            assert_eq!(out, format!("{at}{hidden} said so"), "{said}");
+        }
+        // One of its words alone, a longer word and the host's own name stay.
+        for said in ["yoke is fine", "yoke older", "Hollis Q said so"] {
+            assert_eq!(redact(said, Level::Full, &people), said);
+        }
     }
 
     #[test]
