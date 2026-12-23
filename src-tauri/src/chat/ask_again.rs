@@ -282,6 +282,17 @@ impl Threads {
             self,
             false,
         )?;
+        // The new ticket has the words now, so a usage limit's reset doesn't send the old one's again.
+        if let (true, Some(old), Some(new)) = (resent, &ticket, sent.ticket_id()) {
+            let route = crate::limit_move::TicketRoute {
+                ticket: new,
+                cook: agent,
+                at: now,
+            };
+            if let Err(e) = crate::limit_move::record_ticket_move(bridge.store(), to, old, route) {
+                eprintln!("yoke: couldn't record that {message} went again: {e}");
+            }
+        }
         // A retry is Yoke's doing, not the person's: it never counts as them writing.
         let author = match retry {
             Some(_) => notice,
@@ -405,6 +416,40 @@ mod tests {
             let thread = s.threads.load(&s.project.id).unwrap();
             assert!(thread.contains(&e), "{status}");
             assert_eq!(sends(&thread), 1, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_message_asked_again_while_its_agent_is_on_a_limit_is_not_sent_once_more_at_the_reset() {
+        let limit = "rate_limit: You've hit your weekly limit";
+        for asked in [false, true] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            let says = |tickets: &[(&str, &str)]| {
+                let tickets: Vec<_> = (tickets.iter())
+                    .map(|(id, status)| {
+                        serde_json::json!({"id": id, "full_id": id, "cook": "sous",
+                            "status": status, "text": "Fix the login page"})
+                    })
+                    .collect();
+                let status = serde_json::json!({
+                    "agents": [{"agent": {"name": "sous", "role": "sous", "paused": limit}}],
+                    "tickets": tickets,
+                    "reports": [{"ticket": "t0", "cook": "sous", "outcome": "paused", "text": limit}],
+                });
+                std::fs::write(s.rig.dir.path().join("status.json"), status.to_string()).unwrap();
+            };
+            says(&[("t0", "paused")]);
+            if asked {
+                assert!(resent(&ask(&s).unwrap()));
+                says(&[("t0", "paused"), ("t1", "queued")]);
+            }
+            crate::limit_move::release_for_test(&s.rig.bridge, &s.project.id, "sous").unwrap();
+            assert!(s.rig.calls().iter().any(|c| c[0] == "release"));
+            let sent = tickets(&s);
+            assert_eq!(sent.len(), 1, "asked again: {asked}, {sent:?}");
+            let by_the_reset = sent[0].contains("Your usage limit reset.");
+            assert_eq!(by_the_reset, !asked, "{sent:?}");
         }
     }
 

@@ -1339,7 +1339,8 @@ pub(crate) fn ticket_route(store: &Store, project: &str, original: &str) -> Opti
     None
 }
 
-/// The reported ids of `project`'s tickets that moves have handed to a replacement.
+/// The reported ids of `project`'s tickets that have gone again as a new ticket: a move's, a
+/// reset's, or a message asked again.
 fn handed_over(store: &Store, project: &str) -> Result<BTreeSet<String>> {
     let all: TicketRoutes = read_json(&store.dir().join(TICKET_ROUTES))?.unwrap_or_default();
     Ok(all
@@ -2074,6 +2075,29 @@ pub struct Live<'a> {
     /// Where a release that couldn't give an agent back its message says so to the host; none
     /// in tests that don't look.
     pub threads: Option<&'a crate::chat::Threads>,
+}
+
+/// Resume `cook` as the watcher does once its limit has reset.
+#[cfg(test)]
+pub(crate) fn release_for_test(b: &KitchenBridge, project: &str, cook: &str) -> Result<()> {
+    let stop = crate::stop::Stop::load(b.store().dir());
+    let live = Live {
+        b,
+        stop: &stop,
+        threads: None,
+    };
+    live.release(&Cook {
+        project: project.into(),
+        name: cook.into(),
+        backend: None,
+        account: None,
+        paused: Some("rate_limit".into()),
+        active: None,
+        running: false,
+        owner: None,
+        lead_stays: false,
+        kept: false,
+    })
 }
 
 impl Mover for Live<'_> {
