@@ -284,20 +284,42 @@ pub struct ReportError {
     message: String,
 }
 
+/// Send `report`; its ticket's secret link. One filed from Help's card, under the message `help`,
+/// is kept on this Mac too. The ticket is made whether or not that works, so a failure is only
+/// logged, and the window finds the link missing from `help_tickets`.
 #[tauri::command]
 pub async fn report_send<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     report: Report,
+    help: Option<String>,
 ) -> Result<String, ReportError> {
     let version = app.package_info().version.to_string();
     let body = ticket_body(&report, &version, &os_line());
     // one-shot: sends the report the person pressed Send on
-    tauri::async_runtime::spawn_blocking(move || post_ticket(body))
-        .await
-        .map_err(|e| ReportError {
-            kind: "network".into(),
-            message: e.to_string(),
-        })?
+    tauri::async_runtime::spawn_blocking(move || {
+        let link = post_ticket(body)?;
+        if let Some(message) = help {
+            let dir = crate::store::Store::default_dir();
+            if let Err(e) = crate::help_tickets::keep(&dir, &message, &link) {
+                eprintln!("yoke: couldn't keep the link of a ticket filed from Help: {e}");
+            }
+        }
+        Ok(link)
+    })
+    .await
+    .map_err(|e| ReportError {
+        kind: "network".into(),
+        message: e.to_string(),
+    })?
+}
+
+/// The links of the tickets filed from Help's card on this Mac, by the message each is under.
+#[tauri::command]
+pub fn help_tickets() -> Result<std::collections::BTreeMap<String, Vec<String>>, ReportError> {
+    crate::help_tickets::kept(&crate::store::Store::default_dir()).map_err(|e| ReportError {
+        kind: "unreadable".into(),
+        message: e.to_string(),
+    })
 }
 
 /// POST the ticket; Ok is the ticket's secret link. A refusal carries the API's error code as its kind.

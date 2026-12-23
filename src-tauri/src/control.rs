@@ -3972,6 +3972,15 @@ mod tests {
     }
 
     #[test]
+    fn a_help_tickets_link_doesnt_reach_the_phone() {
+        let secret = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sent = phone_text(&format!(
+            "Filed. Your ticket is at https://yoke.is/support/t/#{secret}. The Yoke team replies."
+        ));
+        assert!(!sent.contains(secret), "{sent}");
+    }
+
+    #[test]
     fn a_tasks_ids_reach_the_phone_as_they_are_however_long() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());

@@ -6505,7 +6505,8 @@ fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Val
 
 /// An event as the room gets it, small enough for one frame: an oversized context is left
 /// out, then an overlong text cut, each saying so. None if even that won't fit. A message's
-/// kitchen ticket id is the host's own bookkeeping and stays on the Mac.
+/// kitchen ticket id is the host's own bookkeeping and stays on the Mac, and so does the link of a
+/// support ticket the host filed from Help.
 fn fit_event(mut e: Event) -> Option<Event> {
     if let Event::Posted { file, text, .. } = &mut e {
         // Saved delivery notes from earlier builds may still contain host diagnostics.
@@ -6519,6 +6520,15 @@ fn fit_event(mut e: Event) -> Option<Event> {
     }
     if let Event::Sent { ticket, .. } = &mut e {
         *ticket = None;
+    }
+    // A ticket's link is for whoever filed it.
+    if let Event::Bot {
+        alias, role, text, ..
+    } = &mut e
+    {
+        if alias == "help" && role == "bot" {
+            *text = crate::help_tickets::without_links(text);
+        }
     }
     let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
     if size(&e) <= MAX_PLAIN {
@@ -9589,6 +9599,33 @@ pub(crate) mod tests {
             serde_json::from_value(serde_json::json!({"name": "eng", "owner": "someone else"}))
                 .unwrap();
         assert_eq!(a.owner, None);
+    }
+
+    #[test]
+    fn a_help_tickets_link_stays_on_the_mac_that_filed_it() {
+        let link = "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+        let line = |alias: &str, role: &str| Event::Bot {
+            id: "m1".into(),
+            at: 1,
+            alias: alias.into(),
+            role: role.into(),
+            from: "Help".into(),
+            text: format!("Filed. Your ticket is at {link}. The Yoke team replies by email."),
+            author: Default::default(),
+        };
+        let Some(Event::Bot { text, .. }) = fit_event(line("help", "bot")) else {
+            panic!("the line still goes")
+        };
+        assert_eq!(
+            text,
+            "Filed. Your ticket is at a private link. The Yoke team replies by email."
+        );
+        // What a person writes goes as they wrote it.
+        assert_eq!(
+            fit_event(line("help", "me")),
+            Some(line("help", "me")),
+            "a person's own words"
+        );
     }
 
     #[test]

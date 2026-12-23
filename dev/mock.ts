@@ -1080,6 +1080,15 @@ if (params.has("bigthread")) {
   heldThreads.set(seed[0].id, events);
 }
 const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
+/** As help_tickets.rs: the link of a ticket filed from Help's card, kept over a reload. */
+function keepHelpTicket(message: string | undefined, url: string): string {
+  if (message) {
+    const all = JSON.parse(localStorage.getItem("yoke-mock-help-tickets") ?? "{}") as Record<string, string[]>;
+    (all[message] ??= []).push(url);
+    localStorage.setItem("yoke-mock-help-tickets", JSON.stringify(all));
+  }
+  return url;
+}
 const record = (id: string, e: ChatEvent) => {
   const held = heldThreads.get(id);
   if (held) held.push(e);
@@ -2635,7 +2644,9 @@ mockIPC(async (cmd, args) => {
       };
     case "report_send":
       await new Promise((r) => setTimeout(r, 600));
-      return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+      return keepHelpTicket((args as { help?: string }).help, "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef");
+    case "help_tickets":
+      return JSON.parse(localStorage.getItem("yoke-mock-help-tickets") ?? "{}");
     case "whats_new":
       if (params.get("release") === releasedNotes.version) {
         const seen = localStorage.getItem("yoke-mock-release-seen");

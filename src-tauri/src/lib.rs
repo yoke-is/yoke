@@ -49,6 +49,7 @@ pub mod first_contact;
 pub mod fleet;
 pub mod guest;
 pub mod hands;
+mod help_tickets;
 pub mod hired_on;
 pub mod ideas;
 pub mod instruction_scan;
@@ -204,6 +205,7 @@ const HOST_ONLY: &[&str] = &[
     "hands_list",
     "hands_refresh",
     "hands_set_done",
+    "help_tickets",
     "idea_create",
     "idea_reopen",
     "idea_set_aside",
@@ -9992,6 +9994,7 @@ pub fn run() {
             updater::app_version,
             report::report_preview,
             report::report_send,
+            report::help_tickets,
             log_ui,
             updater::update_schedule,
             updater::update_check,

@@ -1,6 +1,7 @@
 // Help's side of the chat: opening Help from the account menu, Help's name with its life-buoy, and the card that asks to
 // file the ticket a Help reply ended with. The card shows the exact diagnostics that would go (the same
-// preview as "Report a problem"), and filing posts to yoke.is/support; Help then answers with the link.
+// preview as "Report a problem"), and filing posts to yoke.is/support; Help then says so in the chat, and
+// the ticket's link shows under it on this Mac alone.
 import { LifeBuoy } from "lucide";
 import { call, render, selectedProject, setMode, setView } from "../app";
 import { helpLine, record, startHelp } from "../chat";
@@ -9,6 +10,7 @@ import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, type Ticket } from "../h
 import type { Project } from "../logic";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
+import { link } from "./markdownView";
 import { EMAIL_KEY, errorText } from "./reportProblem";
 
 type Preview = { diagnostics: string };
@@ -56,6 +58,42 @@ function card(id: string): Card {
   return c;
 }
 
+/** What Help says in the chat once a ticket is filed. Everyone in the project reads it, and the link
+ *  lets whoever has it answer as the person who filed, so it is never part of this. */
+const FILED = "Filed. The Yoke team replies by email and on the ticket's page.";
+
+/** The links of the tickets filed on this Mac, by the message to Help each is under. */
+const tickets = { links: {} as Record<string, string[]>, unsaved: new Set<string>(), state: "unread" as "unread" | "reading" | "read" | "failed", version: 0 };
+
+/** Changes whenever a ticket's link line would. */
+export const helpTicketsVersion = () => tickets.version;
+
+async function readTickets() {
+  tickets.state = "reading";
+  try {
+    tickets.links = (await call<Record<string, string[]> | null>("help_tickets")) ?? {};
+    tickets.state = "read";
+  } catch {
+    tickets.state = "failed";
+  }
+  tickets.version++;
+}
+
+/** Under the message whose ticket was filed: the ticket's link, for the person who filed it. */
+export function helpTicket(t: Turn): HTMLElement | null {
+  if (!t.replies.some((r) => r.from === HELP && r.text === FILED)) return null;
+  if (tickets.state === "unread") void readTickets().then(render);
+  const links = tickets.links[t.id] ?? [];
+  if (!links.length) return tickets.state === "failed" ? h("p", { class: "help-ticket" }, "Yoke couldn't read this ticket's link on this Mac. It's in the email about the ticket.") : null;
+  return h(
+    "p",
+    { class: "help-ticket" },
+    ...links.flatMap((url, n) => [link(url, [links.length > 1 ? `Open ticket ${n + 1}` : "Open your ticket"]), ". "]),
+    "Only you see this link here. Anyone you give it to can read the ticket and answer as you.",
+    links.some((url) => tickets.unsaved.has(url)) ? " Yoke couldn't save this link on this Mac: it's in the email about the ticket too." : null,
+  );
+}
+
 async function file(p: Project, t: Turn, ticket: Ticket, c: Card) {
   if (c.sending) return;
   c.sending = true;
@@ -63,9 +101,14 @@ async function file(p: Project, t: Turn, ticket: Ticket, c: Card) {
   render();
   const diagnostics = c.include && c.preview && c.preview !== "failed" ? c.preview.diagnostics : null;
   try {
-    const url = await call<string>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics } });
+    const url = await call<string>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics }, help: t.id });
     localStorage.setItem(EMAIL_KEY, c.email.value.trim());
-    await record(p, helpLine(t.id, `Filed. Your ticket is at ${url}. The Yoke team replies by email and on that page.`));
+    await readTickets();
+    if (!tickets.links[t.id]?.includes(url)) {
+      tickets.unsaved.add(url);
+      (tickets.links[t.id] ??= []).push(url);
+    }
+    await record(p, helpLine(t.id, FILED));
   } catch (e) {
     c.error = errorText(e);
   }
