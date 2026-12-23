@@ -1193,6 +1193,12 @@ if (params.has("personpanel") && !thread("01SEEDLOCAL").some((e) => e.id === "01
   record("01SEEDLOCAL", { type: "sent", id: "01MSGPANEL1", at: Date.now() - 20 * 60_000, text: "Draft the welcome email for new teams.", to: "AP", label: "AP", author: priya } as ChatEvent);
   record("01SEEDLOCAL", { type: "reply", id: "01MSGPANEL1", at: Date.now() - 15 * 60_000, file: "01MSGPANEL1.md", seq: null, is_final: true, text: `Should it go out from your address or the team's?\n${NEEDS_ANSWER_MARKER}` } as ChatEvent);
 }
+/** Post `text` in the project's chat unasked, as an outbox file does: it names no channel, so it is in General. */
+(window as unknown as { __agentPosts?: (project: string, text: string) => string }).__agentPosts = (project, text) => {
+  const id = `01POST${Date.now()}`;
+  record(project, { type: "posted", id, at: Date.now(), file: `${id}.md`, text, by_concierge: true } as ChatEvent);
+  return id;
+};
 /** `value` as it arrives over Tauri's IPC, as JSON, so its size costs what it would; each
  *  answer's size is kept in `window.__chatBytes` for benchmarks. */
 function wire<T>(cmd: string, value: T): T {
