@@ -1472,7 +1472,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .ringed, .app-bar .member-avatar.ringed { border: 2px solid var(--ring); }
 .app-bar .member-avatar.ringed:not(:first-child) { margin-left: 2px; }
 /* Inside the ring, which keeps its colour; the strip cuts off anything outside it. */
-.app-bar .member-avatar-open.ringed:is(:hover, [aria-pressed="true"]):not(:focus-visible) { outline: 2px solid var(--ink); outline-offset: -4px; }
+.app-bar .member-avatar-open.ringed:is(:hover, :focus-visible, [aria-pressed="true"]) { outline: 2px solid var(--ink); outline-offset: -4px; }
 :is(.person-mention, .person-pill-chip) .member-avatar.ringed { border-width: 1.5px; }
 /* A person's photo, in place of their letters. */
 :is(.avatar, .member-avatar) > .face { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
