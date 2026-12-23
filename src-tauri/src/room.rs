@@ -478,6 +478,14 @@ pub struct Room {
     /// The last relay `seq` handled; the socket asks for what follows it.
     #[serde(default)]
     pub last_seq: u64,
+    /// How long the thread was when sharing began: what was said before stays the host's. In a
+    /// room from before this was kept, how much was broadcast when this version first ran it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_from: Option<usize>,
+    /// How far into the thread each channel's last event sent while it was private is, so those
+    /// stay its people's once it is opened to everyone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sealed: BTreeMap<String, usize>,
     #[serde(default)]
     pub members: Vec<Member>,
     /// Previous display names of admitted members, keyed by Clerk id. Kept on the host for
@@ -521,10 +529,6 @@ pub struct Room {
     /// Thread events already broadcast.
     #[serde(default)]
     shown: usize,
-    /// How long the thread was when sharing began: what was said before stays the host's. In a
-    /// room from before this was kept, how much was broadcast when this version first ran it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shared_from: Option<usize>,
     #[serde(default)]
     snapshots: BTreeMap<String, u64>,
     /// What became blocked or done, sent with the beads to tell the members it concerns.
@@ -3622,7 +3626,7 @@ impl HostRoom {
                     lib.list().map_err(guest_library_error)?
                 };
                 let sources = crate::library_room::MemorySources {
-                    channels: open.map(|c| c.id.clone()).collect(),
+                    channels: open.map(|c| (c.id.clone(), c.people.is_some())).collect(),
                     since: self.room.shared_from,
                     library: items.into_iter().map(|i| i.id).collect(),
                     unknown: owner,
@@ -5883,6 +5887,7 @@ impl HostRoom {
                 shown = from + i;
                 break;
             }
+            self.room.sealed.insert(channel.id.clone(), from + i + 1);
             // Without a relay that carries both the keys and the frames, it stays on this Mac.
             match self.channel_key(&channel.id) {
                 Some(key) if self.channel_relay && self.dm_relay => {
@@ -6986,15 +6991,24 @@ fn kind_name(runtime: &str) -> &'static str {
     }
 }
 
-/// How long `project`'s thread was when its sharing began (`Room::shared_from`), as saved; None
-/// when it isn't shared, or that isn't recorded yet.
-pub fn shared_from(app_dir: &Path, project: &str) -> io::Result<Option<usize>> {
+/// What a project's saved room says of the lines it was sent.
+pub struct Sharing {
+    /// `Room::shared_from`.
+    pub from: usize,
+    /// `Room::sealed`.
+    pub sealed: BTreeMap<String, usize>,
+}
+
+/// `project`'s sharing, as saved; None when it isn't shared, or where it began isn't kept yet.
+pub fn sharing(app_dir: &Path, project: &str) -> io::Result<Option<Sharing>> {
     #[derive(Deserialize)]
     struct Saved {
         #[serde(default)]
         item_shares_only: bool,
         #[serde(default)]
         shared_from: Option<usize>,
+        #[serde(default)]
+        sealed: BTreeMap<String, usize>,
     }
     let saved: Saved = match std::fs::read_to_string(path(app_dir, project)) {
         Ok(s) => serde_json::from_str(&s)
@@ -7002,7 +7016,11 @@ pub fn shared_from(app_dir: &Path, project: &str) -> io::Result<Option<usize>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    Ok(saved.shared_from.filter(|_| !saved.item_shares_only))
+    let from = saved.shared_from.filter(|_| !saved.item_shares_only);
+    Ok(from.map(|from| Sharing {
+        from,
+        sealed: saved.sealed,
+    }))
 }
 
 /// A new room's key and record. `shown`: the thread's length now; what was
@@ -7017,6 +7035,8 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         item_shares_only: false,
         auto_approve: false,
         last_seq: 0,
+        shared_from: Some(shown),
+        sealed: BTreeMap::new(),
         members: Vec::new(),
         member_names: BTreeMap::new(),
         held: Vec::new(),
@@ -7030,7 +7050,6 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         links: Vec::new(),
         done: Vec::new(),
         shown,
-        shared_from: Some(shown),
         snapshots: BTreeMap::new(),
         changes: Changes::default(),
         asking: Vec::new(),
@@ -10193,7 +10212,7 @@ pub(crate) mod tests {
             "id": id, "kind": "decision", "title": null, "text": id,
             "speaker": {"key": "person:AD", "name": "AD"}, "at": 1,
             "turn_ids": turns, "message": message,
-            "source": channel.map(|c| serde_json::json!({"channel": c, "since": 0})),
+            "source": channel.map(|c| serde_json::json!({"channel": c, "since": 0, "private": false})),
         })
     }
 
@@ -10385,10 +10404,95 @@ pub(crate) mod tests {
         }
     }
 
+    /// A project whose host hasn't answered about agents' conversations is read without them, so
+    /// its read reaches further back in the chat than one with them.
+    #[test]
+    fn a_long_threads_lines_from_before_sharing_reach_no_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        write_finds(&h, dir.path(), &[]);
+        let event = |v: serde_json::Value| serde_json::from_value::<Event>(v).unwrap();
+        let said = |n: usize, text: &str| {
+            event(serde_json::json!({
+                "type": "sent", "id": format!("s{n}"), "at": n, "text": text, "to": project,
+                "label": "Concierge",
+            }))
+        };
+        let mut thread: Vec<Event> = (0..250).map(|n| said(n, "Said alone")).collect();
+        for n in 250..350 {
+            thread.push(event(serde_json::json!({
+                "type": "agent_chat", "id": format!("a{n}"), "at": n, "text": "Said alone",
+                "from": {"name": "Concierge", "project": project},
+                "to": {"name": "app", "project": project}, "reply_to": null, "is_final": true,
+            })));
+        }
+        h.room.shared_from = Some(thread.len());
+        h.save().unwrap();
+        thread.push(said(350, "Said to all"));
+        let config: crate::store::Config =
+            serde_json::from_str(&format!(r#"{{"sparkle_projects":["{project}"]}}"#)).unwrap();
+        let (read, pending) = config.sparkle_events(&project, thread.clone());
+        assert!(
+            pending && read.len() == 251,
+            "agents' lines wait for the host"
+        );
+        crate::sparkle::read_echo_of_for_test(dir.path(), &project, &thread, &read);
+        for role in NOT_OWNERS {
+            let relay = sam_as(&mut h, role);
+            let answer = serde_json::to_string(&memory_answer(&mut h, &relay)).unwrap();
+            assert!(answer.contains("Said to all"), "{role:?}");
+            assert!(!answer.contains("Said alone"), "{role:?}: {answer}");
+        }
+    }
+
+    /// Opening a private channel to everyone never hands out what was said while it was private.
+    #[test]
+    fn what_was_said_while_a_channel_was_private_stays_its_peoples_once_it_is_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        h.me = Some("host".into());
+        let project = h.room.project.clone();
+        let channel = channel_for(&h, dir.path(), "Theirs", Some(&["m2"]));
+        let lines = [("s1", "Said in private"), ("s2", "Said once open")];
+        for (message, _) in lines {
+            crate::channels::place(dir.path(), &project, message, &channel).unwrap();
+        }
+        let events: Vec<Event> = (lines.iter())
+            .map(|(id, text)| {
+                serde_json::from_value(serde_json::json!({
+                    "type": "sent", "id": id, "at": 1, "text": text, "to": project,
+                    "label": "Concierge",
+                }))
+                .unwrap()
+            })
+            .collect();
+        h.broadcast(&events[..1]);
+        crate::channels::set_people(dir.path(), &project, &channel, None, "Dan").unwrap();
+        h.broadcast(&events);
+        let seen = |h: &mut HostRoom, role| {
+            let relay = sam_as(h, role);
+            let answer = serde_json::to_string(&memory_answer(h, &relay)).unwrap();
+            lines.map(|(_, words)| answer.contains(words))
+        };
+        // Whether Memory reads the private line only now, or read it while it was private.
+        write_finds(&h, dir.path(), &[]);
+        crate::sparkle::read_echo_for_test(dir.path(), &project, &lines);
+        for role in NOT_OWNERS {
+            assert_eq!(seen(&mut h, role), [false, true], "{role:?}");
+        }
+        // Someone added once it is private again reads both, as in the chat.
+        let people = Some(vec!["m1".to_string()]);
+        crate::channels::set_people(dir.path(), &project, &channel, people, "Dan").unwrap();
+        for role in NOT_OWNERS {
+            assert_eq!(seen(&mut h, role), [true, true], "{role:?}");
+        }
+    }
+
     #[test]
     fn a_room_keeps_where_sharing_began() {
         let dir = tempfile::tempdir().unwrap();
-        let of = |dir: &Path| shared_from(dir, "P").unwrap();
+        let of = |dir: &Path| sharing(dir, "P").unwrap().map(|s| s.from);
         assert_eq!(of(dir.path()), None, "not shared");
         let mut room = new_room("P", "https://relay.test", "r1", "org_1", 3);
         room.item_shares_only = true;

@@ -130,7 +130,7 @@ describe("the Memory view", () => {
     try {
       memory = { state: "ready", moments: [] };
       const viewer = await drawn();
-      expect(viewer.querySelector(".mem-host-note")?.textContent).toBe("What Memory has found in the channels and Library you can read. Anything it found from before the project was shared, before Yoke kept track of the channel, or in agents' own conversations, isn't shown here.");
+      expect(viewer.querySelector(".mem-host-note")?.textContent).toBe("What Memory has found in the channels and Library you can read. It leaves out what was said before the project was shared, what came from agents' own conversations, and anything whose channel isn't known.");
       expect(viewer.textContent).toContain("Memory hasn't found anything yet in the channels you can read.");
       resetMemory();
       s.joined = { room: "p1", access: "owner", admitted: true, removed: false };

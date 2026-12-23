@@ -329,63 +329,6 @@ pub struct Origin {
     pub at: u64,
     pub message: String,
     pub human: Option<String>,
-    /// Whether the people in the message's channel see the line too (`chat::stays_on_this_mac`).
-    pub shared: bool,
-}
-
-/// A channel of a project while it is shared: what is said there reaches everyone in the room who
-/// can read the channel.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Source {
-    /// The channel, by id.
-    pub channel: String,
-    /// How long the thread was when that sharing began (`room::Room::shared_from`), so what was
-    /// said while an earlier room was open isn't taken as said in this one.
-    pub since: usize,
-}
-
-/// What tells which of a shared project's lines its room was sent, and in which channel.
-pub struct Shared {
-    /// The channel of each message outside General (`channels::View`).
-    pub placed: BTreeMap<String, String>,
-    pub since: usize,
-    /// The turns from before sharing began, which stay with the person who shared it.
-    pub before: HashSet<String>,
-}
-
-impl Shared {
-    /// For `project`, whose whole thread is `thread`; None when it isn't shared. Called once the
-    /// thread is read, as the room does: a message is recorded in its channel before it is
-    /// written there.
-    pub fn of(app_dir: &Path, project: &str, thread: &[Event]) -> std::io::Result<Option<Shared>> {
-        let Some(since) = crate::room::shared_from(app_dir, project)? else {
-            return Ok(None);
-        };
-        let view = crate::channels::view(app_dir, project)
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        let (before, _) = turns(&thread[..since.min(thread.len())], "");
-        Ok(Some(Shared {
-            placed: view.placed,
-            since,
-            before: before.into_iter().map(|t| t.id).collect(),
-        }))
-    }
-}
-
-/// Which of a project's Sparkle conversations a line goes to: its channel's own, or none for the
-/// one that takes the rest.
-type Lane = Option<Source>;
-
-/// The lane of turn `id`, which came from `origin`. A message in no added channel is in General.
-/// In a project that isn't shared, or whose sharing can't be read, no line has a lane.
-fn lane(id: &str, origin: Option<&Origin>, shared: Option<&Shared>) -> Lane {
-    let origin = origin.filter(|o| o.shared)?;
-    let shared = shared.filter(|s| !s.before.contains(id))?;
-    let channel = shared.placed.get(&origin.message).map(String::as_str);
-    Some(Source {
-        channel: channel.unwrap_or(crate::channels::GENERAL).to_string(),
-        since: shared.since,
-    })
 }
 
 /// A thread's turns, oldest first, keyed `person:<name>` or `agent:<name>`, with each
@@ -400,8 +343,6 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
     // Who sent each message, for the agents' answers to it.
     let mut asked: HashMap<&str, String> = HashMap::new();
     let mut sent_groups = HashSet::new();
-    // The turns no one in the project's room is sent.
-    let mut kept_here: HashSet<String> = HashSet::new();
     // (turn id, speaker key, text, time, message, human)
     let mut said: Vec<(String, String, String, u64, String, Option<String>)> = Vec::new();
     // A message its sender deleted before any agent replied isn't the project's to remember.
@@ -557,7 +498,6 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 ..
             } => {
                 use crate::chat::AgentActivity;
-                kept_here.insert(format!("agent-{id}"));
                 let keep = match activity {
                     Some(AgentActivity::Ticket | AgentActivity::Report) => true,
                     Some(AgentActivity::Hired | AgentActivity::ClockedOut) => false,
@@ -613,14 +553,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
         .skip(skip)
         .enumerate()
         .map(|(i, (id, speaker, text, at, message, human))| {
-            let shared = !kept_here.contains(&id);
-            let origin = Origin {
-                at,
-                message,
-                human,
-                shared,
-            };
-            origins.insert(id.clone(), origin);
+            origins.insert(id.clone(), Origin { at, message, human });
             let start = i as f64 * SLOT;
             Turn {
                 name: speaker
@@ -999,6 +932,72 @@ pub fn classify_library_held(
     Ok(count)
 }
 
+/// Where a line was said that a shared project's room was sent.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Source {
+    /// The channel, by id.
+    pub channel: String,
+    /// How long the thread was when that sharing began (`room::Room::shared_from`), so what was
+    /// said while an earlier room was open isn't taken as said in this one.
+    pub since: usize,
+    /// Whether it was for the channel's people alone. It stays theirs if the channel is opened to
+    /// everyone later, as in the chat.
+    pub private: bool,
+}
+
+/// Each turn a shared project's room is sent, by id, and where it was said.
+pub type Sources = HashMap<String, Source>;
+
+/// The `Sources` of `project`, whose whole thread is `thread`; empty when it isn't shared. Called
+/// once the thread is read, as the room does: a message is recorded in its channel before it is
+/// written there.
+pub fn sources(app_dir: &Path, project: &str, thread: &[Event]) -> std::io::Result<Sources> {
+    let Some(sharing) = crate::room::sharing(app_dir, project)? else {
+        return Ok(Sources::new());
+    };
+    let view = crate::channels::view(app_dir, project)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(sources_in(thread, &sharing, &view))
+}
+
+fn sources_in(
+    thread: &[Event],
+    sharing: &crate::room::Sharing,
+    view: &crate::channels::View,
+) -> Sources {
+    // Each place's own events, so one place's lines never push another's out of `turns`' window.
+    // A line that window still leaves out has no source.
+    let mut said: BTreeMap<Source, Vec<Event>> = BTreeMap::new();
+    for (n, e) in thread.iter().enumerate().skip(sharing.from) {
+        if crate::chat::stays_on_this_mac(e) {
+            continue;
+        }
+        let placed = crate::channels::message_of(e).and_then(|m| view.placed.get(m));
+        let private = placed.is_some_and(|id| {
+            let channel = view.channels.iter().find(|c| &c.id == id);
+            channel.is_none_or(|c| c.people.is_some())
+                || sharing.sealed.get(id).is_some_and(|until| n < *until)
+        });
+        let source = Source {
+            channel: placed
+                .map_or(crate::channels::GENERAL, String::as_str)
+                .into(),
+            since: sharing.from,
+            private,
+        };
+        said.entry(source).or_default().push(e.clone());
+    }
+    let ids = said.into_iter().flat_map(|(source, events)| {
+        let (turns, _) = turns(&events, "");
+        turns.into_iter().map(move |t| (t.id, source.clone()))
+    });
+    ids.collect()
+}
+
+/// Which of a project's Sparkle conversations a line goes to: that of where it was said, or none
+/// for the one that takes every line without a source.
+type Lane = Option<Source>;
+
 /// `got`, found in `lane`'s conversation, placed in the chat and merged into `kept` by moment id.
 fn merge(
     kept: &mut Vec<Moment>,
@@ -1106,7 +1105,7 @@ pub fn read(
         title,
         events,
         host,
-        None,
+        &Sources::new(),
         wait,
         still_on,
         &|change| change(),
@@ -1114,8 +1113,8 @@ pub fn read(
 }
 
 /// `read`, with every change to `dir` made through `hold`, so nothing is written to (or
-/// deleted from) a person's folder once they are no longer the one reading. `shared_with` is
-/// what the project's room was sent; without it, no source is recorded for what is found.
+/// deleted from) a person's folder once they are no longer the one reading. `sources` is
+/// where each line the project's room is sent was said; what comes of any other has no source.
 #[allow(clippy::too_many_arguments)]
 pub fn read_held(
     api: &dyn Api,
@@ -1124,7 +1123,7 @@ pub fn read_held(
     title: &str,
     events: &[Event],
     host: &str,
-    shared_with: Option<&Shared>,
+    sources: &Sources,
     wait: Duration,
     still_on: StillOn,
     hold: Holder,
@@ -1223,17 +1222,17 @@ pub fn read_held(
     }
     let mut lanes: BTreeMap<Lane, Vec<Turn>> = BTreeMap::new();
     for t in new {
-        let lane = lane(&t.id, origins.get(&t.id), shared_with);
-        lanes.entry(lane).or_default().push(t);
+        lanes
+            .entry(sources.get(&t.id).cloned())
+            .or_default()
+            .push(t);
     }
-    if !lanes.is_empty() {
+    for (lane, new) in &lanes {
         // The read may have waited for the project's slot: turned off meanwhile, nothing goes.
         // An untick between this check and the send can still let one send through.
         if !still_on() {
             off()?;
         }
-    }
-    for (lane, new) in &lanes {
         // Nor once the person who started it is no longer the one signed in. Best effort: a
         // sign-out landing after this check can still let this one send through, but what
         // comes back is never kept for them.
@@ -1692,10 +1691,10 @@ impl Api for Http {
     }
 }
 
-/// Read `lines` (message id, words) as Memory does, with the project's channels in `dir`, from a
+/// Read `read`, of `thread`, as Memory does, with the project's channels and room in `dir`, from a
 /// stand-in for Sparkle that repeats all a conversation was sent in each thing it finds there.
 #[cfg(test)]
-pub(crate) fn read_echo_for_test(dir: &Path, project: &str, lines: &[(&str, &str)]) {
+pub(crate) fn read_echo_of_for_test(dir: &Path, project: &str, thread: &[Event], read: &[Event]) {
     use std::cell::RefCell;
     #[derive(Default)]
     struct Echo(RefCell<HashMap<String, Vec<Turn>>>);
@@ -1728,6 +1727,25 @@ pub(crate) fn read_echo_for_test(dir: &Path, project: &str, lines: &[(&str, &str
             })
         }
     }
+    let sources = sources(dir, project, thread).unwrap();
+    read_held(
+        &Echo::default(),
+        dir,
+        project,
+        "P",
+        read,
+        "Dan",
+        &sources,
+        WAIT,
+        &|| true,
+        &|change| change(),
+    )
+    .unwrap();
+}
+
+/// `read_echo_of_for_test` for a thread of `lines` (message id, words), all of it read.
+#[cfg(test)]
+pub(crate) fn read_echo_for_test(dir: &Path, project: &str, lines: &[(&str, &str)]) {
     let events: Vec<Event> = (lines.iter().enumerate())
         .map(|(at, (id, text))| {
             serde_json::from_value(serde_json::json!({
@@ -1736,20 +1754,7 @@ pub(crate) fn read_echo_for_test(dir: &Path, project: &str, lines: &[(&str, &str
             .unwrap()
         })
         .collect();
-    let shared = Shared::of(dir, project, &events).unwrap();
-    read_held(
-        &Echo::default(),
-        dir,
-        project,
-        "P",
-        &events,
-        "Dan",
-        shared.as_ref(),
-        WAIT,
-        &|| true,
-        &|change| change(),
-    )
-    .unwrap();
+    read_echo_of_for_test(dir, project, &events, &events);
 }
 
 #[cfg(test)]
@@ -2270,7 +2275,6 @@ mod tests {
                 at: 2000,
                 message: "s1".into(),
                 human: Some("Pat".into()),
-                shared: true,
             }
         );
     }
@@ -3351,12 +3355,19 @@ mod tests {
         events: &[Event],
         placed: Option<&[(&str, &str)]>,
     ) -> Result<BTreeMap<String, Option<String>>, String> {
-        let shared = placed.map(|p| Shared {
-            placed: (p.iter())
-                .map(|(m, c)| (m.to_string(), c.to_string()))
-                .collect(),
-            since: 0,
-            before: HashSet::new(),
+        let sources = placed.map(|p| {
+            let sharing = crate::room::Sharing {
+                from: 0,
+                sealed: BTreeMap::new(),
+            };
+            let view = crate::channels::View {
+                channels: vec![],
+                placed: (p.iter())
+                    .map(|(m, c)| (m.to_string(), c.to_string()))
+                    .collect(),
+                on_server: vec![],
+            };
+            sources_in(events, &sharing, &view)
         });
         let got = read_held(
             api,
@@ -3365,7 +3376,7 @@ mod tests {
             "Search",
             events,
             "Dan",
-            shared.as_ref(),
+            &sources.unwrap_or_default(),
             WAIT,
             ON,
             &|change| change(),
@@ -3457,6 +3468,7 @@ mod tests {
             let source = Source {
                 channel: channel.into(),
                 since: 0,
+                private: false,
             };
             cache.found(vec![raw()], &HashMap::new(), &Some(source));
             cache.moments[0].source.clone().map(|s| s.channel)
@@ -3867,7 +3879,7 @@ mod tests {
             "Search",
             &events,
             "",
-            None,
+            &Sources::new(),
             WAIT,
             &|| true,
             changed,
@@ -3887,7 +3899,7 @@ mod tests {
             "Search",
             &events,
             "",
-            None,
+            &Sources::new(),
             WAIT,
             &|| false,
             changed,
@@ -3911,7 +3923,7 @@ mod tests {
             "Search",
             &events,
             "",
-            None,
+            &Sources::new(),
             Duration::ZERO,
             &|| true,
             late,

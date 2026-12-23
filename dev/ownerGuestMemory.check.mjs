@@ -41,7 +41,7 @@ try {
     if (theirs.length !== finds.length - 1) throw new Error(`a ${who} guest sees the wrong finds`);
     if (await p.locator("main.memory .mem-dismiss").count()) throw new Error(`a ${who} guest can dismiss the host's finds`);
     const note = await p.locator("main.memory .mem-host-note").innerText();
-    if (!note.includes("isn't shown here")) throw new Error(`a ${who} guest isn't told what is left out: ${note}`);
+    if (!note.includes("It leaves out what was said before the project was shared")) throw new Error(`a ${who} guest isn't told what is left out: ${note}`);
     await p.screenshot({ path: `${out}/${tag}-2-${who}-memory.png` });
     await p.close();
   }

@@ -221,8 +221,8 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
 
 /// Where a find may have come from for the person asking to read it.
 pub struct MemorySources {
-    /// The channels they can read, by id.
-    pub channels: std::collections::BTreeSet<String>,
+    /// The channels they can read, by id, and whether each is private now.
+    pub channels: std::collections::BTreeMap<String, bool>,
     /// When this sharing began (`Room::shared_from`): what was said before stays with Owners.
     /// None when that isn't known.
     pub since: Option<usize>,
@@ -237,8 +237,12 @@ impl MemorySources {
     fn has(&self, m: &crate::sparkle::Moment) -> bool {
         match (&m.source, &m.library_item) {
             (Some(source), _) => {
-                self.channels.contains(&source.channel)
-                    && (self.unknown || self.since.is_some_and(|since| source.since >= since))
+                let Some(private) = self.channels.get(&source.channel) else {
+                    return false;
+                };
+                self.unknown
+                    || (self.since.is_some_and(|since| source.since >= since)
+                        && (*private || !source.private))
             }
             (None, Some(item)) => self.unknown || self.library.contains(item),
             (None, None) => self.unknown,

@@ -5941,12 +5941,12 @@ async fn memory_read(
             Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
         let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
-        // Without it the read goes on, and what it finds is kept with no source.
-        let shared = sparkle::Shared::of(b.store().dir(), &id, &thread).unwrap_or_else(|e| {
+        // Without them the read goes on, and what it finds is kept with no source.
+        let sources = sparkle::sources(b.store().dir(), &id, &thread).unwrap_or_else(|e| {
             applog::write(&format!(
                 "Memory: what {id}'s room was sent can't be read: {e}"
             ));
-            None
+            sparkle::Sources::new()
         });
         let state = memory_read_in(
             credential.api(),
@@ -5957,7 +5957,7 @@ async fn memory_read(
             &p.name,
             &events,
             &host,
-            shared.as_ref(),
+            &sources,
             sparkle::WAIT,
             &|| b.config().sparkle_projects.contains(&id),
             &hold,
@@ -6078,13 +6078,13 @@ fn memory_read_in(
     name: &str,
     events: &[Event],
     host: &str,
-    shared: Option<&sparkle::Shared>,
+    sources: &sparkle::Sources,
     wait: std::time::Duration,
     still_on: sparkle::StillOn,
     hold: sparkle::Holder,
 ) -> sparkle::MemoryState {
     match sparkle::read_held(
-        api, dir, id, name, events, host, shared, wait, still_on, hold,
+        api, dir, id, name, events, host, sources, wait, still_on, hold,
     ) {
         Ok(sparkle::Read {
             moments,
@@ -10168,7 +10168,7 @@ mod tests {
             "Search",
             &events,
             "",
-            None,
+            &crate::sparkle::Sources::new(),
             std::time::Duration::ZERO,
             &|| true,
             &|change| change(),
@@ -10357,7 +10357,7 @@ mod tests {
                 "Search",
                 &events,
                 "",
-                None,
+                &crate::sparkle::Sources::new(),
                 std::time::Duration::ZERO,
                 &|| true,
                 hold,
