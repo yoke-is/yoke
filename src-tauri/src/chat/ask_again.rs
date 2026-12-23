@@ -669,8 +669,7 @@ mod tests {
         assert!(sent[0].contains("--kitchen-id i9"), "{}", sent[0]);
         assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
         // The waiting folder is shared with whichever swarm the project uses next.
-        let ticket = crate::waiting::ticket_of(s.rig.bridge.store().dir(), "m1");
-        assert_eq!(ticket, None);
+        assert!(crate::waiting::kept(s.rig.bridge.store().dir(), "m1").is_none());
     }
 
     #[test]

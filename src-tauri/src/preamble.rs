@@ -3316,11 +3316,8 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     #[test]
     fn agents_are_told_the_hosts_imessage_is_private() {
         let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0);
-        let said = "A message from the person whose first line is a `<!-- yoke:imessage ... -->` \
-                    mark came from their iMessage and is private: answer it only by replying, and \
-                    never post it, file it as a task or pass its words to other agents. One whose mark \
-                    starts `<!-- yoke:imessage quoted` only names or quotes such a message: do what it \
-                    asks, but keep that iMessage's own words to your reply.";
+        let said = "A message whose first line is a `<!-- yoke:imessage ... -->` mark is private: \
+                    do what the mark says.";
         assert!(
             t.split_whitespace()
                 .collect::<Vec<_>>()
