@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -151,13 +151,22 @@ export function originErrors(dist) {
   return [...errors];
 }
 
+/** Unicode's license asks for its notice with every copy of its data: here, the emoji names. */
+export function noticeErrors(dist) {
+  const named = files(dist).some((path) => codeFile.test(path) && readFileSync(path, "utf8").includes("smiling face with open mouth and cold sweat"));
+  if (!named) return [];
+  return ["NOTICE-unicode.txt", "LICENSES/Unicode-3.0.txt"]
+    .filter((name) => !existsSync(join(dist, name)))
+    .map((name) => `${dist}: has Unicode's emoji names without ${name}`);
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [dist = "dist-web", src = "src"] = process.argv.slice(2);
-  const errors = [...originErrors(dist), ...sinkErrors(src)];
+  const errors = [...originErrors(dist), ...noticeErrors(dist), ...sinkErrors(src)];
   if (errors.length) {
     console.error(errors.join("\n"));
     process.exitCode = 1;
   } else {
-    console.log("Web origin and DOM sink checks passed.");
+    console.log("Web origin, notice and DOM sink checks passed.");
   }
 }
