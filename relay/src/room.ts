@@ -502,7 +502,7 @@ export class Room extends DurableObject<RoomEnv> {
          photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
       user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? asked ?? "",
       // Only a project on the server invites addresses, so only it needs them.
-      p?.verified && this.meta("tasks_on_server") ? JSON.stringify(p.verified) : null,
+      p?.addresses && this.meta("tasks_on_server") ? JSON.stringify(p.addresses) : null,
       personName(had?.name ?? ""),
     );
     const name = personName(p?.name ?? "") || personName(had?.name ?? "");
@@ -1459,13 +1459,15 @@ export class Room extends DurableObject<RoomEnv> {
     if (wanted !== undefined && typeof wanted !== "string") return error("bad_domain", 400);
     let person: Person | null;
     let addresses: string[];
+    let every: string[];
     let domains: string[];
     try {
       person = await profile(this.env, token.user, token.issuer);
       addresses = person?.verified ?? [];
+      every = person?.addresses ?? [];
       domains = person?.domains ?? [];
       if (person && this.meta("guest_scope") !== "project") person = await membership(this.env, this.meta("org")!, token.user, token.issuer);
-      if (person) person = { ...person, verified: addresses, domains };
+      if (person) person = { ...person, verified: addresses, addresses: every, domains };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -1477,7 +1479,7 @@ export class Room extends DurableObject<RoomEnv> {
     const invite = this.addressInvites().find((i) => addresses.includes(i.address));
     if (!invite) return error("not_invited", 403);
     // Every invite to them ends here: an older one left waiting could raise their role later.
-    const ended = addresses.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
+    const ended = every.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
     try {
       return await this.letIn(token.user, person, invite, "address");
     } finally {

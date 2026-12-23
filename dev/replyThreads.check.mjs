@@ -1,0 +1,105 @@
+// python3 scripts/check-ui.py -- node dev/replyThreads.check.mjs [OUT_DIR]
+// Reply threads in Chromium and WebKit: what answers a message leaves the channel, the message says
+// how many replies it has and from whom, and its thread opens over the right of the chat, as a
+// task's details do, with the message box writing in it. The channel keeps its own words.
+import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+import { chromium, webkit } from 'playwright-core';
+
+assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
+const out = process.argv[2];
+if (out) mkdirSync(out, { recursive: true });
+const ID = '01SEEDLOCAL';
+const now = Date.now() - 3_600_000;
+const quote = (id, source, from, text) => `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id, source, from, text })}\n[End quoted Yoke message]`;
+const sam = { role: 'guest', id: 'm1', name: 'Sam Lee' };
+const ask = (id, min, text, more = {}) => ({ type: 'sent', id, at: now + min * 60_000, to: ID, label: 'Concierge', text, ...more });
+const answer = (id, min, text, final = true) => ({ type: 'reply', id, at: now + min * 60_000, file: `${id}-${min}.md`, seq: null, is_final: final, text });
+const events = [
+  ask('a', 0, 'Can we ship the new pricing page this week?'),
+  answer('a', 1, 'Checking what is left.', false),
+  answer('a', 2, 'Yes. Two things are left: the FAQ and the yearly discount.'),
+  // Quoted replies from before threads: of the answer, and of that reply.
+  ask('b', 4, 'I can write the FAQ today.', { author: sam, context: quote('a', 'reply|a|a-2.md', 'Concierge', 'Yes. Two things are left.') }),
+  ask('c', 6, 'Great, and make the discount 20%.', { context: quote('b', 'message|b', 'Sam Lee', 'I can write the FAQ today.') }),
+  answer('c', 7, 'Done: the yearly plan shows 20% off.'),
+  { type: 'posted', id: 'p', at: now + 10 * 60_000, file: 'p.md', text: 'The nightly backup finished.' },
+  ask('e', 11, 'Thanks everyone.'),
+  ask('d', 12, 'What broke the build last night?'),
+  answer('d', 14, '<!-- yoke:needs-answer -->\nA flaky test. Should I turn it off or fix it?'),
+];
+
+async function run(engine) {
+  const name = engine.name();
+  const browser = await engine.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    const errors = [];
+    page.on('pageerror', (e) => { if (!/access control/.test(e.message)) errors.push(e.message); });
+    await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [ID, events]);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.evaluate(async (id) => { const app = await import('/src/app.ts'); app.select(id); await app.setView('chat'); }, ID);
+    const channel = page.locator('.thread');
+    const panel = page.locator('.thread-panel');
+    const box = (at) => at.locator('.composer-wrap .vc-text');
+    const shot = (n) => out ? page.screenshot({ path: `${out}/${n}-${name}.png` }) : null;
+    const keys = (at) => at.locator('[data-msg]').evaluateAll((all) => all.map((m) => m.dataset.msg));
+    await channel.locator('[data-msg="d"]').waitFor();
+
+    assert.deepEqual(await keys(channel), ['a', 'p#0', 'e', 'd'], 'only messages that answer none are in the channel');
+    const bar = (root) => channel.locator(`.thread-bar[data-thread="${root}"]`);
+    assert.match(await bar('a').innerText(), /4 replies/);
+    assert.equal(await bar('a').locator('.thread-faces > *').count(), 3, 'the agent, Sam and the host');
+    assert.match(await bar('d').innerText(), /1 reply[\s\S]*Needs your answer/);
+    assert.equal(await bar('p').count() + await bar('e').count(), 0, 'nothing under a message with no replies');
+    await shot('channel');
+
+    await box(page.locator('main')).fill('Words for the channel');
+    await bar('a').click();
+    await panel.locator('[data-msg="c#0"]').waitFor();
+    assert.deepEqual((await keys(panel)).filter((k) => k !== 'a#0'), ['a', 'a#1', 'b', 'c', 'c#0'], 'the whole thread, oldest first');
+    const [p, m] = [await panel.boundingBox(), await page.locator('main').boundingBox()];
+    assert.ok(Math.abs(p.x + p.width - 1280) <= 1 && p.x > m.x && p.x < m.x + m.width, `laid over the right of the chat (${JSON.stringify({ p, m })})`);
+    assert.equal(await panel.locator('.reply-quote').count(), 0, 'no quote of what is right above');
+    await box(panel).waitFor();
+    await page.waitForFunction(() => !document.querySelector('.thread-panel .vc-text')?.textContent?.includes('channel'));
+    assert.equal(await box(page.locator('main')).count(), 0, 'one message box, in the thread');
+    await shot('thread');
+
+    // A reply stays in the thread, and the channel's own words come back.
+    await box(panel).fill('And on the monthly plan?');
+    await box(panel).press('Enter');
+    await panel.locator('.bubble', { hasText: 'And on the monthly plan?' }).waitFor();
+    assert.equal(await channel.locator('.bubble', { hasText: 'monthly plan' }).count(), 0, 'not in the channel');
+    await page.waitForFunction(() => /[56] replies/.test(document.querySelector('.thread .thread-bar[data-thread="a"]').textContent));
+    const sent = await page.evaluate(async (id) => (await import('/src/chat.ts')).chat.threads.get(id).find((e) => e.text === 'And on the monthly plan?'), ID);
+    assert.match(sent.context, /"id":"c","source":"reply\|c\|/, 'it answers the newest answer');
+    await box(panel).fill('Half written');
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => /Words for the channel/.test(document.querySelector('main .vc-text')?.value ?? document.querySelector('main .vc-text')?.textContent ?? ''));
+    await bar('a').click();
+    await page.waitForFunction(() => /Half written/.test(document.querySelector('.thread-panel .vc-text')?.value ?? document.querySelector('.thread-panel .vc-text')?.textContent ?? ''));
+
+    // Reply in thread starts one, on a message that has none.
+    await page.keyboard.press('Escape');
+    await channel.locator('[data-msg="p#0"]').hover();
+    const reply = channel.locator('[data-msg="p#0"] .message-reply');
+    assert.equal(await reply.getAttribute('aria-label'), 'Reply in thread');
+    await shot('reply-in-thread');
+    await reply.click();
+    await panel.locator('[data-msg="p#0"]').waitFor();
+    assert.equal(await panel.locator('.thread-count').isVisible(), false);
+    await page.waitForFunction(() => document.activeElement?.closest('.thread-panel .vc-text'));
+
+    // A link to a reply opens its thread there.
+    await page.evaluate(async (id) => (await import('/src/components/chatView.ts')).showInChat(id, 'd#0'), ID);
+    await panel.locator('[data-msg="d#0"].shown').waitFor();
+    assert.deepEqual(errors, []);
+    console.log(`${name}: ok`);
+  } finally {
+    await browser.close();
+  }
+}
+await Promise.all([chromium, webkit].map(run));
