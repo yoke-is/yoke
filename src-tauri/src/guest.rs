@@ -1403,6 +1403,28 @@ impl GuestRoom {
         Ok(self.offers())
     }
 
+    /// The offered agents, each unanswered ask sealed for the room `to`, which has the same key: a
+    /// seal names its room, so the host there can't open one made here.
+    fn offers_for(&self, to: &str) -> Vec<Offer> {
+        let mut offers = self.j.offers.clone();
+        for a in offers.iter_mut().filter_map(|o| o.ask.as_mut()) {
+            self.seal_for(to, &mut a.frame);
+        }
+        offers
+    }
+
+    /// Seal ask `f` again for the room `to`, under its own id. One that can't be opened, from
+    /// before a key change, stays as it is.
+    fn seal_for(&self, to: &str, f: &mut Frame) {
+        let body = f.body.as_deref().unwrap_or_default();
+        match self.key.open(Sender::Guest, "send", &self.j.room, body) {
+            Ok((id, plain)) => {
+                f.body = Some(self.key.seal(Sender::Guest, "send", to, &id, &plain));
+            }
+            Err(e) => eprintln!("yoke: bringing an ask along with a move: {e}"),
+        }
+    }
+
     /// This room's offers with those of `from`, another copy of the project, and the asks that come
     /// with them. For an agent in both, what its person did here counts; one known here only from
     /// the host's list gives way.
@@ -2309,6 +2331,12 @@ impl GuestRoom {
         if carried {
             std::fs::rename(&from, &to)?;
         }
+        let offers = self.offers_for(&m.room);
+        let mut frames: Vec<Frame> = self.asks.iter().map(|a| a.frame.clone()).collect();
+        for f in &mut frames {
+            self.seal_for(&m.room, f);
+        }
+        self.j.offers = offers;
         self.j.registry = None;
         self.j.room = m.room.clone();
         self.j.relay = m.relay.clone();
@@ -2324,6 +2352,9 @@ impl GuestRoom {
                 }
             }
             return Err(e);
+        }
+        for (a, f) in self.asks.iter_mut().zip(frames) {
+            a.frame = f;
         }
         self.problem = None;
         Ok(())
@@ -3281,7 +3312,7 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
                     o.j.outbox.push(p.clone());
                 }
             }
-            let (offers, asks) = o.with_offers(&r.j.offers);
+            let (offers, asks) = o.with_offers(&r.offers_for(&o.j.room));
             let had = std::mem::replace(&mut o.j.offers, offers);
             if let Err(e) = o.save() {
                 eprintln!("yoke: bringing unsent messages along with a move: {e}");
@@ -12566,6 +12597,36 @@ pub(crate) mod tests {
         assert!(!old.exists());
     }
 
+    /// How many of `r`'s asks, those to send and those saved with offers, the host of `room` opens.
+    fn opens_in(r: &GuestRoom, room: &str) -> usize {
+        let saved = r.j.offers.iter().filter_map(|o| o.ask.as_ref());
+        (r.asks.iter().map(|a| (&a.id, &a.frame)))
+            .chain(saved.map(|a| (&a.id, &a.frame)))
+            .filter(|(id, f)| {
+                let body = f.body.as_deref().unwrap();
+                let read = r.key.open(Sender::Guest, "send", room, body);
+                read.is_ok_and(|(of, _)| of == **id)
+            })
+            .count()
+    }
+
+    #[test]
+    fn the_host_of_a_projects_new_room_can_open_an_ask_made_before_the_move() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut moving, notices) = moved_pair(d.path());
+        moving.j.access = crate::room::RoomRole::Owner;
+        let mine = [("scout".to_string(), "claude".to_string())];
+        moving.offer("scout", &mine).unwrap();
+        for f in notices {
+            moving.on_frame(f, Instant::now());
+        }
+        assert_eq!(opens_in(&moving, ROOM), 2);
+        let g = opened(&d.path().join("guest"));
+        g.put(moving);
+        assert!(follow_first(&g, &MoveRelay::default()).is_some());
+        assert_eq!(g.with(NEW_ROOM, |r| opens_in(r, NEW_ROOM)).unwrap(), 2);
+    }
+
     #[test]
     fn offered_agents_and_an_unanswered_withdraw_come_along_when_two_copies_become_one() {
         let d = tempfile::tempdir().unwrap();
@@ -12604,6 +12665,7 @@ pub(crate) mod tests {
         // The Withdraw and the waiting offer still wait for the host; the third's ask is dropped.
         assert_eq!(asks.len(), 2);
         assert!(asks.iter().all(|a| asked.as_ref().unwrap().contains(a)));
+        assert_eq!(g.with(NEW_ROOM, |r| opens_in(r, NEW_ROOM)).unwrap(), 4);
         let path = g.with(NEW_ROOM, |r| r.path.clone()).unwrap();
         let mut again = GuestRoom::load(&d.path().join("guest"), &path)
             .unwrap()
