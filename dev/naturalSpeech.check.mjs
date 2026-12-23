@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
+import { openReplies } from './threadFixture.mjs';
 
 const { audioContent } = JSON.parse(await readFile(new URL("../relay/test/fixtures/google-silence.json", import.meta.url), "utf8"));
 const syntheticSecret = ["ghp_", "TEST_ONLY_123456"].join("");
@@ -43,7 +44,7 @@ try {
   }, [thread, audioContent]);
   await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  const reply = page.locator("[data-msg^='naturalspeech#']");
+  const reply = (await openReplies(page, "Second paragraph")).locator("[data-msg^='naturalspeech#']");
   const log = (cmd) => page.evaluate((cmd) => window.__tts.filter(([entry]) => entry === cmd).map(([, args]) => args), cmd);
   await page.evaluate(async () => {
     const { state, setMode } = await import("/src/app.ts");
@@ -78,14 +79,13 @@ try {
   await page.evaluate(() => { window.__naturalSpeech = () => new Promise((resolve) => { window.__finishNatural = resolve; }); });
   await reply.getByRole("button", { name: "Listen", exact: true }).click();
   await page.waitForFunction(() => !!window.__finishNatural);
-  await page.locator(".stop-act").click();
-  await page.getByRole("button", { name: "Stop everything", exact: true }).click();
+  await page.keyboard.press("Meta+Period");
   await page.getByRole("button", { name: "Resume", exact: true }).waitFor();
   await page.evaluate(() => window.__finishNatural({ status: "fallback" }));
   await reply.getByRole("button", { name: "Listen", exact: true }).waitFor();
   assert.equal((await log("tts_speak")).length, 0);
   await page.getByRole("button", { name: "Resume", exact: true }).click();
-  await page.locator(".stop-act").waitFor();
+  await page.getByRole("button", { name: "Resume", exact: true }).waitFor({ state: "detached" });
   await page.evaluate(() => { window.__naturalSpeech = () => ({ status: "fallback" }); });
   await reply.getByRole("button", { name: "Listen", exact: true }).click();
   await page.getByRole("status").filter({ hasText: /Reading with your Mac’s voice/ }).first().waitFor();

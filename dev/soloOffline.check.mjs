@@ -57,9 +57,9 @@ const LOCAL = new Set(`
   chat_send claude_pointer_offer dm_conversations ensure_project_swarms front_desks get_settings
   hands_list hands_refresh has_beads host_name item_shares_made_before jobs_list jobs_status
   kitchen_status last_project_action library_list list_projects memories_list node_agents
-  plugin:event|listen plugin:event|unlisten presence_state project_accountable session_members
-  set_allocation set_badge stop_state take_join_link team_shared_choice update_schedule
-  voice_status voice_talk_key
+  plugin:event|listen plugin:event|unlisten presence_state project_accountable request_cap
+  session_members set_allocation set_badge set_title stop_state take_join_link team_shared_choice
+  update_schedule voice_status voice_talk_key
 `.split(/\s+/).filter(Boolean));
 
 const out = process.argv[2];
@@ -127,7 +127,7 @@ try {
       await page.keyboard.press('Enter');
       await see(page.locator('.msg.me .bubble', { hasText: 'what is left on the build' }), 'the sent message');
       // The mock's agent answers a moment later, through the same chat files.
-      await see(page.locator('.msg:not(.me)', { hasText: 'You said' }).first(), "the agent's answer", 15_000);
+      await see(page.locator('.thread .thread-bar', { hasText: '1 reply' }).first(), "the agent's answer", 15_000);
     });
     await flow('board', async () => {
       await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
@@ -147,7 +147,7 @@ try {
     });
     await flow('add project', async () => {
       await openProjectMenu(page);
-      await side.getByRole('button', { name: 'New project' }).click();
+      await side.getByRole('button', { name: 'Add project' }).click();
       await page.locator('main input[name=name]').fill('Offline Garden');
       await page.locator('main').getByRole('button', { name: 'Add project', exact: true }).click();
       await see(page.locator('.app-bar h1', { hasText: 'Offline Garden' }), 'the new project');

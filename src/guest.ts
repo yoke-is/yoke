@@ -30,7 +30,7 @@ import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
 import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
-import { invitationWords, type Invitation } from "./serverProjectLogic";
+import { invitationWords, uncountedWords, type Invitation } from "./serverProjectLogic";
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
@@ -176,28 +176,34 @@ const downloadMac = () => h("a", { href: "https://github.com/yoke-is/yoke/releas
 
 /** The projects this person is invited to and hasn't joined, and whether the server couldn't be asked. */
 let waitingInvites: Invitation[] = [];
+/** Their own addresses that can't use an invite sent to them. */
+let uncounted: string[] = [];
 let listFailed = false;
 let accepting: string | null = null;
 let acceptError: { project: string; message: string } | null = null;
 
 export async function loadInvitations() {
-  const got = await call<{ invites: Invitation[]; failed: boolean }>("web_invites").catch(() => null);
-  const was = JSON.stringify([waitingInvites, listFailed]);
+  const got = await call<{ invites: Invitation[]; failed: boolean; uncounted?: string[] }>("web_invites").catch(() => null);
+  const was = JSON.stringify([waitingInvites, listFailed, uncounted]);
   waitingInvites = got?.invites ?? [];
   listFailed = !got || got.failed;
-  if (JSON.stringify([waitingInvites, listFailed]) !== was) render();
+  uncounted = got?.uncounted ?? [];
+  if (JSON.stringify([waitingInvites, listFailed, uncounted]) !== was) render();
 }
 
-/** Each invite waiting for this person, above whatever the window shows. */
+/** Each invite waiting for this person, and which of their addresses can't use one, above whatever
+ *  the window shows. */
 export function invitations(start: () => void): HTMLElement | null {
-  if (!waitingInvites.length) return null;
+  const words = uncountedWords(uncounted);
+  const note = words && !isClosed("web-invites", words) ? h("div", {}, h("span", {}, words), closeControl("web-invites", words, "Close the note about invites")) : null;
+  if (!waitingInvites.length && !note) return null;
   return h("aside", { class: "web-invites", "aria-label": "Invitations" }, ...waitingInvites.map((i) => {
     const join = button(accepting === i.project ? "Joining…" : "Join", () => void accept(i, start), "btn primary");
     join.disabled = accepting !== null;
     join.setAttribute("aria-label", `Join ${i.name ?? "the project"}`);
     return h("div", {}, h("span", {}, invitationWords(i)), join,
       acceptError?.project === i.project ? h("span", { class: "error", role: "alert" }, acceptError.message) : null);
-  }));
+  }), note);
 }
 
 async function accept(i: Invitation, start: () => void) {
@@ -331,7 +337,7 @@ function joinForm(joined: () => void): HTMLElement {
       ? "Someone invited you to their project. It shows next to your own. What you write there goes to their agents, which run on their Mac."
       : "Someone invited you to their project. Your messages go to their agents, which run on their Mac; nothing runs on yours."),
     h("label", {}, "Invite link", link),
-    state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its relay yet. It keeps checking, and you can try Join now."),
+    state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its server yet. It keeps checking, and you can try Join now."),
     joinError ? h("p", { class: "error" }, joinError) : null,
     h("div", { class: "actions" }, join),
   );
@@ -346,7 +352,7 @@ function joinForm(joined: () => void): HTMLElement {
     // The invite on screen at the click: one that opens Yoke during sign-in waits for its own click.
     const invite = link.value;
     if (browserGuest) {
-      try { await call("web_prepare_invite", { link: invite }); }
+      try { await call("web_prepare_invite", { link: invite }); joinError = null; }
       catch (error) { joinError = (error as UiError).message; render(); return; }
     }
     signedIn("join this project", () => void submit(invite));
@@ -407,8 +413,17 @@ const back = (step: WebStart) => button("Back", () => toStep(step), "link web-ba
 
 /** Sign in without joining. A link in the invite box is there again after the sign-in page. */
 async function signInKeepingLink() {
-  // Refused when the box holds no readable invite: then there is nothing to keep.
-  await call("web_prepare_invite", { link: linkField().value, join: false }).catch(() => {});
+  const link = linkField().value;
+  try {
+    await call("web_prepare_invite", { link, join: false });
+  } catch (error) {
+    // Say so while the box is on screen: signing in would lose the link without a word.
+    if (webStep === "join" && link.trim()) {
+      joinError = `${(error as UiError).message} To sign in without it, clear the box.`;
+      return render();
+    }
+  }
+  joinError = null;
   startSignIn();
 }
 
@@ -621,10 +636,14 @@ async function refreshGuest() {
     hostWasOnline = v.host_online;
     void import("./canvas/live").then((m) => m.guestHostOnline(v.host_online));
   }
+  const began = Date.now();
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus>("kitchen_status", { id: v.room })]);
   if (state.joined?.room !== room || (browserGuest && state.selected !== room)) return;
   if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
-  if (status.status === "fulfilled") state.status.set(v.room, status.value);
+  if (status.status === "fulfilled") {
+    state.status.set(v.room, status.value);
+    state.statusReadAt?.set(v.room, began);
+  }
   render();
   // What was missed while away comes in frame by frame, and only the last says what still holds. A
   // busy room is never quiet, though, so this waits 10 s at most.
@@ -914,11 +933,11 @@ function ackLine(p: Pending, v: GuestView): string {
 export const notSent = (m: Pending) => m.ack?.status === "refused" || m.ack?.status === "failed";
 
 /** Messages still in the outbox, drawn as the guest's own with where each stands. */
-export function pendingTurns(p: Project): HTMLElement[] {
+export function pendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
   const v = state.joined;
   if (!v || !isGuestIn(p.id)) return [];
   // One that didn't go shows in its channel, which the Channels panel marks.
-  return channelTurns(p.id, v.outbox).map((m) => {
+  return channelTurns(p.id, v.outbox).filter((m) => here(m.context)).map((m) => {
     const done = notSent(m);
     // Its channel is gone, so it shows in General: say it wasn't written, or sent, there.
     const was = m.channel && channelGone(p.id, m.channel) ? `Written for ${channelName(p.id, m.channel)}, not for this channel. ` : null;

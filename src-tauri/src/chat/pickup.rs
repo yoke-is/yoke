@@ -9,7 +9,9 @@ use std::sync::TryLockError;
 
 /// How long a message may wait with nothing ahead of it.
 const PICKUP_MS: u64 = 5 * 60 * 1000;
-/// How often a thread's waiting messages are looked up; polls in between ask the swarm nothing.
+/// How often a thread's waiting messages, and each ticket kept messages wait on, are looked up;
+/// polls in between ask the swarm nothing: each look is a `kitchen` process, and polls run every
+/// few seconds.
 const LOOK_MS: u64 = 30 * 1000;
 
 /// What the ids of Yoke's lines about a message start with; the message's id follows. A note whose
@@ -31,6 +33,8 @@ pub(super) struct Looks {
     waits: HashMap<String, Wait>,
     /// Kept waiting messages whose ticket was seen over, and since when.
     over: HashMap<String, u64>,
+    /// When the swarm was last asked about each ticket kept messages wait on, by project.
+    asked: HashMap<(String, String), u64>,
 }
 
 #[derive(Default)]
@@ -251,19 +255,43 @@ impl Record {
     }
 }
 
-/// Whether the agent holding `ticket` in `project`'s swarm has it now: queued, being delivered,
-/// or delivered or completed (taken up, answered or not). False when it failed, was interrupted,
-/// stopped with its agent paused or is gone, its agent left, or the swarm can't be read or
-/// doesn't say.
-pub(super) fn agent_has(bridge: &KitchenBridge, project: &Project, ticket: &str) -> bool {
+/// What `project`'s swarm says of `ticket`.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Holding {
+    /// The agent holding it has it now: queued, being delivered, or delivered or completed (taken
+    /// up, answered or not).
+    Has,
+    /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
+    Failed,
+    /// Anything else: interrupted, paused, held, gone, its agent left, or the swarm can't be read
+    /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
+    Unknown,
+}
+
+pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -> Holding {
     let record = match record(bridge, project, vec![ticket.to_string()]) {
         Ok(record) => record,
         Err(e) => {
             eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
-            return false;
+            return Holding::Unknown;
         }
     };
-    held(&record.pickup(ticket))
+    let pickup = record.pickup(ticket);
+    if held(&pickup) {
+        return Holding::Has;
+    }
+    let failed = record.tickets.iter().any(|t| {
+        t.id == ticket
+            && t.status == "failed"
+            && (record.agents.iter()).any(|v| {
+                v.agent.name == t.cook && v.agent.blocked.is_none() && v.agent.paused.is_none()
+            })
+    });
+    if failed {
+        Holding::Failed
+    } else {
+        Holding::Unknown
+    }
 }
 
 fn held(pickup: &Pickup) -> bool {
@@ -479,6 +507,10 @@ impl Threads {
         }) else {
             return;
         };
+        looks.asked.retain(|(project, ticket), _| {
+            kept.iter()
+                .any(|e| e.project == *project && e.ticket == *ticket)
+        });
         // Messages that joined one ticket share one read of it.
         let mut statuses: HashMap<(String, String), Option<String>> = HashMap::new();
         let note = |e: &waiting::Entry, what: &str| {
@@ -502,10 +534,19 @@ impl Threads {
                 let key = (e.project.clone(), e.ticket.clone());
                 let status = match statuses.get(&key) {
                     Some(status) => status.clone(),
-                    None => match bridge.ticket_status(&k, &e.ticket) {
-                        Ok(status) => statuses.entry(key).or_insert(status).clone(),
-                        Err(_) => continue,
-                    },
+                    None => {
+                        // Left as it is until the next look, so nothing is sent on an old answer.
+                        if (looks.asked.get(&key))
+                            .is_some_and(|last| now.saturating_sub(*last) < LOOK_MS)
+                        {
+                            continue;
+                        }
+                        looks.asked.insert(key.clone(), now);
+                        match bridge.ticket_status(&k, &e.ticket) {
+                            Ok(status) => statuses.entry(key).or_insert(status).clone(),
+                            Err(_) => continue,
+                        }
+                    }
                 };
                 !waiting::is_over(status.as_deref())
             };
@@ -538,7 +579,7 @@ impl Threads {
                     }
                     let ticket = match bridge.resend_waiting(&project, e) {
                         Ok(ticket) => ticket,
-                        // Not queued: kept as it was, to go again at the next poll.
+                        // Not queued: kept as it was, to go again at the next look at its ticket.
                         Err(BridgeError::NotDelivered(err)) => {
                             note(e, &format!("not sent again yet: {err}"));
                             continue;
@@ -2003,6 +2044,39 @@ pub(crate) mod tests {
         threads.settle_waiting(&s.rig.bridge, &s.project.id, &nobody, now + 2 * MINUTE);
         threads.settle_waiting(&s.rig.bridge, &s.project.id, &nobody, now + 4 * MINUTE);
         assert_eq!(tickets_sent(&s).len(), 2);
+        assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
+    }
+
+    #[test]
+    fn polls_seconds_apart_ask_once_about_the_ticket_a_joined_message_waits_on() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        s.says(&[("sous", idle())], &[("t1", "sous", "active")]);
+        let (now, before) = (now_ms(), s.status_reads());
+        let settle = |at: u64| {
+            s.threads
+                .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at)
+        };
+        for poll in 0..7 {
+            settle(now + poll * 4_000);
+        }
+        assert_eq!(s.status_reads() - before, 1);
+        settle(now + LOOK_MS);
+        assert_eq!(s.status_reads() - before, 2);
+        // Answered between two looks: settled at once, with nothing asked.
+        s.add(Event::Reply {
+            id: "m2".into(),
+            at: now + LOOK_MS,
+            file: "m2.md".into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: "Done".into(),
+        });
+        settle(now + LOOK_MS + 4_000);
+        assert_eq!(s.status_reads() - before, 2);
+        assert!(!waiting_file(&s).exists());
         assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
     }
 

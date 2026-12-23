@@ -2,6 +2,7 @@ import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTV
 import { addressDomain } from "./emailDomain";
 import { isEmail } from "./inviteEmail";
 import { personName } from "./text";
+import { provesMailbox } from "./mailboxProof";
 
 /** Clerk's public config (vars) and secret key (a Worker secret). Unset means every Clerk check fails closed. */
 export interface ClerkEnv {
@@ -10,6 +11,9 @@ export interface ClerkEnv {
   /** The Mac app's own OAuth client, accepted alongside CLERK_AUDIENCE (the client the iPhone and
    *  web app share). A separate client lets the Mac skip Clerk's consent screen without the others. */
   CLERK_MAC_AUDIENCE?: string;
+  /** The web app's own OAuth client, accepted the same way, so the web app can skip the consent
+   *  screen too. Its sign-ins return only to the web app's callbacks (sign-in-client.js). */
+  CLERK_WEB_AUDIENCE?: string;
   CLERK_JWT_KEY?: string;
   CLERK_SECRET_KEY?: string;
   CLERK_API_URL?: string;
@@ -21,6 +25,7 @@ export interface ClerkEnv {
   CLERK_ALT_ISSUER?: string;
   CLERK_ALT_AUDIENCE?: string;
   CLERK_ALT_MAC_AUDIENCE?: string;
+  CLERK_ALT_WEB_AUDIENCE?: string;
   CLERK_ALT_JWT_KEY?: string;
   CLERK_ALT_SECRET_KEY?: string;
   /** The issuers, separated by spaces or commas, whose verified addresses count for an email domain
@@ -29,12 +34,12 @@ export interface ClerkEnv {
 }
 
 /** One Clerk instance's settings, in the shape every check and lookup below reads. */
-type Instance = Pick<ClerkEnv, "CLERK_ISSUER" | "CLERK_AUDIENCE" | "CLERK_MAC_AUDIENCE" | "CLERK_JWT_KEY" | "CLERK_SECRET_KEY" | "CLERK_API_URL">;
+type Instance = Pick<ClerkEnv, "CLERK_ISSUER" | "CLERK_AUDIENCE" | "CLERK_MAC_AUDIENCE" | "CLERK_WEB_AUDIENCE" | "CLERK_JWT_KEY" | "CLERK_SECRET_KEY" | "CLERK_API_URL">;
 
 function instances(env: ClerkEnv): Instance[] {
   const main: Instance = env;
   if (!env.CLERK_ALT_ISSUER || !env.CLERK_ALT_AUDIENCE) return [main];
-  return [main, { CLERK_ISSUER: env.CLERK_ALT_ISSUER, CLERK_AUDIENCE: env.CLERK_ALT_AUDIENCE, CLERK_MAC_AUDIENCE: env.CLERK_ALT_MAC_AUDIENCE, CLERK_JWT_KEY: env.CLERK_ALT_JWT_KEY, CLERK_SECRET_KEY: env.CLERK_ALT_SECRET_KEY, CLERK_API_URL: env.CLERK_API_URL }];
+  return [main, { CLERK_ISSUER: env.CLERK_ALT_ISSUER, CLERK_AUDIENCE: env.CLERK_ALT_AUDIENCE, CLERK_MAC_AUDIENCE: env.CLERK_ALT_MAC_AUDIENCE, CLERK_WEB_AUDIENCE: env.CLERK_ALT_WEB_AUDIENCE, CLERK_JWT_KEY: env.CLERK_ALT_JWT_KEY, CLERK_SECRET_KEY: env.CLERK_ALT_SECRET_KEY, CLERK_API_URL: env.CLERK_API_URL }];
 }
 
 const trimmed = (issuer: string | undefined) => issuer?.replace(/\/+$/, "");
@@ -58,6 +63,11 @@ export function countsForDomains(env: ClerkEnv, issuer: string | undefined): boo
   return (env.CLERK_DOMAIN_ISSUERS ?? "").split(/[\s,]+/).some((i) => i !== "" && trimmed(i) === trimmed(issuer));
 }
 
+/** Whether anyone can join through an email domain here: the settings name an instance this server uses. */
+export function domainsSetUp(env: ClerkEnv): boolean {
+  return instances(env).some((i) => countsForDomains(env, i.CLERK_ISSUER));
+}
+
 /** The secret key of the instance `issuer` names, for a caller that talks to Clerk itself. */
 export function secretFor(env: ClerkEnv, issuer: string): string | undefined {
   return instanceFor(env, issuer).CLERK_SECRET_KEY;
@@ -73,27 +83,24 @@ export interface Person {
   issuer?: string;
   /** The org's own name, when Clerk gave it. */
   org_name?: string;
-  /** Every address Clerk verified is theirs, as `inviteAddress` writes it. Only `profile` gives these. */
+  /** The addresses that let them take an invite, as `inviteAddress` writes them. Only `profile` gives these. */
   verified?: string[];
+  /** Every address Clerk calls verified, however it was: never enough to let them in, but what ends
+   *  the invites waiting for them when they leave or are removed. A false primary address can end
+   *  someone else's invite this way. Only `profile` gives these. */
+  addresses?: string[];
   /** Each domain at which they hold an address Clerk verified by a mailbox proof (`verifiedDomains`).
    *  Only `profile` gives these, and only from an instance that counts (`countsForDomains`). */
   domains?: string[];
 }
 
-/** Verification strategies that prove the person controls the mailbox. Another OAuth provider's word
- *  doesn't count: some, Microsoft's multi-tenant sign-in among them, let a tenant claim any address. */
-const MAILBOX_PROOF = new Set(["email_code", "email_link", "from_oauth_google"]);
-
 type ClerkAddress = { id: string; email_address: string; verification?: { status?: string; strategy?: string } | null };
-
-/** Clerk's reserved test addresses, which reach no mailbox. */
-const TEST_ADDRESS = /\+clerk_test.*@/isu;
 
 /** The domains, in the form `emailDomain.ts` stores, of a user's addresses verified by a mailbox proof. */
 export function verifiedDomains(addresses: ClerkAddress[] | undefined): string[] {
   const out = new Set<string>();
   for (const a of addresses ?? []) {
-    if (a.verification?.status !== "verified" || !MAILBOX_PROOF.has(a.verification.strategy ?? "") || TEST_ADDRESS.test(a.email_address)) continue;
+    if (!provesMailbox(a)) continue;
     const d = addressDomain(inviteAddress(a.email_address) ?? "");
     if (d) out.add(d);
   }
@@ -181,7 +188,7 @@ export async function verifyToken(token: unknown, settings: ClerkEnv): Promise<V
     if (payload.client_id === undefined && payload.azp === undefined) return refused(token, "no client_id or azp");
     // The client is the one named in client_id, else azp; it must be one of this instance's apps,
     // and every other place that names a client must name that same one.
-    const apps = [env.CLERK_AUDIENCE, env.CLERK_MAC_AUDIENCE].filter((a): a is string => !!a);
+    const apps = [env.CLERK_AUDIENCE, env.CLERK_MAC_AUDIENCE, env.CLERK_WEB_AUDIENCE].filter((a): a is string => !!a);
     const app = (payload.client_id ?? payload.azp) as unknown;
     if (typeof app !== "string" || !apps.includes(app)) return refused(token, `${payload.client_id !== undefined ? "client_id" : "azp"} isn't this app`);
     if (payload.azp !== undefined && payload.azp !== app) return refused(token, "azp isn't this app");
@@ -262,8 +269,11 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   return person;
 }
 
-/** Verified Clerk profile for a project-scoped room; project admission is kept by the room. */
-export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined): Promise<Person | null> {
+/** Verified Clerk profile for a project-scoped room; project admission is kept by the room. Its
+ *  `verified` addresses are those that prove who the person is to an invite: verified by a mailbox
+ *  proof, in an instance that counts (`countsForDomains`). `uncounted` is filled with the person's
+ *  other verified ones. */
+export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined, uncounted?: string[]): Promise<Person | null> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   let res: Response;
@@ -282,9 +292,15 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
+  const claimed = data.email_addresses ?? [];
+  data.email_addresses = countsForDomains(settings, issuer) ? claimed.filter(provesMailbox) : [];
+  for (const e of claimed) {
+    const address = e.verification?.status === "verified" && inviteAddress(e.email_address);
+    if (address && !data.email_addresses.includes(e)) uncounted?.push(address);
+  }
   const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
-  const verified = (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
-  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified, domains: countsForDomains(settings, issuer) ? verifiedDomains(data.email_addresses) : [] };
+  const listed = (list: typeof claimed) => list.flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
+  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed), domains: verifiedDomains(data.email_addresses) };
 }
 
 /** Whether `user` can sign in with an address at exactly `domain` that Clerk verified by a mailbox

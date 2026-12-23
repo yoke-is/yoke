@@ -9,7 +9,7 @@ afterEach(async () => {
   const { chat } = await import("../chat");
   chat.threads.delete("p");
 });
-beforeAll(async () => { await import("./chatView"); }, 60_000);
+beforeAll(async () => { await import("./threadTestHelpers"); }, 60_000);
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const lead = { name: "AD", role: "sous" as const, backend: "claude", state: "busy", active: null };
 const asked = (id: string, at: number, text: string, author?: object) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...(author ? { author } : {}) });
@@ -18,7 +18,7 @@ const answer = (id: string, at: number, text: string) => ({ type: "reply", id, a
 
 async function setup(events: unknown[]) {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [project];
   app.state.status.set("p", { kitchen_id: "k", agents: [lead] });
   chat.threads.set("p", events as never);
@@ -42,6 +42,19 @@ it("folds an answered ask's routine updates under one line, the answer below it 
   expect(final.querySelector(".who .answer-role")!.textContent).toBe("Concierge");
   // The person's message is never folded.
   expect(el.querySelector('[data-msg="a"]')!.closest("details")).toBeNull();
+});
+
+it("shows a lone update until its answer comes, then folds it, leaving another ask's update in view", async () => {
+  const both = [asked("a", 1, "Write the launch page"), asked("b", 2, "Fix the logo"), progress("a", 1, "Reading the page."), progress("b", 1, "Opening the logo.")];
+  const { chat, draw } = await setup(both);
+  const before = draw();
+  for (const key of ["a#0", "b#0"]) expect(before.querySelector(`[data-msg="${key}"]`)!.closest("details"), key).toBeNull();
+  chat.threads.set("p", [...both, answer("a", 20, "The page is ready.")] as never);
+  const el = draw();
+  const folds = [...el.querySelectorAll<HTMLDetailsElement>("details.chat-fold")];
+  expect(folds.map((d) => [d.querySelector("summary")!.textContent, d.open])).toEqual([["1 agent update \u00b7 AD", false]]);
+  expect(el.querySelector('[data-msg="a#0"]')!.closest("details")).toBe(folds[0]);
+  for (const key of ["a#1", "b#0"]) expect(el.querySelector(`[data-msg="${key}"]`)!.closest("details"), key).toBeNull();
 });
 
 it("keeps the latest status in view while work runs, and a question among the updates", async () => {
@@ -79,9 +92,32 @@ it("stays open, with the keyboard on it, through a redraw that brings a new upda
   host.remove();
 });
 
+it("stays open when the answer joins it to an earlier line, and closes when pressed", async () => {
+  const notice = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews joined.1.md -->";
+  const working = [asked("joined", 1, "Write the launch page"), progress("joined", 1, notice), progress("joined", 2, "Drafting the copy."), progress("joined", 3, "Checking links."), progress("joined", 4, "Polishing.")];
+  const { chat, draw } = await setup(working);
+  const fold = () => { const all = draw().querySelectorAll<HTMLDetailsElement>("details.chat-fold"); expect(all).toHaveLength(1); return all[0]; };
+  const first = fold();
+  expect([...first.querySelectorAll("[data-msg]")].map((m) => m.getAttribute("data-msg"))).toEqual(["joined#1", "joined#2"]);
+  first.open = true;
+  first.dispatchEvent(new Event("toggle"));
+  const answered = [...working, answer("joined", 20, "Done.")];
+  chat.threads.set("p", answered as never);
+  const joined = fold();
+  expect(joined.querySelectorAll("[data-msg]")).toHaveLength(4);
+  expect(joined.open).toBe(true);
+  joined.open = false;
+  joined.dispatchEvent(new Event("toggle"));
+  // A late update has the message drawn again: an unchanged one keeps its elements.
+  chat.threads.set("p", [...answered, progress("joined", 5, "Tidying up.")] as never);
+  const again = fold();
+  expect(again.querySelectorAll("[data-msg]")).toHaveLength(5);
+  expect(again.open).toBe(false);
+});
+
 it("opens the fold that holds a message asked for from elsewhere", async () => {
   const { draw } = await setup([asked("a", 1, "Write the launch page"), ...updates, answer("a", 20, "Done.")]);
-  const { showInChat } = await import("./chatView");
+  const { showInChat } = await import("./threadTestHelpers");
   draw();
   showInChat("p", "a#1");
   const el = draw();

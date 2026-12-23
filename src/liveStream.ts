@@ -1,7 +1,8 @@
 import { call, showNotice } from "./app";
+import { onResume } from "./stopSignal";
 import { button, h } from "./dom";
 import { openSecretShare } from "./components/secretShare";
-import { liveStatus, openingStream, streamLink, type StreamView } from "./liveStreamLogic";
+import { endedText, liveStatus, openingStream, streamLink, type StreamEnded, type StreamView } from "./liveStreamLogic";
 import "./liveStream.css";
 
 /** Told whenever this window changes a project's streams, so its status shows the change at once. */
@@ -34,7 +35,7 @@ export async function openLiveStream(project: string, title: string): Promise<HT
     if (!current) throw new Error("No live stream.");
     return current.id;
   };
-  return openSecretShare({ title, stream: true, membersApart, link: current && streamLink(current) }, {
+  const dialog = openSecretShare({ title, stream: true, membersApart, link: current && streamLink(current) }, {
     async createLink(visibility, hide, signal) {
       signal.throwIfAborted();
       current = await call<StreamView>("stream_create", { id: project, visibility, hide }).finally(() => changed(project));
@@ -53,20 +54,38 @@ export async function openLiveStream(project: string, title: string): Promise<HT
       current = undefined;
     },
   });
+  // A paused stream's dialog would keep saying so after Resume: the Mac shows it paused until it asks
+  // the server to resume it. It closes instead, as every share dialog does on Stop; reopened, it reads again.
+  const unsubscribe = onResume(() => {
+    if (current?.state === "paused") dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+  });
+  dialog.addEventListener("close", unsubscribe, { once: true });
+  return dialog;
 }
 
 /** The project's streaming state for its top bar: "Live" with how many watch and Stop, "Live
- *  stream paused" while everything is stopped, or "Stopping…" until the server confirms. Empty while the project isn't streaming. Reads only what the Mac keeps. Whoever
+ *  stream paused" while everything is stopped, "Stopping…" until the server confirms, or "The live
+ *  stream ended" with Dismiss once the server ended one by itself. Empty otherwise. Reads only what the Mac keeps. Whoever
  *  shows it calls `dispose` when it goes. */
 export function liveStreamStatus(project: string): { element: HTMLElement; dispose: () => void } {
   const element = h("div", { class: "live-stream-status", role: "status", "aria-live": "polite" });
   let streams: StreamView[] = [];
+  let ended: StreamEnded | null = null;
   let stopping = false;
   const render = () => {
     const status = liveStatus(streams);
     element.replaceChildren();
-    element.hidden = status.kind === "none";
-    if (status.kind === "none") return;
+    element.hidden = status.kind === "none" && !ended;
+    if (status.kind === "none") {
+      if (!ended) return;
+      const { label, reason } = endedText(ended);
+      element.append(
+        h("span", { class: "live-stream-ended" }, label),
+        ...(reason ? [h("span", { class: "live-stream-ended-reason" }, reason)] : []),
+        button("Dismiss", () => void dismiss(), "btn live-stream-dismiss"),
+      );
+      return;
+    }
     if (status.kind === "stopping" || stopping) {
       element.append(h("span", { class: "live-stream-stopping" }, "Stopping…"));
       return;
@@ -83,8 +102,13 @@ export function liveStreamStatus(project: string): { element: HTMLElement; dispo
     if (listening.signal.aborted) return;
     // A read that fails keeps what was shown: an unconfirmed stop never looks finished.
     let failed = false;
-    try { streams = await call<StreamView[]>("stream_state", { id: project }); failures = 0; }
-    catch { failed = true; failures++; }
+    try {
+      // In turn: reading the streams is what finds one the server ended, and notes it.
+      const read = await call<StreamView[]>("stream_state", { id: project });
+      ended = await call<StreamEnded | null>("stream_ended", { id: project });
+      streams = read;
+      failures = 0;
+    } catch { failed = true; failures++; }
     if (listening.signal.aborted) return;
     render();
     // The Mac keeps trying a stop the relay hasn't confirmed; its file says when one is confirmed.
@@ -108,6 +132,15 @@ export function liveStreamStatus(project: string): { element: HTMLElement; dispo
     } finally {
       stopping = false;
       changed(project);
+    }
+  };
+  const dismiss = async () => {
+    try {
+      await call<null>("stream_dismiss_ended", { id: project });
+      ended = null;
+      render();
+    } catch {
+      showNotice("Couldn't dismiss that. Try again.");
     }
   };
   window.addEventListener(CHANGED, (event) => {

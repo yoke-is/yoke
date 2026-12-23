@@ -7,6 +7,8 @@ export type StreamView = {
   /** The link to copy; none while the stream stops. */
   url: string | null;
   visibility: SecretLinkVisibility;
+  /** The server hasn't confirmed the last change of who can watch, so it may not be `visibility`. */
+  visibility_unconfirmed: boolean;
   hide: boolean;
   /** Paused while everything is stopped: its viewers get nothing new until Resume. */
   state: "live" | "paused" | "stopping";
@@ -15,6 +17,18 @@ export type StreamView = {
   /** How many watch it, as the server last said; null until it has. */
   viewers: number | null;
 };
+
+/** A project's stream the server ended by itself (`Ended` in src-tauri/src/streams.rs). */
+export type StreamEnded = {
+  project: string;
+  /** It ran to the end the server gave it, 7 days after it started; false when ended sooner. */
+  reached_end: boolean;
+};
+
+/** What the top bar says of a stream the server ended by itself, with why when it knows. */
+export function endedText(ended: StreamEnded): { label: string; reason: string | null } {
+  return { label: "The live stream ended", reason: ended.reached_end ? "It ran for its 7 days." : null };
+}
 
 /** What the project's top bar says about its streams: nothing when there is none. A stream whose
  *  stop the server hasn't confirmed still reads as stopping, never as ended, and a paused one
@@ -58,6 +72,6 @@ export function openingStream(streams: readonly StreamView[]): StreamView | unde
 /** A stream as the secret-link dialog shows a link. */
 export function streamLink(stream: StreamView): SecretShareLink {
   return stream.url
-    ? { url: stream.url, visibility: stream.visibility, hide: stream.hide, ...(stream.ends_at !== null && { ends_at: stream.ends_at }), ...(stream.state === "paused" && { paused: true }) }
+    ? { url: stream.visibility_unconfirmed ? "" : stream.url, visibility: stream.visibility, hide: stream.hide, ...(stream.ends_at !== null && { ends_at: stream.ends_at }), ...(stream.state === "paused" && { paused: true }), ...(stream.visibility_unconfirmed && { pending: "visibility" as const }) }
     : { url: "", visibility: stream.visibility, hide: stream.hide, pending: "revoke" };
 }

@@ -73,7 +73,16 @@ async function file(p: Project, t: Turn, ticket: Ticket, c: Card) {
   render();
 }
 
-/** "File this ticket?" under the Help reply that asked for one. */
+/** Put each card's email field in its place under `root`. The card is made ahead of going on the
+ *  page, and the field, kept across redraws, stays with the card on the page until then. */
+export function placeHelpEmails(root: Element) {
+  for (const field of root.querySelectorAll<HTMLElement>("[data-help-email]")) {
+    const { email } = card(field.dataset.helpEmail!);
+    if (email.parentNode !== field) field.append(email);
+  }
+}
+
+/** "File this ticket?" under the Help reply that asked for one; `placeHelpEmails` completes it. */
 export function helpCard(p: Project, t: Turn, ticket: Ticket): HTMLElement {
   const c = card(t.id);
   const include = h("input", { type: "checkbox", name: "include" });
@@ -87,7 +96,7 @@ export function helpCard(p: Project, t: Turn, ticket: Ticket): HTMLElement {
     h("h3", {}, "File this ticket?"),
     h("p", {}, h("strong", {}, ticket.subject)),
     h("p", { class: "summary" }, ticket.summary),
-    h("label", { class: "field" }, "Your email, for the reply", c.email),
+    h("label", { class: "field", "data-help-email": t.id }, "Your email, for the reply"),
     h("label", { class: "check" }, include, "Attach diagnostics"),
     h("pre", { class: "diagnostics", "aria-label": "Diagnostics that will be sent" }, preview),
     c.error || c.sending ? h("p", { class: `status${c.error ? " error" : ""}`, role: "status" }, c.error || "Filing…") : null,

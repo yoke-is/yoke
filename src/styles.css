@@ -84,11 +84,10 @@ input, select { font: inherit; color: inherit; }
 .compact-guest > .joined-owner::after { content: ""; flex-basis: 100%; height: 0; order: 2; }
 .compact-guest > .joined-owner h1 { flex: 1; max-width: none; }
 .compact-guest > .joined-owner .guest-pane-toggle { order: 1; }
-.compact-guest > .joined-owner :is(.view-toggle, .availability, .bar-acts, .stop-act) { order: 3; }
+.compact-guest > .joined-owner :is(.view-toggle, .availability, .bar-acts) { order: 3; }
 .compact-guest > .joined-owner :is(.meta, .spacer) { display: none; }
 .guest-pane-toggle { min-height: 44px; padding-inline: 8px; border-radius: var(--radius-control); font-weight: 600; cursor: pointer; }
 .guest-pane-toggle:hover, .guest-pane-toggle[aria-expanded="true"] { background: var(--side-sel); }
-.compact-guest .chat .col { width: min(680px, 100% - 24px); }
 /* On a touch screen every control in a narrow guest window is a 44px target. A Mac's pointer is never
    coarse, so its layout doesn't change. A small mark that shouldn't look bigger (the Inbox badge, a
    card's id pill) gets the extra reach as an invisible ::after or a transparent border. */
@@ -178,20 +177,14 @@ input, select { font: inherit; color: inherit; }
 .project-switch .name-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-switch .sub { grid-column: 2; grid-row: 2; font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-switch .switch-marks { grid-column: 3; grid-row: 1; display: flex; align-items: center; }
+.need-mark { flex: none; width: 8px; height: 8px; margin-left: 6px; border-radius: 2px; background: var(--bad); }
 .project-switch > .icon { grid-column: 4; grid-row: 1; width: 14px; height: 14px; color: var(--muted); transition: transform .12s; }
 .project-switch[aria-expanded="true"] > .icon { transform: rotate(180deg); }
-.switch-needs { list-style: none; margin: 2px 0 0; padding: 0; }
-.switch-need { width: 100%; text-align: left; display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: var(--radius-control); font-size: 12px; color: var(--ink); }
-.switch-need:hover { background: var(--side-hover); }
-.switch-need > span:last-child { min-width: 0; overflow-wrap: anywhere; }
-.switch-need .mono { flex: none; width: 16px; height: 16px; border-radius: 4px; background: var(--bad); color: var(--white); font: 600 9px/16px var(--display); text-align: center; }
 .project-menu { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin-top: 4px; max-height: 60vh; overflow-y: auto; padding: 4px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 8px 24px rgba(21, 20, 15, .14); }
-.project-menu .menu-label { display: block; padding: 4px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+/* Stays at the top while the projects scroll under it. */
+.project-menu .menu-head { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: -4px -4px 2px; padding: 6px 8px 4px 12px; background: var(--white); }
+.project-menu .menu-label { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .project-menu .proj:hover { background: var(--side-hover); }
-.project-menu hr { margin: 4px 2px; border: 0; border-top: 1px solid var(--rule); }
-.project-menu .new-project { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); font-weight: 500; }
-.project-menu .new-project:hover { opacity: .9; }
-.project-menu .new-project .icon { width: 16px; height: 16px; }
 .side .grow { flex: 1; min-height: 8px; }
 .side .add { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; }
 .side .add:hover { background: var(--side-hover); color: var(--ink); }
@@ -265,7 +258,7 @@ input, select { font: inherit; color: inherit; }
 .app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
 /* In a narrow bar only the first crumb (the project's name) shortens; the section and the page you
    are on keep their words (a person's name past 24ch ends in …, whole in its tooltip), and
-   Here/Away and Stop always show. */
+   Here/Away always shows. */
 .app-bar .page-breadcrumb > * { flex: none; }
 .app-bar .page-breadcrumb > .crumb-lead { flex: 0 1 auto; min-width: 0; }
 .app-bar .page-breadcrumb > [role="heading"] .breadcrumb-back { max-width: 24ch; }
@@ -278,15 +271,14 @@ input, select { font: inherit; color: inherit; }
 .app-bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; flex-shrink: 0; max-width: 28%; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .spacer { flex: 1; }
-/* A narrower bar drops the action buttons' words first, then the emergency Stop's word (kept as long
-   as the bar has room for it), then the view tabs' words; each keeps its name in its label and tooltip. */
+/* A narrower bar drops the action buttons' words first, then the view tabs' words; each keeps its
+   name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
 /* The action words need about 1053px with the relay up and a two-digit needs-you count. */
-@container app-bar (max-width: 1060px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
+@container app-bar (max-width: 1060px) { .app-bar .bar-act .bar-word { display: none; } }
 @container app-bar (max-width: 930px) { .app-bar .view-toggle button { padding-inline: 7px; } }
-/* Under 800px the bar's controls tighten so the tabs and Stop keep their words. */
+/* Under 800px the bar's controls tighten so the tabs keep their words. */
 @container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar :is(.bar-act, .page-invite) { padding-inline: 6px; } .app-bar .page-invite .bar-word { display: none; } }
-@container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
@@ -390,8 +382,11 @@ input, select { font: inherit; color: inherit; }
 .dialog .open-app { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
 .dialog .add-agent > section > h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .dialog .add-existing { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
-.dialog .plow-chats { margin-top: 10px; }
-.dialog .plow-chats summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
+.dialog .own-running ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.dialog .own-running li { display: flex; align-items: center; gap: 8px; }
+.dialog .own-running .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dialog .plow-chats, .dialog .agent-there { margin-top: 10px; }
+.dialog .plow-chats summary, .dialog .agent-there summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
 .dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .dialog .instructions-form textarea:read-only { color: var(--muted); }
 .dialog .instructions-form .row { display: flex; justify-content: flex-end; }
@@ -431,6 +426,16 @@ input, select { font: inherit; color: inherit; }
 
 /* Chat view: one centred column, thread above the composer */
 .window > main.chat { display: flex; flex-direction: column; overflow: hidden; }
+/* The messages, the notices and the message box share one column. It is centred between the channels'
+   border (`--chat-left` from the chat's left edge; none beside it when they run above) and the prompt
+   rail's line (`--chat-right` from its right edge), at least `--chat-inset` from each. The inset
+   leaves room before the rail for a message's menu button, which hangs 9px past the column.
+   `--rail-w` is the rail's own width: none in the grid that runs the channels above the thread. */
+main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail-gap) + 9px); --chat-inset: 36px; --rail-w: 28px; }
+.window:not(.compact-guest) > main.chat:not(.narrow):has(> .thread-box > .channels) { --chat-left: var(--channels-w); }
+.window:not(.compact-guest):has(> aside.panel) > main.chat { --chat-right: calc(var(--rail-gap) + 2px); }
+.compact-guest > main.chat { --chat-inset: 28px; }
+.window > main.chat:is(.narrow, .compact-guest > *):has(> .thread-box > .channels) { --chat-inset: 12px; --rail-w: 0px; }
 /* Beside the Agents panel, the prompt rail's line is the one line between chat and panel; it is
    gone by the top of the rail's lowest mark (`--rail-end`, set by the rail), or with no mark, a little
    way down beside the message box. Below it, after a gap, the panel's bottom shade reaches left under
@@ -442,7 +447,7 @@ input, select { font: inherit; color: inherit; }
 .window:not(.compact-guest):has(> aside.panel) .rail-line:not(.rail-answers) { background: linear-gradient(var(--rule) calc(100% - 72px), transparent) top / 100% var(--rail-end, 100%) no-repeat; }
 .window:not(.compact-guest) > aside.panel { --panel-reach: calc(var(--rail-gap, 4px) + 2px); margin-left: calc(-1 * var(--panel-reach)); padding-left: calc(16px + var(--panel-reach)); }
 .window:not(.compact-guest):has(> aside.panel) .rail-back { right: 1px; }
-.thread-box { --channels-w: 168px; flex: 1; min-height: 0; display: flex; position: relative; }
+.thread-box { flex: 1; min-height: 0; display: flex; position: relative; }
 .chat-new-messages { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--paper); color: var(--ink); font-size: 12.5px; box-shadow: 0 2px 8px rgba(21, 20, 15, 0.12); cursor: pointer; }
 .chat-new-messages:hover { background: var(--side-hover); }
 /* Centred on the thread, not on the channel list beside it. */
@@ -480,7 +485,6 @@ input, select { font: inherit; color: inherit; }
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
 .window:not(.compact-guest) > main.chat.narrow .thread-box > .channels { grid-column: 1 / -1; max-height: 30vh; padding-block: 10px; border-right: 0; border-bottom: 1px solid var(--rule); }
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) .chat-new-messages { left: 50%; }
-.window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) .col { width: min(680px, 100% - 24px); }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) > .thread { contain: size; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: thin; }
@@ -494,7 +498,7 @@ input, select { font: inherit; color: inherit; }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
 .channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
 .channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
-.channels ul { list-style: none; margin: 0; padding: 0; }
+.channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .dm-list { margin-bottom: 14px; }
 @media (pointer: coarse) { .compact-guest .dm-row { min-height: 44px; } }
 .channels li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
@@ -537,7 +541,7 @@ input, select { font: inherit; color: inherit; }
 .channel-settings-actions { display: flex; gap: 8px; }
 /* The prompt rail stands in for the scrollbar. */
 /* The chat keeps the reader's place itself (chatView.ts): a browser's own anchoring picks a new anchor when a redraw replaces the turns, and WebKit's then moves the view down. */
-.thread { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }
+.thread { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 28px calc(var(--chat-right) + var(--chat-inset) - var(--rail-w) - var(--rail-gap)) 8px var(--chat-inset); position: relative; scrollbar-width: none; }
 .thread::-webkit-scrollbar { display: none; }
 /* A faint track at rest; each prompt's tick (its length set inline) ends at the track and
    shows while the pointer is on the rail. The current prompt's mark always shows. */
@@ -572,7 +576,7 @@ input, select { font: inherit; color: inherit; }
 .rail-card { position: absolute; right: 32px; width: 260px; z-index: 5; padding: 9px 12px; border-radius: 9px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--line); pointer-events: none; }
 .rail-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.45; }
 .rail-meta { margin-top: 4px; color: var(--faint); font-size: 11px; }
-.col { width: min(680px, 100% - 64px); margin-inline: auto; }
+.col { width: min(680px, 100%); margin-inline: auto; }
 .facts { display: grid; grid-template-columns: 120px 1fr; gap: 8px 16px; margin: 0; font-size: 13.5px; }
 .facts dt { color: var(--faint); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
@@ -615,7 +619,7 @@ input, select { font: inherit; color: inherit; }
 .person-row:hover { background: var(--side); }
 .person-row > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .person-when { flex: none; font-size: 12px; }
-.person-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.person-tiles, .card-files-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
 .lib-tile { display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .lib-tile .lib-preview { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; height: 72px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); font-size: 11px; }
 .lib-tile .lib-preview img { width: 100%; height: 100%; object-fit: cover; }
@@ -644,19 +648,19 @@ input, select { font: inherit; color: inherit; }
 /* Quoted words: an amber bar down their side sets them apart from the person's own (DESIGN.md, No left-edge accent bars). */
 .md-quote { margin: 0 0 6px; padding: 1px 0 1px 10px; border-left: 3px solid var(--amber); color: var(--ink-2); }
 .md-quote > :last-child { margin-bottom: 0; }
-.msg a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
+.msg a, .doc-body a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
 .msg.me { display: flex; justify-content: flex-end; }
 .msg.me .bubble, .msg.them .bubble { background: #f4f3ef; border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
 .bubble > :last-child, .bubble > :has(+ .copy) { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
 /* Other people speak loudest: a 34 px face, their name in bold and their words a size up. */
-.thread .msg.them > .who { align-items: center; gap: 10px; }
-.thread .msg.them > .who .member-avatar { width: 34px; height: 34px; font-size: 13px; }
-.thread .msg.them > .who .person-pill b { font-weight: 700; }
-.thread .msg.them .bubble { font-size: 15px; }
-.thread .msg.me { flex-wrap: wrap; }
-.thread .msg.me > .who.mine { flex-basis: 100%; justify-content: flex-end; }
+:is(.thread, .thread-list) .msg.them > .who { align-items: center; gap: 10px; }
+:is(.thread, .thread-list) .msg.them > .who .member-avatar { width: 34px; height: 34px; font-size: 13px; }
+:is(.thread, .thread-list) .msg.them > .who .person-pill b { font-weight: 700; }
+:is(.thread, .thread-list) .msg.them .bubble { font-size: 15px; }
+:is(.thread, .thread-list) .msg.me { flex-wrap: wrap; }
+:is(.thread, .thread-list) .msg.me > .who.mine { flex-basis: 100%; justify-content: flex-end; }
 /* What agents do for an ask sits under it. */
 .thread .msg.under-ask, .thread .chat-fold { margin-left: 20px; }
 .thread .chat-fold .msg.under-ask { margin-left: 0; }
@@ -775,8 +779,10 @@ input, select { font: inherit; color: inherit; }
 .msg.me .bubble > .message-secret-link { right: 18px; }
 .msg.me .bubble:has(> .message-secret-link) > .msg-menu { right: -9px; }
 .msg.me .bubble .msg-menu .items { left: auto; right: 0; }
-/* Just under the 52px toolbar; text only, so clicks pass through to what it covers. */
-.toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
+/* Just under the 52px toolbar; text only, so clicks pass through to what it covers. Above the
+   expanded sketch (60) and the drag popovers (61), so what those do still shows; below the
+   scrims of modal views (80 and up). */
+.toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 70; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
 .toast-lines, .notice-lines { white-space: pre-line; }
 /* Asked to take part: stays until Chat or Dismiss, under the app bar like a toast. */
 .task-asks { position: fixed; right: 16px; top: 64px; z-index: 50; display: flex; align-items: flex-start; gap: 6px; max-width: min(440px, 90vw); padding: 10px 8px 10px 14px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper, #fff); color: var(--ink); font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
@@ -817,6 +823,9 @@ input, select { font: inherit; color: inherit; }
 .person-mention .member-avatar { width: 16px; height: 16px; font-size: 8px; }
 button.person-mention, button.channel-mention { border: 0; padding: 0; font-family: inherit; font-size: inherit; line-height: inherit; color: inherit; cursor: pointer; }
 button.person-mention:hover, button.person-mention:focus-visible, button.channel-mention:hover, button.channel-mention:focus-visible { text-decoration: underline; }
+/* Pressed while the person's side panel is open, as their name pill is: a deeper tint, since the
+   name pill's --side would read lighter than a mention's own tint on a message bubble. */
+button.person-mention[aria-pressed="true"] { background: rgb(21 20 15 / 0.14); box-shadow: 0 0 0 2px rgb(21 20 15 / 0.14); }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
@@ -848,7 +857,7 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 .mem-pill .icon { color: #1f8a3b; }
 
 /* Composer: src/voice/voice.css draws it; the mention list sits on its box */
-.composer-wrap { padding: 0 0 20px; }
+.composer-wrap { padding: 0 calc(var(--chat-right) + var(--chat-inset)) 20px calc(var(--chat-left) + var(--chat-inset)); }
 /* An open sketch can make the composer taller than a short window. The composer then shrinks by its
    sketch's canvas (inlineSketch.css) instead of squeezing the thread to nothing, where the thread's own
    padding would spill over the sketch's header and take its clicks. Below the canvas's smallest size
@@ -857,6 +866,11 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 .composer-wrap.sketching .sketch-slot { min-height: 0; overflow-y: auto; margin-bottom: 10px; }
 .composer-wrap.sketching > .col > :not(.sketch-slot) { flex-shrink: 0; }
 main.chat:has(> .composer-wrap.sketching) > .thread-box { min-height: 64px; }
+/* The canvas's tools need more room than the message box has beside the channels list and the Agents
+   panel, so an open sketch takes the chat's whole width, and the message box with it. */
+.composer-wrap.sketching { padding-inline: 0; }
+.composer-wrap.sketching > .col { width: min(680px, 100% - 64px); }
+.compact-guest .composer-wrap.sketching > .col { width: min(680px, 100% - 24px); }
 .composer-wrap .handoff { margin: 0 4px 6px; }
 .composer-wrap .composer-to { margin: 0 4px 6px; font-size: 12px; color: var(--muted); }
 .words-for { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); font-size: 13px; color: var(--ink); }
@@ -878,7 +892,7 @@ main.chat:has(> .composer-wrap.sketching) > .thread-box { min-height: 64px; }
 .mentions .mention-text span { display: block; font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mentions .mention-more { padding-left: 31px; font-size: 11.5px; color: var(--faint); }
 .mentions .mention-more[aria-selected="true"], .mentions .mention-more:hover { color: var(--ink); }
-main.chat > .notice { box-sizing: border-box; width: min(680px, calc(100% - 64px)); align-self: center; margin: 0 0 8px; }
+main.chat > .notice { box-sizing: border-box; width: min(680px, 100% - var(--chat-left) - var(--chat-right) - 2 * var(--chat-inset)); align-self: center; position: relative; left: calc((var(--chat-left) - var(--chat-right)) / 2); margin: 0 0 8px; }
 .notice { color: var(--muted); background: var(--side); border-radius: 7px; padding: 8px 12px; margin: 0 0 18px; }
 button.link { text-decoration: underline; font-weight: 500; }
 button.link-action { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -939,6 +953,33 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* A saved width can't squeeze the main view in a smaller window: it keeps VIEW_MIN (sidePanel.ts),
    or half the space beside the sidebar when that's too narrow for both. */
 .window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 320px)); }
+/* A thread is laid over the chat where a task's details go (board.css), at the same width. */
+.window > .side-panel.thread-panel { position: absolute; top: var(--bar-h); right: 0; bottom: 0; z-index: 20; width: var(--side-panel-w, max(420px, 50vw)); max-width: calc(100vw - var(--side-w, 232px)); box-shadow: -8px 0 24px rgba(21, 20, 15, .08); }
+.thread-panel::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: calc(100vw - var(--side-w, 232px) - 100%); background: rgba(21, 20, 15, .10); pointer-events: none; }
+.window.compact-guest > .side-panel.thread-panel { grid-area: auto; width: 100%; max-width: none; }
+.compact-guest .thread-panel::before { display: none; }
+.thread-panel .side-panel-body { display: flex; flex-direction: column; min-height: 0; overflow: visible; padding: 0; }
+.thread-panel .thread-list { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 4px 18px 16px; }
+/* A sketch in the message box gives way as in the channel, keeping a few lines of the thread. */
+.thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 64px; }
+@media (max-height: 540px) { .thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 24px; } }
+.thread-box-slot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.thread-panel .thread-list:focus-visible { outline-offset: -2px; }
+.thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
+.thread-count::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+.thread-count[hidden] { display: none; }
+/* Under a message with a thread: who is in it and how many replies. */
+.thread-bar { display: flex; width: fit-content; max-width: 100%; align-items: center; gap: 8px; margin: 0 0 16px -8px; padding: 3px 8px; border: 1px solid transparent; border-radius: var(--radius-control); font-size: 13px; color: var(--muted); cursor: pointer; }
+.thread-bar:hover, .thread-bar:focus-visible { border-color: var(--rule); background: var(--white); }
+.thread-bar b { font-weight: 500; color: var(--ink); }
+.thread-bar.unread b { font-weight: 700; }
+.thread-bar .thread-waiting { color: var(--bad, #a61b1b); font-weight: 600; }
+.msg:has(+ .thread-bar) { margin-bottom: 4px; }
+.msg.me + .thread-bar { display: flex; width: fit-content; margin-left: auto; }
+.thread-faces { display: inline-flex; gap: 3px; }
+.thread-faces :is(.member-avatar, .thread-agent) { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin: 0; font-size: 9px; }
+.thread-faces .thread-agent { border-radius: var(--radius-control); background: var(--side); }
+.thread-faces .thread-agent :is(.kind, svg) { width: 16px; height: 16px; }
 /* A line of the log needs more room than other panels do; it takes it where the window has it. */
 .side-panel[data-panel="agent-chat-log"] { width: var(--side-panel-w, clamp(420px, 44vw, 720px)); }
 .side-panel[data-panel="agent-chat-log"] .side-panel-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
@@ -969,15 +1010,13 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* Board view: board.css draws the board itself (mockup C) */
 .window > main.board { display: flex; flex-direction: column; overflow: hidden; }
 .board-tracker { display: flex; align-items: center; gap: 10px; padding: 8px 22px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
-.board-tracker .link, .linear-form .link { font-size: inherit; }
+.board-tracker .link { font-size: inherit; }
 .board-sync { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
 .board-sync-outcome { color: var(--muted); }
 .board-sync-outcome.failed { color: var(--danger); }
 .dialog .linear-form { display: grid; gap: 12px; margin-top: 14px; }
 .dialog .linear-form .help, .dialog .linear-form .hire-status { margin: 0; }
 .dialog .linear-form .hire-status:empty { display: none; }
-.dialog .linear-form label { min-width: 0; font-weight: 600; }
-.dialog .linear-form input, .dialog .linear-form select { display: block; margin-top: 5px; box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-weight: 400; }
 .board > .notice { margin: 16px 20px 0; }
 .board .board-view { margin: 0; flex: 1; }
 .form-view .settings { width: min(940px, 100% - 64px); margin-inline: auto; }
@@ -1034,6 +1073,11 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .short-clip .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .short-clip .short-clip-length { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .short-clip .status.error { color: var(--danger); }
+/* A screen video recording: one bar at the bottom of the window, with its Stop. */
+.screen-video-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; max-width: min(560px, calc(100vw - 32px)); padding: 10px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-control); box-shadow: 0 4px 16px rgb(0 0 0 / 0.18); }
+.screen-video-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
+.screen-video-time { font-variant-numeric: tabular-nums; }
+.screen-video-note { flex-basis: 100%; margin: 0; font-size: 12px; }
 .short-clip .short-clip-share { flex-wrap: wrap; justify-content: flex-start; }
 .help-name { display: inline-flex; align-items: center; gap: 4px; }
 .help-offers p { margin: 4px 0; }
@@ -1049,6 +1093,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* Composer tools: icons just left of Send, drawn like the window's other icon buttons */
 .vc-tools { display: inline-flex; align-items: center; gap: 2px; }
 .vc-tools:empty { display: none; }
+/* In a narrow box the row wraps: Send stays at its right edge. */
+.vc-row > .vc-send { margin-left: auto; }
 .vc-tool { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
 .vc-tool:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .vc-tool[aria-pressed="true"] { background: var(--side-sel); color: var(--ink); }
@@ -1125,17 +1171,24 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .term-note { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 /* A message brought into view from a card's "Mentioned in chat" list. */
-.thread .msg, .thread .msg.me .bubble { transition: background-color 0.6s, box-shadow 0.6s; }
-.thread .msg.shown:not(.me) { background: rgba(255, 178, 0, 0.14); border-radius: 8px; }
+:is(.thread, .thread-list) .msg, :is(.thread, .thread-list) .msg.me .bubble { transition: background-color 0.6s, box-shadow 0.6s; }
+:is(.thread, .thread-list) .msg.shown:not(.me) { background: rgba(255, 178, 0, 0.14); border-radius: 8px; }
 /* Your own message sits right-aligned in a full-width row: ring its bubble, not the row. */
-.thread .msg.me.shown .bubble { box-shadow: 0 0 0 3px rgba(255, 178, 0, 0.55); }
+:is(.thread, .thread-list) .msg.me.shown .bubble { box-shadow: 0 0 0 3px rgba(255, 178, 0, 0.55); }
 .agent-prompt { max-width: 560px; margin: 0 0 20px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); }
 .agent-prompt h3 { margin: 0 0 6px; font-size: 13px; }
+.agent-prompt .source { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .about { margin: 0 0 8px; white-space: pre-wrap; font-size: 12px; color: var(--muted); }
 .agent-prompt .question { margin: 0 0 10px; }
 .agent-prompt .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .agent-prompt .cut-off { margin: 0; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .options .btn { text-align: left; font-weight: 500; }
+.agent-prompt.closed { background: transparent; color: var(--muted); }
+.agent-prompt.closed h3 { display: grid; }
+.agent-prompt.closed h3::before { content: attr(data-was); visibility: hidden; }
+.agent-prompt.closed h3::before, .agent-prompt.closed h3 > span { grid-area: 1 / 1; }
+.agent-prompt.closed h3 > span { font-weight: 500; }
+.agent-prompt.closed .source, .agent-prompt.closed .options { visibility: hidden; }
 .agent-offer { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: transparent; border-style: dashed; }
 .agent-offer .offer { margin: 0; flex: 1; font-size: 12.5px; color: var(--muted); }
 .agent-offer .offer-dismiss { flex: none; font-weight: 500; }
@@ -1214,10 +1267,16 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .message-image img { display: block; max-width: 100%; width: auto; max-height: 240px; object-fit: contain; }
 .message-image.loading img, .message-image.missing img { background: var(--rule); }
 .message-image:not(.sized).loading img, .message-image:not(.sized).missing img { width: 240px; height: 160px; }
+/* A box that can't show its image is drawn blank: the note under it says why, and its button's name says so to screen readers. */
+.message-image.missing { cursor: default; background: var(--rule); }
+.message-image.missing img { visibility: hidden; }
+.media-missing { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
 /* Feedback on an image: its toolbar sits over the image's top corner, shown on hover or keyboard focus. */
 .message-media:has(> .image-feedback) { position: relative; width: fit-content; max-width: 100%; }
 .image-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }
 .message-media:hover .image-tools, .image-tools:focus-within { opacity: 1; pointer-events: auto; }
+/* Reacting to or annotating a picture that can't be shown means nothing; its earlier reactions stay. */
+.message-media:has(> .message-image.missing) .image-tools { display: none; }
 .image-tool { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; }
 .image-tool:hover { background: var(--side-hover); }
 .image-tool[aria-pressed="true"] { background: var(--amber); }
@@ -1424,6 +1483,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-copied { display: inline-flex; align-items: center; gap: 4px; color: var(--ok-text); font-size: 12px; font-weight: 600; }
 .share-link-acts { display: flex; align-items: center; justify-content: space-between; gap: 4px 10px; }
 .share-joined { color: var(--muted); font-size: 12px; }
+.share-expiry { color: var(--muted); font-size: 12px; }
+.share-lasts-row { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+.share-lasts { font-size: 12px; }
+.share-invite-lasts { margin-top: 4px; }
 .share-email { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .share-email .room-email-form { display: flex; gap: 6px; align-items: center; }
 .share-sent { flex-basis: 100%; display: inline-flex; align-items: center; gap: 4px; color: var(--ok-text); font-size: 12px; font-weight: 600; }
@@ -1686,3 +1749,16 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .term-help:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .term-help-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); font-weight: 400; }
 .term-help-text[hidden] { display: none; }
+
+/* Camera bubble over a screen video's area. Its controls are recorded with it, so they show only
+   while the pointer or focus is on the bubble. */
+.camera-bubble { position: absolute; z-index: 30; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(0 0 0 / 0.35), 0 0 0 3px var(--white); }
+.camera-bubble-video { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; transform: scaleX(-1); display: block; }
+.camera-bubble-note { position: absolute; inset: 12%; margin: 0; display: none; align-items: center; justify-content: center; text-align: center; font-size: 11px; line-height: 1.3; color: var(--muted); }
+.camera-bubble.failed .camera-bubble-video { display: none; }
+.camera-bubble.failed .camera-bubble-note { display: flex; }
+.camera-bubble-resize, .camera-bubble-off { position: absolute; width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid var(--rule); background: var(--paper); color: var(--ink); font-size: 14px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.camera-bubble-resize { top: 4%; right: 4%; cursor: nesw-resize; touch-action: none; }
+.camera-bubble-resize::after { content: ""; position: absolute; inset: 6px; border-top: 2px solid currentColor; border-right: 2px solid currentColor; }
+.camera-bubble-off { top: 4%; left: 4%; }
+.camera-bubble:hover .camera-bubble-resize, .camera-bubble:hover .camera-bubble-off, .camera-bubble:focus-within .camera-bubble-resize, .camera-bubble:focus-within .camera-bubble-off { opacity: 1; }

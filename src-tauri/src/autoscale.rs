@@ -283,8 +283,8 @@ fn researcher_number(name: &str) -> usize {
 }
 
 /// Keeps one idle researcher warm in a project whose lead is running, whether or not automatic
-/// staffing is on: the next one is hired when none is idle or starting and the Mac has room by the
-/// rule every hire goes by, and one Yoke added is retired after `IDLE` while another stays idle.
+/// staffing is on: the next one is hired only when every live one is busy and the Mac has room by
+/// the rule every hire goes by, and one Yoke added is retired after `IDLE` while another stays idle.
 /// No hire while `builds_wait`: ready build work on that Mac takes the room first.
 fn researcher_change(
     state: &State,
@@ -329,7 +329,7 @@ fn researcher_change(
         });
     }
     if builds_wait
-        || live.iter().any(|a| researcher_slot(a))
+        || !live.iter().all(|a| researcher_busy(a))
         || live.len() >= MAX_RESEARCHERS
         || p.available.is_empty()
         || h.count >= h.capacity
@@ -352,14 +352,23 @@ fn lead_running(agents: &[AgentState]) -> bool {
         .any(|a| a.name == crate::bridge::CHIEF_OF_STAFF && a.state != "exited")
 }
 
-/// A researcher free now or on its way: while there is one, no other is hired.
-fn researcher_slot(a: &AgentState) -> bool {
-    researcher_ready(a) || (a.role == RESEARCHER && a.state == "starting")
+/// A researcher at work on a question. One that is idle, starting, paused (for a usage limit or any
+/// other reason) or held at a dialog is not, and while there is one no other is hired: a paused one
+/// would otherwise bring in another on the same limited account each cooldown.
+fn researcher_busy(a: &AgentState) -> bool {
+    !matches!(a.state.as_str(), "starting" | "paused")
+        && a.paused.is_none()
+        && a.blocked.is_none()
+        && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0)
 }
 
-/// Whether `agents` is a running lead's swarm with no researcher free or on its way.
+/// Whether `agents` is a running lead's swarm whose every live researcher is busy.
 fn needs_researcher(agents: &[AgentState]) -> bool {
-    lead_running(agents) && !agents.iter().any(researcher_slot)
+    lead_running(agents)
+        && agents
+            .iter()
+            .filter(|a| a.role == RESEARCHER && a.state != "exited")
+            .all(researcher_busy)
 }
 
 fn keeps_backend_coverage(agents: &[AgentState], leaving: &AgentState) -> bool {
@@ -2840,6 +2849,54 @@ mod tests {
     }
 
     #[test]
+    fn a_researcher_paused_on_a_usage_limit_holds_off_the_next_hire() {
+        let mut state = State::default();
+        let mut h = host();
+        let mut paused = researcher("researcher-1", "codex");
+        paused.state = "paused".into();
+        paused.paused = Some("rate_limit: weekly".into());
+        paused.queued = Some(1);
+        h.pools[0].agents = vec![lead(), paused];
+        h.pools[0].reserved.insert("researcher-1".into());
+        let researchers =
+            |state: &mut State, h: &Host, now| pick_in(state, &[h.clone_for_test()], now, false);
+        // Cooldown after cooldown, the paused researcher brings in no second one.
+        for n in 0..4 {
+            assert!(researchers(&mut state, &h, n * COOLDOWN).is_none());
+        }
+        assert!(!needs_researcher(&h.pools[0].agents));
+        // Plain kitchen status gives no reason for a pause that isn't a usage limit.
+        h.pools[0].agents[1].paused = None;
+        assert!(!needs_researcher(&h.pools[0].agents));
+        // Nor beside a busy one.
+        let mut busy = researcher("researcher-2", "codex");
+        busy.state = "busy".into();
+        busy.active = Some("question".into());
+        h.pools[0].agents.push(busy);
+        h.pools[0].reserved.insert("researcher-2".into());
+        assert!(researchers(&mut state, &h, 4 * COOLDOWN).is_none());
+        // Nor does one held at a permission prompt, the reason kitchen reports.
+        h.pools[0].agents[1].state = "busy".into();
+        h.pools[0].agents[1].paused = None;
+        h.pools[0].agents[1].blocked = Some(serde_json::json!({"reason": "permission prompt"}));
+        assert!(researchers(&mut state, &h, 5 * COOLDOWN).is_none());
+        // Once every live researcher is busy, the next is hired.
+        h.pools[0].agents[1].blocked = None;
+        let next = researchers(&mut state, &h, 6 * COOLDOWN).unwrap();
+        assert!(next.hire && next.researcher);
+        assert_eq!(next.name, "researcher-3");
+        assert!(needs_researcher(&h.pools[0].agents));
+        // One still starting holds off the next, even with a ticket already queued to it.
+        let mut starting = researcher("researcher-3", "codex");
+        starting.state = "starting".into();
+        starting.queued = Some(1);
+        h.pools[0].agents.push(starting);
+        h.pools[0].reserved.insert("researcher-3".into());
+        assert!(researchers(&mut state, &h, 7 * COOLDOWN).is_none());
+        assert!(!needs_researcher(&h.pools[0].agents));
+    }
+
+    #[test]
     fn researchers_never_take_build_work_or_retire_as_build_agents() {
         let mut state = State {
             enabled: true,
@@ -3412,6 +3469,8 @@ mod tests {
         very_high.labels.push("risk:very-high".into());
         let mut access = bead("access");
         access.labels.push("needs-access".into());
+        let mut idea = bead("idea");
+        idea.labels.push("yoke:idea".into());
         let mut epic = bead("epic");
         epic.issue_type = "epic".into();
         let mut assigned = bead("assigned");
@@ -3421,7 +3480,7 @@ mod tests {
             serde_json::from_value(serde_json::json!([{"depends_on_id":"needs","type":"blocks"}]))
                 .unwrap();
         assert_eq!(
-            ready(&[good, needs, retro, very_high, access, epic, assigned, blocked]),
+            ready(&[good, needs, retro, very_high, access, idea, epic, assigned, blocked]),
             1
         );
         // A task under an epic held for one reading waits with it.
