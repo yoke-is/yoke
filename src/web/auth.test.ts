@@ -355,6 +355,9 @@ describe("the person's color", () => {
     s.c.fetch.mockImplementationOnce(async () => Response.json({ name: "Ana Lima", photo: "https://img.clerk.com/a", ring: "#0284c7" }));
     await expect(s.auth.answer("auth_photo", { expectedUser: "user_1" })).rejects.toMatchObject({ kind: "not_in_browser" });
     expect(await s.auth.answer("auth_person")).toMatchObject({ name: "Ana Lima", ring: "#0284c7" });
+    const asked = s.c.fetch.mock.calls.length;
+    await expect(s.auth.answer("auth_photo", { expectedUser: "user_1" })).rejects.toMatchObject({ kind: "not_in_browser" });
+    expect(s.c.fetch.mock.calls.length, "read once").toBe(asked);
   });
 });
 

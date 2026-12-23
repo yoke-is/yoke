@@ -115,6 +115,14 @@ describe("the color", () => {
     instead.auth_set_ring = () => { throw { kind: "account", message: "That color wasn't accepted. Try another." }; };
     await save();
     expect([alerts(), ring(), signedInPerson()!.ring]).toEqual([["That color wasn't accepted. Try another."], "#a61b1b", before]);
+    // A new name goes first, and isn't sent again with the next Save.
+    field().value = "Ana May";
+    await save();
+    expect(signedInPerson()!.name).toBe("Ana May");
+    delete instead.auth_set_ring;
+    await save();
+    expect(edits().map(([cmd]) => cmd)).toEqual(["auth_set_ring", "auth_set_name", "auth_set_ring", "auth_set_ring"]);
+    expect(dialog()).toBeNull();
   });
 
   it("comes with the profile once that has been read, even when the photo can't be", async () => {

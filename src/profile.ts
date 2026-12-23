@@ -156,15 +156,18 @@ async function save(d: Draft) {
       // Saved: if the name is refused, the next Save sends only that.
       d.photo = undefined;
     }
-    if (d.ring !== undefined) {
-      personEdited(await edit("auth_set_ring", { ring: d.ring }));
-      d.ring = undefined;
-    }
     if (typed !== d.before) {
       const after = await edit("auth_set_name", { name: typed });
       personEdited(after);
       if (shownName(after) === d.before) d.error = "Your name couldn't be changed. Try another.";
-      else if (after.name !== typed) toast(`Your name was saved as ${after.name}`);
+      else {
+        d.before = typed;
+        if (after.name !== typed) toast(`Your name was saved as ${after.name}`);
+      }
+    }
+    if (d.ring !== undefined) {
+      personEdited(await edit("auth_set_ring", { ring: d.ring }));
+      d.ring = undefined;
     }
   } catch (e) {
     d.error = accountFailure(e);

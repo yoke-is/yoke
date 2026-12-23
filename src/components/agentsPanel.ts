@@ -28,7 +28,7 @@ import { countsBadge } from "./agentCounts";
 import { avatar } from "../photos";
 import { ownPhoto } from "../profile";
 import { ownRing } from "../ownRing";
-import { ringFor } from "../ringLogic";
+import { ringIn } from "../people";
 import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
 import { nodeAgents } from "./nodeAgents";
@@ -198,7 +198,7 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Owner unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
   const add = g.you && canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "owner-add-agent") : null;
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null, g.you ? ownRing() : ringFor({ id: g.owner?.user_id, name })) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name), add);
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null, g.you ? ownRing() : ringIn(p, { id: g.owner?.user_id, name })) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name), add);
 }
 
 /** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`

@@ -46,7 +46,7 @@ async function run(engine, view) {
         configurable: true,
         get: () => real && (async (cmd, ...rest) => {
           const got = await real(cmd, ...rest);
-          return cmd === 'room_view' && got && window.chosenRings ? { ...got, members: got.members.map((m) => ({ ...m, ring: window.chosenRings[m.id] })) } : got;
+          return cmd === 'guest_view' && got && window.chosenRings ? { ...got, rings: window.chosenRings } : cmd === 'room_view' && got && window.chosenRings ? { ...got, members: got.members.map((m) => ({ ...m, ring: window.chosenRings[m.id] })) } : got;
         }),
         set: (f) => { real = f; },
       });
@@ -109,6 +109,16 @@ async function run(engine, view) {
     seen.ticks.forEach((t, i) => { if (!t.cur && want[i]) assert.equal(t.colour, want[i], `tick ${i}`); });
     assert.deepEqual(errors, []);
     if (view === 'host') await choosing(page, name, { priya, sam });
+    else {
+      // An invited person sees what another member chose, as the host's Mac sends it.
+      await page.evaluate(async () => {
+        window.chosenRings = { m1: '#a61b1b', m0: '#2a8f52' };
+        const { emit } = await import('/node_modules/@tauri-apps/api/event.js');
+        await emit('guest-changed', null);
+      });
+      await page.waitForFunction(() => { const e = document.querySelector('.thread [data-msg="a"] > .who .member-avatar'); return getComputedStyle(e).borderTopColor === 'rgb(166, 27, 27)'; });
+      assert.deepEqual(await rings(page, '.thread [data-msg="b"] > .who .member-avatar'), [sam], 'a green one counts as none');
+    }
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

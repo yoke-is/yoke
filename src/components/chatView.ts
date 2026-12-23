@@ -602,6 +602,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     state.joined?.host,
     state.joined?.host_id,
+    state.joined?.rings,
     // The viewer's own colour, on mentions of them.
     ownRing(),
     // The other people's names, photos and colours, on their messages to the host.

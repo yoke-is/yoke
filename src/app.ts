@@ -72,6 +72,8 @@ export interface GuestView {
   outbox: Pending[];
   /** The host's own name, and where their photo is when they have one, and the colour they chose; none from an older Yoke. */
   host?: { name: string; photo?: string | null; ring?: string | null } | null;
+  /** The colour each member chose, by their id; none from an older Yoke. */
+  rings?: Record<string, string>;
   /** The host's member id once the relay has named it: whom a direct message to the host goes to. */
   host_id?: string | null;
   /** The channels this person can read, where each message is, and the names of the people the

@@ -5622,6 +5622,14 @@ impl HostRoom {
         self.gone(id);
     }
 
+    /// The colour each admitted member chose, by their id.
+    fn rings(&self) -> BTreeMap<&str, &str> {
+        (self.room.members.iter())
+            .filter(|m| m.admitted)
+            .filter_map(|m| Some((m.id.as_str(), m.ring.as_deref()?)))
+            .collect()
+    }
+
     /// Notes that the relay took `m` out for the domain that let them in, for the People list.
     fn left_domain(&mut self, m: Member, domain: &str) {
         self.room.left_domain.retain(|l| l.id != m.id);
@@ -6118,14 +6126,21 @@ impl HostRoom {
             }
             fitted = v;
             &fitted
-        } else if kind == "agents" && !self.room.owner_agents.is_empty() {
-            // Owners' approved agents, each under its person, for every member's panel.
+        } else if kind == "agents" {
             let mut v = value.clone();
             if let Some(o) = v.as_object_mut() {
-                o.insert(
-                    "owner_agents".into(),
-                    serde_json::json!(self.shared_owner_agents(false)),
-                );
+                // Owners' approved agents, each under its person, for every member's panel.
+                if !self.room.owner_agents.is_empty() {
+                    o.insert(
+                        "owner_agents".into(),
+                        serde_json::json!(self.shared_owner_agents(false)),
+                    );
+                }
+                // The colours members chose, so everyone sees the same ones.
+                let rings = self.rings();
+                if !rings.is_empty() {
+                    o.insert("rings".into(), serde_json::json!(rings));
+                }
             }
             fitted = v;
             &fitted

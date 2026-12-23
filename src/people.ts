@@ -8,7 +8,7 @@ import { ownRing } from "./ownRing";
 import { personMentions, type Person, type PersonMention } from "./peopleMentionLogic";
 import { isGuestIn } from "./role";
 import { ringFor } from "./ringLogic";
-import { admittedMembers } from "./room";
+import { admittedMembers, roomMembers } from "./room";
 import { signedInPerson } from "./signin";
 
 /** How often a guest's window asks the host's app again who is in the room. */
@@ -40,6 +40,16 @@ function ownName(): string {
       });
   }
   return signedInPerson()?.name?.trim() || hostName || "";
+}
+
+/** The colour of the person `who` is in `p`, chosen or not, as this window knows them: by their account's
+ *  id, or the host by name where an invited person's window was given no id for an agent's owner. */
+export function ringIn(p: Project, who: { id?: string | null; name: string }): string {
+  if (!isGuestIn(p.id)) return ringFor(roomMembers(p)?.find((m) => !!who.id && m.id === who.id) ?? who);
+  const room = state.joined;
+  const host = room?.host;
+  if (host && (who.id ? who.id === room.host_id : who.name.trim() === host.name.trim())) return ringFor({ ...host, id: room.host_id });
+  return ringFor({ ...who, ring: who.id ? room?.rings?.[who.id] : null });
 }
 
 function roomNames(p: Project): string[] {

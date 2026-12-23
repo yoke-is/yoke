@@ -329,8 +329,9 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
         // A relay from before the project server kept memories has none, and answers 404.
         return read(String(args.expectedUser), `/api/projects/${project}/${part}${part === "events" ? `?since=${Number(args.since)}` : ""}`, part === "memories" ? { memories: [] } : undefined);
       }
-      // Their profile, as the desktop app reads it here. The browser doesn't show their own photo.
-      case "auth_photo": await withRing(String(args.expectedUser), await read(String(args.expectedUser), "/api/account"));
+      // Their colour comes with the profile, as in the desktop app, read once for each sign-in: the
+      // browser doesn't show their own photo, and this is asked for again whenever that isn't given.
+      case "auth_photo": if ((await whoIs())?.ring === undefined) await withRing(String(args.expectedUser), await read(String(args.expectedUser), "/api/account"));
       // falls through
       default: throw fail("not_in_browser", "This isn't available in the browser. Use Yoke for Mac.");
     }
