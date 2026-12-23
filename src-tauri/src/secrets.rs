@@ -249,6 +249,9 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     let quoted = r#"\\"(?P<u>(?:\\\\(?:\\.)?|[^"\\\n])+)|"(?P<v>(?:\\.|[^"\\\n])+)|'(?P<w>(?:\\.|[^'\\\n])+)|`(?P<x>[^`\n]+)"#;
     // After "the password is", a quote before a space closes one opened earlier.
     let opened = r#"\\"(?P<u>(?:\\\\(?:\\.)?|[^"\\\s])(?:\\\\(?:\\.)?|[^"\\\n])*)|"(?P<v>(?:\\.|[^"\\\s])(?:\\.|[^"\\\n])*)|'(?P<w>(?:\\.|[^'\\\s])(?:\\.|[^'\\\n])*)|`(?P<x>[^`\s][^`\n]*)"#;
+    let said =
+        r"(?i)\b(?:password|passcode|passphrase|api key|secret key|access token)\s+(?:is|was)\b";
+    let bare = r#"(?:[^\s"'`*]|\*+[^\s"'`*])+(?:["'`][^\s"'`*,;]+)*"#;
     let value = &format!(r#"(?:{quoted}|(?P<y>[^\s"'`,;]+(?:["'`][^\s"'`,;]+)*))"#);
     let user = r"(?:-[a-z]{0,6}u|--user)[\s=]*";
     let sep = r#"(?:\\?["'`*_]){0,4}\s*(?::=|=>|=|:)[*_]{0,3}\s*"#;
@@ -256,9 +259,13 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         &format!("(?i)(?:{label}){sep}{value}"),
         // `PWD=/folder` is where a shell is.
         r#"(?i)(?:\b|_)pwd["']?\s*(?::=|=>|=|:)\s*["']?(?P<v>[^\s"'/~=>][^\s"']*)"#,
-        // `the password is x`, `the API key was changed to: x`; `c` and `d` are colons.
+        // `the password is x`, `the API key was changed to x`.
         &format!(
-            r#"(?i)\b(?:password|passcode|passphrase|api key|secret key|access token)\s+(?:is|was)\b\s*(?P<c>:)?\s*(?:(?:now|still|currently|just|set\s+to|changed\s+to|reset\s+to)(?:\s*(?P<d>:)\s*|\s+))*\**(?:{opened}|["'`*]*(?P<p>(?:[^\s"'`*]|\*+[^\s"'`*])+(?:["'`][^\s"'`*,;]+)*))"#
+            r#"{said}\s*(?:(?:now|still|currently|just|set\s+to|changed\s+to|reset\s+to)\s+)*\**(?:{opened}|["'`*]*(?P<p>{bare}))"#
+        ),
+        // `the password is: x`, `the password is as follows: x`: a colon names the value.
+        &format!(
+            r#"{said}(?:[\s*_]*:|(?:[ \t*_]+[^\s:"'`.,;!?]+){{1,5}}[ \t*_]*:[*_]*\s)[\s*_]*(?:{opened}|["'`*]*(?P<y>{bare}))"#
         ),
         &format!(
             r#"(?i)--(?:password|passwd|token|secret|api-?key)\s+(?:{quoted}|(?P<o>[^\s"'`-]\S*))"#
@@ -346,16 +353,14 @@ pub fn redact_for_memory(text: &str) -> String {
                 continue;
             }
             // "The password is required." goes on with a sentence, not a password.
-            if c.name("c").or(c.name("d")).is_none()
-                && c.name("p").is_some_and(|p| {
-                    let ends = |c: char| ".,;:?)]…—_\"'`".contains(c);
-                    let word = p.as_str().trim_matches(ends).to_lowercase();
-                    word.is_empty()
-                        || SENTENCE
-                            .split_whitespace()
-                            .any(|w| w == word.trim_end_matches('!'))
-                })
-            {
+            if c.name("p").is_some_and(|p| {
+                let ends = |c: char| ".,;:?)]…—_\"'`".contains(c);
+                let word = p.as_str().trim_matches(ends).to_lowercase();
+                word.is_empty()
+                    || SENTENCE
+                        .split_whitespace()
+                        .any(|w| w == word.trim_end_matches('!'))
+            }) {
                 continue;
             }
             // `docker run -u 1000:1000` and `-u node:node` name a user and a group.
@@ -588,6 +593,11 @@ mod tests {
             "the password was changed to swordfish",
             "the password was changed to: swordfish",
             "the password is set to: swordfish",
+            "**The password is:** swordfish",
+            "**The password is now:** swordfish",
+            "The password is here: swordfish",
+            "the password is as follows:\nswordfish",
+            r#"the password is \"blue swordfish\""#,
             "the password is now: swordfish",
             r#"{\"text\": \"the password is \\\"swordfish\\\"\"}"#,
             "the api key is swordfish",
@@ -667,6 +677,7 @@ mod tests {
             "The password is wrong, and the API key is not set.",
             "the access token is expired; the password was changed and sent",
             "the password isn't saved, and the password is.",
+            "the password is at https://example.com/a and was set at 10:30",
             "tell me what the password is now? The password is here, and that password is wrong!",
             r#"let s = "the password is " + pw; the label "Your password is" appears twice"#,
             "the passphrase is stored in the Keychain and the password is never sent",
