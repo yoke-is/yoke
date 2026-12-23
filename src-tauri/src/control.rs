@@ -7,7 +7,7 @@
 //! `stop` stops everything on the Mac, as its own key does; only the Mac resumes.
 
 use crate::asks::{self, Ask, Kind};
-use crate::bridge::{AgentState, KitchenBridge};
+use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::chat::{Event, Role, Threads};
 use crate::mention::{handles, mention_key};
 use crate::seal::{valid_id, RoomKey, Sender};
@@ -1271,6 +1271,26 @@ impl AppHost {
     }
 }
 
+/// Why a write to a task didn't go through, or may not have, in words for the phone.
+fn unwritten(e: BridgeError) -> String {
+    match e {
+        BridgeError::Unconfirmed(why) => why,
+        e => e.to_string(),
+    }
+}
+
+/// Said when a card moved to the column `title` and the comment about it is what went wrong.
+fn moved_without_its_comment(title: &str, e: BridgeError) -> String {
+    let comment = match &e {
+        BridgeError::Unconfirmed(_) => "Yoke can't tell whether the comment about it was added",
+        _ => "the comment about it wasn't added",
+    };
+    format!(
+        "The card moved to {title}, but {comment}, so no agent was told. {}",
+        unwritten(e)
+    )
+}
+
 impl Host for AppHost {
     fn stop_all(&self) -> crate::stop::StopState {
         self.stop.stop_and_wait("phone", STOP_REPORT_WAIT)
@@ -1333,15 +1353,16 @@ impl Host for AppHost {
             .find(|(c, _, _)| *c == column)
             .ok_or("No such column.")?;
         let actor = self.bridge.host_author().name;
-        let write = |w: crate::beads::Write| {
-            crate::beads::write(&self.bridge, &p, bead, &w, &actor).map_err(|e| e.to_string())
-        };
+        let write =
+            |w: crate::beads::Write| crate::beads::write(&self.bridge, &p, bead, &w, &actor);
         write(crate::beads::Write::Status {
             status: (*status).into(),
-        })?;
+        })
+        .map_err(unwritten)?;
         write(crate::beads::Write::Comment {
             text: format!("Moved to {title} by {actor}"),
-        })?;
+        })
+        .map_err(|e| moved_without_its_comment(title, e))?;
         let ask = match column {
             "backlog" => "Tell whichever agent holds it to stop work on it.",
             "blocked" => "Tell whichever agent holds it to stop.",
@@ -1366,7 +1387,7 @@ impl Host for AppHost {
             &crate::beads::Write::Comment { text: text.into() },
             &actor,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(unwritten)?;
         self.tell(
             &p,
             &format!(
@@ -1900,6 +1921,21 @@ mod tests {
         assert!(c.on_frame(reflected, &host).is_empty());
         assert!(!c.rec.stop_pending);
         assert!(c.rec.done.is_empty());
+    }
+
+    #[test]
+    fn a_card_that_moved_isnt_said_to_have_failed_when_its_comment_did() {
+        let unread = || BridgeError::Unconfirmed("The answer couldn't be read.".into());
+        assert_eq!(
+            moved_without_its_comment("Done", unread()),
+            "The card moved to Done, but Yoke can't tell whether the comment about it was added, so no agent was told. The answer couldn't be read."
+        );
+        assert_eq!(
+            moved_without_its_comment("Done", BridgeError::Refused("Nobody was asked.".into())),
+            "The card moved to Done, but the comment about it wasn't added, so no agent was told. Nobody was asked."
+        );
+        // The phone shows these words as they are, with none of the error's own in front.
+        assert_eq!(unwritten(unread()), "The answer couldn't be read.");
     }
 
     #[test]

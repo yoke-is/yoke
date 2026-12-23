@@ -118,6 +118,14 @@ fn carry(
             {
                 channels::refused_there(dir, project, &c.id).map_err(|e| e.to_string())?;
             }
+            Err(r) if r.unread() => {
+                return Err(
+                    "Yoke couldn't read the project server's answer, so it can't tell \
+                            whether one of this project's channels was added there. Try again in \
+                            a moment."
+                        .into(),
+                )
+            }
             Err(r) => return Err(r.why),
         }
     }
@@ -193,11 +201,20 @@ fn ask_change(
                 return Err(BridgeError::Refused(format!(
                     "{} Yoke couldn't check whether the change was made: look at the channel \
                      again once the server can be reached.",
-                    r.why
+                    if r.unread() {
+                        "Yoke couldn't read the project server's answer."
+                    } else {
+                        &r.why
+                    }
                 )));
             }
             if made(&channels::view(dir, project)?.channels) {
                 Ok(None)
+            } else if r.unread() {
+                // It answered before it was asked again, so nothing is still on its way.
+                Err(BridgeError::Refused(
+                    "The project server doesn't show that change. Try again.".into(),
+                ))
             } else {
                 Err(why_not(r))
             }

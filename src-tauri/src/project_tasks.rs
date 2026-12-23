@@ -77,6 +77,19 @@ pub struct Refusal {
     pub why: String,
 }
 
+impl Refusal {
+    /// Whether the server answered a write with something Yoke couldn't read, so it has settled
+    /// the write one way or the other and nobody here knows which.
+    pub(crate) fn unread(&self) -> bool {
+        self.code.is_none() && self.why == UNREAD_WRITE
+    }
+
+    /// Whether the server may have done what was asked all the same.
+    pub(crate) fn maybe_done(&self) -> bool {
+        self.unread()
+    }
+}
+
 impl From<Refusal> for String {
     fn from(r: Refusal) -> String {
         r.why
@@ -102,14 +115,17 @@ impl Project {
     }
 }
 
+/// Said when the server answered a write and its answer couldn't be read.
+pub(crate) const UNREAD_WRITE: &str =
+    "Yoke couldn't read the project server's answer, so it can't tell whether that change was made.";
+
 /// What the person is told when the server answered and its answer couldn't be read. A write may
-/// have been made, so these words don't say it failed; a caller that shows them may put its own
-/// words first (the Board's "Couldn't change …").
+/// have been made, so these words don't say it failed ([`Refusal::maybe_done`]).
 fn unreadable(method: &str) -> &'static str {
     if method == "GET" {
         "Yoke couldn't read the project server's answer. Try again in a moment."
     } else {
-        "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."
+        UNREAD_WRITE
     }
 }
 

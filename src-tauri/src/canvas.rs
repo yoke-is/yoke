@@ -198,9 +198,15 @@ pub fn send(
     let text = format!(
         "Sent to agents: {dir}/ (brief.md first{picture}). A snapshot: later edits to the canvas don't change it."
     );
-    beads::write(b, project, bead, &Write::Comment { text }, actor).map_err(|_| {
+    beads::write(b, project, bead, &Write::Comment { text }, actor).map_err(|e| {
+        let comment = match e {
+            BridgeError::Unconfirmed(_) => {
+                "Yoke can't tell whether the comment on the card was added"
+            }
+            _ => "the comment on the card failed",
+        };
         BridgeError::Invalid(format!(
-            "it was saved for agents in {dir}/, but the comment on the card failed, so no one was told"
+            "it was saved for agents in {dir}/, but {comment}, so no one was told"
         ))
     })?;
     Ok(dir)

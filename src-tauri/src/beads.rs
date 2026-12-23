@@ -368,11 +368,11 @@ fn transfer_tasks_with(
             if project_tasks::board::hand_over(server.as_ref(), &task.id, from, to)? {
                 handed.push(task.id.clone());
             }
-            Ok::<_, String>(())
+            Ok::<_, BridgeError>(())
         });
         // Those given before a refusal stay given: the copy shows them either way.
         (moved.catch_up)(project);
-        gave.map_err(BridgeError::Refused)?;
+        gave?;
         tasks.retain(|task| handed.contains(&task.id));
     } else {
         bd(b, project, &args)?;
@@ -1421,7 +1421,7 @@ fn hold_with(
             project_tasks::board::label(server.as_ref(), id, crate::asks::ONE_READING, on)
         });
         (moved.catch_up)(project);
-        return held.map_err(BridgeError::Refused);
+        return held;
     }
     let flag = if on { "--add-label" } else { "--remove-label" };
     args.extend([flag, crate::asks::ONE_READING, "--actor", actor]);
@@ -1440,6 +1440,17 @@ pub(crate) struct Moved<'a> {
     /// Brings the project's bd copy up to date from its server now, so what the Board reads right
     /// after a write shows it.
     pub catch_up: &'a dyn Fn(&Project),
+}
+
+impl Moved<'_> {
+    /// `done`, once the bd copy shows it: also when the server may have made the change without
+    /// Yoke knowing, so what is read next says whether it did.
+    fn settled(&self, project: &Project, done: Result<()>) -> Result<()> {
+        if matches!(done, Ok(()) | Err(BridgeError::Unconfirmed(_))) {
+            (self.catch_up)(project);
+        }
+        done
+    }
 }
 
 /// Runs `f` with the real way this Mac reaches a moved project.
@@ -1533,10 +1544,8 @@ fn set_priority_with(
         return store.write(id, Change::Priority(priority), &b.host_author().name);
     }
     if let Some(server) = moved_to(b, project, moved.servers)? {
-        project_tasks::board::priority(server.as_ref(), id, priority)
-            .map_err(BridgeError::Refused)?;
-        (moved.catch_up)(project);
-        return Ok(());
+        let done = project_tasks::board::priority(server.as_ref(), id, priority);
+        return moved.settled(project, done);
     }
     bd(
         b,
@@ -1942,9 +1951,8 @@ fn write_with(
         return store.write(id, Change::Edit(w), actor);
     }
     if let Some(server) = moved_to(b, project, moved.servers)? {
-        project_tasks::board::write(server.as_ref(), id, w).map_err(BridgeError::Refused)?;
-        (moved.catch_up)(project);
-        return Ok(());
+        let done = project_tasks::board::write(server.as_ref(), id, w);
+        return moved.settled(project, done);
     }
     for args in commands {
         bd(
@@ -4284,6 +4292,38 @@ mod tests {
         assert!(remember_with(&rig.bridge, &p, "k", "x", None, "Pat", 0, &moved).is_err());
         assert_eq!(caught.get(), 6);
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_change_the_server_may_have_made_is_unconfirmed_and_the_copy_still_catches_up() {
+        let (rig, p, server) = on_server(true);
+        let caught = std::cell::Cell::new(0);
+        let count = |_: &Project| caught.set(caught.get() + 1);
+        let servers = |_: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+            Ok(Box::new(project_tasks::tests::Unread(server.clone())))
+        };
+        let moved = Moved {
+            servers: &servers,
+            catch_up: &count,
+        };
+        let unsure =
+            |r: Result<()>| assert!(matches!(r, Err(BridgeError::Unconfirmed(_))), "{r:?}");
+        let title = Write::Title {
+            title: "New".into(),
+        };
+        unsure(write_with(&rig.bridge, &p, "p-1", &title, "Pat", &moved));
+        assert_eq!(server.task("p-1")["title"], "New");
+        assert_eq!(caught.get(), 1);
+        unsure(set_priority_with(&rig.bridge, &p, "p-1", 0, &moved));
+        assert_eq!(server.task("p-1")["priority"], 0);
+        assert_eq!(caught.get(), 2);
+        // Worked out from what the task holds: the read before it was answered, the change wasn't.
+        let label = Write::Label { label: "ux".into() };
+        unsure(write_with(&rig.bridge, &p, "p-1", &label, "Pat", &moved));
+        assert_eq!(caught.get(), 3);
+        let held = ["p-1".to_string()];
+        unsure(hold_with(&rig.bridge, &p, &held, true, "Pat", &moved));
+        assert_eq!(caught.get(), 4);
     }
 
     #[test]

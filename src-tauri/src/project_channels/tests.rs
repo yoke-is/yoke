@@ -839,3 +839,85 @@ fn a_change_that_never_reached_the_server_isnt_said_to_be_made() {
     assert_eq!(here(d)[0].agents, some(&["ada", "bo", "cy"]));
     assert_eq!(here(d)[0].people, some(&["user_web", "user_eve"]));
 }
+
+/// Answers each write with something Yoke can't read, having made it when `makes`; then can't be
+/// reached at all when `gone`.
+struct Unread<'a> {
+    log: &'a Log,
+    makes: bool,
+    gone: bool,
+    asked: std::cell::Cell<bool>,
+}
+
+impl Server for Unread<'_> {
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> std::result::Result<Value, Refusal> {
+        let lost = |why: &str| {
+            Err(Refusal {
+                code: None,
+                why: why.into(),
+            })
+        };
+        if method != "GET" {
+            self.asked.set(true);
+            if self.makes {
+                self.log.ask(method, path, body)?;
+            }
+            return lost(crate::project_tasks::UNREAD_WRITE);
+        }
+        if self.gone && self.asked.get() {
+            return lost("Yoke can't reach the project server: timed out.");
+        }
+        self.log.ask(method, path, body)
+    }
+}
+
+#[test]
+fn a_change_whose_answer_couldnt_be_read_is_settled_by_reading_the_channels_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    let server = |makes, gone| Unread {
+        log: &log,
+        makes,
+        gone,
+        asked: std::cell::Cell::new(false),
+    };
+    let only = |who: &str, server: &Unread| {
+        set_agents(d, PROJECT, Some(server), &c.id, some(&[who]), "Hana").map(drop)
+    };
+    only("ada", &server(true, false)).unwrap();
+    assert_eq!(here(d)[0].agents, some(&["ada"]));
+    // The channels were read and don't show it, so nothing is left to wonder about.
+    let said = only("bo", &server(false, false)).unwrap_err().to_string();
+    assert_eq!(
+        said,
+        "The project server doesn't show that change. Try again."
+    );
+    // They couldn't be read either: said once.
+    let said = only("bo", &server(false, true)).unwrap_err().to_string();
+    assert_eq!(said, "Yoke couldn't read the project server's answer. Yoke couldn't check whether the change was made: look at the channel again once the server can be reached.");
+}
+
+#[test]
+fn an_older_channel_whose_adding_wasnt_answered_isnt_taken_for_the_change_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (c, _) = channels::add(d, PROJECT, "Plans", None, None, "Hana").unwrap();
+    moved(d);
+    let log = Log::new();
+    let server = Unread {
+        log: &log,
+        makes: false,
+        gone: false,
+        asked: std::cell::Cell::new(false),
+    };
+    let said = set_agents(d, PROJECT, Some(&server), &c.id, some(&["ada"]), "Hana");
+    assert_eq!(said.unwrap_err().to_string(), "Yoke couldn't read the project server's answer, so it can't tell whether one of this project's channels was added there. Try again in a moment.");
+}
