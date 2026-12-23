@@ -517,7 +517,8 @@ pub(crate) fn name_taken_text(name: &str) -> String {
 pub struct CodexAccounts {
     /// The project's swarm runs Codex agents on saved accounts.
     pub supported: bool,
-    /// Accounts saved in a folder too deep for Codex's daemon: they need a fresh sign-in.
+    /// Accounts whose login folder agents can't run on
+    /// ([`account_launch::codex_login_usable`]): they need a fresh sign-in.
     pub sign_in_again: Vec<String>,
 }
 
@@ -538,15 +539,16 @@ fn codex_accounts_in(b: &KitchenBridge, project: &Project, root: &Path) -> Resul
             &k.name,
             &["hire", "--help"],
         )?);
-    let deep = |a: &accounts::Account| {
+    let logins = accounts::codex_root(b.store());
+    let unusable = |a: &accounts::Account| {
         a.provider == "codex"
             && !a.dir.is_empty()
-            && !account_launch::codex_socket_fits(Path::new(&a.dir))
+            && !account_launch::codex_login_usable(&logins, Path::new(&a.dir))
     };
     let saved = accounts::saved(b.store())?;
     Ok(CodexAccounts {
         supported,
-        sign_in_again: saved.into_iter().filter(deep).map(|a| a.id).collect(),
+        sign_in_again: saved.into_iter().filter(unusable).map(|a| a.id).collect(),
     })
 }
 
@@ -668,7 +670,8 @@ fn hire_in(
     let fail = |e: std::io::Error| BridgeError::Failed(e.to_string());
     // A Codex cook's account is its login folder, which kitchen starts that login's daemon in.
     if let Some(acc) = account.as_ref().filter(|a| a.provider == "codex") {
-        account_launch::set_kitchen_account(root, acc, &[]).map_err(fail)?;
+        account_launch::set_kitchen_codex(root, &accounts::codex_root(b.store()), acc)
+            .map_err(fail)?;
         args.extend(["--account", &acc.id]);
     }
     // A Claude cook on this Mac goes through its account's launcher: by kitchen's own
@@ -2465,9 +2468,8 @@ mod tests {
         .unwrap();
         let p = rig.project(LOCAL, "chef", "/work/chef");
         let folder = rig.dir.path().to_str().unwrap().to_string();
-        // Short, as sign-in makes them: a test's own folder is too deep for a socket.
-        let logins = tempfile::tempdir_in("/tmp").unwrap();
         let store = rig.bridge.store();
+        let logins = accounts::short_codex_root(store);
         for (id, used) in [("01one", 12), ("01two", 88)] {
             let day = logins.path().join(id).join("sessions/2026/12/23");
             std::fs::create_dir_all(&day).unwrap();
@@ -2480,6 +2482,10 @@ mod tests {
                 .unwrap();
         }
         saved(&rig, "01deep", "codex", false, false);
+        let outside = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::write(outside.path().join("auth.json"), "{}").unwrap();
+        let dir = outside.path().to_str().unwrap();
+        accounts::add_signed_in(store, "01out", "codex", "01out", dir, None, false).unwrap();
         let ready = || codex_accounts_in(&rig.bridge, &p, &root).unwrap();
         let state = |v: u64| {
             let state = format!(r#"{{"version":{v}}}"#);
@@ -2507,7 +2513,7 @@ mod tests {
         state(11);
         assert!(!ready().supported);
         std::fs::write(rig.dir.path().join("kitchen-accounts"), "").unwrap();
-        let deep = vec!["01deep".to_string()];
+        let deep = vec!["01deep".to_string(), "01out".to_string()];
         assert_eq!(
             ready(),
             CodexAccounts {
@@ -2515,7 +2521,9 @@ mod tests {
                 sign_in_again: deep
             }
         );
-        assert!(refused("01deep", "new1").contains("Sign in to it again"));
+        for id in ["01deep", "01out"] {
+            assert!(refused(id, "new1").contains("Sign in to it again"));
+        }
         let file = || {
             let v: serde_json::Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
             v["accounts"].clone()
@@ -2523,7 +2531,7 @@ mod tests {
         assert_eq!(file(), serde_json::json!({"mine": {"launcher": ["/x"]}}));
         assert_eq!(
             rig.calls().iter().filter(|c| c[0] == "hire").count(),
-            3,
+            4,
             "--help only"
         );
 

@@ -994,8 +994,8 @@ pub fn add_with(
 }
 
 /// Where new Codex login folders go: short, since the Codex daemon's socket sits in the folder
-/// and its path has to fit macOS's limit ([`crate::account_launch::codex_socket_fits`]).
-fn codex_root(store: &Store) -> PathBuf {
+/// and its path has to fit macOS's limit ([`crate::account_launch::codex_login_usable`]).
+pub(crate) fn codex_root(store: &Store) -> PathBuf {
     if cfg!(test) {
         return store.dir().join("codex");
     }
@@ -1022,6 +1022,15 @@ pub(crate) fn new_codex_dir_in(root: &Path) -> io::Result<PathBuf> {
     let dir = root.join(new_id().to_lowercase().split_off(14));
     make.recursive(false).create(&dir)?;
     Ok(dir)
+}
+
+/// A stand-in for [`codex_root`] that is short enough for a socket, which a test's own folder isn't.
+#[cfg(test)]
+pub(crate) fn short_codex_root(store: &Store) -> tempfile::TempDir {
+    let short = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::create_dir_all(store.dir()).unwrap();
+    std::os::unix::fs::symlink(short.path(), codex_root(store)).unwrap();
+    short
 }
 
 fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, String)> {
@@ -2954,11 +2963,12 @@ mod tests {
         let (d, s) = store();
         let root = d.path().join("kroot");
         let mut dirs = Vec::new();
+        let _logins = short_codex_root(&s);
         for id in ["01one", "01two"] {
             let dir = new_dir(&s, "codex", id).unwrap();
             let acc =
                 add_signed_in(&s, id, "codex", id, dir.to_str().unwrap(), None, false).unwrap();
-            crate::account_launch::set_kitchen_account(&root, &acc, &[]).unwrap();
+            crate::account_launch::set_kitchen_codex(&root, &codex_root(&s), &acc).unwrap();
             dirs.push(dir);
         }
         remove_in(&s, "01one", &root, |_| panic!("it has no token")).unwrap();

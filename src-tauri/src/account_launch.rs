@@ -288,21 +288,46 @@ pub fn supervisor_runs_codex_accounts(root: &Path, id: &str) -> bool {
     state.is_some_and(|s| s["version"].as_u64() >= Some(CODEX_ACCOUNTS_STATE))
 }
 
-/// Whether the Codex daemon of the login folder `dir` can listen: its socket's path, with links
-/// resolved as kitchen resolves them, has to fit macOS's 103 bytes.
-pub fn codex_socket_fits(dir: &Path) -> bool {
-    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+/// Whether agents can run on the Codex login folder `dir`: with links resolved, as kitchen
+/// resolves them, it is inside `logins` (Yoke's own folder of them), and the path of its daemon's
+/// socket fits macOS's 103 bytes.
+pub fn codex_login_usable(logins: &Path, dir: &Path) -> bool {
+    let (Ok(logins), Ok(dir)) = (std::fs::canonicalize(logins), std::fs::canonicalize(dir)) else {
+        return false;
+    };
     let socket = dir.join("app-server-control/app-server-control.sock");
-    socket.as_os_str().len() <= 103
+    dir != logins && dir.starts_with(logins) && socket.as_os_str().len() <= 103
 }
 
-/// Register the launcher (a Claude account) or the login folder (a Codex one), and the folder containing its conversation files, if it overrides
-/// Kitchen's default. The global `kitchen.json` is private.
+/// Register a Codex account's login folder, if agents can run on it.
+pub fn set_kitchen_codex(
+    root: &Path,
+    logins: &Path,
+    acc: &crate::accounts::Account,
+) -> io::Result<()> {
+    if !codex_login_usable(logins, Path::new(&acc.dir)) {
+        return Err(bad(format!("Sign in to {} again to use it", acc.label)));
+    }
+    put_kitchen_account(root, &acc.id, json!({ "codex_home": acc.dir }))
+}
+
+/// Register a Claude account's launcher, and the folder containing its conversation files, if it
+/// overrides Kitchen's default.
 pub fn set_kitchen_account(
     root: &Path,
     acc: &crate::accounts::Account,
     launcher: &[String],
 ) -> io::Result<()> {
+    let want = if !acc.keychain || acc.keeps_folder {
+        json!({ "launcher": launcher, "config_dir": acc.dir })
+    } else {
+        json!({ "launcher": launcher })
+    };
+    put_kitchen_account(root, &acc.id, want)
+}
+
+/// Set the account `id` in the global `kitchen.json`, which is private.
+fn put_kitchen_account(root: &Path, id: &str, want: Value) -> io::Result<()> {
     let path = root.join("kitchen.json");
     let mut v: Value = read_json(&path)?.unwrap_or_else(|| json!({}));
     let obj = v
@@ -314,17 +339,10 @@ pub fn set_kitchen_account(
     let accounts = accounts
         .as_object_mut()
         .ok_or_else(|| bad(format!("{}: accounts isn't an object", path.display())))?;
-    let want = if acc.provider == "codex" {
-        json!({ "codex_home": acc.dir })
-    } else if !acc.keychain || acc.keeps_folder {
-        json!({ "launcher": launcher, "config_dir": acc.dir })
-    } else {
-        json!({ "launcher": launcher })
-    };
-    if accounts.get(&acc.id) == Some(&want) {
+    if accounts.get(id) == Some(&want) {
         return Ok(());
     }
-    accounts.insert(acc.id.clone(), want);
+    accounts.insert(id.into(), want);
     write_private(&path, &v)
 }
 
@@ -791,15 +809,53 @@ mod tests {
             let real = std::fs::canonicalize(&control).unwrap();
             let daemon = UnixListener::bind(real.join("app-server-control.sock"));
             assert_eq!(daemon.is_ok(), listens, "{}", dir.display());
-            assert_eq!(codex_socket_fits(&dir), listens, "{}", dir.display());
+            let usable = codex_login_usable(dir.parent().unwrap(), &dir);
+            assert_eq!(usable, listens, "{}", dir.display());
         }
         // A short link to a long folder is as long as the folder.
         let link = home.path().join("short");
         std::os::unix::fs::symlink(data.dir(), &link).unwrap();
-        let through = std::fs::read_dir(link.join("accounts")).unwrap().next();
-        assert!(!codex_socket_fits(&through.unwrap().unwrap().path()));
+        let accounts = link.join("accounts");
+        let through = std::fs::read_dir(&accounts).unwrap().next();
+        let through = through.unwrap().unwrap().path();
+        assert!(!codex_login_usable(&accounts, &through));
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&new), mode(new.parent().unwrap())), (0o700, 0o700));
+    }
+
+    /// Every folder here is short enough for a socket, so only where it is can refuse it.
+    #[test]
+    fn a_codex_login_is_registered_only_from_inside_yokes_folder_of_them() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let logins = home.path().join("codex");
+        let outside = home.path().join("codex-other");
+        for dir in [&logins.join("mine"), &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, logins.join("link")).unwrap();
+        let root = home.path().join("kroot");
+        let register = |dir: PathBuf| {
+            let acc = json!({ "id": "01cdx", "provider": "codex", "label": "Second", "dir": dir });
+            set_kitchen_codex(&root, &logins, &serde_json::from_value(acc).unwrap())
+        };
+        for dir in [
+            outside.clone(),
+            logins.join("link"),
+            logins.join("../codex-other"),
+            logins.join("mine/../../codex-other"),
+            logins.clone(),
+            logins.join("gone"),
+        ] {
+            assert!(!codex_login_usable(&logins, &dir), "{}", dir.display());
+            assert!(register(dir).is_err() && !root.join("kitchen.json").exists());
+        }
+        assert!(codex_login_usable(&logins, &logins.join("mine")));
+        register(logins.join("mine")).unwrap();
+        let v: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(
+            v["accounts"]["01cdx"]["codex_home"],
+            json!(logins.join("mine"))
+        );
     }
 
     #[test]
