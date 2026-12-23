@@ -10,6 +10,7 @@ import { call, loadProjects, onRender, refreshProject, selectedProject, setMode,
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
+import { waitingRoom } from "./components/waitingRoom";
 import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -202,6 +203,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const guest = guestHere();
   const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : null;
   if (!taskRequest) clearChatTask();
+  const waiting = p && guest && (state.view === "board" || state.view === "library") ? waitingRoom(p, state.view) : null;
   let main: HTMLElement;
   const stays = mainStays(came);
   if (stays) main = drawn!.main;
@@ -229,6 +231,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
       ? "Deploy settings for this project are on the host’s Mac."
       : "Shipped products for this project are listed on the host’s Mac."));
   }
+  else if (waiting && state.view === "board") main = h("main", { class: "board waiting-room" }, waiting);
+  else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);

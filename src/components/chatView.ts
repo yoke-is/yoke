@@ -54,6 +54,7 @@ import { withArci } from "./arciPill";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { personPill, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
+import { waitingRoom } from "./waitingRoom";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
@@ -1602,10 +1603,12 @@ export function memoryChip(key: string, project: string): HTMLElement {
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
-/** A new project's empty chat: what to ask, and the host's way to invite people. */
+/** A new project's empty chat: what to ask, and the host's way to invite people. In someone else's
+ *  project, what it waits for. */
 function startHere(p: Project): HTMLElement | null {
   const events = chat.threads.get(p.id);
-  if (isGuestIn(p.id) || !events || stillSending(p).length) return null;
+  if (isGuestIn(p.id)) return waitingRoom(p, "chat");
+  if (!events || stillSending(p).length) return null;
   // Questions asked about a selection stay in their Ask window, so they leave the chat empty.
   const asked = askWindowOnly(p);
   if (events.some((e) => !asked.has((e as { id?: string }).id ?? ""))) return null;

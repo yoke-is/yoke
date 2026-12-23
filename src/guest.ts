@@ -34,6 +34,7 @@ import { invitationWords, type Invitation } from "./serverProjectLogic";
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
+import { waitingRoom } from "./components/waitingRoom";
 import { icon } from "./components/icons";
 import { LogOut } from "lucide";
 
@@ -673,7 +674,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
         ? "Can't reach the project right now. Messages you send wait here and go when it's back."
         : // Until Admit the relay passes nothing from the host, its presence included.
           !v.admitted
-          ? "Waiting for the host to let you in. Your messages wait until they do."
+          // An empty chat says so itself, in full.
+          ? p && waitingRoom(p, "chat") ? null : `Waiting for the host to let you in.${v.access === "viewer" ? "" : " Your messages wait until they do."}`
           : !v.host_online
             ? "Host offline. Messages you send wait and go when they're back."
             : null;

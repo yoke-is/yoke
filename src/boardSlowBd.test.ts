@@ -108,6 +108,13 @@ it("with nothing shown yet, a failed read still says so in full", async () => {
   expect(el.querySelector("button")?.textContent).toBe("Try again");
 });
 
+it("someone just let in to a project sees its tasks are on their way, not an error", async () => {
+  const b = backend([first]);
+  b.next("beads_list", { fail: { kind: "not_ready", message: "This project hasn't sent its task list to this browser yet." } });
+  const el = boardView(project(), b.call as never, false);
+  await vi.waitFor(() => expect(el.querySelector(".board-state")?.textContent).toBe("Loading tasks…This project hasn't sent its task list to this browser yet."));
+});
+
 it("a task opened again shows its last copy while a 45 s read runs, and keeps it if the read fails", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const b = backend([first]);
