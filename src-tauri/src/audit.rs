@@ -594,6 +594,7 @@ pub fn from_event(e: &Event) -> Fact {
             id,
             at,
             text,
+            to,
             cook,
             author,
             ..
@@ -601,7 +602,7 @@ pub fn from_event(e: &Event) -> Fact {
             let mut f = Fact::new(
                 *at,
                 "steer",
-                format!("{} steered {cook}", author.name),
+                format!("{} steered {cook} in {to}", author.name),
                 Actor::person(author),
             );
             f.agent = Some(cook.clone());
@@ -614,6 +615,7 @@ pub fn from_event(e: &Event) -> Fact {
         Event::Interrupted {
             id,
             at,
+            to,
             cook,
             author,
             ..
@@ -621,7 +623,7 @@ pub fn from_event(e: &Event) -> Fact {
             let mut f = Fact::new(
                 *at,
                 "interrupt",
-                format!("{} interrupted {cook}", author.name),
+                format!("{} interrupted {cook} in {to}", author.name),
                 Actor::person(author),
             );
             f.agent = Some(cook.clone());
@@ -799,6 +801,22 @@ mod tests {
         assert!(
             said.contains("yoke-image:") && !said.contains("base64"),
             "{said}"
+        );
+    }
+
+    #[test]
+    fn a_steer_and_an_interruption_say_which_projects_agent_they_were_for() {
+        let dro = serde_json::json!({"id": "", "name": "DROdio", "role": "host"});
+        let said: Vec<_> = events(&[
+            serde_json::json!({"type": "steered", "id": "s1", "at": 1, "text": "Faster", "to": "q", "label": "Q", "cook": "vale", "entered": true, "author": dro}),
+            serde_json::json!({"type": "interrupted", "id": "i1", "at": 2, "to": "q", "label": "Q", "cook": "vale", "author": dro}),
+        ])
+        .iter()
+        .map(|e| from_event(e).action)
+        .collect();
+        assert_eq!(
+            said,
+            ["DROdio steered vale in q", "DROdio interrupted vale in q"]
         );
     }
 

@@ -63,6 +63,40 @@ it("leaves a name two projects' agents share as text between agents, where it ca
   expect(pills()).toEqual(["dragon", "dragon"]);
 });
 
+it("makes no pill of another project's agent in a reply, a steer or an interruption", async () => {
+  const { pills } = await open(
+    entry({ action: `DROdio asked Concierge in ${swarm.id}`, link: "message:m1" }),
+    entry({ kind: "reply", action: "Concierge answered a message", actor: { name: "Concierge", kind: "agent" }, link: "message:m1" }),
+    entry({ kind: "steer", action: `DROdio steered vale in ${swarm.id}`, link: "message:s1" }),
+    entry({ kind: "interrupt", action: `DROdio interrupted vale in ${swarm.id}`, link: "message:i1" }),
+    // An older entry doesn't say whose vale it was, and both projects have one.
+    entry({ kind: "steer", action: "DROdio steered vale", link: "message:s2" }),
+    // Nor does a reply whose message the log doesn't hold.
+    entry({ kind: "reply", action: "vale answered a message", link: "message:gone" }),
+  );
+  expect(pills()).toEqual([]);
+  const here = await open(entry({ link: "message:m2" }), entry({ kind: "reply", action: "vale answered a message", link: "message:m2" }), entry({ kind: "steer", action: "DROdio steered vale in p", link: "message:s3" }));
+  expect(here.pills()).toEqual(["vale", "vale", "Concierge"]);
+});
+
+it("shows a Plow agent's words without its marks too", async () => {
+  words = { text: "<!-- yoke:needs-answer -->\nOn it." };
+  const { el } = await open(entry({ kind: "bot", action: "@ap replied", actor: { name: "ap", kind: "agent" }, link: "bot:b1", output: "sha256:1" }));
+  el.querySelector<HTMLElement>(".audit-show")!.click();
+  await settle();
+  expect(el.querySelector(".audit-message")?.textContent).toBe("On it.");
+});
+
+it("keeps the pill the person is on true when the agents change, without taking it away", async () => {
+  const { el } = await open(entry({ action: "DROdio asked dragon in p" }));
+  const pill = el.querySelector<HTMLElement>(".agent-pill")!;
+  pill.focus();
+  state.status.set("p", { agents: [{ ...agent("dragon", "blocked"), blocked: "permission prompt" }, agent("newcomer", "idle")] });
+  refreshAudit();
+  expect(document.activeElement).toBe(pill);
+  expect(pill.className).toContain("mark-red");
+});
+
 it("keeps its pills to the agents' state while open, and makes them once the agents are read", async () => {
   const status = state.status.get("p");
   state.status.delete("p");

@@ -52,6 +52,8 @@ export interface AuditRow {
   place: string;
   /** It names an agent of another project. */
   elsewhere: boolean;
+  /** Whose agent it names isn't recorded: it may be another project's. */
+  unsure: boolean;
   /** The message it is about, when it is about one. */
   message: AuditMessage | null;
   /** That message has words to show: an interruption is a line in the chat, with none. */
@@ -74,10 +76,13 @@ export function linkedMessage(link: string | undefined): AuditMessage | null {
   return ["message", "reply", "bot"].includes(source) ? { id: target } : null;
 }
 
+/** The kinds of entry that end in the project they went to. */
+const PLACED = ["message", "notice", "steer", "interrupt"];
+
 /** What happened, apart from the place it ends in: a message's entry ends in the id of the project
  *  it went to, which says nothing in that project's own log and otherwise stands for its name. */
 function placed(e: AuditEntry, projectName: (id: string) => string | undefined): Pick<AuditRow, "action" | "place" | "elsewhere"> {
-  const to = ["message", "notice"].includes(e.kind) ? / in ([0-9A-Za-z]+)$/.exec(e.action) : null;
+  const to = PLACED.includes(e.kind) ? / in ([0-9A-Za-z]+)$/.exec(e.action) : null;
   if (!to) return { action: e.action, place: "", elsewhere: false };
   const action = e.action.slice(0, to.index);
   if (to[1] === e.project) return { action, place: "", elsewhere: false };
@@ -117,6 +122,8 @@ export function linkText(link: string | undefined): string {
 }
 
 export function auditRows(log: AuditLog, projectName: (id: string) => string | undefined = () => undefined): AuditRow[] {
+  // A reply names an agent of the project its message went to.
+  const sent = new Map(log.entries.filter((e) => e.kind === "message" || e.kind === "notice").map((e) => [e.link, placed(e, projectName).elsewhere]));
   return log.entries.map((e) => {
     const agent = e.agent ? `${e.agent}${e.agent_owner?.name ? ` (${e.agent_owner.name}'s agent)` : ""}` : "";
     const who = [
@@ -127,8 +134,12 @@ export function auditRows(log: AuditLog, projectName: (id: string) => string | u
     ].filter(Boolean).join(" · ");
     const terms = [approvalText(e.approval), CREDENTIAL[e.credential] ?? ""].filter(Boolean).join(" · ");
     const message = linkedMessage(e.link);
-    const byAgent = !!message && (!!message.agents || !!message.posted || e.kind === "reply" || /^reaction:[^:]*:reply\|/.test(e.link ?? ""));
-    return { id: e.id, at: e.at, ...placed(e, projectName), who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
+    const byAgent = !!message && (!!message.agents || !!message.posted || e.kind === "reply" || (e.kind === "bot" && e.actor.kind === "agent") || /^reaction:[^:]*:reply\|/.test(e.link ?? ""));
+    const at = placed(e, projectName);
+    const elsewhere = at.elsewhere || (e.kind === "reply" && sent.get(e.link) === true);
+    // Older steers and interruptions, and agents' own chat, keep only the agent's name.
+    const unsure = !!message?.agents || (e.kind === "reply" ? !sent.has(e.link) : ["steer", "interrupt"].includes(e.kind) && at.action === e.action);
+    return { id: e.id, at: e.at, ...at, elsewhere, unsure, who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
   }).reverse();
 }
 

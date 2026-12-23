@@ -108,7 +108,7 @@ function channel(r: AuditRow, view: ChannelsView | null): { id: string; tag: str
 function row(p: Project, r: AuditRow, channels: ChannelsView | null, names: Named[], close: () => void): HTMLElement {
   const named = (text: string) => {
     const el = h("span", {}, text);
-    if (!r.elsewhere) names.push({ el, text, between: r.message?.agents === true, roster: "" });
+    if (!r.elsewhere) names.push({ el, text, unsure: r.unsure, roster: "" });
     return el;
   };
   const at = channel(r, channels);
@@ -130,9 +130,9 @@ function row(p: Project, r: AuditRow, channels: ChannelsView | null, names: Name
   );
 }
 
-/** Words in the log that may name agents. `between`: agents' own chat, whose entries keep only the
- *  names, though one may be another project's. `roster`: the agents `el` was last drawn with. */
-interface Named { el: HTMLElement; text: string; between: boolean; roster: string }
+/** Words in the log that may name agents. `unsure`: the entry keeps only the names, and
+ *  one may be another project's. `roster`: the agents `el` was last drawn with. */
+interface Named { el: HTMLElement; text: string; unsure: boolean; roster: string }
 
 const rosterOf = (project: string): AgentState[] => {
   const status = state.status.get(project);
@@ -146,10 +146,10 @@ const namesOf = (p: Project, a: AgentState) => [a.name, agentName(p, a, agents.a
  *  same agents are there, so one the person is on isn't taken from under them. */
 function drawNames(p: Project, n: Named, mine: AgentState[], others: Set<string>, close: () => void) {
   // A name another project's agent has too can't say whose it is.
-  const roster = n.between ? mine.filter((a) => !namesOf(p, a).some((name) => others.has(name) && n.text.includes(name))) : mine;
+  const roster = n.unsure ? mine.filter((a) => !namesOf(p, a).some((name) => others.has(name) && n.text.includes(name))) : mine;
   const key = JSON.stringify(roster.map((a) => namesOf(p, a)));
   if (key === n.roster) return repaintAgentPills(p, [n.el], roster);
-  if (n.el.contains(document.activeElement)) return;
+  if (n.el.contains(document.activeElement)) return repaintAgentPills(p, [n.el], roster);
   n.roster = key;
   n.el.replaceChildren(...withAgents(p, n.text, roster, close));
 }
