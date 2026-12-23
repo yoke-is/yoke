@@ -9,7 +9,7 @@ import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
 import { isGuestIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, relabelled, sameLabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
@@ -435,14 +435,16 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
   s.error = undefined;
   render();
   // Trying again after a failure adds to what the first try changed, so one Undo takes back both.
-  const again = s.edited?.unfinished;
-  const edits: { item: string; edit: UndoEdit }[] = again && sameLabel(again.name, l.name) && again.to === to ? [...s.edited!.edits] : [];
+  const last = s.edited?.unfinished;
+  const again = last && sameLabel(last.name, l.name) && last.to === to ? last : undefined;
+  const name = again?.name ?? l.name;
+  const edits: { item: string; edit: UndoEdit }[] = again ? [...s.edited!.edits] : [];
   // One a first try changed only in case still has the label: it isn't changed, or counted, twice.
-  const todo = l.given.map((i) => ({ i, labels: relabelled(i.labels ?? [], l.name, to) })).filter(({ i, labels }) => labels.join() !== (i.labels ?? []).join());
+  const todo = toRelabel(l, to);
   let left = todo.length;
   let unfinished: { name: string; to: string | null } | undefined;
   try {
-    for (const { i, labels } of todo) {
+    for (const { item: i, labels } of todo) {
       const before = { labels: i.labels ?? [] };
       const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change: { labels, expected: before } });
       confirmed(s, { put: after });
@@ -452,13 +454,13 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
     f.renaming = undefined;
     f.chosen = relabelled(f.chosen, l.name, to);
   } catch (e) {
-    unfinished = { name: l.name, to };
-    s.error = `Couldn't ${to === null ? "take off" : "rename"} the label ${l.name}${edits.length ? ` on ${left} of ${left + edits.length} items` : ""}: ${why(e)}`;
+    unfinished = { name, to };
+    s.error = `Couldn't ${to === null ? "take off" : "rename"} the label ${name}${edits.length ? ` on ${left} of ${left + edits.length} items` : ""}: ${why(e)}`;
   }
   f.saving = false;
   if (edits.length) {
     const on = `${edits.length} ${edits.length === 1 ? "item" : "items"}`;
-    s.edited = { says: to === null ? `Took the label ${l.name} off ${on}.` : `Renamed the label ${l.name} to ${to} on ${on}.`, title: `the label ${l.name}`, edits, unfinished, ...(to === null ? {} : { renamed: { from: l.name, to } }) };
+    s.edited = { says: to === null ? `Took the label ${name} off ${on}.` : `Renamed the label ${name} to ${to} on ${on}.`, title: `the label ${name}`, edits, unfinished, ...(to === null ? {} : { renamed: { from: name, to } }) };
   }
   render();
 }

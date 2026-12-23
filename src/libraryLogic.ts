@@ -146,6 +146,11 @@ export function relabelled(labels: readonly string[], from: string, to: string |
   return typedLabels(labels.map((l) => (sameLabel(l, from) ? to ?? "" : l)).join(","), []);
 }
 
+/** The items renaming `l` to `to` (or taking it off) would change, each with the labels it would have. */
+export function toRelabel(l: LabelCount, to: string | null): { item: LibraryItem; labels: string[] }[] {
+  return l.given.map((item) => ({ item, labels: relabelled(item.labels ?? [], l.name, to) })).filter(({ item, labels }) => labels.join() !== (item.labels ?? []).join());
+}
+
 /** Items whose title, text, address, labels or card contains every word of `query`, case ignored. A card
  *  is found by its id and by `cardName`, the name its pill shows (task-… or epic-…). */
 export function matching(items: LibraryItem[], query: string, cardName: (id: string) => string): LibraryItem[] {

@@ -146,11 +146,23 @@ it("counts a second try once per item when only a label's case changes, with Und
   named("Save").click();
   expect((named("Undo") as HTMLButtonElement).disabled).toBe(true);
   await settle();
-  expect(document.body.textContent).toContain("on 2 items.");
+  expect(document.body.textContent).toContain("Renamed the label launch to LAUNCH on 2 items.");
   expect(shelf.map((i) => i.labels)).toEqual([["LAUNCH"], ["LAUNCH"]]);
   named("Undo").click();
   await settle();
   expect(shelf.map((i) => i.labels)).toEqual([["launch"], ["Launch"]]);
+});
+
+it("merges a label into one its items already have", async () => {
+  named("Labels").click();
+  named("Rename the label Q1").click();
+  (named("New name for the label Q1") as HTMLInputElement).value = "Launch";
+  named("Save").click();
+  await settle();
+  expect(labelsOn("b")).toEqual(["Image", "Launch"]);
+  named("Undo").click();
+  await settle();
+  expect(labelsOn("b")).toEqual(["Image", "Launch", "Q1"]);
 });
 
 it("keeps the rename form and one Undo when the items spell the label differently", async () => {
@@ -167,7 +179,7 @@ it("keeps the rename form and one Undo when the items spell the label differentl
   refused.clear();
   named("Save").click();
   await settle();
-  expect(document.body.textContent).toContain("Renamed the label Launch to Release on 2 items.");
+  expect(document.body.textContent).toContain("Renamed the label launch to Release on 2 items.");
   named("Undo").click();
   await settle();
   expect(shelf.map((i) => i.labels)).toEqual([["launch"], ["Launch"]]);

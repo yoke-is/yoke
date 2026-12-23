@@ -2,7 +2,7 @@
 import { Pencil, Tag, Trash2, X } from "lucide";
 import { render } from "../app";
 import { button, focusKeyed, h } from "../dom";
-import { labelCounts, labelsOf, sameLabel, toggled, type LabelCount, type LibraryItem } from "../libraryLogic";
+import { labelCounts, labelsOf, sameLabel, toggled, toRelabel, type LabelCount, type LibraryItem } from "../libraryLogic";
 import { icon, iconButton } from "./icons";
 
 /** The label filter of one project's Library, kept across redraws. */
@@ -117,7 +117,7 @@ function renameForm(f: LabelFilter, l: LabelCount, relabel: (l: LabelCount, to: 
   };
   const submit = () => {
     const name = to.value.trim();
-    if (l.given.every((i) => i.labels?.includes(name))) end();
+    if (!toRelabel(l, name).length) end();
     else relabel(l, name);
   };
   const save = button(f.saving ? "Saving…" : "Save", submit, "lib-btn primary");
