@@ -115,7 +115,8 @@ fn shown(format: &Format, text: &str) -> Option<String> {
     let late = values_from_the_end(format.words, text)?;
     let mut out = first.to_string();
     for (i, field) in format.fields.iter().enumerate() {
-        let sure = early[i] == late[i];
+        // The same place, not only the same text: another place can hold an equal number.
+        let sure = std::ptr::eq(early[i], late[i]);
         out += &value(field, early[i], sure);
         out += format.words[i + 1];
     }
@@ -207,21 +208,27 @@ fn panic_place(text: &str) -> Option<String> {
 /// The text Copy logs puts on the clipboard: what it holds, then the lines.
 pub fn text(version: &str, os: &str, lines: &[String]) -> String {
     let mut body = clean(lines);
-    let head = format!(
-        "Yoke {version}\n{os}\n\nYoke's recent log ({} lines). It keeps only what Yoke knows to be safe: the fixed words of its \
-         own log lines, times, counts, durations, its own ids and the kinds of errors. Everything else reads \
-         {HIDDEN}: chat, names, projects, file contents, paths, links, keys and tokens, email addresses, phone \
-         numbers, street and IP addresses, the rest of an error, and any line Yoke doesn't recognize.\n\n",
-        lines.len()
-    );
-    let room = crate::report::MAX_DIAGNOSTICS.saturating_sub(head.len());
-    if body.len() > room {
-        // From the start of a line, so none is cut into something else.
-        let cut = body.len() - room;
-        let from = body.as_bytes()[cut..].iter().position(|b| *b == b'\n');
-        body = from.map_or(String::new(), |at| body[cut + at + 1..].to_string());
+    let all = body.split('\n').count();
+    let head = |lines: String| {
+        format!(
+            "Yoke {version}\n{os}\n\nYoke's recent log ({lines}). It keeps only what Yoke knows to be safe: the fixed words of its \
+             own log lines, times, counts, durations, its own ids and the kinds of errors. Everything else reads \
+             {HIDDEN}: chat, names, projects, file contents, paths, links, keys and tokens, email addresses, phone \
+             numbers, street and IP addresses, the rest of an error, and any line Yoke doesn't recognize.\n\n"
+        )
+    };
+    let whole = head(format!("{all} lines"));
+    if whole.len() + body.len() <= crate::report::MAX_DIAGNOSTICS {
+        return whole + &body;
     }
-    head + &body
+    let longest = head(format!("the newest {all} of {all} lines"));
+    let room = crate::report::MAX_DIAGNOSTICS.saturating_sub(longest.len());
+    // From the start of a line, so none is cut into something else.
+    let cut = body.len().saturating_sub(room);
+    let from = body.as_bytes()[cut..].iter().position(|b| *b == b'\n');
+    body = from.map_or(String::new(), |at| body[cut + at + 1..].to_string());
+    let kept = body.lines().count();
+    head(format!("the newest {kept} of {all} lines")) + &body
 }
 
 #[cfg(test)]
@@ -491,6 +498,11 @@ mod tests {
             shown(&format, "yoke: a tried 5 in b tried 7 in c").unwrap(),
             "yoke: [hidden] tried [hidden] in [hidden]"
         );
+        // The same number in two places is still two places.
+        assert_eq!(
+            shown(&format, "yoke: a tried 5 in b tried 3 in c tried 5 in d").unwrap(),
+            "yoke: [hidden] tried [hidden] in [hidden]"
+        );
         // The words come again in the last field, and twice in one format.
         let format = Format {
             words: &["yoke: ", " in ", ": ", ": ", ""],
@@ -531,5 +543,14 @@ mod tests {
         assert!(out.len() <= crate::report::MAX_DIAGNOSTICS);
         let body = out.split("\n\n").last().unwrap();
         assert!(body.lines().all(|l| l == lines[7]), "a line was cut");
+        let kept = body.lines().count();
+        assert!(kept < 3000);
+        assert!(
+            out.contains(&format!("(the newest {kept} of 3000 lines)")),
+            "{out}"
+        );
+        // A message with a break in it is two lines.
+        let two = text("1", "mac", &["(this run)\n(this run)".to_string()]);
+        assert!(two.contains("(2 lines)"), "{two}");
     }
 }
