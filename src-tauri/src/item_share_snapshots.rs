@@ -825,6 +825,8 @@ mod tests {
         let folder = rig.dir.path().join("far");
         std::fs::create_dir_all(&folder).unwrap();
         let project = rig.project("box", "chef", folder.to_str().unwrap());
+        // A link waits only `PILLS_WAIT` for the list.
+        rig.start_scripts();
         let text = "See yoke-zo7pyé, 3d-ab1cd and yoke-zo7py-ab.";
         let snapshot = message_link(&rig, &project.id, text);
         assert_eq!(crate::bridge::tests::lists_run(&rig), 1);

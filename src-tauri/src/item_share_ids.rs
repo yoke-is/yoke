@@ -31,10 +31,10 @@ pub fn prefixes<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 impl Ids {
     /// Aliases for `ids`, in the order given, each once. `project` is the prefixes of the
     /// project's ids as its tracker read them: an id the words name needs no alias to be found.
-    /// With none known at all (the tracker couldn't be read), any word shaped like an id is
-    /// masked, since hiding a harmless word costs less than sealing an id: a hyphenated phrase
-    /// such as `well-known` or `end-to-end` reads as `task-•••` then (`read_file-tool` as
-    /// `read_task-•••`), a known cost.
+    /// With none known at all, any word shaped like an id is masked, since hiding a harmless word
+    /// costs less than sealing an id: a hyphenated phrase such as `well-known` or `end-to-end`
+    /// reads as `task-•••` then (`read_file-tool` as `read_task-•••`), a known cost. When the
+    /// tracker couldn't be read, or may hold more, `or_any` also takes each such word whole.
     pub fn new<'a>(
         ids: impl IntoIterator<Item = &'a str>,
         project: impl IntoIterator<Item = &'a str>,
