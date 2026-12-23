@@ -1546,11 +1546,35 @@ describe("removing a channel from its settings", () => {
     expect(shown()).not.toContain("plan");
   });
 
+  it("keeps Undo when a read begun before the removal brings the channel back until the next one", async () => {
+    await start();
+    const was = saved;
+    await press(remove());
+    const without = saved;
+    saved = was;
+    told({ payload: "p" });
+    await flush();
+    drawBoth();
+    // It is in the list, so it isn't said to be removed.
+    expect([shown().includes("ideas"), !!undo()]).toEqual([true, false]);
+    saved = without;
+    told({ payload: "p" });
+    await flush();
+    drawBoth();
+    expect([shown().includes("ideas"), !!undo()]).toEqual([false, true]);
+  });
+
   it("stops saying a channel was removed once there is one of that name again", async () => {
     await start();
     await press(remove());
     expect(undo()).not.toBeNull();
     saved = { ...saved, channels: [...saved.channels, { id: "c-new", name: "Ideas", at: 9 }] };
+    told({ payload: "p" });
+    await flush();
+    drawBoth();
+    expect(document.querySelector(".channel-removed")).toBeNull();
+    // Nor once that one is gone.
+    saved = { ...saved, channels: saved.channels.filter((c) => c.id !== "c-new") };
     told({ payload: "p" });
     await flush();
     drawBoth();

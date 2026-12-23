@@ -9,10 +9,10 @@ import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, c
 import { isGuestIn } from "../role";
 import { Settings, Lock, Hash } from "lucide";
 import { icon } from "./icons";
+import { parked } from "../threadOpen";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
-import { parked } from "../threadOpen";
 import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
 
 const views = new Map<string, ChannelsView>();
@@ -462,9 +462,11 @@ async function putBack(project: string, was: Channel) {
 /** Under the Channels list after a channel was removed from its settings. */
 function removedLine(project: string): HTMLElement | null {
   const was = removed.get(project);
-  // Added again some other way: there is nothing left to undo.
-  if (was && channelsOf(project).channels.some((c) => c.name.toLowerCase() === was.name.toLowerCase())) {
-    removed.delete(project);
+  const there = was && channelsOf(project).channels.find((c) => c.id === was.id || c.name.toLowerCase() === was.name.toLowerCase());
+  if (there) {
+    // Itself, from a read begun before it was removed: the next read takes it out again. Another of
+    // its name was added since, so there is nothing left to undo.
+    if (there.id !== was.id) removed.delete(project);
     return null;
   }
   return was && !isGuestIn(project) ? h("p", { class: "channel-removed", role: "status" }, `Removed ${was.name}. `, button("Undo", () => void putBack(project, was), "link")) : null;
@@ -704,10 +706,10 @@ function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null 
   const channel = channelsOf(p.id).channels.find((c) => c.id === now.channel);
   const name = channel?.name ?? "this channel";
   const save = () => void setPart(p.id, now.channel, now.part, chosenOf(now.pick));
-  const agents = (): Item[] => [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel?.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
-  const there = onServer(p.id, now.channel);
   const submit = button("Save", save, `btn primary channel-${now.part}-save`);
   submit.disabled = goingOut.has(now.channel);
+  const agents = (): Item[] => [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel?.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
+  const there = onServer(p.id, now.channel);
   const form = h("form", { class: `channel-form channel-${now.part}-form` },
     now.part === "agents"
       ? picker("channel-agents-choice", `Agents in ${name}`, "Every agent", "channel-every", "channel-agent", agents(), now.pick)
