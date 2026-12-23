@@ -71,6 +71,8 @@ async function eachKind(query, width, wait) {
     assert.equal(await badge(page), before - 1, `${key}: the badge drops by one at once`);
     assert.equal(await b.count(), 0, `${key} is gone`);
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Undo', `${key}: focus moves to Undo`);
+    const clear = await page.locator('.inbox-dismissed-note').evaluate((el) => el.getBoundingClientRect().top - document.querySelector('.inbox .inbox-filter').getBoundingClientRect().bottom);
+    assert.ok(clear >= 0 || await page.locator('main').evaluate((el) => el.scrollTop > 0), `the note covers no filter: ${clear}`);
     if (done.size === 1) await page.screenshot({ path: `${out}/${width}-${query.split('&')[0]}-dismissed.png` });
     await page.keyboard.press('Enter');
     await b.waitFor({ state: 'attached' });
@@ -162,6 +164,13 @@ async function farDown() {
     return { top: r.top, bottom: r.bottom, hit: document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2) === el, scrolled: [...document.querySelectorAll('*')].some((x) => x.scrollTop > 250) };
   });
   assert.ok(seen.scrolled && seen.top >= 0 && seen.bottom <= 300 && seen.hit, `Undo is in sight: ${JSON.stringify(seen)}`);
+  const above = await page.locator('.inbox-dismissed-note').evaluate((el) => {
+    const r = el.querySelector('button').getBoundingClientRect();
+    const pane = el.closest('main').getBoundingClientRect();
+    const note = el.getBoundingClientRect();
+    return { gap: note.top - pane.top, left: Math.round(note.left - document.querySelector('.inbox h2').getBoundingClientRect().left), undo: r.top - pane.top };
+  });
+  assert.ok(above.gap <= 0 && above.left === 12 && above.undo < 40, `nothing shows above or beside the note: ${JSON.stringify(above)}`);
   await page.screenshot({ path: `${out}/far-down.png` });
   await page.keyboard.press('Enter');
   await page.waitForTimeout(100);
@@ -172,6 +181,12 @@ async function farDown() {
   await page.keyboard.press('Enter');
   await page.waitForTimeout(100);
   assert.equal(await focused(), label, 'Put back moves to the row');
+  await page.keyboard.press('Enter');
+  await page.locator('.inbox-search').fill('nothing says this');
+  await page.locator('.inbox-dismissed-note button').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  assert.ok(await page.evaluate(() => document.activeElement?.matches('.inbox-search')), 'with the row out of the search, Undo moves to the search');
   await context.close();
 }
 

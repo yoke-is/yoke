@@ -17,12 +17,17 @@ export function dismissItem(item: DismissItem) {
   queueMicrotask(() => document.querySelector<HTMLButtonElement>(".inbox-dismissed-note button")?.focus({ preventScroll: true }));
 }
 
-/** Put `item` back, and move to its row, or to `next` when that is on the page. */
+/** Put `item` back, and move to `next` or its row, else, when a filter or a closed section hides that,
+ *  to the search. */
 function restore(item: DismissItem, next?: string) {
   putBack(item);
   queueMicrotask(() => {
     const at = (key: string) => document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`);
-    ((next && at(next)) || at(`inbox-dismiss ${item.key}`))?.focus();
+    for (const el of [next && at(next), at(`inbox-dismiss ${item.key}`), document.querySelector<HTMLElement>(".inbox-search")]) {
+      if (!el) continue;
+      el.focus();
+      if (document.activeElement === el) return;
+    }
   });
 }
 
