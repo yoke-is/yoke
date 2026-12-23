@@ -11221,7 +11221,8 @@ mod tests {
     }
 
     fn eventually(what: &str, done: impl Fn() -> bool) {
-        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // Long: a build starts several programs, and a loaded Mac has taken over 10 s to begin one.
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !done() {
             assert!(std::time::Instant::now() < by, "never happened: {what}");
             std::thread::sleep(std::time::Duration::from_millis(20));
