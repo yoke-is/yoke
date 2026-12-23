@@ -636,8 +636,11 @@ function copyUnsent(p: Project, x: Unsent & { note: string }) {
         made = await call<{ id: string; link: string }>("room_invite", { id: p.id, name: p.name, role: x.role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
       } catch (e) {
         slot.fail(e);
-        // The offer stays, under what went wrong this time.
-        unsent.set(p.id, { ...x, note: (e as UiError).message });
+        // The offer stays, under what went wrong this time; a sign-in that has to run again shows
+        // no error of its own, so the last one stays too.
+        const note = (e as UiError).kind === "auth" ? x.note : (e as UiError).message;
+        notes.set(p.id, note);
+        unsent.set(p.id, { ...x, note });
         throw e;
       }
       edited(p.id);

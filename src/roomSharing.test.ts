@@ -515,11 +515,12 @@ it("says an invite couldn't be emailed, and copies a new one's link for the host
 it("keeps offering the invite link when making it fails, and shows a link the clipboard refused", async () => {
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => { throw new Error("refused"); }) } });
   let made: unknown = null;
+  let refused = { kind: "auth", message: "Sign in again." };
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return openRoom;
     if (cmd === "room_invite_email") throw notEmailed;
     if (cmd === "room_invite") {
-      if (!made) throw { kind: "failed", message: "Yoke can't reach the sharing service." };
+      if (!made) throw refused;
       return made;
     }
     return null;
@@ -529,6 +530,12 @@ it("keeps offering the invite link when making it fails, and shows a link the cl
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
   sendButton().click();
   await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  copyInvite()!.click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Making an invite link…"));
+  // The Sign in step comes up: cancelling it leaves the offer as it was.
+  await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  expect(note()?.textContent).toContain("Yoke couldn't email the invite,");
+  refused = { kind: "failed", message: "Yoke can't reach the sharing service." };
   copyInvite()!.click();
   await vi.waitFor(() => expect(note()?.textContent).toContain("Yoke can't reach the sharing service."));
   made = { id: "i2", link: "https://example.test/join/r#i=once" };
