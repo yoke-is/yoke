@@ -23,7 +23,7 @@ export function buildCleanupSection(call: Call): HTMLElement {
     h("p", { class: "help" }, "Yoke clears the build output of finished work on each Mac your projects run on, while Autonomy lets high-risk actions go without asking, as Senior and YOLO do."),
     settingsHelp(
       "Once a day Yoke looks at the git worktrees your agents work in. It removes only src-tauri/target and node_modules, and only when the worktree's PR is merged, the tasks its commits cite are closed, it has no unsaved changes, and nothing is running in it. Packages must also be unchanged for two days. Anything it can't check stays.",
-      "Your files and the worktrees stay. What it removes comes back with the next build or npm ci. Stop ends it once the worktree it is on is done. Each removal, and why a run couldn't check everything, is in build-cleanups.jsonl in Yoke's folder.",
+      "Source files and the worktrees stay. Each folder goes whole: the next build or npm ci makes it again, but not a file you saved in it yourself. Stop ends it once the worktree it is on is done. Each removal, and why a run couldn't check everything, is in build-cleanups.jsonl in Yoke's folder.",
     ),
     status, runs);
 }

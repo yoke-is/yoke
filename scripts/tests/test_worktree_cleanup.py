@@ -22,7 +22,7 @@ spec.loader.exec_module(cleanup)
 # Reasons that are an answer. Said to be unchecked, one would have Settings report trouble every day
 # over a folder that is simply kept.
 ANSWERS = {
-    "artifact contains tracked files", "checkout does not match a merged PR", "the merged PR's base branch is unknown",
+    "artifact contains tracked files", "a tracked file isn't on disk", "checkout does not match a merged PR", "the merged PR's base branch is unknown",
     "its history is cut short", "this checkout doesn't have the merged PR's base branch",
     "its commits cite a task no tracker here has", "its commits cite no task", "a waiting ticket names it",
     "an agent's folder is in it", "its path can't be matched to processes", "artifact root is not a real directory",
@@ -745,6 +745,19 @@ class ProjectTest(unittest.TestCase):
                 self.assertNotEqual(self.reasons()[f"w{n}"], "would-remove")
         self.worktree("fine", "APP-A1B-notes, snapp-er and app-a1b.2.")
         self.assertEqual(self.reasons()["fine"], "would-remove")
+
+    def test_a_checkout_that_leaves_tracked_files_out_is_kept_and_is_no_failed_check(self):
+        path = self.worktree("sparse", "app-a1b")
+        self.git("update-index", "--skip-worktree", ".gitignore", at=path)
+        # Ignored by the repo's own list once the worktree's is gone.
+        exclude = self.repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("node_modules\ntarget\n")
+        (path / ".gitignore").unlink()
+        self.assertEqual(self.git("status", "--porcelain", at=path), "")
+        report = self.look()
+        self.assertEqual(self.reasons(report)["sparse"], "a tracked file isn't on disk")
+        self.assertEqual(self.unchecked(report), [])
 
     def test_a_history_cut_short_keeps_the_worktree(self):
         self.worktree("done", "app-a1b")

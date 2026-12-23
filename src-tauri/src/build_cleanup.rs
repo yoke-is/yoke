@@ -8,8 +8,8 @@
 //! run of its own that checks everything again, and Stop and Autonomy are read before each one. A
 //! removal under way when Stop is pressed finishes, since half a folder is worth less than either.
 //!
-//! It deletes, so it runs only while Autonomy lets high-risk work go without asking. Everything it
-//! removes can be built again, and the log says how. `build-cleanups.jsonl` has a line before each
+//! It deletes, so it runs only while Autonomy lets high-risk work go without asking. A folder
+//! goes whole; what its tool made can be built again, and the log says how. `build-cleanups.jsonl` has a line before each
 //! removal and one for each run, with the disk's own free space before and after; without that log
 //! nothing is removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`.
 

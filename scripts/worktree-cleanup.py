@@ -192,7 +192,9 @@ class Reader:
         gitdir = Path(run(["git", "-C", str(path), "rev-parse", "--absolute-git-dir"], self.root).strip())
         latest = 0
         for item in [path / name for name in files if name] + [gitdir / "index", gitdir / "HEAD"]:
-            info = item.lstat()
+            info = there(item)
+            if info is None:  # git calls a checkout clean that was told to leave some of its files out
+                raise Kept("a tracked file isn't on disk")
             latest = max(latest, info.st_mtime, info.st_ctime)
         return latest
 
