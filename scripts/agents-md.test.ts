@@ -55,3 +55,10 @@ it("asks about a deletion or a migration only when it can't be undone, and leave
   ]) expect(prose).toContain(rule);
   expect(prose).not.toContain("deleting data or branches, running migrations");
 });
+
+it("describes an Owner's own agent once, joining with no approval by the host", () => {
+  const about = (words: string) => text.split("\n").filter((l) => l.includes(words)).map((l) => l.split(":**")[0]);
+  for (const words of ["`OfferAgent`", "`WithdrawAgent`", "`remove_agent`", "Owner's own login"]) expect(about(words), words).toEqual(["- **Owners' own agents"]);
+  expect(prose).toContain("joins at once, with a line in the project's audit log, and nobody approves it");
+  for (const old of ["records that agent as approved for that member", "Approve of its first join"]) expect(prose).not.toContain(old);
+});
