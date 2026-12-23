@@ -8,8 +8,8 @@ import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
-import { agentsPaused, elapsed, oldestWaiting } from "../thread";
-import { connectionsRunning } from "../stopSignal";
+import { elapsed, oldestWaiting } from "../thread";
+import { resumeBox } from "./pausedThread";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -333,10 +333,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson(), guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
-  // Yoke holds the agents' thread until the host writes. While stopped, writing wouldn't resume it.
-  const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
-    ? h("span", { class: "now thread-paused" }, `Agents' thread paused. Write in ${remote ? `${p.name}'s` : "this"} chat to resume it.`)
-    : null;
+  const box = sous ? resumeBox(p) : null;
+  const paused = box ? h("span", { class: "now thread-paused" }, `Agents' thread paused. To resume it, write in ${box}.`) : null;
   const tone = heldTone(a, tip);
   const roleLine = (opened ? [r.role, model] : closedPill ? [] : [r.role]).filter(Boolean).join(" · ");
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.

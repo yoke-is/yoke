@@ -11,6 +11,7 @@ import { pngViewerActions } from "../components/pngViewerActions";
 import { startSelectionVideo } from "../components/selectionVideo";
 import { toast } from "../components/toast";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
+import { topLayer } from "../components/modal";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { openPopover, type Popover } from "./popover";
@@ -26,10 +27,11 @@ function inAskScope(el: Element | null, project: string | null): boolean {
     el?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject === project);
 }
 
-/** What the box covers, read from the stamped elements (clipped to what's scrolled into view). */
+/** What the box covers, read from the stamped elements (clipped to what's scrolled into view). Under
+ *  an open dialog the rest of the window is out of reach, so only what the dialog shows counts. */
 export function collect(sel: Rect): YokeContext[] {
   const candidates: { rect: Rect; ctx: YokeContext }[] = [];
-  for (const el of document.querySelectorAll(`[${CONTEXT_ATTR}]`)) {
+  for (const el of topLayer().querySelectorAll(`[${CONTEXT_ATTR}]`)) {
     if (el.closest(".yk-pop, .yk-copy") || !inAskScope(el, state.selected)) continue;
     const ctx = readContext(el);
     if (!ctx || (ctx.kind === "project" && ctx.id !== state.selected && guestHere())) continue;
@@ -44,7 +46,7 @@ export function collect(sel: Rect): YokeContext[] {
  */
 function visibleText(sel: Rect): string {
   const runs: { text: string; rects: Rect[] }[] = [];
-  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const walk = document.createTreeWalker(topLayer(), NodeFilter.SHOW_TEXT);
   // Each parent's visible box, or null when it is hidden or nowhere near the selection.
   const clips = new Map<Element, Rect | null>();
   const clipOf = (parent: Element): Rect | null => {
@@ -74,7 +76,7 @@ function captureFailed(box: HTMLElement) {
   box.removeAttribute("aria-hidden");
   const note = h("span", { class: "yk-box-note", role: "status" });
   box.append(note);
-  document.body.append(box);
+  topLayer().append(box);
   // A live region is read out when its text changes, not when it arrives with it.
   setTimeout(() => (note.textContent = "Couldn't capture the selection"), 0);
   setTimeout(() => box.remove(), 1600);
@@ -165,7 +167,7 @@ export function installDragToChat(): void {
     outline.style.width = `${sel.right - sel.left}px`;
     outline.style.height = `${sel.bottom - sel.top}px`;
     outline.style.setProperty("--yk-help-ms", `${HELP_BOX_MS}ms`);
-    document.body.append(outline);
+    topLayer().append(outline);
     drawing = outline;
     window.setTimeout(() => {
       if (drawing === outline) drawing = null;
@@ -228,7 +230,7 @@ export function installDragToChat(): void {
         if (!current || !stillHere()) return;
         const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
         if (block === null && !attachment) return;
-        if (rect.left < window.innerWidth && rect.top < window.innerHeight) document.body.append(outline);
+        if (rect.left < window.innerWidth && rect.top < window.innerHeight) topLayer().append(outline);
         const context = block ?? contextBlock([{ kind: "region", text: "Image of the annotated selection" }], location);
         const pop = openPopover(current, rect, context, () => {
           outline.remove();
@@ -282,7 +284,7 @@ export function installDragToChat(): void {
       if (!box) {
         if (!isDrag(start, at)) return;
         box = h("div", { class: "yk-box", "aria-hidden": "true" });
-        document.body.append(box);
+        topLayer().append(box);
         document.documentElement.classList.add("yk-dragging");
       }
       window.getSelection()?.removeAllRanges();
