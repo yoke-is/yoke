@@ -153,6 +153,7 @@ pub mod task_changes;
 mod task_informed;
 pub mod team;
 pub mod terminal;
+mod tracker_upkeep;
 mod transcripts;
 pub mod unblock_replacement;
 pub mod unblocker;
@@ -9670,6 +9671,21 @@ pub fn run() {
             }
         })
     };
+    // Keeps each hosted project's task store small enough for bd to open quickly.
+    let tracker_upkeep_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        let upkeep = tracker_upkeep::Upkeep::default();
+        presence::PresenceLoop::new(tracker_upkeep::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = upkeep.tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Task store upkeep: {e}"));
+            }
+        })
+    };
     // Posts and reads the chat of each moved project on its project server, and tells the window,
     // once there is one, when its channels change.
     let chat_window = Arc::new(std::sync::OnceLock::<tauri::AppHandle>::new());
@@ -9886,6 +9902,8 @@ pub fn run() {
             brief_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
+            stop.govern(Arc::clone(&tracker_upkeep_loop) as Arc<dyn stop::Halt>);
+            tracker_upkeep_loop.start();
             stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
             drop(chat_window.set(app.handle().clone()));
             project_chat_loop.start();
