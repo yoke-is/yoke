@@ -57,4 +57,5 @@ Old text still in the docs:
   a.html:4: Discard
 `);
   for (const [from, folder, said] of [["v1", "src", 'in "src".'], ["v1", "nowhere", 'in "nowhere".'], ["--output=stray", "docs", "Command failed"]]) expect(() => run(from, "v2", folder)).toThrow(said);
-});
+  // Four Node starts and some thirty of git: about 2 s alone, 11 to 17 s with a tenth of a core.
+}, 40_000);
