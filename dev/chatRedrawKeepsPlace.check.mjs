@@ -16,8 +16,7 @@ const STEPS = 24;
 const STEP_PX = -40;
 
 const events = Array.from({ length: TURNS }, (_, i) => [
-  { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
-  { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}\n\n${'And a second one. '.repeat(12)}` },
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}\n\n${'And a second one. '.repeat(12)}` },
 ]).flat();
 
 /** In the page: the message under the middle of the thread, and where its top is on screen. */

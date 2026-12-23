@@ -9,7 +9,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 describe("not filed yet", () => {
   it("marks the answered ask with no bead and not the one that names one", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     chat.beadIds.set("p", new Set(["yoke-7k2"]));
     chat.threads.set("p", [
@@ -24,7 +24,7 @@ describe("not filed yet", () => {
   });
   it("shows the beads that cite a message as pills under its reply, instead of Not filed yet", async () => {
     const { chat, noteBeads } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     const bead = (id: string, description: string) => ({ id, title: id, description, status: "in_progress", issue_type: "task", priority: 1, assignee: "eng1", labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
     noteBeads("p", [bead("yoke-7k2", "DROdio (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46): faster board"), bead("yoke-8aa", "Split from yoke-7k2 (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46)")]);
@@ -60,7 +60,7 @@ describe("not filed yet", () => {
   });
   it("waits for the project's bead ids, and marks only the viewer's own asks", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     const guest = { role: "guest", id: "g1", name: "Pat" };
     chat.threads.set("p", [
@@ -79,7 +79,7 @@ describe("not filed yet", () => {
 
   it("waits for a read of the tasks only on a message with a reply newer than the last one", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     chat.beadIds.set("p", new Set(["yoke-7k2"]));
     const newest = { type: "reply" as const, id: "m2", at: 4, file: "m2.md", seq: null, is_final: true, text: "Done, it is dark now." };
@@ -98,7 +98,7 @@ describe("not filed yet", () => {
 
   it("draws each bead in a reply as a pill: status dot, priority chiclet, id", async () => {
     const { chat, noteBeads } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     const bead = (id: string, status: string, priority: number | null, labels: string[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority, assignee: status === "in_progress" ? "eng1" : null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
     noteBeads("p", [bead("yoke-a1", "in_progress", 0), bead("yoke-b2", "open", 2, ["needs-you"]), bead("yoke-c3", "open", null)]);
@@ -123,7 +123,7 @@ describe("not filed yet", () => {
 
   it("draws an epic's pill with its layered icon in its status colour, a task's with the dot", async () => {
     const { chat, noteBeads } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     const bead = (id: string, over: Record<string, unknown> = {}) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 1, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep", labels: ["needs-you"] }), bead("yoke-t", { status: "in_progress", assignee: "eng1" })]);

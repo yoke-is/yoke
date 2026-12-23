@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openThread } from "../threadOpen";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
 
 const p = { id: "w", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
@@ -36,8 +37,10 @@ it("marks exactly the saved Inbox questions and jumps to the newest marked reply
   const ticks = [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")];
   expect(currentInbox().answer.map((item) => item.key)).toEqual(["agent", "post", "t0"]);
   expect(ticks).toHaveLength(3);
+  expect([...view.querySelectorAll<HTMLElement>(".thread-bar:has(.thread-waiting)")].map((bar) => bar.dataset.thread)).toEqual(["t0"]);
   ticks.find((tick) => tick.getAttribute("aria-label")?.includes("Which account?"))!.click();
-  expect(chatView(p as never).querySelector('[data-msg="t0#2"].shown')?.textContent).toContain("Which account?");
+  expect(chatView(p as never).querySelector('[data-msg="t0"].shown')).not.toBeNull();
+  expect(openThread(p.id)).toMatchObject({ root: "t0", show: "t0#2" });
   replaceThread(p.id, [...events, { type: "sent", id: "answer", at: 1, to: p.id, label: "AD", text: "Here are the choices." }]);
   expect(currentInbox().answer).toHaveLength(0);
   expect(chatView(p as never).querySelectorAll(".rail-answer")).toHaveLength(0);
@@ -119,7 +122,8 @@ it("reaches back to an old message shown from elsewhere", async () => {
   chatView(p as never);
   showInChat("w", "t3#0");
   const view = chatView(p as never);
-  expect(view.querySelector('[data-msg="t3#0"]')?.classList.contains("shown")).toBe(true);
+  expect(view.querySelector('[data-msg="t3"]')?.classList.contains("shown")).toBe(true);
+  expect(openThread("w")).toMatchObject({ root: "t3", show: "t3#0" });
   // A page around it, not every message from it to the end.
   const { CHAT_PAGE } = await import("./chatView");
   expect(turnIds(view)[0]).toBe("t0");
@@ -134,15 +138,15 @@ it("takes a shown message's highlight away after two seconds, and does nothing o
   chat.threads.set("w", thread(3));
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    const highlit = () => chatView(p as never).querySelector('[data-msg="t1#0"]')!.classList.contains("shown");
+    const highlit = () => chatView(p as never).querySelector('[data-msg="t1"]')!.classList.contains("shown");
     chatView(p as never);
     // A message is shown only once the project's channels are read.
     for (let i = 0; i < 5; i++) await Promise.resolve();
-    showInChat("w", "t1#0");
+    showInChat("w", "t1");
     expect(highlit()).toBe(true);
     vi.advanceTimersByTime(2000);
     expect(highlit()).toBe(false);
-    showInChat("w", "t1#0");
+    showInChat("w", "t1");
     expect(highlit()).toBe(true);
     // As a test file's environment is torn down: what was scheduled still runs, with no page to look at.
     vi.stubGlobal("document", undefined);
@@ -166,7 +170,7 @@ it("keeps grouped recipients together at the page edge and follows each recipien
   const atEdge = chatView(p as never);
   expect(atEdge.querySelector('.msg.me[data-msg="handoff-first"]')).not.toBeNull();
   expect(atEdge.querySelector('.msg.me[data-msg="handoff-second"]')).toBeNull();
-  expect(atEdge.querySelector('[data-msg="handoff-second#0"]')).not.toBeNull();
+  expect(atEdge.querySelector('.thread-bar[data-thread="handoff-first"]')?.textContent).toContain("1 reply");
   expect(atEdge.querySelector(".chat-earlier")).toBeNull();
 
   chat.threads.set("w", [first, second, reply, ...thread(500)]);
@@ -174,7 +178,8 @@ it("keeps grouped recipients together at the page edge and follows each recipien
   showInChat("w", second.id);
   expect(chatView(p as never).querySelector('[data-msg="handoff-first"].shown')).not.toBeNull();
   showInChat("w", `${second.id}#0`);
-  expect(chatView(p as never).querySelector('[data-msg="handoff-second#0"].shown')).not.toBeNull();
+  expect(chatView(p as never).querySelector('[data-msg="handoff-first"].shown')).not.toBeNull();
+  expect(openThread("w")).toMatchObject({ root: "handoff-first", show: "handoff-second#0" });
 });
 
 it("grows a window around an old message downward, and offers the newest when the person sends", async () => {
@@ -946,7 +951,7 @@ describe("after a slow redraw", () => {
     await Promise.resolve();
     pass(100);
     expect(lands()).toBe(true);
-    expect(box.querySelector(`[data-msg^="${kept}#"]`)).toBeNull();
+    expect(box.querySelector(`[data-msg="${kept}"]`)).toBeNull();
     pass(200);
     picture = 200;
     box.dispatchEvent(new Event("load"));
@@ -968,8 +973,8 @@ describe("after a slow redraw", () => {
     chatView(p as never);
     await Promise.resolve();
     pass(100);
-    expect(box.querySelector(`[data-msg^="${kept}#"]`)).toBeNull();
-    expect(box.querySelector('[data-msg^="t0#"]')).not.toBeNull();
+    expect(box.querySelector(`[data-msg="${kept}"]`)).toBeNull();
+    expect(box.querySelector('[data-msg="t0"]')).not.toBeNull();
     expect(box.scrollTop).toBe(2400);
   });
 
@@ -1111,9 +1116,8 @@ describe("after a slow redraw", () => {
       const { chatView } = await import("./chatView");
       const notice = () => box.querySelector('[data-msg="new#0"] .listen-button + .listen-notice')?.textContent;
       // Still changing, so every redraw makes its Listen button anew.
-      const reply = { type: "reply" as const, id: "new", at: 90_001, file: "new.md", seq: null, is_final: true, text: "Answer" };
       const draw = async (text: string) => {
-        chat.threads.set("w", [...thread(5), { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text }, reply]);
+        chat.threads.set("w", [...thread(5), { type: "posted", id: "new", at: 90_000, file: "new.md", text }]);
         chatView(p as never);
         await Promise.resolve();
         pass(50);
