@@ -12,7 +12,7 @@ const answer = { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: nu
 
 async function view(...events: unknown[]) {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [p];
   chat.beadIds.set("p", new Set(["yoke-7k2"]));
   chat.threads.set("p", events as never);
@@ -39,7 +39,7 @@ async function under(...events: unknown[]) {
 }
 
 describe("a message to people waits on no agent", () => {
-  beforeAll(async () => { await import("./chatView"); }, 60_000);
+  beforeAll(async () => { await import("./threadTestHelpers"); }, 60_000);
   it("shows no wait, fresh or old", async () => {
     expect(await under(toDana())).toBe("");
     expect(await under(toDana(11 * MINUTES))).toBe("");

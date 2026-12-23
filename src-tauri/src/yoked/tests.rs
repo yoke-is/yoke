@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod work;
+
 #[derive(Default)]
 struct StandInKitchen {
     suspended: Mutex<Vec<String>>,
@@ -3023,6 +3025,16 @@ fn accept(l: &std::net::TcpListener) -> ServerSide {
 
 /// Accept the node's connection, check its signature over a fresh challenge, and say hello.
 fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) -> ServerSide {
+    sign_in_leasing(l, key, nonce, 600_000)
+}
+
+/// [`sign_in`] to a server whose leases last `lease_ms`.
+fn sign_in_leasing(
+    l: &std::net::TcpListener,
+    key: &super::key::NodeKey,
+    nonce: &str,
+    lease_ms: u64,
+) -> ServerSide {
     let mut ws = accept(l);
     post(&mut ws, json!({"type": "challenge", "nonce": nonce}));
     let auth = frame(&mut ws);
@@ -3049,7 +3061,7 @@ fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) ->
     );
     post(
         &mut ws,
-        json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 1000}),
+        json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 1000, "lease_ms": lease_ms}),
     );
     ws
 }
@@ -3412,6 +3424,83 @@ fn a_project_unfollowed_and_followed_again_before_the_node_looked_is_attached_at
     up.join().unwrap();
 }
 
+/// Follow a project, keep its event 9, have `leave` end the following, and follow it again: the
+/// node asks for what came after 9, and what it is sent then is kept once.
+fn followed_again_goes_on_after_what_it_kept(leave: impl Fn(&mut Client, &mut ServerSide, &str)) {
+    let home = tempfile::tempdir().unwrap();
+    let a = "a".repeat(32);
+    let (n, mut c, mut ws, quit, up) = following(
+        home.path(),
+        &[&a],
+        (Duration::from_secs(4), Duration::from_secs(60)),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let event = |seq: u64| json!({"type": "event", "project": a, "seq": seq, "kind": "chat"});
+    post(&mut ws, event(4));
+    post(&mut ws, event(9));
+    wait_for("event 9 kept", &|| {
+        n.shared.lock().follow.projects.get(&a) == Some(&9)
+    });
+    leave(&mut c, &mut ws, &a);
+    wait_for("the project no longer followed", &|| {
+        let s = n.shared.lock();
+        !s.follow.projects.contains_key(&a) && s.uplink["projects"] == json!({})
+    });
+
+    let r = c.ask("again", "node.follow", json!({ "projects": [a] }));
+    assert_eq!(body(&r)["projects"][&a], 9, "{r:?}");
+    let attach = loop {
+        let f = answered(&mut ws);
+        if f["type"] != "detach" {
+            break f;
+        }
+    };
+    assert_eq!(
+        attach,
+        json!({"type": "attach", "project": a, "since": 9}),
+        "it asks only for what came after the last event it kept"
+    );
+    post(&mut ws, event(12));
+    wait_for("event 12 kept", &|| {
+        n.shared.lock().follow.projects.get(&a) == Some(&12)
+    });
+    let kept = fs::read_to_string(n.dir.join("projects").join(format!("{a}.jsonl"))).unwrap();
+    let kept: Vec<u64> = (kept.lines())
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["seq"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(kept, [4, 9, 12]);
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+#[test]
+fn a_project_the_server_detached_goes_on_after_what_it_kept_when_followed_again() {
+    for reason in ["not_member", "no_project"] {
+        followed_again_goes_on_after_what_it_kept(|_, ws, a| {
+            post(
+                ws,
+                json!({"type": "detached", "project": a, "reason": reason}),
+            )
+        });
+    }
+}
+
+#[test]
+fn a_project_unfollowed_goes_on_after_what_it_kept_when_followed_again() {
+    followed_again_goes_on_after_what_it_kept(|c, _, _| {
+        let r = c.ask("leave", "node.follow", json!({"projects": []}));
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+    });
+}
+
 #[test]
 fn an_unread_detach_for_a_project_not_attached_doesnt_lengthen_its_wait() {
     let home = tempfile::tempdir().unwrap();
@@ -3583,7 +3672,9 @@ fn the_node_works_with_the_real_relay() {
     let (not_theirs, text) = (env("YOKE_NODE_OTHER_ROOM"), env("YOKE_NODE_OUTPUT"));
     assert!(base.starts_with("http://127.0.0.1:"), "only a local relay");
     let home = tempfile::tempdir().unwrap();
-    let n = node(home.path(), Arc::default(), Timing::default());
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    fs::write(home.path().join("bin/claude"), work::ASKER).unwrap();
     let key = Arc::new(super::key::for_test());
     n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
     let ends = RelayAndNode {
@@ -3646,10 +3737,51 @@ fn the_node_works_with_the_real_relay() {
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
     let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let ends_work = std::thread::spawn(move || super::work::work_loop(&s, &q));
     wait_for("the relay to list the node online", &online);
     say("before Stop");
     wait_for("the message", &|| kept() == ["before Stop"]);
     wait_for("the relay to take the output", &|| sent() == Some(4));
+
+    let api = |method: &str, path: &str, send: Option<Value>| -> Value {
+        let r = ureq::request(method, &format!("{base}/api/projects/{room}{path}"))
+            .set("Authorization", &format!("Bearer {token}"));
+        let r = match send {
+            Some(mut v) => {
+                v["id"] = ulid::Ulid::new().to_string().into();
+                r.send_json(v)
+            }
+            None => r.call(),
+        };
+        r.unwrap().into_json().unwrap()
+    };
+    let task = |title: &str| -> String {
+        let made = api("POST", "/tasks", Some(json!({"title": title})));
+        made["id"].as_str().unwrap().to_string()
+    };
+    let shown = |id: &str| api("GET", &format!("/tasks/{id}"), None)["task"].clone();
+    let agent = |id: &str| work::asker(&mut ends.node.lock().unwrap(), home.path(), &room, id);
+    let (done, stopped) = (task("Finish me"), task("Stop me"));
+    // Not "a1": that agent's output is what the data connection is checked with below.
+    let (mut a, mut b) = (agent("w1"), agent("w2"));
+    for (who, id) in [(&mut a, &done), (&mut b, &stopped)] {
+        who.ask("take_task", json!({"task": id}));
+        assert_eq!(who.answer()["ok"], true, "{}", who.answer());
+    }
+    a.ask("finish_task", json!({"task": done}));
+    assert_eq!(a.answer()["ok"], true, "{}", a.answer());
+    assert_eq!(shown(&done)["status"], "closed");
+    api("POST", &format!("/tasks/{stopped}/stop"), Some(json!({})));
+    b.ends();
+    // Only work whose Stop has ended can be allowed again.
+    wait_for("the relay to hear how the Stop ended", &|| {
+        ureq::post(&format!("{base}/api/projects/{room}/tasks/{stopped}/allow"))
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(json!({"id": ulid::Ulid::new().to_string()}))
+            .is_ok()
+    });
 
     ask("x1", "stop", json!({}));
     wait_for("the relay to list the node offline", &|| !online());
@@ -3702,6 +3834,7 @@ fn the_node_works_with_the_real_relay() {
     quit.store(true, Ordering::SeqCst);
     data.join().unwrap();
     up.join().unwrap();
+    ends_work.join().unwrap();
 }
 
 #[test]
@@ -5051,23 +5184,21 @@ fn a_stop_goes_by_what_another_stop_recorded_meanwhile() {
 
 #[test]
 fn global_stop_names_the_agents_it_didnt_end() {
-    let said = |stopped, still: &[&str], may: &[&str]| {
-        super::stopped_text("Suspended 1 kitchens.".into(), stopped, still, may)
-    };
+    let said =
+        |stopped, left: &[&str]| super::stopped_text("Suspended 1 kitchens.".into(), stopped, left);
     assert_eq!(
-        said(2, &[], &[]),
+        said(2, &[]),
         (true, "Suspended 1 kitchens. Stopped 2 agents.".into())
     );
     assert_eq!(
-        said(1, &["Atlas", "Birch"], &["Cedar"]),
+        said(1, &["Atlas", "Birch"]),
         (
             false,
-            "Suspended 1 kitchens. Still running: Atlas, Birch. May still be running: Cedar."
-                .into()
+            "Suspended 1 kitchens. May still be running: Atlas, Birch.".into()
         )
     );
     assert_eq!(
-        super::stopped_text(String::new(), 0, &[], &["Cedar"]),
+        super::stopped_text(String::new(), 0, &["Cedar"]),
         (false, "May still be running: Cedar.".into())
     );
 }
@@ -5402,6 +5533,14 @@ impl super::agents::Tools for CountReports {
     fn start(&self, _: &Agent, _: &str, _: &str, _: &str) -> Result<String, String> {
         Err("no".into())
     }
+
+    fn take(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
+    }
+
+    fn finish(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
+    }
 }
 
 fn an_agent(id: &str) -> Agent {
@@ -5592,6 +5731,15 @@ impl super::agents::Tools for SlowStarts {
         let _ = self.go.lock().unwrap().recv();
         Ok(format!("started-{id}"))
     }
+
+    fn take(&self, _: &Agent, _: &str) -> Result<(), String> {
+        let _ = self.go.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        Ok(())
+    }
+
+    fn finish(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
+    }
 }
 
 fn a_concierge(id: &str) -> Agent {
@@ -5715,6 +5863,14 @@ impl super::agents::Tools for Starts {
             true => Err("not signed in".into()),
             false => Ok(id.into()),
         }
+    }
+
+    fn take(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
+    }
+
+    fn finish(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
     }
 }
 
@@ -5892,6 +6048,47 @@ fn a_start_over_stdio_that_failed_can_be_tried_again() {
 }
 
 #[test]
+fn a_call_waiting_for_the_project_server_holds_up_nothing_else_the_agent_asks() {
+    let (go, wait) = std::sync::mpsc::channel();
+    let served = super::agents::Served::new(
+        an_agent("a1"),
+        Arc::new(SlowStarts {
+            go: Mutex::new(wait),
+            panics: false,
+        }),
+    );
+    let (tx, answers) = std::sync::mpsc::channel();
+    let ask = |id: &str, method: &str| {
+        let tx = tx.clone();
+        let params = json!({"task": "t-1"}).as_object().unwrap().clone();
+        served.handle(id.into(), method.into(), params, move |m| {
+            tx.send(m).unwrap()
+        })
+    };
+    assert_eq!(ask("t1", "take_task"), None);
+    let me = ask("w1", "whoami").expect("answered at once");
+    assert_eq!(body(&me)["agent"], "a1", "{me:?}");
+    assert_eq!(ask("t2", "take_task"), None);
+    assert_eq!(
+        ask("t3", "take_task"),
+        Some(Message::error(
+            "t3",
+            "The project server is already being asked; ask again once it has answered."
+        ))
+    );
+    for _ in 0..2 {
+        go.send(()).unwrap();
+        let said = answers.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(body(&said)["ok"], true, "{said:?}");
+    }
+    // Both ended: there is room again.
+    assert_eq!(ask("t4", "take_task"), None);
+    go.send(()).unwrap();
+    let said = answers.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(said, Message::ok("t4", json!({"task": "t-1"})));
+}
+
+#[test]
 fn a_call_whose_id_isnt_a_request_id_is_refused_before_it_starts_anything() {
     let (go, wait) = std::sync::mpsc::channel();
     let served = super::agents::Served::new(
@@ -6011,6 +6208,27 @@ fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
     super::tree::end(pid, None, Duration::ZERO);
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running_listed().unwrap().is_empty());
+}
+
+#[test]
+fn a_listing_that_skipped_a_running_agent_at_start_up_keeps_it_running() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    Agents::open_listing(&dir, listed_only_this).unwrap();
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+    // So the node opened next still counts it, and isn't replaced under it.
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let r = Client::connected(&n).ask("u1", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], false, "{r:?}");
 }
 
 #[test]
