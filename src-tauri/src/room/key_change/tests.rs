@@ -6,21 +6,26 @@ use crate::device::MemberView;
 use crate::room::tests::{host_room, send, FakeLinks, FakeSous};
 use crate::room::{Frame, HostRoom, Links, Member, Sous};
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 const ANN: &str = "user_ann";
 const BO: &str = "user_bo";
 const HOST_ID: &str = "user_host";
 
-/// A Keychain item, shared so a room loaded again reads what the first one wrote.
+/// A Keychain item, shared so a room loaded again reads what the first one wrote. The flag set:
+/// writes fail.
 #[derive(Clone, Default)]
-struct Kc(Arc<Mutex<Option<Vec<u8>>>>);
+struct Kc(Arc<Mutex<Option<Vec<u8>>>>, Arc<AtomicBool>);
 
 impl Vault for Kc {
     fn get(&self) -> Result<Option<Vec<u8>>, String> {
         Ok(self.0.lock().unwrap().clone())
     }
     fn set(&self, b: &[u8]) -> Result<(), String> {
+        if self.1.load(SeqCst) {
+            return Err("Keychain write failed (-61)".into());
+        }
         *self.0.lock().unwrap() = Some(b.to_vec());
         Ok(())
     }
@@ -41,8 +46,11 @@ struct Relay {
     members: RefCell<Vec<Member>>,
     links: FakeLinks,
     rows: RefCell<Vec<(KeyRow, String)>>,
+    chain: RefCell<Vec<Countersign>>,
     epochs: RefCell<Vec<(u64, Announcement)>>,
     dropped: RefCell<Vec<String>>,
+    /// Set: storing a device chain fails.
+    no_chain: Cell<bool>,
     /// Set: storing an announcement fails.
     no_epoch: Cell<bool>,
     /// Set: retiring a link fails.
@@ -85,6 +93,18 @@ impl Members for Relay {
 }
 
 impl KeyRelay for Relay {
+    fn put_chain(&self, added: &[Countersign]) -> Result<(), String> {
+        if self.no_chain.get() {
+            return Err("relay down".into());
+        }
+        // All or none, as `writeChainRows` in relay/src/roomKeys.ts.
+        let members = self.members.borrow();
+        if !(added.iter()).all(|a| members.iter().any(|m| m.id == a.body.member && m.admitted)) {
+            return Err("no_member".into());
+        }
+        self.chain.borrow_mut().extend_from_slice(added);
+        Ok(())
+    }
     fn put_rows(&self, rows: &[KeyRow], signer: &str) -> Result<(), String> {
         // All or none, as `writeKeyRows` in relay/src/roomKeys.ts.
         let members = self.members.borrow();
@@ -909,4 +929,199 @@ fn a_row_one_of_the_members_devices_signed_reads_back_as_that_devices() {
     let mut forged = wire.clone();
     forged["signer"] = serde_json::Value::String(other);
     assert_eq!(KeyRow::from_wire(&forged, "r1", &host.public().sign), None);
+}
+
+/// `migrated`, its rows cleared, with a new Mac of Ann's and one of Bo's admitted while the
+/// Keychain couldn't be written.
+fn two_waiting(
+    dir: &std::path::Path,
+    relay: &Relay,
+    dev: &Kc,
+    kc: &Kc,
+) -> (HostRoom, DeviceKey, DeviceKey) {
+    let mut h = migrated(dir, relay, dev, kc);
+    let (ann, bo) = (DeviceKey::random(), DeviceKey::random());
+    let k = keys(dev, kc);
+    let mut chains = h.room.chains.clone().unwrap();
+    kc.1.store(true, SeqCst);
+    for (id, d) in [(ANN, &ann), (BO, &bo)] {
+        let held = chains
+            .change(
+                &k.key,
+                &k.numbers,
+                |_| Ok(()),
+                5,
+                |c, host| {
+                    c.admit_device(host, id, d.public(), "A new Mac", 5)
+                        .unwrap()
+                },
+            )
+            .unwrap();
+        assert!(held.released.is_empty());
+    }
+    h.room.chains = Some(chains);
+    h.persist();
+    (h, ann, bo)
+}
+
+fn wrapped_to(relay: &Relay) -> Vec<String> {
+    let rows = relay.rows.borrow();
+    rows.iter().map(|(r, _)| r.body.device.clone()).collect()
+}
+
+#[test]
+fn a_key_change_that_releases_a_waiting_device_sends_its_countersignature_and_its_row() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
+    kc.1.store(false, SeqCst);
+    // The relay refuses the countersignature at first: the removal's key change goes on.
+    relay.no_chain.set(true);
+    h.revoke(BO, &relay).unwrap();
+    assert!(h.room.key_change.is_none());
+    assert_eq!(h.key.epoch(), 2);
+    assert!(relay.chain.borrow().is_empty());
+    // Yoke starts again, and sends it at its next minute.
+    drop(h);
+    let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+    h.use_device_keys(keys(&dev, &kc), 9);
+    assert!(h.room.chains.as_ref().unwrap().waiting().is_empty());
+    relay.no_chain.set(false);
+    h.retry_key_change(&relay).unwrap();
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+
+    let to = wrapped_to(&relay);
+    assert_eq!(to.len(), 3, "Ann's two Macs and Cy's");
+    assert!(to.contains(&ann.id()) && !to.contains(&bo.id()));
+    let sent = relay.chain.borrow().clone();
+    assert_eq!(sent.len(), 1, "hers alone, once");
+    let host = DeviceKey::load_or_make(&dev).unwrap().public().sign;
+    let chain = h.room.chains.as_ref().unwrap().chain_of(ANN).unwrap();
+    let mut view = MemberView::pin("r1", ANN, chain, &host);
+    view.apply(&sent[0]).unwrap();
+    assert!(view.trusts(&ann.id()));
+}
+
+#[test]
+fn a_key_change_the_keychain_cant_record_leaves_waiting_devices_out() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, _) = two_waiting(d.path(), &relay, &dev, &kc);
+    h.revoke(BO, &relay).unwrap();
+    assert!(h.room.key_change.is_none(), "a removal goes ahead");
+    let to = wrapped_to(&relay);
+    assert_eq!(to.len(), 2, "Ann's first Mac and Cy's");
+    assert!(!to.contains(&ann.id()));
+    assert!(relay.chain.borrow().is_empty());
+    assert_eq!(h.room.chains.as_ref().unwrap().waiting().len(), 1);
+}
+
+#[test]
+fn a_countersigned_addition_goes_to_the_relay_in_the_shape_it_takes() {
+    let (host, ann) = (DeviceKey::random(), DeviceKey::random());
+    let mut chains = crate::device::HostChains::new("r1");
+    let added = chains
+        .admit_device(&host, ANN, ann.public(), "Ann's MacBook", 1)
+        .unwrap();
+    let wire = added.wire().unwrap();
+    let mut fields: Vec<_> = wire.as_object().unwrap().keys().cloned().collect();
+    fields.sort();
+    // relay/src/roomKeys.ts `chainRows`: exactly these six.
+    assert_eq!(
+        fields,
+        [
+            "device",
+            "member",
+            "revoked",
+            "signature",
+            "signer",
+            "statement"
+        ]
+    );
+    assert_eq!(
+        (&wire["member"], &wire["device"]),
+        (&ANN.into(), &ann.id().into())
+    );
+    assert_eq!(wire["signer"], host.public().sign);
+    assert!(wire["revoked"].is_null());
+    let b64 = |v: &serde_json::Value, max: usize| {
+        let s = v.as_str().unwrap();
+        !s.is_empty()
+            && s.len() <= max
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    assert!(b64(&wire["statement"], 4096) && b64(&wire["signature"], 128));
+    use base64::Engine;
+    let body = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(wire["statement"].as_str().unwrap())
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body, serde_json::to_value(&added.body).unwrap());
+    let gone = chains
+        .host_revoke(&host, ANN, &ann.id(), vec![], 2)
+        .unwrap();
+    assert!(gone.wire().is_none());
+}
+
+#[test]
+fn a_countersignature_waits_for_its_own_member_alone_to_be_let_in_at_the_relay() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
+    kc.1.store(false, SeqCst);
+    let list = relay.members.borrow().clone();
+    relay.take_out(ANN);
+    h.revoke(CY, &relay).unwrap();
+    h.retry_key_change(&relay).unwrap();
+    let sent = || -> Vec<_> {
+        let chain = relay.chain.borrow();
+        chain.iter().map(|c| c.body.added().unwrap().1).collect()
+    };
+    assert_eq!(sent(), [bo.id()]);
+    *relay.members.borrow_mut() = list;
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(sent(), [bo.id(), ann.id()]);
+    assert_eq!(h.room.unsent_additions, []);
+}
+
+#[test]
+fn a_trusted_mac_admitted_once_more_gets_its_newest_countersignature() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let k = keys(&dev, &kc);
+    let mut chains = h.room.chains.clone().unwrap();
+    let ann = chains.members[ANN]
+        .devices
+        .values()
+        .next()
+        .unwrap()
+        .public
+        .clone();
+    kc.1.store(true, SeqCst);
+    let held = chains
+        .change(
+            &k.key,
+            &k.numbers,
+            |_| Ok(()),
+            5,
+            |c, host| {
+                c.admit_device(host, ANN, ann.clone(), "Ann's Mac", 5)
+                    .unwrap()
+            },
+        )
+        .unwrap();
+    h.room.chains = Some(chains);
+    h.persist();
+    kc.1.store(false, SeqCst);
+    h.revoke(BO, &relay).unwrap();
+    let sent: Vec<_> = relay.chain.borrow().iter().map(|c| c.body.number).collect();
+    assert_eq!(sent, [held.value.body.number]);
+    assert_eq!(wrapped_to(&relay).len(), 2, "one row each for Ann and Cy");
 }

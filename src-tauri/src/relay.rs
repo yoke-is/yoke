@@ -1052,6 +1052,15 @@ impl crate::room::Links for Api {
 }
 
 impl crate::room::KeyRelay for Api {
+    fn put_chain(&self, added: &[crate::device::Countersign]) -> Result<(), String> {
+        let rows: Vec<_> = added.iter().filter_map(|c| c.wire()).collect();
+        agent()
+            .put(&format!("{}/chain", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "rows": rows }))
+            .map_err(identity)
+            .map(drop)
+    }
     fn put_rows(&self, rows: &[crate::device::epochs::KeyRow], signer: &str) -> Result<(), String> {
         let rows: Vec<_> = rows.iter().map(|r| r.wire(signer)).collect();
         agent()

@@ -296,6 +296,16 @@ pub struct CounterBody {
     pub host: String,
 }
 
+impl CounterBody {
+    /// The device it adds to a chain, by member and device id.
+    pub(crate) fn added(&self) -> Option<(String, String)> {
+        match &self.counted {
+            Counted::Add { device, .. } => Some((self.member.clone(), device.id())),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Countersign {
     pub body: CounterBody,
@@ -310,6 +320,32 @@ fn sign_countersign(host: &DeviceKey, body: CounterBody) -> Countersign {
 }
 
 impl Countersign {
+    fn unsigned(body: CounterBody) -> Countersign {
+        Countersign {
+            body,
+            sig: String::new(),
+        }
+    }
+
+    pub(crate) fn is_signed(&self) -> bool {
+        !self.sig.is_empty()
+    }
+
+    /// An addition as the relay's `/chain` takes it from the host: the added device's row, with
+    /// this countersignature's body, base64url of its JSON, as its statement. None for anything
+    /// else, which `/chain` has no row for.
+    pub fn wire(&self) -> Option<serde_json::Value> {
+        let (member, device) = self.body.added()?;
+        Some(serde_json::json!({
+            "member": member,
+            "device": device,
+            "statement": B64.encode(Countersign::bytes(&self.body)),
+            "signature": self.sig,
+            "signer": self.body.host,
+            "revoked": null,
+        }))
+    }
+
     fn bytes(b: &CounterBody) -> Vec<u8> {
         serde_json::to_vec(b).expect("a countersignature serializes")
     }
@@ -337,8 +373,6 @@ pub enum Refusal {
     NotPending,
     /// A key that doesn't decode, which no device has.
     BadKey,
-    /// The host declined this revocation; delivered again, it changes nothing.
-    Declined,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +404,9 @@ struct Pending {
 struct Logged {
     statement: Option<String>,
     counted: Counted,
+    /// Its countersignature's number, in the room's current generation.
+    #[serde(default)]
+    number: u64,
 }
 
 /// One member's chain in a room, as the host's room file keeps it.
@@ -378,10 +415,8 @@ pub struct MemberChain {
     pub chain: String,
     pub devices: BTreeMap<String, Record>,
     pending: Vec<Pending>,
-    /// Revocations the host declined, by hash: delivered again, they change nothing.
-    #[serde(default)]
-    declined: BTreeSet<String>,
-    /// What was countersigned, in order, so a new host key can countersign it again.
+    /// What was countersigned, in order, so a new host key can countersign it again, and so can
+    /// this one when a statement is delivered again.
     log: Vec<Logged>,
 }
 
@@ -493,29 +528,59 @@ impl HostChains {
         counted: Counted,
     ) -> Countersign {
         let number = self.number();
-        let mc = self.members.get_mut(member).expect("a member with a chain");
-        mc.log.push(Logged {
-            statement: statement.clone(),
-            counted: counted.clone(),
-        });
-        let body = CounterBody {
-            room: self.room.clone(),
-            member: member.into(),
-            chain: mc.chain.clone(),
-            generation: self.generation,
-            number,
+        let l = Logged {
             statement,
             counted,
-            host: host.public().sign,
+            number,
         };
+        let body = self.body_of(host, member, &l);
+        let mc = self.members.get_mut(member).expect("a member with a chain");
+        mc.log.push(l);
         if self.gate.staging {
             self.gate.staged.push(body.clone());
-            return Countersign {
-                body,
-                sig: String::new(),
-            };
+            return Countersign::unsigned(body);
         }
         sign_countersign(host, body)
+    }
+
+    fn body_of(&self, host: &DeviceKey, member: &str, l: &Logged) -> CounterBody {
+        CounterBody {
+            room: self.room.clone(),
+            member: member.into(),
+            chain: self.members[member].chain.clone(),
+            generation: self.generation,
+            number: l.number,
+            statement: l.statement.clone(),
+            counted: l.counted.clone(),
+            host: host.public().sign,
+        }
+    }
+
+    /// The countersignature `s` got before, for a device that sends it again because the first was
+    /// lost on the way: unsigned while it waits for the Keychain, and None once a device it added
+    /// is revoked, or one it revoked was admitted again.
+    fn counted_before(&mut self, host: &DeviceKey, s: &Statement) -> Option<Countersign> {
+        let mc = self.members.get(&s.body.member)?;
+        let hash = s.hash();
+        let l = (mc.log.iter()).find(|l| l.statement.as_deref() == Some(hash.as_str()))?;
+        let revoked = |id: &String| mc.devices.get(id).is_some_and(|r| r.revoked.is_some());
+        let stands = match &l.counted {
+            Counted::Add { device, .. } => !revoked(&device.id()),
+            Counted::Revoke { revoked: ids, .. } => ids.iter().all(revoked),
+            Counted::Decline { .. } => true,
+        };
+        if !stands {
+            return None;
+        }
+        let body = self.body_of(host, &s.body.member, l);
+        if self.waits(l.number) {
+            return Some(Countersign::unsigned(body));
+        }
+        if self.gate.staging {
+            self.gate.again.push(body.clone());
+            return Some(Countersign::unsigned(body));
+        }
+        Some(sign_countersign(host, body))
     }
 
     /// The member's chain id, made when their first device is admitted.
@@ -544,7 +609,6 @@ impl HostChains {
                 chain: B64.encode(random::<16>()),
                 devices: BTreeMap::new(),
                 pending: Vec::new(),
-                declined: BTreeSet::new(),
                 log: Vec::new(),
             });
         mc.devices.insert(
@@ -575,9 +639,11 @@ impl HostChains {
     /// one under a new chain id.
     pub fn remove_member(&mut self, member: &str) {
         self.members.remove(member);
+        self.drop_waiting(member);
     }
 
-    /// Check and store a statement a device sent, in the order the host receives it.
+    /// Check and store a statement a device sent, in the order the host receives it. One the host
+    /// already countersigned stores nothing and gets that countersignature again.
     pub fn accept(&mut self, host: &DeviceKey, s: Statement) -> Result<Accepted, Refusal> {
         if s.body.room != self.room {
             return Err(Refusal::WrongRoom);
@@ -601,10 +667,15 @@ impl HostChains {
         if !s.verify(&r.public) {
             return Err(Refusal::BadSignature);
         }
-        if r.revoked.is_some() {
+        let (revoked, countersigned) = (r.revoked.is_some(), r.countersigned);
+        if let Some(c) = self.counted_before(host, &s) {
+            return Ok(Accepted::Countersigned(c));
+        }
+        let mc = &self.members[&member];
+        if revoked {
             return Err(Refusal::SignerRevoked);
         }
-        if !r.countersigned {
+        if !countersigned {
             return Err(Refusal::UnknownSigner);
         }
         if let Some(at) = mc.pending_on(&signer) {
@@ -689,9 +760,6 @@ impl HostChains {
         };
         let mc = self.members.get(&s.body.member).ok_or(Refusal::NoChain)?;
         let hash = s.hash();
-        if mc.declined.contains(&hash) {
-            return Err(Refusal::Declined);
-        }
         if let Some(p) = mc.pending.iter().find(|p| p.statement.hash() == hash) {
             return Ok(Accepted::NeedsConfirmation(self.decision(p)));
         }
@@ -871,7 +939,6 @@ impl HostChains {
         };
         let target = target.clone();
         let p = mc.pending.remove(at);
-        mc.declined.insert(hash.clone());
         let declined = Counted::Decline {
             target,
             revocation: hash.clone(),
