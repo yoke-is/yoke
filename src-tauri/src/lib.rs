@@ -300,6 +300,7 @@ const HOST_ONLY: &[&str] = &[
     "pdf_pages",
     "reveal_file",
     "short_clip_record",
+    "sketch_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
@@ -9605,6 +9606,16 @@ async fn sketch_history_scene(
     .await
 }
 
+/// The drawing of the sketch attached as `sketch`, to edit it again.
+#[tauri::command]
+async fn sketch_scene(b: State<'_, Bridge>, id: String, sketch: String) -> R<String> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(sketch::scene(b.store().dir(), &sketch)?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn screenshot_open_settings() -> R<()> {
     // one-shot: opens System Settings
@@ -10739,6 +10750,7 @@ pub fn run() {
             sketch_history_removed,
             sketch_history_restore,
             sketch_history_scene,
+            sketch_scene,
             page_preview_open,
             screenshot_open_settings,
         ]);
@@ -12823,6 +12835,7 @@ mod tests {
             "chat_agent_action",
             "library_make_memories",
             "bd_init",
+            "sketch_scene",
         ] {
             assert_eq!(refused(&g, cmd, json!({ "id": "mine" })), None, "{cmd}");
             assert_eq!(refused(&g, cmd, json!({ "id": room })), no, "{cmd}");
