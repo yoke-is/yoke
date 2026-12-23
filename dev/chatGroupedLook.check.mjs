@@ -1,7 +1,7 @@
 // Headless check of how the main chat's grouped view looks in a shared project: other people's words
 // at 15 px with no bubble, the viewer's own still in one, thread and status lines in the column of the
 // person's words, a rule where a person starts the next conversation, and in each open thread the
-// answer's agent kind beside its name. All fixture data. SHOT_TAG=before skips the asserts and only takes the pictures.
+// answer's agent kind beside its name, with routine answers quieter than one that needs the person. All fixture data. SHOT_TAG=before skips the asserts and only takes the pictures.
 //   python3 scripts/check-ui.py --timeout 600 --base origin/main -- node dev/chatGroupedLook.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -71,11 +71,12 @@ async function run(engine, view, width, height) {
       await closeThread();
     }
     if (process.env.SHOT_TAG === 'before') return;
-    // Then the rows the picture leaves out: a review badge, a post nobody asked for, a cancelled ask.
+    // Then the rows the picture leaves out: a review badge, an answer that asks something, a post nobody
+    // asked for, a cancelled ask.
     await page.evaluate(async (id) => {
       const { chat } = await import('/src/chat.ts');
       const { render } = await import('/src/app.ts');
-      const list = chat.threads.get(id).map((e) => (e.type === 'reply' && e.id === 'build' && e.is_final ? { ...e, text: `_Shown before review._\n\n${e.text}` } : e));
+      const list = chat.threads.get(id).map((e) => (e.type === 'reply' && e.id === 'build' && e.is_final ? { ...e, text: `_Shown before review._\n\n${e.text}` } : e.type === 'reply' && e.id === 'demo' && e.is_final ? { ...e, text: `<!-- yoke:needs-answer -->\n${e.text}` } : e));
       const demo = list.findIndex((e) => e.id === 'demo');
       const { at, to, author } = list[demo];
       list.splice(demo, 0, { type: 'posted', id: 'note', at: at - 60_000, file: 'note.md', text: 'The notes for the demo are up to date.' });
@@ -116,6 +117,7 @@ async function run(engine, view, width, height) {
           name: left(answer.querySelector(':scope > .who > b')) - left(answer.querySelector(':scope > .reply-body p')),
           badge: answer.querySelector(':scope > .who > .review-badge') !== null,
           asked: words && [getComputedStyle(words).fontSize, getComputedStyle(words.closest('.bubble')).backgroundColor],
+          quiet: getComputedStyle(answer.querySelector(':scope > .reply-body')).color !== getComputedStyle(list).color,
           overflow: list.scrollWidth - list.clientWidth,
         };
       }, key));
@@ -129,6 +131,7 @@ async function run(engine, view, width, height) {
     assert.ok(got.bars.length > 0 && got.bars.every((x) => x === 0), `${name}: thread lines start where the person's words do`);
     assert.deepEqual([threads.map((t) => t.name), threads.map((t) => t.badge)], [[0, 0, 0, 0], [false, false, true, false]], `${name}: each name starts where its words do`);
     assert.deepEqual(threads.map((t) => t.asked).filter(Boolean), Array(4 - got.mine.length).fill(['15px', 'rgba(0, 0, 0, 0)']), `${name}: another person's words in their thread`);
+    assert.deepEqual(threads.map((t) => t.quiet), [true, true, true, false], `${name}: routine answers are quieter, one that asks the person something is not`);
     assert.ok(threads.every((t) => t.overflow === 0), `${name}: no sideways scroll in a thread`);
     assert.ok(got.status.length > 0 && got.status.every((x) => x === 0), `${name}: status lines start in the same column`);
     assert.equal(got.overflow, 0, `${name}: no sideways scroll`);

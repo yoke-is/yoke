@@ -664,7 +664,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .thread :is(.msg:not(.me, .them), .chat-fold, .working, .thread-bar) + .msg.them { border-top: 1px solid var(--rule); padding-top: 20px; }
 :is(.thread, .thread-list) .msg.me { flex-wrap: wrap; }
 :is(.thread, .thread-list) .msg.me > .who.mine { flex-basis: 100%; justify-content: flex-end; }
-/* What agents do for an ask sits under it. */
+/* What agents do for an ask sits under it. An open thread is all one ask, so there it stays at the edge. */
 .thread .msg.under-ask, .thread .chat-fold { margin-left: 44px; }
 .thread .chat-fold .msg.under-ask { margin-left: 0; }
 .thread .working:not(.msg *, .chat-fold *) { margin-left: 44px; }
@@ -672,7 +672,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .msg .who .answer-role::after { content: " ·"; }
 .msg .who:not(:has(> .review-badge)) > .answer-role { margin-right: -4px; }
 .msg .who:has(> .review-badge) > .kind { margin-right: 4px; }
-.thread .msg.under-ask:not(.needs-person) > .reply-body { color: var(--muted); }
+:is(.thread, .thread-list) .msg.under-ask:not(.needs-person) > .reply-body { color: var(--muted); }
 .msg:has(> .who > .kind) { padding-left: 26px; }
 .msg > .who:has(> .kind) { margin-left: -26px; }
 .msg.other:has(> .who > .kind) { padding-left: 40px; }
