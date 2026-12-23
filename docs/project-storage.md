@@ -32,11 +32,11 @@ VALUES ($1, $2::jsonb)
 RETURNING id;
 ```
 
-The task document uses Beads fields such as `title`, `description`, `priority`, `issue_type`, `status`, `labels`, `parent`, `assignee` and `metadata.rank`. Comments are a JSON array alongside the task. Saved memories have a key and a text body with optional priority and attribution. Agents should scope every query to the supplied project ID. Beads-specific history, retro scheduling and automatic claim commands require Beads.
+The task document uses Beads fields such as `title`, `description`, `priority`, `issue_type`, `status`, `labels`, `parent`, `assignee` and `metadata.rank`. Comments are a JSON array alongside the task. Saved memories have a key and a text body with optional priority and attribution. Agents should scope every query to the supplied project ID. An agent claims a task only when nobody has it, none of its child tasks is still open, and neither it nor anything above it is labelled `one-reading`, as in a Beads project; its instructions say so for Postgres and Linear. Beads-specific history, retro scheduling and automatic claim commands require Beads.
 
 ## Services
 
-**Linear** can no longer be connected. A project whose Board already uses Linear keeps working: Yoke uses the saved key on the host to read and update that team’s or project’s issues and comments. **Manage Linear**, on the Board or under **Project details → Tasks** in Chat, has **Switch back to Beads**, which removes the saved Linear credential for this project and reopens its local tasks. It copies no issues and changes no memories or chat, the issues stay in Linear, and you can’t switch to Linear again.
+**Linear** can no longer be connected. A project whose Board already uses Linear keeps working: Yoke uses the saved key on the host to read and update that team’s or project’s issues and comments. **Manage Linear**, on the Board or under **Project details → Tasks** in Chat, has **Switch back to Beads**, which removes the saved Linear credential for this project and reopens its local tasks. It copies no issues and changes no memories or chat, the issues stay in Linear, and you can’t switch to Linear again. If the saved key expires or is revoked, it can’t be replaced: the only way on is to switch back to Beads.
 
 On a Board that uses Linear, add the `epic` label to an issue to represent an epic. Priority runs from P0 (Urgent) through P4 (no priority). Set up a Blocked workflow state to move a task to Blocked. An ambiguous member or state must be selected in Linear. Order epics in Linear.
 

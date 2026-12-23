@@ -5,12 +5,7 @@
 // frozen page. Each case freezes the page for 1.5 s (those after a quick redraw, not at all), scrolls with trackpad
 // steps, and asserts that the message being read moved by exactly what the reader scrolled.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { host } from './webkitHost.mjs';
 
 assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 assert.equal(process.platform, 'darwin', 'This check needs macOS: it runs in the WebKit the Mac app uses.');
@@ -26,8 +21,7 @@ const STEP_PX = 30;
 function inPage(ID, TURNS, ABOVE, WAITING) {
   const text = (s, n) => s.repeat(n);
   localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(Array.from({ length: TURNS }, (_, i) => [
-    { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
-    { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}.\n\n${text('A long paragraph of the answer. ', 20)}` },
+    { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${text('A long paragraph of the answer. ', 20)}` },
     ...(i >= ABOVE - WAITING && i < ABOVE ? [{ type: 'sent', id: `w${i}`, at: Date.now() - 3_600_000, to: ID, label: 'Concierge', text: `Still waiting on ${i}` }] : []),
   ]).flat()));
   const thread = () => document.querySelector('.thread');
@@ -88,33 +82,12 @@ function inPage(ID, TURNS, ABOVE, WAITING) {
     },
     result: () => {
       const t = thread();
-      return JSON.stringify({ moved: Math.round(msg(read.key).getBoundingClientRect().top - read.top), fromEnd: Math.round(t.scrollHeight - t.clientHeight - t.scrollTop), drawn: !!(msg('fresh') ?? msg(`w${ABOVE - 1}#0`)), writes });
+      return JSON.stringify({ moved: Math.round(msg(read.key).getBoundingClientRect().top - read.top), fromEnd: Math.round(t.scrollHeight - t.clientHeight - t.scrollTop), drawn: !!(msg('fresh') ?? t.querySelector(`.thread-bar[data-thread="w${ABOVE - 1}"]`)), writes });
     },
   };
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'yoke-frozen-'));
-process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(1));
-execFileSync('swiftc', ['-swift-version', '5', '-o', join(dir, 'host'), fileURLToPath(new URL('./webkitHost.swift', import.meta.url))], { stdio: ['ignore', 'inherit', 'inherit'] });
-writeFileSync(join(dir, 'page.js'), `(${inPage})(${JSON.stringify(ID)}, ${TURNS}, ${ABOVE}, ${WAITING});`);
-
-/** A page in WebKit: `js` and `glide` answer when done, `frozen` when the page next says it is. */
-function open() {
-  const host = spawn(join(dir, 'host'), [`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`, join(dir, 'page.js')], { stdio: ['pipe', 'pipe', 'inherit'] });
-  const asked = new Map();
-  let heard = () => {};
-  let last = 0;
-  createInterface({ input: host.stdout }).on('line', (line) => {
-    const o = JSON.parse(line);
-    if ('said' in o) return heard();
-    const { done, fail } = asked.get(o.id);
-    if ('error' in o) fail(new Error(o.error)); else done(o.value);
-  });
-  host.on('exit', (code) => { for (const { fail } of asked.values()) fail(new Error(`The WebKit host ended (${code})`)); });
-  const ask = (order) => new Promise((done, fail) => { asked.set(++last, { done, fail }); host.stdin.write(`${JSON.stringify({ id: last, ...order })}\n`); });
-  return { js: (js) => ask({ js }), glide: (steps) => ask({ glide: [steps, STEP_PX] }), frozen: () => new Promise((done) => { heard = done; }), close: () => host.stdin.end() };
-}
+const open = host(`(${inPage})(${JSON.stringify(ID)}, ${TURNS}, ${ABOVE}, ${WAITING});`, 'silent&signedin=1&update=none');
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -146,13 +119,13 @@ async function run({ from, news, steps, early, after, freeze = FREEZE_MS, lag = 
     await page.js(`check.place('${from}')`);
     await sleep(600);
     assert.equal(await page.js('check.follow()'), 'visible', 'the page is drawn as one on screen');
-    const frozen = page.frozen();
-    const scrolled = early ? page.glide(steps) : null;
+    const frozen = page.said();
+    const scrolled = early ? page.glide(Array(steps).fill(STEP_PX)) : null;
     if (early) await sleep(200);
     const drew = page.js(`check.draw('${news}', ${freeze}, ${!!after})`);
     await frozen;
     if (lag) await sleep(lag);
-    await (scrolled ?? (steps ? page.glide(steps) : null));
+    await (scrolled ?? (steps ? page.glide(Array(steps).fill(STEP_PX)) : null));
     await drew;
     await sleep(FREEZE_MS + 1200);
     return JSON.parse(await page.js('check.result()'));

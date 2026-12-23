@@ -556,6 +556,7 @@ describe("Remove this Mac and Delete account", () => {
     projects = () => [garden, { project: "b".repeat(32), name: null, people: 0 }];
     click(await menu(), "Delete account");
     expect(dialog().textContent).toContain("Checking which of your projects");
+    expect(dialog().textContent).toContain("what it was sent with your own Sparkle key, which stays in your Sparkle account");
     expect(dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled, "nothing to agree to before the list").toBe(true);
     await settle();
     expect(confirmButton("Delete account permanently").disabled).toBe(true);
