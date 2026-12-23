@@ -2060,7 +2060,7 @@ mod tests {
     #[test]
     fn staffing_keeps_an_idle_agent_whose_joined_message_still_waits() {
         let rig = crate::bridge::tests::Rig::with_status(
-            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"},{"name":"Birch","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
         );
         let p = rig.project("box", "chef", "/work/chef");
         let dir = rig.bridge.store().dir();
@@ -2093,11 +2093,21 @@ mod tests {
             "at": crate::chat::now_ms(), "body": "Fix the map"
         }));
         crate::waiting::keep(dir, entry.unwrap()).unwrap();
-        let agents = [agent("Atlas", "claude"), agent("Birch", "claude")];
-        assert_eq!(
-            live.holding(&p, &agents),
-            BTreeSet::from(["Atlas".to_string()])
+        // The planner sees it in what staffing reads of the Mac, here with a stand-in room reading.
+        let ssh = rig.dir.path().join("ssh");
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        let host = "host=\"$1\"\n";
+        assert_eq!(script.matches(host).count(), 1);
+        let room = format!(
+            "{host}case \"$*\" in *kern.memorystatus_level*) echo '18 137438953472 50 40 100 20'; exit 0 ;; esac\n"
         );
+        std::fs::write(&ssh, script.replacen(host, &room, 1)).unwrap();
+        let hosts = live.snapshot(&State::default()).unwrap();
+        let [Host { pools, .. }] = &hosts[..] else {
+            panic!("the Mac wasn't read")
+        };
+        assert_eq!(pools[0].agents.len(), 2);
+        assert_eq!(pools[0].holding, BTreeSet::from(["Atlas".to_string()]));
         assert!(
             matches!(live.apply(&c), Err(ApplyError::Refused(reason)) if reason == "A person's message still waits for that agent")
         );
