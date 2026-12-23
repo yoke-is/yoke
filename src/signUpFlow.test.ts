@@ -314,11 +314,12 @@ describe('which way the page opens', () => {
     expect(invitedTo('#log-in')).toBeNull();
     expect(invitedTo('#invited=%E0%A4%A')).toBe('');
     expect(invitedTo(`#invited=${encodeURIComponent('Gar\u202eden\n')}`)).toBe('Garden');
+    expect(invitedTo(`#invited=${encodeURIComponent('👨‍👩‍👧 می‌خواهم')}`)).toBe('👨‍👩‍👧 می‌خواهم');
     expect(invitedTo(`#invited=${'x'.repeat(70)}`)).toBe(`${'x'.repeat(60)}…`);
     location.hash = `#invited=${encodeURIComponent('<b>Bold</b>')}`;
     document.body.innerHTML = page.replace('</h1>', '</h1><p class="invited" hidden></p>');
     mountEmailPage({ client: {} } as any, config);
-    expect(document.querySelector('.invited b')).toBeNull();
+    expect(document.querySelector('.invited b')!.innerHTML).toBe('&lt;b&gt;Bold&lt;/b&gt;');
   });
   it('heads the page Log in for someone who pressed Log in, and goes back to the plain heading on Sign up', () => {
     location.hash = '#log-in';

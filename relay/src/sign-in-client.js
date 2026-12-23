@@ -232,7 +232,7 @@ export function invitedTo(hash) {
   const mark = 'invited=', said = marksIn(hash).find((part) => part.startsWith(mark));
   if (said === undefined) return null;
   let name = '';
-  try { name = decodeURIComponent(said.slice(mark.length)).replace(/\p{C}/gu, '').trim(); } catch { /* unreadable: no name */ }
+  try { name = decodeURIComponent(said.slice(mark.length)).replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim(); } catch { /* unreadable: no name */ }
   const letters = [...name];
   return letters.length > 60 ? `${letters.slice(0, 60).join('')}…` : name;
 }
@@ -241,7 +241,10 @@ export function invitedTo(hash) {
 function sayInvited(root, words) {
   const name = invitedTo(location.hash), line = root.querySelector('.invited');
   if (name === null || !line) return;
-  line.textContent = `You're invited to ${name || 'a project'}. ${words}`;
+  // The name is whatever the address says, so it stands apart from the page's own words.
+  const shown = root.createElement(name ? 'b' : 'span');
+  shown.textContent = name || 'a project';
+  line.replaceChildren("You're invited to ", shown, `. ${words}`);
   line.hidden = false;
 }
 

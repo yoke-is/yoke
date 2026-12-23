@@ -79,7 +79,10 @@ async function bootWeb() {
 
   let resumeJoin: string | null = null;
   if (initialInvite && !callback) {
-    if (await opensInvite((cmd, args) => client.invoke(cmd, args), initialInvite) === "sign-in") {
+    const opening = notice("Opening your invite…", "status");
+    const step = await opensInvite((cmd, args) => client.invoke(cmd, args), initialInvite);
+    opening.remove();
+    if (step === "sign-in") {
       const leaving = notice("You're invited to a project. Opening sign-in…", "status");
       // The page is left here. Back can bring it as it was, and then the link waits in the Join form.
       const back = new Promise<void>(shown => addEventListener("pageshow", e => { if (e.persisted) shown(); }));

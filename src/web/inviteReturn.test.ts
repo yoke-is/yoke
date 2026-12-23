@@ -96,3 +96,32 @@ it("puts an invite that fails in the Join form with its reason when no project i
   expect(document.querySelector(".web-join-return")).toBeNull();
   expect(joins).toEqual([{ link: invite, name: "Sam" }]);
 });
+
+it("keeps the invite in the Join form when the person closes the question for their name", async () => {
+  vi.resetModules();
+  document.body.innerHTML = '<div id="app"></div>';
+  const invite = `https://yoke.is/join/${"d".repeat(32)}#k=fixture&i=synthetic`;
+  const joins: unknown[] = [];
+  invoke.mockImplementation(async (command: string, args: unknown) => {
+    switch (command) {
+      case "app_mode": return { mode: "guest", room: null };
+      case "list_projects": return [];
+      case "web_invites": return { invites: [], failed: false };
+      case "web_resume_join": return invite;
+      case "auth_available": return true;
+      case "auth_person": return { user_id: "test-member", name: "", email: "sam@example.test", org: null, org_name: null };
+      case "guest_join": joins.push(args); return null;
+      default: return null;
+    }
+  });
+  await import("../main");
+  (await vi.waitFor(() => {
+    const cancel = document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel");
+    expect(cancel).not.toBeNull();
+    return cancel!;
+  })).click();
+  await vi.waitFor(() => expect(document.querySelector(".web-start-join .error")?.textContent).toBe("Add your name to join this project."));
+  expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(invite);
+  expect(document.querySelector(".web-join-return")).toBeNull();
+  expect(joins).toEqual([]);
+});

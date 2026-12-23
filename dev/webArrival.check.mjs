@@ -285,8 +285,14 @@ async function check(name, browser, viewport) {
       // Signed in from the start, the same address opens the project, with no second join.
       await page.goto(app);
       await page.waitForLoadState('networkidle'); // leaving mid-request is an error in WebKit
+      // While yoke.is is slow to say who this is, the page says what it is doing.
+      let answer; const slow = new Promise(resolve => { answer = resolve; });
+      await page.context().route('**/oauth/token', async route => { await slow; await route.fallback(); }, { times: 1 });
       await page.goto(invite);
+      await page.getByText('Opening your invite…').waitFor();
+      answer();
       await opened();
+      assert.equal(await page.getByText('Opening your invite…').count(), 0, `${when}: the notice goes`);
       assert.equal(await box(page).count(), 0, `${when}: no form the second time`);
       assert.deepEqual([seen.redeem.length, seen.signIn], [1, 1], `${when}: one join, one sign-in`);
       assert.ok(!seen.sent.some(text => text.includes(key)), `${when}: the key left the page`);

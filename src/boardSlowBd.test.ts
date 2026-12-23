@@ -68,6 +68,26 @@ it("keeps the last list on screen through a 45 s bd read, then shows its answer"
   await vi.waitFor(() => expect(el.textContent).toContain("Make the button green"));
 });
 
+it("a list kept through a refused refresh is redrawn once when the connection changes, not on every look", async () => {
+  const p = project();
+  state.projects = [p];
+  state.joined = { room: p.id, member: "m", name: "Sam", connected: true, host_online: false, admitted: true, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] };
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([first]);
+  const el = boardView(p, b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.textContent).toContain("Make the button blue"));
+  b.next("beads_list", { fail: { kind: "not_ready", message: "Not sent yet." } });
+  await vi.advanceTimersByTimeAsync(POLL_MS + 100);
+  await vi.waitFor(() => expect(el.textContent).toContain("Couldn't refresh the tasks"));
+  const look = () => { boardView(p, b.call as never, false); return el.querySelector(".card"); };
+  const before = look();
+  state.joined.host_online = true;
+  const redrawn = look();
+  expect(redrawn).not.toBe(before);
+  expect(look()).toBe(redrawn);
+});
+
 it("a failed refresh is a small notice over the last list, gone once a read works", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const b = backend([first]);
