@@ -161,6 +161,19 @@ describe("talking in the phone's chat", () => {
     expect(box.value).toBe("Delete these");
     tap("Send");
     expect(deps.send).toHaveBeenLastCalledWith("p1", "Delete these");
+
+    hears("Or not");
+    chat.left();
+    expect(box.value).toBe("Or not");
+    type("");
+    type("@eng1");
+    vi.useFakeTimers();
+    tap("Speak");
+    await flush();
+    hears("ship it");
+    await vi.advanceTimersByTimeAsync(3_000);
+    vi.useRealTimers();
+    expect(deps.send).toHaveBeenLastCalledWith("p1", "@eng1 ship it");
   });
 
   it("what was let go to be sent goes to the project it was said in, once another is open", async () => {

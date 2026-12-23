@@ -150,6 +150,25 @@ describe("Push to Talk", () => {
     expect(t.voice.speak).toHaveBeenCalledWith("Done.");
   });
 
+  it.each(["hold", "speak", "reply"] as const)("a call during the last message stops what waited for it (%s)", async (next) => {
+    const t = make();
+    t.talk.holdStart();
+    await wait(TAP_MS);
+    t.say("Ship it");
+    let words = (_: { text: string; interrupted: boolean }) => {};
+    t.voice.stop.mockReturnValueOnce(new Promise((r) => (words = r)));
+    t.talk.holdEnd();
+    if (next === "hold") t.talk.holdStart();
+    else t.talk.toggleSpeak();
+    if (next === "reply") t.talk.reply(["Done."]);
+    words({ text: "Ship it", interrupted: true });
+    await flush();
+    expect(t.sent).toEqual(["Ship it"]);
+    expect(t.voice.start).toHaveBeenCalledTimes(1);
+    expect(t.voice.speak).not.toHaveBeenCalled();
+    expect(t.talk.view()).toMatchObject({ speak: false, phase: "idle", problem: expect.stringContaining("took the sound") });
+  });
+
   it("says why the mic didn't open, and when nothing was heard", async () => {
     const t = make({ start: () => Promise.reject({ code: "mic_denied" }) });
     t.talk.holdStart();
@@ -183,7 +202,7 @@ describe("Speak", () => {
     s.voice.stop.mockResolvedValueOnce({ text: "Ship it", interrupted: true });
     await wait(PAUSE_MS);
     expect(s.sent).toEqual(["Ship it"]);
-    expect(s.talk.view()).toMatchObject({ speak: false, phase: "idle", problem: expect.stringContaining("Speak is off") });
+    expect(s.talk.view()).toMatchObject({ speak: false, phase: "idle", problem: expect.stringContaining("took the sound") });
     expect(s.voice.start).toHaveBeenCalledTimes(1);
 
     const r = make();

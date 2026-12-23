@@ -160,13 +160,13 @@ export function createTalk(d: TalkDeps): Talk {
     if (stopping === stop) stopping = null;
     const words = text.trim() || seen.trim();
     if (words) d.send(place, words);
-    if (mine !== turn) return false;
-    turn++;
-    if (interrupted && v.speak) {
-      queue = [];
-      set({ speak: false, phase: "idle", words: "", problem: "Something else took the sound, so Speak is off." });
+    // Whatever waited for this message mustn't open the mic or read aloud now.
+    if (interrupted && (v.speak || heldAt !== null)) {
+      cutOff("Something else took the sound, so talking stopped.");
       return false;
     }
+    if (mine !== turn) return false;
+    turn++;
     set({ phase: "idle", words: "" });
     if (!words && !v.speak) set({ problem: "Yoke didn't hear any words." });
     return true;
