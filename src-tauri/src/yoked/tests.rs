@@ -5362,6 +5362,51 @@ fn an_agent_stopped_while_it_starts_is_ended_once_spawned() {
     assert_eq!(body(&list)["agents"][0]["life"], "stopped");
 }
 
+#[test]
+fn an_agent_stopped_while_it_starts_is_ended_whole_once_processes_can_be_listed() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    // Its start writes its settings here before spawning it: a pipe holds it there until read.
+    let held = n.dir.join("agents/a1");
+    fs::create_dir_all(&held).unwrap();
+    let fifo = std::ffi::CString::new(held.join("settings.json").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let mut starter = Client::connected(&n);
+    let w = work.clone();
+    // one-shot: a test's start, joined below.
+    let started = std::thread::spawn(move || start(&mut starter, "a1", &w));
+    let saved = || n.shared.lock().agents.get("a1").cloned();
+    let life = || saved().map(|a| a.life);
+    wait_for("the start", &|| life() == Some(Life::Starting));
+    let mut c = Client::connected(&n);
+    let r = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
+    n.shared.lock().agents.set_listing(unlisted);
+    drop(fs::read(held.join("settings.json")).unwrap());
+    let r = started.join().unwrap();
+    assert_eq!(body(&r)["error"], super::agents::UNLISTED, "{r:?}");
+    let root = saved().and_then(|a| a.pid).unwrap();
+    assert!(
+        super::tree::running(root),
+        "its own process ended, and Stop lost what it started"
+    );
+    // Apple's perl in a session of its own: only its parent leads to it.
+    let child = pid_in(&work.join("setsid.pid"));
+    let _end_child = Kill(child);
+    wait_for("the child to lead its session", &|| {
+        // SAFETY: getsid only reads a process's session id.
+        unsafe { libc::getsid(child) == child }
+    });
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    // Nobody presses Stop again.
+    wait_for("the agent to end", &|| !super::tree::running(root));
+    wait_for("its stop to be saved", &|| life() == Some(Life::Stopped));
+    assert!(!super::tree::running(child), "its child outlived the Stop");
+}
+
 /// A stand-in `claude` whose sign-in check says it began, then waits for `go` beside it. Started as
 /// an agent, it says so in its folder.
 const HELD_SIGN_IN_CLAUDE: &str = r#"#!/bin/sh

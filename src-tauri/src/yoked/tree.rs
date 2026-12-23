@@ -460,8 +460,9 @@ fn freeze(
 /// started meanwhile. Whether every process in the tree is gone; false too when the processes
 /// couldn't be listed, since one it never saw may still run. While `root` runs, it kills nothing
 /// it couldn't list first: a process it never saw may be found only through its parent, so the tree
-/// goes on for a later call to end whole. Once `root` has ended, what is left is killed all the same,
-/// since a later call may not find it.
+/// goes on for a later call to end whole. Nothing is killed either, whether or not `root` runs, when
+/// the first listings fail: what runs is as easy to find later. Once `root` has ended in `grace`,
+/// what is left is killed all the same, since a later call may not find it.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
     end_in(&listed, root, tag, grace)
 }
@@ -944,6 +945,21 @@ int main(int argc, char **argv) {
                 "{fails:?}: the next Stop ended everything and doesn't say so"
             );
         }
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_list_leaves_what_an_ended_agent_left_as_it_was() {
+        let mut f = Family::start();
+        f.root.kill().unwrap();
+        f.root.wait().unwrap();
+        // Listed once, as carrying the agent's tag, and then the listings fail.
+        let calls = std::cell::Cell::new(0);
+        let procs = || {
+            let n = calls.replace(calls.get() + 1);
+            (n == 0).then(|| vec![Proc::tagged(f.child, 1, f.child, 0, Some("a1.t1"))])
+        };
+        assert!(!end_in(&procs, f.root(), Some("a1.t1"), Duration::ZERO));
+        assert!(running(f.child) && !frozen(f.child));
     }
 
     #[test]
