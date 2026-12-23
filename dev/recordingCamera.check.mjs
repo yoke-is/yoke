@@ -118,7 +118,7 @@ try {
         v.currentTime = at;
         await new Promise((r) => (v.onseeked = r));
         g.drawImage(v, 0, 0);
-        if (green(px * 0.88) && !green(px + 14)) return true;
+        if (green(px - 6) && !green(px + 6)) return true;
       }
       return false;
     }, { x: corner.left, y: corner.bottom, px });
