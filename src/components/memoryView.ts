@@ -225,7 +225,7 @@ async function load(p: Project, redraw = true) {
   const revision = memoryRevision.get(p.id);
   const { loaded } = myReads();
   const was = loaded.get(p.id);
-  loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted, stale: was?.stale, listRead: was?.listRead });
+  loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted, deleteError: was?.deleteError, stale: was?.stale, listRead: was?.listRead });
   if (redraw) render();
   // Reopening while feedback is being written must read after that write, not restore a stale view.
   await feedbackWrites.get(p.id);
@@ -246,6 +246,7 @@ async function load(p: Project, redraw = true) {
   loaded.set(p.id, {
     failed: loaded.get(p.id)?.failed,
     deleted: loaded.get(p.id)?.deleted,
+    deleteError: loaded.get(p.id)?.deleteError,
     memory: memory.status === "fulfilled" ? memory.value : { state: "error", message: (memory.reason as UiError).message },
     beads: beads.status === "fulfilled" ? beads.value : [],
     saved: newest?.list ?? (saved.status === "fulfilled" ? saved.value : (saved.reason as UiError)),

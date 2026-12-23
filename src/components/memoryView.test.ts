@@ -2065,6 +2065,26 @@ describe("Memory left open while the account changes", () => {
     expect(memoryView(p).querySelector(".mem-history")!.textContent).toContain(`Couldn't save mem:crawl-cap ("Cap at 3x"): bd is locked`);
   });
 
+  it("shows Ana, back after signing out, why a delete of hers failed meanwhile", async () => {
+    const why = "Couldn't delete mem:crawl-cap: bd is locked";
+    memory = { state: "no_key" };
+    const el = await drawn();
+    let land!: () => void;
+    holdForget = new Promise((r) => (land = r));
+    forgetFails = true;
+    el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+    account = null;
+    await drawn();
+    land();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).not.toContain(why);
+    account = "ana";
+    memoryView(p);
+    expect(memoryView(p).textContent).toContain(why);
+    await flush();
+    expect(memoryView(p).textContent).toContain(why);
+  });
+
   it("shows Ana, back after signing out, why her agent-conversations switch failed", async () => {
     const ask = { state: "ready", moments: [], ask_agents: true };
     byAccount.set("ana", ask);
