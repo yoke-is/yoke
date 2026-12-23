@@ -243,7 +243,14 @@ class ProjectReader(Reader):
 
     def snapshot(self):
         folders, waiting = swarm(self.root, self.swarm)
-        return {**super().snapshot(), "agents": folders, "waiting": waiting}
+        seen = super().snapshot()
+        # A build folder can be a link into another repo's worktree, so every repo's are looked at.
+        sharing = [tree["path"] for tree in seen["worktrees"]]
+        for folder in dict.fromkeys([str(self.root), *folders]):
+            sharing.append(folder)
+            with contextlib.suppress(subprocess.CalledProcessError):  # not in a checkout, or gone
+                sharing += [tree["path"] for tree in worktrees(run(["git", "-C", folder, "worktree", "list", "--porcelain", "-z"], self.root))]
+        return {**seen, "agents": folders, "waiting": waiting, "sharing": list(dict.fromkeys(sharing))}
 
     def cited(self, snapshot, tree):
         pr = merged_pr(snapshot, tree)
@@ -286,9 +293,9 @@ class ProjectReader(Reader):
 
 def used_elsewhere(snapshot, artifact):
     """Whether another worktree's build folder leads to this one, into it or to a folder around it."""
-    for tree in snapshot["worktrees"]:
+    for folder in snapshot.get("sharing") or [tree["path"] for tree in snapshot["worktrees"]]:
         for name in ARTIFACTS:
-            path = os.path.join(tree["path"], name)
+            path = os.path.join(folder, name)
             real = os.path.realpath(path)
             if path != str(artifact) and (under(real, str(artifact)) or under(str(artifact), real)):
                 return True

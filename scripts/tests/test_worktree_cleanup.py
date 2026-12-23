@@ -777,6 +777,19 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(len(report["failed"]), 1)
         self.assertIn("acme/app", report["failed"][0])
 
+    def test_a_folder_another_repos_worktree_or_an_agents_own_folder_links_to_is_kept(self):
+        path = self.worktree("done", "app-a1b")
+        self.second_repo()
+        plain = self.home / "plain"
+        plain.mkdir()
+        self.agents.append({"agent": {"name": "c", "cwd": str(plain)}})
+        self.assertEqual(self.reasons(), {"done": "would-remove", "later": "would-remove"})
+        for user in (self.home / "second" / "wt" / "later", self.home / "second", plain):
+            link = user / "node_modules"
+            link.symlink_to(path / "src-tauri" / "target")
+            self.assertEqual(self.reasons()["done"], "another worktree uses it", user)
+            link.unlink()
+
     def test_the_limit_is_for_all_repos_together(self):
         self.worktree("done", "app-a1b")
         self.second_repo()

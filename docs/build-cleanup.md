@@ -31,8 +31,8 @@ only when all of this holds:
 - it has no uncommitted or untracked files and isn't locked;
 - no process of yours works in it or has a file in it open, no agent of the project's swarm was started
   in it, and none of that swarm's waiting tickets names it, its branch or its tasks;
-- no other worktree's build folder is a link to it, into it or to a folder around it, and no checkout
-  is inside it;
+- no build folder in another worktree, of any repo the project's agents work in, is a link to it, into it
+  or to a folder around it, and no checkout is inside it;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
