@@ -208,9 +208,9 @@ fn ask(tasks: &[&beads::Bead]) -> String {
 }
 
 /// Retire `cook`, idle for `idle` ms, if it is finished. `waited`: it has been idle for the long
-/// wait too, so a job still running, or a Board that can't be read, no longer keeps it. Such a
+/// wait too, so a job still running, a task it could take, or a Board that can't be read, no
+/// longer keeps it. Such a
 /// Board still keeps one that was ever asked for a handoff, unless its answer to that ask counts.
-/// A task it could take keeps it however long it has been idle.
 /// Nothing is asked or retired once `stopped`, however long the reads before it took.
 pub fn look(
     b: &KitchenBridge,
@@ -238,12 +238,10 @@ pub fn look(
     {
         return Ok(Look::Waiting);
     }
-    // However long it has waited: the next idle check gives it that task. After the long wait, a
-    // work order that can't be read no longer keeps it, as with the Board below.
-    match has_work_to_take(b, project, cook) {
-        Ok(false) => {}
-        Err(_) if waited => {}
-        Ok(true) | Err(_) => return Ok(Look::Waiting),
+    // The next idle check gives it that task. One still idle after the long wait isn't getting it:
+    // the Mac has no room, or its idle check isn't running or doesn't read this project's tracker.
+    if !waited && has_work_to_take(b, project, cook).unwrap_or(true) {
+        return Ok(Look::Waiting);
     }
     let ask_now = match asked {
         // Interrupted, or its report isn't in yet. After the long wait it is asked again, unless
@@ -461,12 +459,14 @@ mod tests {
         for board in [EMPTY, TASK] {
             let s = Swarm::new(board);
             s.ready(&format!("[{free}]"));
-            for waited in [false, true] {
-                assert_eq!(s.look(waited).unwrap(), Look::Waiting, "waited: {waited}");
-            }
+            assert_eq!(s.look(false).unwrap(), Look::Waiting);
             assert!(s.calls("clock-out").is_empty());
             assert!(s.calls("ticket").is_empty());
         }
+        // Two hours of idle checks never gave it the task, so the task no longer keeps it.
+        let s = Swarm::new(EMPTY);
+        s.ready(&format!("[{free}]"));
+        assert_eq!(s.look(true).unwrap(), Look::Retired);
         // Once another agent takes that task, the usual two minutes apply.
         let s = Swarm::new(EMPTY);
         s.ready(&format!("[{free}]"));
