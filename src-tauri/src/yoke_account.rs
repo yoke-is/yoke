@@ -195,7 +195,8 @@ pub fn delete(base: &str, token: &str, erases: &[String]) -> Result<(), String> 
     }
 }
 
-/// The person's words for each refusal to delete the relay can give.
+/// The person's words for each refusal to delete the relay can give. The ones after the Memory step
+/// don't say Memory was deleted: a relay without a Sparkle key skips that step when there is none.
 fn refused(status: u16, code: Option<&str>) -> &'static str {
     match (status, code) {
         (401, _) => SIGN_IN_AGAIN,
@@ -324,6 +325,11 @@ mod tests {
             let (base, _got) = serve(code, body);
             let e = delete(&base, "at", &[]).unwrap_err();
             assert!(e.contains(want), "{code}: {e}");
+            // The relay may have had no Memory to delete, so no later failure says it was.
+            assert!(
+                !e.contains("Memory") || body.contains("memory_purge_failed"),
+                "{e}"
+            );
             assert!(
                 !e.contains("sk_live") && !e.contains("error"),
                 "{code}: {e}"

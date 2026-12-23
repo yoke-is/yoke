@@ -202,7 +202,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       /* unreadable: no sign-in started here */
     }
     const p = url.searchParams;
-    if (!pending || p.get("state") !== pending.state) throw fail("auth", "This sign-in didn't start in this tab. Log in again.");
+    if (!pending || p.get("state") !== pending.state) throw { ...fail("auth", "This sign-in didn't start in this tab. Log in again."), stray: true };
     const code = p.get("code");
     if (!code) throw fail("auth", "Sign-in didn't finish. Log in again.");
     forget();
