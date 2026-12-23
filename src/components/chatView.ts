@@ -362,6 +362,11 @@ export function chatView(p: Project): HTMLElement {
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
   const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.top(e.id));
   for (const key of answerIds) wanted.push(threads.top(key));
+  // So is the first message of a thread where the viewer's own didn't go.
+  if (isGuestIn(p.id)) for (const m of channelTurns(p.id, state.joined?.outbox ?? [])) {
+    const root = notSent(m) ? threads.goesTo(m.context) : null;
+    if (root) wanted.push(root);
+  }
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
   for (const t of mentioned) wanted.push(threads.top(t.id));
@@ -423,13 +428,15 @@ export function chatView(p: Project): HTMLElement {
     ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
     rail.update(prompts, ticks);
     // Reading a mention clears it, as opening its mark does.
-    watchMentionsRead(s.el, mentioned.flatMap((t) => {
-      const el = msg(t.id);
-      return el ? [{ key: `${p.id}|${mentionKey(t)}`, el, open: () => {
+    watchMentions = () => watchMentionsRead(s.el, mentioned.flatMap((t) => {
+      const inPanel = msg(t.id) ? null : inThreadPanel(t.id);
+      const el = inPanel ?? msg(t.id);
+      return el ? [{ root: inPanel?.closest(".thread-list") ?? undefined, key: `${p.id}|${mentionKey(t)}`, el, open: () => {
         markOpened(browserStore(), p.id, mentionKey(t));
         render();
       } }] : [];
     }), () => s.el.isConnected && !s.el.closest<HTMLElement>("main")?.inert && (guest || state.selected === p.id) && state.mode.kind === "view" && state.view === "chat" && document.visibilityState === "visible" && document.hasFocus());
+    watchMentions();
     const left = s.back && anchorIn(s.el, s.back.anchor);
     rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
     // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
@@ -522,10 +529,12 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   const { draw, done } = keeper(p, p.id, known);
   for (const top of groups) {
     const replies = threads.under.get(top[0].id) ?? [];
-    let bar = threadBar(p, top, replies, answerIds);
-    for (const group of [top, ...replies]) for (const t of group) {
+    const turns = [top, ...replies].flatMap((group) => group.map((t) => ({ t, group, k: draw(t, group) })));
+    const newest = replies.at(-1);
+    const stuck = !!newest && isMine(newest[0], viewerIn(p.id)) && turns.some(({ group, k }) => group === newest && k.nodes.some((n) => n instanceof Element && n.matches(".working.slow, .interrupted-wait")));
+    let bar = threadBar(p, top, replies, answerIds, threadSending(p, threads, top[0].id) ?? (stuck ? { text: "No answer yet" } : null));
+    for (const { t, group, k } of turns) {
       let at = t.at;
-      const k = draw(t, group);
       for (const replay of k.after) replay(group === top ? prompts : []);
       for (const node of k.nodes) {
         if (group !== top || inThread.has(node)) continue;
@@ -547,29 +556,43 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
 }
 
+/** Watches the drawn mentions for being read; the thread panel does it again once it is drawn. */
+export let watchMentions = () => {};
+const inThreadPanel = (key: string) => document.querySelector<HTMLElement>(`.thread-panel .thread-list [data-msg="${CSS.escape(key)}"]`);
+
 /** The nodes that are answers to a message, which its thread shows and the channel doesn't. */
 const inThread = new WeakSet<Node>();
 const bars = new Map<string, HTMLElement>();
 
+/** How the viewer's own messages on their way to a thread stand; one that didn't go comes first. */
+function threadSending(p: Project, threads: Threads, root: string): { text: string; bad?: boolean } | null {
+  const here = (m: { context?: string }) => threads.goesTo(m.context) === root;
+  const mine = isGuestIn(p.id) ? channelTurns(p.id, state.joined?.outbox ?? []).filter(here) : [];
+  if (mine.some(notSent)) return { text: "Not sent", bad: true };
+  if (mine.some((m) => m.ack?.status === "held")) return { text: "Waiting for approval" };
+  return mine.length || stillSending(p).some(here) ? { text: "Sending…" } : null;
+}
+
 /** Under a message with a thread: who is in it, how many replies, when the last came. */
-function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: ReadonlySet<string>): HTMLElement | null {
+function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: ReadonlySet<string>, state: { text: string; bad?: boolean } | null): HTMLElement | null {
   const viewer = viewerIn(p.id);
   const sum = summarize(top, replies, (t) => isMine(t, viewer));
-  if (!sum) return null;
+  if (!sum && !state) return null;
   const root = top[0].id;
   const waiting = [top, ...replies].some((group) => group.some((t) => answersInThread(t) && answerIds.has(t.id)));
-  const unread = sum.lastOther > 0 && threadUnread(p.id, root, sum.lastOther);
-  const label = repliesLabel(sum.count);
+  const unread = !!sum?.lastOther && threadUnread(p.id, root, sum.lastOther);
+  const label = sum ? repliesLabel(sum.count) : "Your reply";
   const el = focusKeyed(button([
-    h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((who) => participantFace(p, who))),
+    h("span", { class: "thread-faces" }, ...(sum?.who ?? []).slice(0, 5).map((who) => participantFace(p, who))),
     h("b", {}, label),
     waiting ? h("span", { class: "thread-waiting" }, "Needs your answer") : null,
-    sum.count ? h("span", { class: "thread-last" }, `Last reply ${lastReplyAt(sum.last)}`) : null,
+    state ? h("span", { class: state.bad ? "thread-waiting" : "thread-state" }, state.text) : null,
+    sum?.count ? h("span", { class: "thread-last" }, `Last reply ${lastReplyAt(sum.last)}`) : null,
   ].filter((n) => n !== null), () => {
     setThread(p.id, root);
     render();
   }, `thread-bar${unread ? " unread" : ""}`), `thread:${p.id}|${root}`);
-  el.setAttribute("aria-label", `${unread ? "New: " : ""}${label} in thread${waiting ? ", needs your answer" : ""}`);
+  el.setAttribute("aria-label", `${unread ? "New: " : ""}${label} in thread${waiting ? ", needs your answer" : ""}${state ? `, ${state.text.toLowerCase()}` : ""}`);
   el.dataset.thread = root;
   const was = bars.get(`${p.id}|${root}`);
   if (was?.isEqualNode(el)) return was;
@@ -1399,7 +1422,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
-    if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
+    if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
     return out;
   };
   for (const piece of foldReplies(t.replies)) {

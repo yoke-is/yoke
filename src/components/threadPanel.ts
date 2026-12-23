@@ -7,7 +7,7 @@ import { repliesLabel } from "../threadLogic";
 import { dropThread, markThreadRead, openThread } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./chatReply";
-import { SHOWN_MS, threadMessages } from "./chatView";
+import { SHOWN_MS, threadMessages, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
@@ -72,6 +72,8 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   mount(d.list, [...top, d.line, ...rest]);
   mount(d.box, [composer(p, open.root)]);
   redrawListen(d.list);
+  // Once the panel is on the page.
+  queueMicrotask(() => watchMentions());
   if (sum && document.visibilityState === "visible") markThreadRead(p.id, open.root, sum.lastOther);
   const show = open.show;
   open.show = undefined;

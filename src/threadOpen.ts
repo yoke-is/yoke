@@ -12,6 +12,14 @@ export function dropThread(): boolean {
   return was;
 }
 
+/** The thread each project's message box writes in: absent for the channel itself. What the box holds
+ *  is kept under the project's id; what it holds elsewhere there waits under `parked`. */
+export const places = new Map<string, string>();
+export const placeOf = (project: string) => places.get(project) ?? "";
+export const parked = (project: string, place: string) => `${project}\0${place}`;
+/** Where what belongs to the box in `place` is kept now. */
+export const heldAt = (project: string, place: string) => (placeOf(project) === place ? project : parked(project, place));
+
 /** `since`: what came before threads were first shown here counts as read. */
 interface Read { since: number; at: Record<string, number> }
 const KEEP = 500;
@@ -53,5 +61,6 @@ export function markThreadRead(project: string, root: string, last: number) {
 }
 export function resetThreads() {
   open = null;
+  places.clear();
   cache.clear();
 }

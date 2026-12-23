@@ -102,9 +102,10 @@ try {
     const seen = await page.evaluate(() => {
       const t = document.querySelector('.thread-list').getBoundingClientRect();
       const r = document.querySelector('.thread-list [data-msg^="wait3"] .reply-body p:last-of-type')?.getBoundingClientRect();
-      return !!r && r.bottom > t.top && r.top < t.bottom;
+      const marked = [...(CSS.highlights.get('spoken') ?? []), ...(CSS.highlights.get('speaking') ?? [])].some((x) => x.startContainer.parentElement?.closest('.thread-list'));
+      return !!r && r.bottom > t.top && r.top < t.bottom && marked;
     });
-    console.log(`${at}: the paragraph being read is in view: ${seen}`);
+    console.log(`${at}: the paragraph being read is marked and in view: ${seen}`);
     if (!seen) failures.push(`${at}: the reading wasn't followed`);
     await page.locator('.thread-panel').getByRole('button', { name: 'Close' }).click();
   }

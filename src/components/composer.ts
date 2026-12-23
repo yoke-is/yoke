@@ -19,14 +19,14 @@ import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, swapAttachments } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { X } from "lucide";
 import { isBareHelp } from "../help";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
-import { dropThread, openThread } from "../threadOpen";
+import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
@@ -263,13 +263,8 @@ interface Going {
   returning: boolean;
   over: Promise<void>;
 }
-/** The thread the box writes in, by project: absent for the channel itself. What the box holds in a
- *  project is kept under the project's id; what it holds elsewhere there waits under `parked`. */
-const places = new Map<string, string>();
 /** The thread the message box is asked to write in. */
 let shownPlace = "";
-const placeOf = (id: string) => places.get(id) ?? "";
-const parked = (id: string, place: string) => `${id}\0${place}`;
 
 /** Move what project `id`'s box holds to where it was written, and take up what `to` holds. The
  *  box's own words are in its draft by now. */
@@ -389,20 +384,25 @@ export function composer(p: Project, place = ""): HTMLElement {
   shown = p;
   shownPlace = place;
   syncTerminalIcon(built.terminal, p);
-  built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   showRef(built);
-  built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
-  // Anyone who may write can sketch; draw() refuses a Viewer.
-  const sketch = inlineSketch(p.id);
-  built.sketch.replaceChildren(...(sketch ? [sketch] : []));
-  // An open sketch changes how the composer fits a short window (styles.css).
-  built.wrap.classList.toggle("sketching", !!sketch);
+  showAttached(built, p);
   built.vc.refresh();
   if (!current) take(built, p);
   else if ((current.id !== p.id || placeOf(p.id) !== place) && !switching) void switchTo(built);
   // Each draw: switching channels can change who the box writes to.
   else if (current.id === p.id) label(built, (current = p));
   return built.wrap;
+}
+
+/** What is attached to the message, why something couldn't be, and the open sketch. */
+function showAttached(b: Built, p: Project) {
+  b.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
+  b.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
+  // Anyone who may write can sketch; draw() refuses a Viewer.
+  const sketch = placeOf(p.id) === sketchPlace(p.id) ? inlineSketch(p.id) : null;
+  b.sketch.replaceChildren(...(sketch ? [sketch] : []));
+  // An open sketch changes how the composer fits a short window (styles.css).
+  b.wrap.classList.toggle("sketching", !!sketch);
 }
 
 function take(b: Built, p: Project) {
@@ -416,6 +416,7 @@ function take(b: Built, p: Project) {
   drafts.delete(p.id);
   label(b, p);
   showRef(b);
+  showAttached(b, p);
   showPastes(b);
 }
 
@@ -559,7 +560,9 @@ function label(b: Built, p: Project) {
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   // With no agent named, a message in a project on the server is to its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
-  b.text.placeholder = placeOf(p.id) ? `Reply… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
+  const answered = placeOf(p.id) ? answering(p) : null;
+  const whom = answered?.source.startsWith("reply|") ? ` to ${answered.from}` : "";
+  b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 
@@ -575,7 +578,7 @@ async function switchTo(b: Built) {
     while (current && shown && (current.id !== shown.id || placeOf(current.id) !== shownPlace)) {
       const old = current;
       // One on its way may still come back to the words it was sent from.
-      while (placeOf(old.id) !== shownPlace && going.has(old.id)) await going.get(old.id)!.over;
+      while (old.id === shown.id && placeOf(old.id) !== shownPlace && going.has(old.id)) await going.get(old.id)!.over;
       handedOff += 1;
       b.note.textContent = `Finishing what you said${old.id === shown.id ? "" : ` to ${old.name}`}…`;
       b.note.hidden = false;
@@ -674,14 +677,19 @@ export function quoteLines(text: string): string {
   return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
 }
 
-/** Quote `selected`, from message `id`, at the end of what is drafted in its thread (or the channel,
- *  for one with no thread), then an empty line with the caret on it. */
+/** Quote `selected`, from message `id`, at the end of what is drafted for it, then an empty line with
+ *  the caret on it. */
 export function replyQuoting(p: Project, selected: string, id = "") {
-  const quoted = (draft = "") => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`;
+  draftFor(p, id, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
+}
+
+/** Rewrite what is drafted in message `id`'s thread, or in the channel for one with no thread, and
+ *  go there. */
+function draftFor(p: Project, id: string, edit: (draft: string) => string) {
   const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
   if (root && placeOf(p.id) !== root) {
     // The box takes these words up as it moves there.
-    drafts.set(parked(p.id, root), quoted(drafts.get(parked(p.id, root))));
+    drafts.set(parked(p.id, root), edit(drafts.get(parked(p.id, root)) ?? ""));
     aim = { project: p.id, at: Infinity };
     setView("chat");
     if (built) aimBox(built);
@@ -689,17 +697,13 @@ export function replyQuoting(p: Project, selected: string, id = "") {
   }
   if (!root) toChannel(p);
   const live = built && current?.id === p.id ? built : null;
-  const text = quoted(live ? live.text.value : drafts.get(p.id));
+  const text = edit(live ? live.text.value : drafts.get(p.id) ?? "");
   applyDraft(p, text, text.length);
 }
 
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
-  if (!openThread(p.id)) toChannel(p);
-  const live = built && current?.id === p.id ? built : null;
-  const before = live ? live.text.value : drafts.get(p.id) ?? "";
-  const text = `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `;
-  applyDraft(p, text, text.length);
+  draftFor(p, key.split("#")[0], (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
 }
 
 function applyDraft(p: Project, text: string, at = 0) {
@@ -720,12 +724,13 @@ function applyDraft(p: Project, text: string, at = 0) {
 }
 
 /** Open the thread `ref`'s message is in, to write there. One of a single picture is quoted, to say
- *  which. A message with no thread is quoted in the channel, whose words already drafted stay. */
+ *  which, and so is a message picked in its open thread. A message with no thread is quoted in the channel, whose words already drafted stay. */
 export function replyTo(p: Project, ref: ReplyReference, channel = currentChannel(p.id)) {
+  const from = openThread(p.id)?.root;
   if (openThreadOf(p, ref.id)) {
     const root = openThread(p.id)!.root;
-    if (ref.image !== undefined) {
-      chooseReply(placeOf(p.id) === root ? p.id : parked(p.id, root), ref);
+    if (ref.image !== undefined || (from === root && !ref.source.startsWith("message|"))) {
+      chooseReply(heldAt(p.id, root), ref);
       if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
     }
     aim = { project: p.id, at: Infinity };

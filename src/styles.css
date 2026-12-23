@@ -946,7 +946,6 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 @media (max-height: 540px) { .thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 24px; } }
 .thread-box-slot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .thread-panel .thread-list:focus-visible { outline-offset: -2px; }
-.thread-panel .message-reply { display: none; }
 .thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
 .thread-count::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
 .thread-count[hidden] { display: none; }

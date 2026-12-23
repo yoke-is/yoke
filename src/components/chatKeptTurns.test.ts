@@ -206,3 +206,10 @@ it("leaves out what was said inside an Inbox card, and shows the message that to
   expect(shown).not.toBeNull();
   expect(el.textContent).toContain("From an Inbox card");
 });
+
+it("reads a new answer aloud from the open thread, where the person sees it", async () => {
+  await setup([asked("a", 1, "First ask"), answer("a", 2, "Done")]);
+  const body = () => (readNewReply.mock.calls.filter((c) => c[2] === "p:a#0").at(-1)![3] as () => Element | null)();
+  document.body.innerHTML = '<div class="thread-panel"><div class="thread-list"><div data-msg="a#0"><div class="reply-body">Done</div></div></div></div>';
+  expect(body()).toBe(document.querySelector(".reply-body"));
+});

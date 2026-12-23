@@ -160,4 +160,94 @@ describe("the thread panel", () => {
     expect(document.querySelector(".thread-panel")).toBeNull();
     expect(openThread("p")).toBeNull();
   });
+
+  it("answers one message picked in the open thread, and says to whom", async () => {
+    const { chat, draw, to } = await start();
+    const context = encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one." });
+    chat.threads.set("p", [...events, sent("c", 6, "And you?", { cook: "vale", label: "vale", context }), answer("c", 7, "From another agent.")] as never);
+    await to("a");
+    expect(box().placeholder).toContain("Reply to vale…");
+    document.querySelector<HTMLButtonElement>(".thread-panel [data-msg='a#0'] .message-reply")!.click();
+    draw();
+    await flush();
+    expect(box().placeholder).toContain("Reply to AD…");
+    write("Bigger");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md" });
+  });
+
+  it("writes a changed decision in the thread of the message it is about", async () => {
+    const { to } = await start();
+    const { writeDecisionChange } = await import("./composer");
+    await to("a");
+    write("for the logo");
+    writeDecisionChange(p as never, "z#0", "Ship it");
+    app.render();
+    await flush();
+    expect(box().value).toBe("Change the decision in msg-z#0: Ship it\nMy choice: ");
+    await to("a");
+    expect(box().value).toBe("for the logo");
+  });
+
+  it("attaches to the message box a file was asked for in, wherever the person is by then", async () => {
+    const { to } = await start();
+    const { attachPngFiles } = await import("./attachments");
+    const chips = () => [...document.querySelectorAll(".attach-name")].map((c) => c.textContent);
+    call.mockImplementation(async (cmd) => (cmd === "drawing_save" ? "/tmp/a.png" : cmd === "chat_attach" ? { path: "/tmp/a.png", name: "a.png" } : null));
+    await to("a");
+    const png = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "logo.png");
+    const attaching = attachPngFiles(p as never, [png]);
+    await to(null);
+    await attaching;
+    await flush();
+    expect(chips()).toEqual([]);
+    await to("a");
+    expect(chips()).toEqual(["logo.png"]);
+  });
+
+  it("keeps an attachment's error in its thread while the channel is drawn", async () => {
+    const { draw, to } = await start();
+    const { attachPngFiles } = await import("./attachments");
+    const { dropComposers } = await import("./composer");
+    await to("a");
+    await attachPngFiles(p as never, [new File(["words"], "a.png")]);
+    await to(null);
+    expect(document.querySelector(".attach-note")).toBeNull();
+    dropComposers(new Set(["p"]));
+    draw();
+    await to("a");
+    expect(document.querySelector(".attach-note")!.textContent).toContain("isn't a readable PNG");
+  });
+
+  it("says on the closed thread's line that a reply is going, or got no answer", async () => {
+    const { chat, to } = await start();
+    const bar = () => document.querySelector<HTMLElement>(".thread .thread-bar[data-thread='a']")!.textContent;
+    expect(bar()).not.toContain("No answer");
+    const context = encodeReply({ id: "a", source: "message|a", from: "You", text: "Which logo?" });
+    chat.sending.set("p", [{ id: "s", at: 9, text: "Hello?", context, channel: "general" }] as never);
+    await to(null);
+    await vi.waitFor(() => expect(bar()).toContain("Sending…"));
+    chat.sending.clear();
+    chat.threads.set("p", [...events, sent("c", 7, "Hello?", { context })] as never);
+    await to(null);
+    await vi.waitFor(() => expect(bar()).toContain("No answer yet"));
+  });
+
+  it("shows a joined person that their first reply in a thread didn't go", async () => {
+    const context = encodeReply({ id: "z", source: "message|z", from: "Owner", text: "Something else" });
+    Object.assign(app.state, { role: "guest", joined: { room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0,
+      outbox: [{ id: "o", at: 9, text: "Hi", context, ack: { status: "refused", message: "No" } }] } });
+    try {
+      await start();
+      const bar = document.querySelector<HTMLElement>(".thread .thread-bar[data-thread='z']")!;
+      expect(bar.textContent).toContain("Not sent");
+      expect(document.querySelector(".thread .msg.pending")).toBeNull();
+      bar.click();
+      await flush();
+      expect(document.querySelector(".thread-panel .msg.pending")!.textContent).toContain("Hi");
+    } finally {
+      Object.assign(app.state, { role: "host", joined: undefined });
+    }
+  });
 });
