@@ -17,6 +17,7 @@ import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
+import { placeArrivals } from "./components/channelsPanel";
 import { beadLabel } from "./boardLogic";
 import { threadLinked } from "./threadLogic";
 import { oldLinks } from "./components/oldLinks";
@@ -261,7 +262,10 @@ export function watchRooms() {
     // The room first: a long chat takes seconds to read, and a request waiting on the host's
     // Approve can't wait for it, or be lost with it.
     const room = load(id, true);
-    const events = await call<ChatEvent[]>("chat_history", { id }).catch(() => null);
+    let events: ChatEvent[] | null;
+    // Read afresh after a wait for the channels, so an older copy never replaces what a poll brought.
+    do events = await call<ChatEvent[]>("chat_history", { id }).catch(() => null);
+    while (events && await placeArrivals(id, events));
     if (events && change > (chatShown.get(id) ?? 0)) {
       chatShown.set(id, change);
       replaceThread(id, events);
