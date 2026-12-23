@@ -4079,7 +4079,8 @@ impl HostRoom {
     }
 
     /// Each Viewer let in, by id and name, for the project's other people to @mention. One whose
-    /// name is an email address, or who has none, is left out: an address goes to no one.
+    /// name is an email address, or who has none, is left out: an address goes to no one. The
+    /// first `VIEWERS_SENT` go, so a crowd of them never takes the frame's room from the tasks.
     fn viewer_names(&self) -> Vec<Entry> {
         (self.room.members.iter())
             .filter(|m| m.role == RoomRole::Viewer && self.let_in(&m.id))
@@ -4089,6 +4090,7 @@ impl HostRoom {
                 id: m.id.clone(),
                 name: name.into(),
             })
+            .take(VIEWERS_SENT)
             .collect()
     }
 
@@ -7092,6 +7094,9 @@ pub struct SharedHost {
     #[serde(skip)]
     pub user: Option<String>,
 }
+
+/// How many Viewers' names go with the tasks.
+const VIEWERS_SENT: usize = 200;
 
 /// What guests are told for a person whose only name is an email address.
 const NO_NAME: &str = "Someone with no name";

@@ -10353,6 +10353,16 @@ pub(crate) mod tests {
             serde_json::json!([{"id": "m3", "name": "Lee Park"}]),
             "someone who left goes from the list"
         );
+        assert!(h.tick(&sous, true).iter().all(|f| f.kind != "beads"));
+
+        // A crowd of them never costs people the tasks they come with.
+        let long = "n".repeat(120);
+        h.room.members.extend(
+            (0..4000).map(|i| viewer(&format!("user_{i:028}"), &format!("{long} {i}"), true)),
+        );
+        let crowd = sent(&mut h);
+        assert_eq!(crowd.as_array().unwrap().len(), 200);
+        assert_eq!(crowd[1]["id"], format!("user_{:028}", 0), "first come");
     }
 
     #[test]
