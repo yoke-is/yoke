@@ -5,7 +5,7 @@
 // Handles come from who is in the project now, on each Mac: when a second Mark joins, "@Mark"
 // stops meaning either, and an older message's "@Mark" shows as plain text from then on.
 
-import { authoredMentions, mentionKey, scriptRuns, withoutShared, type Author, type Mentionable } from "./thread";
+import { authoredMentions, mentionKey, mentionSource, scriptRuns, withoutShared, type Author, type Mentionable } from "./thread";
 
 export interface Person {
   /** Their room member id, when they have one. */
@@ -96,9 +96,11 @@ export function personMentions(project: string, people: readonly Person[], taken
 export function mentionsAny(text: string, handles: readonly string[], people: readonly PersonMention[] = []): boolean {
   if (!handles.length || !text.includes("@")) return false;
   const mine = new Set(handles.map(mentionKey));
-  // The comma ends the handle, whatever follows the name.
-  const handled = spacedNameRuns(text, people).map((r) => (typeof r === "string" ? r : `@${r.mention.handle},`)).join("");
-  return authoredMentions(handled, (m) => mine.has(m)).some((m) => mine.has(m));
+  const runs = spacedNameRuns(mentionSource(text), people);
+  if (runs.some((r) => typeof r !== "string" && mine.has(mentionKey(r.mention.handle)))) return true;
+  // Another person's whole name is spent: its first word names no one else.
+  const rest = runs.map((r) => (typeof r === "string" ? r : ",")).join("");
+  return authoredMentions(rest, (m) => mine.has(m)).some((m) => mine.has(m));
 }
 
 /** What `people` answer to, to tell whether an answer read with them still stands. */

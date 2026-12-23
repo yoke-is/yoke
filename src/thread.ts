@@ -544,7 +544,7 @@ export function recipientMentions(here: Project, projects: Project[], cooksFor: 
 }
 
 /** Mask code and Markdown quote lines in place, preserving offsets and word boundaries. */
-function mentionSource(text: string): string {
+export function mentionSource(text: string): string {
   const mask = (span: string) => span.replace(/[^\r\n]/g, "\0");
   let fence: string | undefined;
   const prose = text.split("\n").map((line) => {

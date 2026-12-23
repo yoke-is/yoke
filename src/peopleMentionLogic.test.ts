@@ -158,6 +158,13 @@ describe("mentionsAny", () => {
     expect(named("@Sam Rivers can you look?", "Sam Rivera", "Sam Lee")).toEqual([]);
     // What follows the name isn't read into it.
     expect(named("@Sam Rivera-led work", "Sam Rivera", "Sam Lee")).toEqual(["Sam Rivera"]);
+    // In brackets or bold, as the chat draws it.
+    expect(named("(@Sam Rivera)", "Sam Rivera", "Sam Lee")).toEqual(["Sam Rivera"]);
+    expect(named("**@Sam Rivera** can you check?", "Sam Rivera", "Sam Lee")).toEqual(["Sam Rivera"]);
+    // A name in two scripts isn't its first word's.
+    expect(named("@Sam 李 can you look?", "Sam", "Sam 李")).toEqual(["Sam 李"]);
+    // What stands beside a name is still read.
+    expect(named("@Sam Rivera @Bo look", "Sam Rivera", "Sam Lee", "Bo")).toEqual(["Sam Rivera", "Bo"]);
     // Code and quotes name no one.
     expect(named("`@Sam Rivera` is how", "Sam Rivera", "Sam Lee")).toEqual([]);
     expect(named("> @Sam Rivera look\n\nDone", "Sam Rivera", "Sam Lee")).toEqual([]);
