@@ -85,6 +85,216 @@ it("merges main after the base PR squash-merged, keeping only the stack's own ed
   }
 });
 
+it("run again after a clean merge, finds the same work on top of main and exits 0", () => {
+  const { dir, git, baseHead } = fixture({
+    "board.ts": lines("top", "fn() {", "  a, reviewed", "  x", "  b", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom, other PR"),
+    "mock.ts": "mock, other PR\n",
+  });
+  try {
+    expect(spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env }).status).toBe(0);
+    const merged = git("rev-parse", "HEAD");
+    // Nothing is left to merge, and main's other PR (mock.ts, board.ts's last line) isn't the stack's work.
+    const again = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(again.stdout).toContain("stack-merge: checked, that merge's diff against main equals the diff against the base PR's head");
+    expect(again.status).toBe(0);
+    expect(git("rev-parse", "HEAD")).toBe(merged);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("run again after a line resolved by hand, flags that line alone, whichever line and whatever else main changed", () => {
+  const { dir, git, baseHead } = fixture({
+    "board.ts": lines("top", "fn() {", "  a, reviewed", "  x", "  b", "}", "1", "2", "3", "4", "5, theirs", "6", "7", "8", "bottom"),
+    "mock.ts": "mock, other PR\n",
+  });
+  try {
+    // The stack also edits a line that was there before the base PR, which the other PR changed too.
+    writeFileSync(join(dir, "board.ts"), lines("top", "fn() {", "  a", "  x", "  b, mine", "}", "1", "2", "3", "4", "5, mine", "6", "7", "8", "bottom"));
+    git("commit", "-qam", "stack edits 5");
+    expect(spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env }).status).toBe(1);
+    writeFileSync(join(dir, "board.ts"), lines("top", "fn() {", "  a, reviewed", "  x", "  b, mine", "}", "1", "2", "3", "4", "5, mine", "6", "7", "8", "bottom"));
+    git("add", "board.ts");
+    git("commit", "-q", "--no-edit");
+    const again = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(again.status).toBe(1);
+    expect(again.stdout).toContain("this checks the merge that brought it in");
+    expect(flaggedLines(again.stdout, dir)).toEqual(["< -5, theirs", "> -5"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("run again with commits after the merge, says they aren't part of the check", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    expect(spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env }).status).toBe(0);
+    writeFileSync(join(dir, "src/keep.ts"), "keep, later\n");
+    git("commit", "-qam", "later");
+    const again = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(again.stdout).toContain("the 1 commit(s) on your branch since that merge aren't part of this check");
+    expect(again.stdout).toContain("stack-merge: checked, that merge's diff against main equals the diff against the base PR's head");
+    expect(again.status).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The stack's own edit, and the function of the base PR a second time, as a careless resolution leaves it.
+const doubled = lines("top", "fn() {", "  a, reviewed", "  x", "  b, mine", "}", "fn() {", "  a, reviewed", "  x", "  b", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom");
+
+it("run again on a branch that merged main before the base PR landed, never passes a merge that doubled lines", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    git("switch", "-qc", "early", "main~2");
+    writeFileSync(join(dir, "src/keep.ts"), "keep, an early PR\n");
+    git("commit", "-qam", "an early PR");
+    git("switch", "-q", "main");
+    git("merge", "-q", "--no-edit", "early");
+    git("switch", "-q", "stack");
+    git("merge", "-q", "--no-edit", baseHead);
+    git("merge", "-q", "--no-edit", "early");
+    spawnSync("git", ["merge", "-q", "--no-commit", "main"], { cwd: dir, env });
+    writeFileSync(join(dir, "board.ts"), doubled);
+    git("add", "-A");
+    git("commit", "-qm", "merge main");
+    const again = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(again.stdout).not.toContain("stack-merge: checked");
+    expect(again.status).toBe(1);
+    expect(again.stdout).toContain("stack-merge: not checked:");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// With only the squash on main then, it holds the same files as the base PR's head, so a line the
+// first merge dropped is missing from both diffs of the second.
+it.each(["main", "main~1"])("merging main a second time after %s, never passes what the first merge dropped", (first) => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    expect(spawnSync("bash", [script, baseHead, first], { cwd: dir, encoding: "utf8", env }).status).toBe(0);
+    git("checkout", "-q", "main", "--", "board.ts");
+    git("commit", "-q", "--amend", "--no-edit");
+    git("switch", "-q", "main");
+    writeFileSync(join(dir, "src/keep.ts"), "keep, a third PR\n");
+    git("commit", "-qam", "a third PR");
+    git("switch", "-q", "stack");
+    for (const run of ["the merge", "again"]) {
+      const { status, stdout } = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+      expect(stdout, run).toContain("not checked: your branch already held commits of main that the base PR's head lacks");
+      expect(status, run).toBe(1);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("never passes a branch that dropped the stack's edit with no merge of this main to check", () => {
+  const ways: Record<string, (git: (...args: string[]) => string) => string> = {
+    "rebased onto main": (git) => (git("reset", "-q", "--hard", "main"), "main"),
+    "the stack merged into main": (git) => (git("switch", "-qC", "stack2", "main"), git("merge", "-q", "-s", "ours", "--no-edit", "stack"), "main"),
+    // It holds the same files as the base PR's head, so both diffs are equal whatever the branch lost.
+    "a main older than the one it holds": (git) => (git("merge", "-q", "-s", "ours", "--no-edit", "main"), git("checkout", "-q", "main", "--", "."), git("commit", "-qm", "drop"), "main~1"),
+  };
+  for (const [way, make] of Object.entries(ways)) {
+    const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+    try {
+      git("merge", "-q", "--no-edit", baseHead);
+      const main = make(git);
+      writeFileSync(join(dir, "own.ts"), "own\n");
+      git("add", "own.ts");
+      git("commit", "-qm", "own work");
+      const run = spawnSync("bash", [script, baseHead, main], { cwd: dir, encoding: "utf8", env });
+      expect(run.stdout, way).toContain("stack-merge: not checked:");
+      expect(run.stdout, way).not.toContain("stack-merge: checked");
+      expect(run.status, way).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+it("run again after main was merged by hand without the base PR's review fix, never passes the merge that lost it", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    spawnSync("git", ["merge", "-q", "--no-commit", "main"], { cwd: dir, env });
+    git("checkout", "-q", "stack", "--", "board.ts");
+    git("commit", "-qm", "merge main, keeping the stack's board.ts");
+    git("merge", "-q", "-s", "ours", "--no-edit", baseHead);
+    expect(readFileSync(join(dir, "board.ts"), "utf8")).not.toContain("reviewed");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).toContain("not checked: your branch didn't hold the base PR's last head before it merged main");
+    expect(run.status).toBe(1);
+    // The diff it says to read shows the lost fix.
+    const [, ...read] = run.stdout.split("\n").find((l) => l.startsWith("  git diff "))!.trim().split(" ");
+    expect(git(...read)).toContain("-  a, reviewed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("run again after a binary file clash was resolved with the stack's copy, flags the file", () => {
+  const { dir, git, baseHead } = fixture({ "icon.bin": "main\0icon\n" }, "  a", { "icon.bin": "base\0icon\n" });
+  try {
+    writeFileSync(join(dir, "icon.bin"), "stack\0icon\n");
+    git("add", "icon.bin");
+    git("commit", "-qm", "stack's icon");
+    expect(spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env }).status).toBe(1);
+    git("checkout", "-q", "--ours", "--", "icon.bin");
+    git("add", "icon.bin");
+    git("commit", "-q", "--no-edit");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).toContain("this checks the merge that brought it in");
+    expect(run.stdout).not.toContain("stack-merge: checked");
+    expect(run.status).toBe(1);
+    expect(flaggedLines(run.stdout, dir)).not.toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("never takes an earlier merge of main that dropped the stack's work for its copy of the base PR's head", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    git("switch", "-qC", "stack", "main~2");
+    git("commit", "-q", "--allow-empty", "-m", "so the copies get SHAs of their own");
+    git("cherry-pick", `${baseHead}~1`, baseHead);
+    writeFileSync(join(dir, "own.ts"), "own\n");
+    git("add", "own.ts");
+    git("commit", "-qm", "own work");
+    git("merge", "-q", "--no-edit", "-X", "theirs", "main~1");
+    git("rm", "-q", "own.ts");
+    git("commit", "-q", "--amend", "--no-edit");
+    expect(git("diff", baseHead, "HEAD")).toBe("");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).toContain("your branch holds a copy of the base PR's last head");
+    expect(run.stdout).toContain("stack-merge: not checked:");
+    expect(run.status).toBe(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("never says a branch's work matches because of a sibling that brought main in with work of its own", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    // The sibling's own merge of main is a clean one, but it isn't the stack's.
+    git("switch", "-qc", "sibling", baseHead);
+    git("merge", "-q", "-X", "theirs", "--no-edit", "main");
+    writeFileSync(join(dir, "sibling.ts"), "sibling\n");
+    git("add", "sibling.ts");
+    git("commit", "-qm", "sibling work");
+    git("switch", "-q", "stack");
+    git("merge", "-q", "--no-edit", baseHead);
+    git("merge", "-q", "-X", "ours", "--no-edit", "sibling");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).not.toContain("stack-merge: checked");
+    expect(run.status).toBe(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("re-merges a file git merged with no conflict but with the base PR's lines twice", () => {
   const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
@@ -474,6 +684,8 @@ it.each(["at main", "past an earlier merge of main"])("says the message went unu
     const before = git("rev-parse", "HEAD");
     const run = spawnSync("bash", [script, "-m", "Catch up with main", base, "main"], { cwd: dir, encoding: "utf8", env });
     expect(run.stdout).toContain("main is already in your branch, so the message you passed went unused");
+    // Level with main, there is no merge to check.
+    expect(run.status).toBe(where === "at main" ? 1 : 0);
     expect(run.stdout).not.toContain("fast-forwarded");
     expect(git("rev-parse", "HEAD")).toBe(before);
   } finally {
