@@ -487,7 +487,7 @@ fn rollback_reason(status: u16, error: &str) -> String {
         (402, _) => {
             "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.".into()
         }
-        (404, _) => "This preview isn't live, so there's nothing to roll back.".into(),
+        (404, _) => "This preview isn't live for the account you're logged in with. If another account deployed it, log in with that one to roll it back.".into(),
         (409, _) => "There's no earlier upload to roll back to.".into(),
         (429, _) => "Too many requests at once. Wait a minute and try again.".into(),
         (503, _) => "Deploys are switched off right now. Try again later.".into(),
@@ -3328,7 +3328,7 @@ pub(crate) mod tests {
             .starts_with("POST /api/deploys/01PROJECT/rollback "));
         for want in [
             "There's no earlier upload to roll back to.",
-            "This preview isn't live, so there's nothing to roll back.",
+            "This preview isn't live for the account you're logged in with. If another account deployed it, log in with that one to roll it back.",
             "Deploys are switched off for this account. Ask for help at yoke.is/support.",
             "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.",
         ] {

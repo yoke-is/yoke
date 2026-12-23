@@ -39,33 +39,6 @@ pub enum LocalUser {
 
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
-const NOT_SET_UP: &str = "Yoke sign-in isn't set up";
-
-/// Why there is no access token, as far as what the person can do about it differs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoToken {
-    SignedOut,
-    /// This build has no sign-in settings.
-    NotSetUp,
-    /// The sign-in couldn't be read from the Keychain or saved there.
-    Keychain,
-    /// Clerk couldn't be reached, or gave no usable answer.
-    Unchecked,
-}
-
-/// Which `NoToken` an `access_token` error's words say.
-pub fn no_token(error: &str) -> NoToken {
-    if error == SIGNED_OUT {
-        NoToken::SignedOut
-    } else if error.starts_with(NOT_SET_UP) {
-        NoToken::NotSetUp
-    } else if error.contains("Keychain") {
-        NoToken::Keychain
-    } else {
-        NoToken::Unchecked
-    }
-}
-
 /// Sign out when the Keychain won't let go of the saved sign-in.
 pub const SIGN_OUT_KEPT: &str =
     "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
@@ -93,6 +66,33 @@ impl std::fmt::Display for AuthError {
             AuthError::Failed(why) => write!(f, "sign-in failed: {why}"),
             AuthError::Account(why) => f.write_str(why),
         }
+    }
+}
+
+const NOT_SET_UP: &str = "Yoke sign-in isn't set up";
+
+/// Why there is no access token, as far as what the person can do about it differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoToken {
+    SignedOut,
+    /// This build has no sign-in settings.
+    NotSetUp,
+    /// The sign-in couldn't be read from the Keychain or saved there.
+    Keychain,
+    /// Clerk couldn't be reached, or gave no usable answer.
+    Unchecked,
+}
+
+/// Which `NoToken` an `access_token` error's words say.
+pub fn no_token(error: &str) -> NoToken {
+    if error == SIGNED_OUT {
+        NoToken::SignedOut
+    } else if error.starts_with(NOT_SET_UP) {
+        NoToken::NotSetUp
+    } else if error.contains("Keychain") {
+        NoToken::Keychain
+    } else {
+        NoToken::Unchecked
     }
 }
 

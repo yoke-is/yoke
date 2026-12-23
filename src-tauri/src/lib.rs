@@ -11791,6 +11791,14 @@ mod tests {
         );
         let named = (entry.account.as_deref(), entry.by.as_deref());
         assert_eq!(named, (Some("user_a"), None));
+        // A token that doesn't say whose it is names nobody.
+        let now = std::sync::Arc::new(std::sync::Mutex::new(Ok("test-token".into())));
+        let (entry, _) = deploy_named(
+            &now,
+            std::sync::Arc::new(|| Some(("user_a".into(), "Ana".into()))),
+        );
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!((entry.account, entry.by), (None, None));
     }
 
     #[test]
