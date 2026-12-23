@@ -125,6 +125,15 @@ it.each([
   const el = boardView(p, b.call as never, false);
   await vi.waitFor(() => expect(el.querySelector(".board-state")?.textContent).toContain(says));
   expect(el.querySelector(".board-state button")?.textContent).toBe(says === "Loading tasks…" ? undefined : "Try again");
+  // The next draws follow what changed, though each read is refused in the same words.
+  const now = (change: object) => {
+    Object.assign(state.joined!, change);
+    boardView(p, b.call as never, false);
+    return el.querySelector(".board-state")?.textContent;
+  };
+  expect(now({ admitted: true, connected: true, host_online: true })).toContain("Loading tasks…");
+  expect(now({ host_online: false })).toContain("Can't read this project's tasks.");
+  expect(now({ host_online: true })).toContain("Loading tasks…");
 });
 
 it("a task opened again shows its last copy while a 45 s read runs, and keeps it if the read fails", async () => {
