@@ -1,6 +1,6 @@
 # Automatic staffing
 
-In Settings → Automatic staffing, turn on **Add agents for ready work and retire idle agents Yoke added**. It is off on existing and new installs until you choose it. Your Autonomy setting must allow medium-risk actions. Global Stop pauses it, and people invited to your projects never run it.
+**Add agents for ready work and retire idle agents Yoke added**, in Settings → Automatic staffing, is on by default, for every project on your Macs. Turn it off there and it stays off. An install from before it was on by default is switched on too, unless Yoke's records show staffing had been on and was turned off. Your Autonomy setting must allow medium-risk actions. Global Stop pauses it, and people invited to your projects never run it.
 
 Yoke samples configured Macs once every five minutes through their existing connections. It counts **all agents in all running swarms on that Mac**, including swarms outside the project list, before adding anyone. Each Mac's budget is:
 

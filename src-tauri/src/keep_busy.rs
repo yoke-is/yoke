@@ -6,7 +6,7 @@
 //!   (`preamble::pull_next`), which claims the first task it can take and queues it to that agent.
 //! - `backlog-drain`, every 30 minutes: while the work order has a task and the Mac has room, the
 //!   Concierge gets one ticket with the counts and the held agents, to route what the claim leaves
-//!   to it. It starts no agents: adding them is automatic staffing's, when the person turned it on.
+//!   to it. It starts no agents: adding them is automatic staffing's, unless the person turned it off.
 //!
 //! Both read only `bd` and the swarm's status, and exit 0 when they have news, since the swarm
 //! pauses a command schedule after three failures in a row, and say nothing when the Mac has no

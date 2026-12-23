@@ -3,7 +3,7 @@ import { autoRetire } from "./agents";
 import { settingsHelp } from "./settingsDetails";
 
 interface Staffing { enabled: boolean; note: string; last: unknown | null; pending: unknown | null }
-/** Staffing is opt-in; failed requests reload the backend before showing a saved preference. */
+/** Staffing is on until the person turns it off; failed requests reload the backend before showing a saved preference. */
 export function autoscaleSection(call: Call): HTMLElement {
   const section = document.createElement("section");
   const title = document.createElement("h2"); title.textContent = "Automatic staffing";
@@ -36,7 +36,7 @@ export function autoscaleSection(call: Call): HTMLElement {
   enabled.addEventListener("change", () => { void run("autoscale_set", { enabled: enabled.checked }); });
   undo.addEventListener("click", () => { void run("autoscale_undo"); });
   refresh.addEventListener("click", () => { void run("autoscale_state"); });
-  section.append(title, label, settingsHelp("Across your Macs, Yoke mixes signed-in Codex and Claude agents within each Mac's CPU and memory budget. It changes one agent at a time, waits ten idle minutes before retiring its own agents, and leaves your other agents alone. Stop pauses staffing. Autonomy must allow medium-risk actions. Undo switches staffing off; a busy or kept agent cannot be retired."), note, undo, refresh);
+  section.append(title, label, settingsHelp("On by default. Across your Macs, Yoke mixes signed-in Codex and Claude agents within each Mac's CPU and memory budget. It changes one agent at a time, waits ten idle minutes before retiring its own agents, and leaves your other agents alone. Stop pauses staffing. Autonomy must allow medium-risk actions. Undo switches staffing off; a busy or kept agent cannot be retired."), note, undo, refresh);
   void run("autoscale_state");
   return section;
 }

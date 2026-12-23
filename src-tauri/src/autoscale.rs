@@ -1,4 +1,5 @@
-//! Opt-in staffing, bounded once per host and never interrupting a working agent.
+//! Staffing, on unless the person turns it off: bounded once per host and never interrupting a
+//! working agent.
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::reply_review;
 use crate::store::{self, Project};
@@ -28,6 +29,7 @@ change files unless a question asks you to. When nothing is asked, stay idle.\n"
 /// every agent runs before claiming a task (`crate::preamble::ROOM_OK`), CPU under 85% busy.
 const HIRE_IDLE_CPU: f64 = 100.0 - crate::preamble::ROOM_MAX_BUSY_CPU;
 const FILE: &str = "autoscaler.json";
+const LOG: &str = "autoscaler-actions.jsonl";
 type ReadinessCache = BTreeMap<String, (Instant, bool)>;
 static READINESS: LazyLock<Mutex<ReadinessCache>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 fn cached_readiness(key: String, check: impl FnOnce() -> bool) -> bool {
@@ -69,6 +71,9 @@ pub struct Managed {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct State {
     pub enabled: bool,
+    /// The person set the switch, or turned it off with Undo. Until then staffing is on.
+    #[serde(default)]
+    chosen: bool,
     pub note: String,
     pub last: Option<Change>,
     pub pending: Option<Change>,
@@ -787,9 +792,31 @@ impl Runner {
         }
     }
     pub(crate) fn state(&self) -> Result<State> {
-        store::read_json(&self.dir.join(FILE))
-            .map(|s| s.unwrap_or_default())
-            .map_err(|e| e.to_string())
+        let saved: Option<State> =
+            store::read_json(&self.dir.join(FILE)).map_err(|e| e.to_string())?;
+        let mut s = saved.unwrap_or_default();
+        if !s.enabled && !s.chosen {
+            s.chosen = self.was_on(&s);
+            s.enabled = !s.chosen;
+        }
+        Ok(s)
+    }
+    /// Whether staffing was ever on, for a file from before `chosen` was kept: that Yoke saved
+    /// `enabled: false` for everyone it kept a researcher for, touched or not. It made any other
+    /// change only while on, so one means the person turned it off since. A log that can't be
+    /// read counts as one.
+    fn was_on(&self, s: &State) -> bool {
+        let managed = s.managed.iter().map(|m| &m.change);
+        if s.last.iter().chain(managed).any(|c| !c.researcher) {
+            return true;
+        }
+        match std::fs::read_to_string(self.dir.join(LOG)) {
+            Ok(log) => log.lines().any(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .map_or(true, |v| v["change"]["researcher"] != true)
+            }),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
     }
     fn save(&self, state: &State) -> Result<()> {
         store::write_json(&self.dir.join(FILE), state).map_err(|e| e.to_string())
@@ -798,6 +825,7 @@ impl Runner {
         let _lock = self.lock.lock().map_err(|e| e.to_string())?;
         let mut s = self.state()?;
         s.enabled = enabled;
+        s.chosen = true;
         if !enabled && !self.inflight.load(Ordering::SeqCst) {
             s.pending = None;
         }
@@ -815,7 +843,7 @@ impl Runner {
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.dir.join("autoscaler-actions.jsonl"))
+            .open(self.dir.join(LOG))
             .map_err(|e| e.to_string())?;
         writeln!(
             f,
@@ -1018,6 +1046,7 @@ impl Runner {
             let _lock = self.lock.lock().map_err(|e| e.to_string())?;
             let mut state = self.state()?;
             state.enabled = false;
+            state.chosen = true;
             self.save(&state)?;
             if state.pending.is_some() {
                 return Err(
@@ -1816,6 +1845,7 @@ mod tests {
             fail: true,
             calls: Default::default(),
         };
+        r.set(false).unwrap();
         r.tick(&w, 100).unwrap();
         assert!(w.calls.borrow().is_empty());
         r.set(true).unwrap();
@@ -2830,6 +2860,7 @@ mod tests {
         }
         let d = tempfile::tempdir().unwrap();
         let r = Runner::new(d.path());
+        r.set(false).unwrap();
         let w = Leading(Fake {
             paused: std::cell::Cell::new(true),
             fail: false,
@@ -2950,6 +2981,7 @@ mod tests {
             paused: &|| false,
         };
         // Staffing is off: the researcher pool runs anyway.
+        r.set(false).unwrap();
         assert!(r.apply(&live, &mut State::default(), c.clone()).unwrap());
         let calls = rig.calls();
         assert!(calls.iter().any(|args| args.iter().any(|arg| arg == "hire")
@@ -3503,10 +3535,75 @@ mod tests {
         assert_eq!(ready(&[split]), 1);
     }
     #[test]
-    fn disabled_by_default_and_off_acknowledges_but_does_not_repeat_uncertain_action() {
+    fn a_new_install_staffs_by_default_and_turning_it_off_lasts() {
+        let d = tempfile::tempdir().unwrap();
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        Runner::new(d.path()).tick(&w, 100).unwrap();
+        assert_eq!(w.calls.borrow().len(), 1, "it hired without being asked");
+        assert!(Runner::new(d.path()).state().unwrap().enabled);
+
+        // Off before anything was added or logged: only the saved choice says so.
+        let d = tempfile::tempdir().unwrap();
+        w.calls.borrow_mut().clear();
+        Runner::new(d.path()).set(false).unwrap();
+        Runner::new(d.path()).tick(&w, 100).unwrap();
+        Runner::new(d.path()).keep(BTreeSet::new()).unwrap();
+        assert!(!Runner::new(d.path()).state().unwrap().enabled);
+        assert!(w.calls.borrow().is_empty());
+
+        // Undo turns it off too, even of a researcher, which is kept with staffing on or off.
         let d = tempfile::tempdir().unwrap();
         let r = Runner::new(d.path());
+        let mut s = r.state().unwrap();
+        s.last = Some(Change {
+            researcher: true,
+            ..pick(&mut State::default(), &[host()], 0).unwrap()
+        });
+        r.save(&s).unwrap();
+        assert!(r.undo(&w, 100).is_err(), "the agent is gone");
         assert!(!r.state().unwrap().enabled);
+    }
+    #[test]
+    fn a_file_from_before_the_default_is_on_unless_staffing_was_turned_off() {
+        // What v0.1.33 saved every minute with the switch never touched.
+        const OFF: &str = r#"{"enabled":false,"note":"Added researcher-1 (codex)","last":LAST,"pending":null,"kept":[],"managed":[],"idle_since":{},"changed":{"local":100},"observed":100}"#;
+        const RESEARCHER: &str = r#"{"project":"p","host":"local","name":"researcher-1","backend":"codex","hire":true,"work":false,"reviewer":false,"researcher":true,"owner_since":null,"at":100}"#;
+        const BUILDER: &str = r#"{"project":"p","host":"local","name":"Atlas","backend":"codex","hire":true,"work":false,"reviewer":false,"owner_since":null,"at":90}"#;
+        let logged = |c: &str| format!("{{\"change\":{c},\"outcome\":\"confirmed\"}}\n");
+        let enabled = |last: &str, log: Option<String>| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join(FILE), OFF.replace("LAST", last)).unwrap();
+            if let Some(log) = log {
+                std::fs::write(d.path().join(LOG), log).unwrap();
+            }
+            let r = Runner::new(d.path());
+            let first = r.state().unwrap().enabled;
+            // Saved again, as every pass does, it reads the same.
+            r.keep(BTreeSet::new()).unwrap();
+            assert_eq!(r.state().unwrap().enabled, first);
+            first
+        };
+        assert!(enabled("null", None), "never touched, nothing added");
+        assert!(
+            enabled(RESEARCHER, Some(logged(RESEARCHER))),
+            "never touched, with the researcher Yoke keeps"
+        );
+        let both = logged(BUILDER) + &logged(RESEARCHER);
+        assert!(!enabled(RESEARCHER, Some(both)), "a build agent was added");
+        assert!(
+            !enabled(BUILDER, None),
+            "the latest change was a build agent"
+        );
+        assert!(!enabled("null", Some("{".into())), "a log it can't read");
+    }
+    #[test]
+    fn off_acknowledges_but_does_not_repeat_uncertain_action() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
         let mut s = r.set(true).unwrap();
         s.pending = Some(pick(&mut State::default(), &[host()], 0).unwrap());
         r.save(&s).unwrap();

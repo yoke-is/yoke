@@ -4,7 +4,13 @@ import { autoscaleSection } from "./autoscale";
 vi.mock("./agents", () => ({ autoRetire: { kept: new Set<string>() } }));
 const flush = () => new Promise(r => setTimeout(r, 0));
 describe("automatic staffing settings", () => {
-  it("persists the opt-in and Undo switches it off", async () => {
+  it("says it is on by default", async () => {
+    const el = autoscaleSection(vi.fn(async () => ({ enabled: true, note: "", last: null, pending: null })) as never); await flush();
+    expect(el.querySelector("input")!.checked).toBe(true);
+    expect(el.textContent).toContain("On by default. Across your Macs");
+    expect(el.querySelector("[role=status]")!.textContent).toBe("Automatic staffing is on. It waits for ready work and spare capacity.");
+  });
+  it("saves turning it on, and Undo switches it off", async () => {
     let enabled = false;
     const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "autoscale_set") enabled = !!args?.enabled;

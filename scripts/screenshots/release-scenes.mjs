@@ -1029,9 +1029,9 @@ export const SCENES = {
     },
   },
   'automatic-staffing': {
-    alt: 'Settings → Automatic staffing, turned on',
+    alt: 'Settings → Automatic staffing, on',
     steps: [
-      { text: 'Turn it on, and Yoke adds agents when tasks are ready and a Mac has room.', at: '[data-release-frame] input[type=checkbox]' },
+      { text: 'While it’s on, Yoke adds agents when tasks are ready and a Mac has room.', at: '[data-release-frame] input[type=checkbox]' },
       { text: 'This line says what it did last, or why it’s paused.', at: '[data-release-frame] [role=status]' },
     ],
     run: async ({ page }) => {

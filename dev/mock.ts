@@ -3226,7 +3226,7 @@ mockIPC(async (cmd, args) => {
     case "autoscale_state":
     case "autoscale_set": {
       if (cmd === "autoscale_set") localStorage.setItem("yoke-mock-autoscale", String(a.enabled));
-      const enabled = localStorage.getItem("yoke-mock-autoscale") === "true";
+      const enabled = localStorage.getItem("yoke-mock-autoscale") !== "false";
       // As the backend: staffing that is on but paused by Stop says so.
       const note = enabled && mockStop.stopped ? "Automatic staffing is on, paused while everything is stopped." : "";
       return { enabled, note, last: null, pending: null, managed: [] };
