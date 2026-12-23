@@ -25,13 +25,17 @@ describe("what a cleanup did", () => {
   });
   it("says why nothing is cleared", () => {
     expect(cleanupStatus({ pause: "autonomy", running: false, runs: [run()] })).toBe("Off: Autonomy asks before high-risk actions.");
-    expect(cleanupStatus({ pause: "stopped", running: true, runs: [] })).toContain("everything is stopped");
+    expect(cleanupStatus({ pause: "stopped", running: false, runs: [] })).toContain("everything is stopped");
     expect(cleanupStatus({ pause: "unreadable_autonomy", running: false, runs: [] })).toContain("can't be read");
     expect(cleanupStatus({ pause: null, running: false, runs: [] })).toBe("On, once a day. It hasn't run yet.");
     expect(cleanupStatus({ pause: null, running: false, runs: [run()] })).toBe("On, once a day.");
   });
   it("says a run is under way, the first one too", () => {
     for (const runs of [[], [run()]]) expect(cleanupStatus({ pause: null, running: true, runs })).toBe("On, once a day. It is running now.");
+  });
+  it("says a run is still ending once it is paused", () => {
+    expect(cleanupStatus({ pause: "stopped", running: true, runs: [] })).toBe("Paused while everything is stopped. The run under way is still ending.");
+    expect(cleanupStatus({ pause: "autonomy", running: true, runs: [] })).toBe("Off: Autonomy asks before high-risk actions. The run under way is still ending.");
   });
   it("doesn't count what a Stop left alone", () => {
     expect(runLine(run({ cleared: [], outcome: "stopped" }), NOW)).toBe("App on this Mac, 3 h ago: stopped before it cleared a folder.");

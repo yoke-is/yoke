@@ -29,7 +29,7 @@ const PAUSED = {
 };
 
 export const cleanupStatus = (s: CleanupState): string =>
-  s.pause ? PAUSED[s.pause] : `On, once a day.${s.running ? " It is running now." : s.runs.length ? "" : " It hasn't run yet."}`;
+  s.pause ? `${PAUSED[s.pause]}${s.running ? " The run under way is still ending." : ""}` : `On, once a day.${s.running ? " It is running now." : s.runs.length ? "" : " It hasn't run yet."}`;
 
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 

@@ -1288,6 +1288,24 @@ class ProjectTest(unittest.TestCase):
             report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
         self.assertEqual(self.ended(path, report), [("error", "stopped partway: part of it may be gone")])
 
+    def test_a_stop_that_comes_once_a_folder_is_gone_still_says_it_went(self):
+        path = self.worktree("done", "app-a1b")
+        for step in ("remove_artifact", "clean"):
+            real = getattr(cleanup, step)
+            def told(*args, **more):
+                real(*args, **more)
+                raise SystemExit(1)
+            build = path / "src-tauri" / "target"
+            if not build.exists():
+                shutil.copytree(self.home / "kept", build, symlinks=True)
+            else:
+                shutil.copytree(build, self.home / "kept", symlinks=True)
+            with self.subTest(after=step), patch.object(cleanup, step, side_effect=told):
+                report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl", artifacts=["src-tauri/target"])
+                self.assertFalse(build.exists())
+                self.assertTrue(report["ended"])
+                self.assertEqual([row["action"] for row in report["items"]], ["removed"])
+
     def test_a_look_told_to_end_reports_nothing(self):
         self.worktree("done", "app-a1b")
         with patch.object(cleanup, "activity", side_effect=SystemExit(1)), self.assertRaises(SystemExit):

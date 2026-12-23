@@ -432,12 +432,15 @@ fn clean(
         )?;
         let told = Cell::new(false);
         let tried: Cell<Option<Instant>> = Cell::new(None);
+        let tell = || {
+            let sent = world.tell(&t.host, &format!(": > {}\n", stop_file(&id)));
+            told.set(sent.is_ok());
+            tried.set(Some(Instant::now()));
+        };
         // Never cancels the call, which waits for the script to put things back and say so.
         let tell_to_end = || {
             if !told.get() && tried.get().is_none_or(|at| at.elapsed() >= TELL_AGAIN) && paused() {
-                let sent = world.tell(&t.host, &format!(": > {}\n", stop_file(&id)));
-                told.set(sent.is_ok());
-                tried.set(Some(Instant::now()));
+                tell();
             }
             false
         };
@@ -464,6 +467,15 @@ fn clean(
             Ok(removed) => removed,
             Err(NoReport::Refused(e)) => return failed(run, e),
             Err(NoReport::Lost(e)) => {
+                // It may be going on there with nobody to hear of a Stop, so it is told to end
+                // whatever is stopped, for as long as it could still be at work.
+                let lost = Instant::now();
+                while !told.get() && lost.elapsed() < REMOVE {
+                    if tried.get().is_some_and(|at| at.elapsed() < TELL_AGAIN) {
+                        std::thread::sleep(TELL_AGAIN);
+                    }
+                    tell();
+                }
                 run.unconfirmed = Some(worktree);
                 return failed(run, e);
             }
@@ -1021,6 +1033,21 @@ mod tests {
             assert_eq!(run.unconfirmed.as_deref(), unconfirmed);
             assert!(run.problem.is_some() && run.cleared.is_empty());
         }
+    }
+
+    #[test]
+    fn a_removal_yoke_lost_touch_with_is_told_to_end_once_its_mac_answers() {
+        // Nobody would hear of a Stop pressed later, so it doesn't wait for one.
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&["/a", "/b"]);
+        w.targets = vec![target("box", "/p")];
+        w.answer = Some(Err("connection closed".into()));
+        w.deaf.set(1);
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(w.calls(), ["box look", "box /a"]);
+        assert_eq!(w.told.borrow().len(), 1);
+        assert!(w.told.borrow()[0].starts_with("box : > \"$HOME/.yoke/build-cleanup.stop-"));
+        assert_eq!(run_of(d.path()).unconfirmed.as_deref(), Some("/a"));
     }
 
     #[test]

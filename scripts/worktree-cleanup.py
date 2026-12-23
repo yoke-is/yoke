@@ -612,16 +612,19 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                             return measured(report)
                         removals += 1
                         deleting = True
+                        # Listed before it goes, so that being told to end can't lose what became of it.
+                        report["items"].append(item)
                         remove_artifact(artifact, info["inode"], retired, MADE_BY[name])
                         item.update(action="removed", logical_bytes=again["logical_bytes"])
                 except SystemExit as told:
-                    if not isinstance(told, Partway):
-                        item["reason"] = "stopped before anything in it was removed"
-                    elif os.path.lexists(artifact):
+                    if deleting and not os.path.lexists(artifact):
+                        item.update(action="removed", logical_bytes=again["logical_bytes"])
+                    elif isinstance(told, Partway):
                         item.update(action="error", reason="stopped partway: part of it may be gone")
                     else:
-                        item.update(action="removed", logical_bytes=again["logical_bytes"])
-                    report["items"].append(item)
+                        item["reason"] = "stopped before anything in it was removed"
+                    if not deleting:
+                        report["items"].append(item)
                     raise
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     item["reason"] = str(error)
@@ -629,8 +632,9 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                         item["action"] = "error"
                     elif not isinstance(error, Kept):
                         item["unchecked"] = True
-                report["items"].append(item)
-                if deleting:
+                if not deleting:
+                    report["items"].append(item)
+                else:
                     try:
                         record(manifest, {**item, "head": tree["head"], "at": int(time.time())})
                     except OSError as error:
@@ -795,19 +799,16 @@ def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=No
             if not repos or only is None:
                 report["failed"] += unread
             for repo, name, _ in repos:
-                items = []
+                before = len(report["items"])
                 try:
                     put_back(repo, manifest)
-                    part = clean(ProjectReader(folder, repo, name, swarms), apply, most=most, manifest=manifest, only=only, artifacts=artifacts, stop=stop, items=items)
-                except SystemExit:
-                    report["items"] += items
-                    raise
+                    part = clean(ProjectReader(folder, repo, name, swarms), apply, most=most, manifest=manifest, only=only, artifacts=artifacts, stop=stop, items=report["items"])
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     report["failed"].append(f"{name}: {error}")
                     continue
-                most -= sum(row["action"] in ("would-remove", "removed") for row in part["items"])
-                report["items"] += part["items"]
-                if part["items"] or "stopped" in part:
+                mine = report["items"][before:]
+                most -= sum(row["action"] in ("would-remove", "removed") for row in mine)
+                if mine or "stopped" in part:
                     report.update({key: part[key] for key in ("free_bytes", "stopped") if key in part})
                 if "stopped" in part or most < 1:
                     break

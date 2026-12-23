@@ -20,7 +20,8 @@ another Mac it may finish. A look removes nothing; the only thing it can change 
 removal, as below. A removal under way is told to end, on another Mac too. If it is still checking, the
 folder is put back whole. If files were already going, it stops there: what is left is put back, and
 Settings names the worktree. The next run after Resume checks that folder again like any other. A Mac
-that can't be reached can't be told: Yoke keeps trying while the removal goes on.
+that can't be reached can't be told, so the removal there goes on until it can: Yoke keeps trying for up
+to an hour. When Yoke loses touch with a removal, it tells it to end whether or not Stop was pressed.
 
 ## What goes
 
