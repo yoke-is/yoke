@@ -201,8 +201,9 @@ pub fn redact(text: &str) -> String {
     out
 }
 
-/// The groups a shape in [`LABELLED`] names its value with; `o` follows an option.
-const GROUPS: [&str; 6] = ["u", "v", "w", "x", "y", "o"];
+/// The groups a shape in [`LABELLED`] names its value with; `o` follows an option, and
+/// `p` follows "the password is".
+const GROUPS: [&str; 7] = ["u", "v", "w", "x", "y", "o", "p"];
 /// What follows an option when it is only written about: "the --token option".
 const PROSE: [&str; 17] = [
     "a",
@@ -223,6 +224,16 @@ const PROSE: [&str; 17] = [
     "value",
     "with",
 ];
+/// What follows "the password is" when a sentence goes on. Any other word there is taken for the
+/// password, so one people do use as a password ("secret", "correct") isn't here.
+const SENTENCE: &str = "
+    a about against allowed already also always an and any asked at available being below blank
+    by case-sensitive changed checked copied created empty encrypted entered expired expiring for
+    from generated given good handled hashed hidden in incorrect invalid it kept left loaded
+    longer masked missing needed never no not of off ok okay on only optional or out passed
+    printed read redacted refused rejected required reset revoked rotated safe saved sent set
+    shared shown still stored that the there this to too typed typically unchanged unknown unset
+    used valid what when where wrong yours";
 /// What [`redact_for_memory`] hides by its shape: a labelled value, a sign-in in a link, a
 /// header or option that carries one, and a link that opens something for whoever holds it. The
 /// value is the group with a name in [`GROUPS`], else the match.
@@ -243,7 +254,10 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         &format!("(?i)(?:{label}){sep}{value}"),
         // `PWD=/folder` is where a shell is.
         r#"(?i)(?:\b|_)pwd["']?\s*(?::=|=>|=|:)\s*["']?(?P<v>[^\s"'/~=>][^\s"']*)"#,
-        r#"(?i)\b(?:password|passcode|passphrase|api key|secret key|access token)\s+(?:is|was)\s*:?\s*["'`*]*(?P<v>(?:[^\s"'`*]|\*+[^\s"'`*])*[0-9!@#$%^&](?:[^\s"'`*]|\*+[^\s"'`*])*)"#,
+        // `the password is x`, `the API key was changed to x`; `c` is a colon.
+        &format!(
+            r#"(?i)\b(?:password|passcode|passphrase|api key|secret key|access token)\s+(?:is|was)\b\s*(?P<c>:)?\s*(?:(?:now|still|currently|just|set\s+to|changed\s+to|reset\s+to)\s+)*\**(?:{quoted}|["'`*]*(?P<p>(?:[^\s"'`*]|\*+[^\s"'`*])+(?:["'`][^\s"'`*,;]+)*))"#
+        ),
         &format!(
             r#"(?i)--(?:password|passwd|token|secret|api-?key)\s+(?:{quoted}|(?P<o>[^\s"'`-]\S*))"#
         ),
@@ -327,6 +341,16 @@ pub fn redact_for_memory(text: &str) -> String {
             if c.name("o").is_some_and(|o| {
                 PROSE.contains(&o.as_str().trim_end_matches(|c: char| !c.is_alphanumeric()))
             }) {
+                continue;
+            }
+            // "The password is required." goes on with a sentence, not a password.
+            if c.name("c").is_none()
+                && c.name("p").is_some_and(|p| {
+                    let ends = |c: char| ".,;:?)]…—_\"'`".contains(c);
+                    let word = p.as_str().trim_matches(ends).to_lowercase();
+                    word.is_empty() || SENTENCE.split_whitespace().any(|w| w == word)
+                })
+            {
                 continue;
             }
             // `docker run -u 1000:1000` and `-u node:node` name a user and a group.
@@ -546,6 +570,31 @@ mod tests {
             let out = redact_for_memory(text);
             assert!(!out.contains("hunter2"), "{text} -> {out}");
         }
+        for text in [
+            "the password is swordfish",
+            "The password is Swordfish.",
+            "the passcode was swordfish, then log in",
+            "my passphrase is: swordfish",
+            "the password is \"swordfish\"",
+            "the password is 'blue swordfish'",
+            "the password is **`swordfish`**",
+            "the password is ab\"swordfish",
+            "the password is now swordfish",
+            "the password was changed to swordfish",
+            "the api key is swordfish",
+            "the access token is swordfish",
+        ] {
+            let out = redact_for_memory(text);
+            assert!(
+                out.contains(MARKER) && !out.to_lowercase().contains("swordfish"),
+                "{text} -> {out}"
+            );
+        }
+        // A colon or quotes name the value, even one that is an ordinary word.
+        for text in ["the password is: required", "the password is \"required\""] {
+            let out = redact_for_memory(text);
+            assert!(!out.contains("required"), "{text} -> {out}");
+        }
         let hex = "9f86d081884c7d65".repeat(4);
         for link in [
             format!("https://yoke.is/preview/site#link={hex}"),
@@ -606,6 +655,10 @@ mod tests {
             "`--token option`, the --token option? and the --secret parameter;",
             "open -u https://example.com/a and useOAuth2PKCEFlowWithS256",
             "the password is **required**",
+            "The password is wrong, and the API key is not set.",
+            "the access token is expired; the password was changed and sent",
+            "the password isn't saved, and the password is.",
+            "the passphrase is stored in the Keychain and the password is never sent",
             "base64EncodeSha256Digest and sha256WithRsa2048Signature",
             "a_long_snake_case_function_name_that_keeps_every_word_readable_v2",
         ] {
