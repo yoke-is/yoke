@@ -1640,6 +1640,23 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_task_list_read_waits_its_turn() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/");
+        let dir = rig.bridge.store().dir().to_path_buf();
+        rig.kitchen_cases("  list) echo x >> \"$(dirname \"$0\")/lists\"; exit 1 ;;");
+        let Rig { dir: d, bridge } = rig;
+        let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
+        lock(&facts.kept).insert(p.id.clone(), Kept::default());
+        let lists = || std::fs::read_to_string(d.path().join("lists")).unwrap_or_default();
+        facts.read(&p);
+        let ran = lists();
+        assert!(!ran.is_empty() && facts.kept(&p.id).unwrap().tasks.is_none());
+        facts.read(&p);
+        assert_eq!(lists(), ran, "not read again yet");
+    }
+
+    #[test]
     fn a_message_asked_again_after_a_day_is_waited_for_again() {
         let d = tempfile::tempdir().unwrap();
         let facts = facts_in(d.path());
