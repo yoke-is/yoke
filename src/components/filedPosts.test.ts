@@ -45,6 +45,7 @@ it("links Filed as to the later explanatory post and opens its own channel", asy
   const link = document.querySelector<HTMLButtonElement>(".filed .filed-post-link");
   expect(link, "the task pills need their explanatory post").not.toBeNull();
   expect(document.querySelector(".filed")?.textContent).toContain("#General");
+  expect(link!.getAttribute("aria-label")).toContain(link!.textContent);
   link!.click();
   await vi.waitFor(() => expect(panel.currentChannel("p")).toBe("general"));
   expect(document.querySelector('[data-msg="follow#0"].shown')?.textContent).toContain("explains the requested change");

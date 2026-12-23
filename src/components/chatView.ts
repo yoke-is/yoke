@@ -1507,7 +1507,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         showInChat(p.id, key);
       });
       link.classList.add("filed-post-link");
-      link.title = `Read the follow-up in ${tag}`;
+      link.title = `${link.textContent}. Read the follow-up in ${tag}`;
       link.setAttribute("aria-label", link.title);
       line.append(` · Follow-up in ${tag} `, link);
     }
