@@ -512,43 +512,44 @@ pub(crate) fn quote_basis(text: &str) -> String {
             });
             continue;
         }
-        let replace_links = |part: &str| {
-            links
-                .replace_all(part, |c: &regex::Captures<'_>| {
-                    let (label, dest) = (&c[1], &c[2]);
-                    if crate::links::is_web_url(dest) {
-                        if label == dest || format!("https://{label}") == dest {
-                            label.to_string()
-                        } else {
-                            format!("{label} ({dest})")
-                        }
-                    } else {
-                        let path = dest.split('#').next().unwrap_or(dest).to_ascii_lowercase();
-                        if !path.contains(':')
-                            && [".md", ".markdown", ".txt"]
-                                .iter()
-                                .any(|suffix| path.ends_with(suffix))
-                        {
-                            label.to_string()
-                        } else {
-                            c[0].to_string()
-                        }
-                    }
-                })
-                .into_owned()
-        };
-        let mut rendered = String::new();
-        let mut from = 0;
-        let mut runs = ticks.find_iter(line);
+        let mut code = Vec::new();
+        let tick_runs: Vec<_> = ticks.find_iter(line).collect();
+        let mut runs = tick_runs.iter();
         while let Some(open) = runs.next() {
-            if let Some(close) = runs.find(|close| close.len() == open.len()) {
-                rendered.push_str(&replace_links(&line[from..open.start()]));
-                rendered.push_str(&line[open.start()..close.end()]);
-                from = close.end();
+            let mut probe = runs.clone();
+            if let Some(close) = probe.find(|close| close.len() == open.len()) {
+                code.push(open.start()..close.end());
+                runs = probe;
             }
         }
-        rendered.push_str(&replace_links(&line[from..]));
-        let line = rendered;
+        // A link can wrap code in its label; only its opening decides whether it is literal.
+        let line = links
+            .replace_all(line, |c: &regex::Captures<'_>| {
+                let all = c.get(0).unwrap();
+                if code.iter().any(|range| range.contains(&all.start())) {
+                    return all.as_str().to_string();
+                }
+                let (label, dest) = (&c[1], &c[2]);
+                if crate::links::is_web_url(dest) {
+                    if label == dest || format!("https://{label}") == dest {
+                        label.to_string()
+                    } else {
+                        format!("{label} ({dest})")
+                    }
+                } else {
+                    let path = dest.split('#').next().unwrap_or(dest).to_ascii_lowercase();
+                    if !path.contains(':')
+                        && [".md", ".markdown", ".txt"]
+                            .iter()
+                            .any(|suffix| path.ends_with(suffix))
+                    {
+                        label.to_string()
+                    } else {
+                        c[0].to_string()
+                    }
+                }
+            })
+            .into_owned();
         if let Some(c) = numbered.captures(&line) {
             let number = next_number.unwrap_or_else(|| c[1].parse::<u64>().unwrap());
             next_number = Some(number + 1);

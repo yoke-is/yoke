@@ -64,5 +64,17 @@
     "stored": "Use `[literal](docs/literal.md)` and [task-ex1](docs/plan.md) now",
     "preview": "Use [literal](docs/literal.md) and task-ex1 now",
     "words": "task-ex1"
+  },
+  {
+    "name": "code-labelled document link",
+    "stored": "See [`task-ex1`](docs/plan.md) now",
+    "preview": "See task-ex1 now",
+    "words": "task-ex1"
+  },
+  {
+    "name": "stray backtick before a different code span",
+    "stored": "Stray ` then ``[literal](docs/literal.md)`` and [task-ex1](docs/plan.md) now",
+    "preview": "Stray ` then [literal](docs/literal.md) and task-ex1 now",
+    "words": "task-ex1"
   }
 ]
