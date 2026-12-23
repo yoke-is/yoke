@@ -18,6 +18,7 @@ pub mod auth;
 mod autoscale;
 pub mod bd_mirror;
 pub mod beads;
+mod block_starts;
 mod blog_share;
 pub mod bots;
 pub mod bridge;
@@ -3808,9 +3809,15 @@ async fn beads_list(
             return Ok(serde_json::to_value(beads).map_err(std::io::Error::other)?);
         };
         let (version, beads) = beads::list_since(b, &project, Some(&known))?;
+        let starts = block_starts::look(b.store().dir(), &id, beads.as_deref(), chat::now_ms());
         let mut answer = serde_json::json!({ "version": version });
         if let Some(beads) = beads {
             answer["beads"] = serde_json::to_value(beads).map_err(std::io::Error::other)?;
+        }
+        // Without them the tasks still show, only not for how long each has been blocked.
+        match starts {
+            Ok(starts) => answer["blocked_since"] = serde_json::json!(starts),
+            Err(e) => crate::applog::write(&format!("when tasks were blocked: {e}")),
         }
         Ok(answer)
     })
@@ -9095,7 +9102,8 @@ pub fn run() {
             });
         })
     };
-    // Tells the agents on a task's Informed list when it becomes blocked or done.
+    // Notes when each task's block began, and tells the agents on a task's Informed list when it
+    // becomes blocked or done.
     let informed_loop = {
         let (b, t, r) = (
             Arc::clone(&bridge),
@@ -9108,6 +9116,16 @@ pub fn run() {
             let running = || !s.is_stopped();
             if !running() {
                 return;
+            }
+            // Only this Mac's own: a remote project's list costs a `bd` run over SSH each time, so
+            // its tasks are looked at when the window reads them.
+            let projects = b.store().load_projects().ok().flatten().unwrap_or_default();
+            let read = |p: &store::Project| {
+                let here = p.is_local() && g.hosts(&p.id) && running();
+                here.then(|| beads::list_in_turn(&b, p).ok()).flatten()
+            };
+            if let Err(e) = block_starts::tick(b.store().dir(), &projects, read) {
+                applog::write(&format!("when tasks were blocked: {e}"));
             }
             if let Err(e) = task_informed::tick(&b, &t, &r, &|id| g.hosts(id), &running) {
                 applog::write(&format!("Informed agents: {e}"));
