@@ -898,6 +898,8 @@ pub struct Threads {
     held_notes: Mutex<HashSet<String>>,
     /// Held outbox posts whose sender has its note beside the file (project/file/run of posts).
     outbox_notes: Mutex<HashSet<String>>,
+    /// Names of attached sketches the Library takes only once they are sent, by their pictures.
+    sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each project on this Mac may next have its agent activity read.
@@ -939,6 +941,7 @@ impl Threads {
             looks: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
+            sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
             closed_swarms: Mutex::new(HashMap::new()),
@@ -1409,6 +1412,8 @@ impl Threads {
         by: &str,
     ) -> io::Result<Option<crate::library::Item>> {
         if !private_ids(&self.load(thread)?).is_empty() {
+            let mut names = self.sketch_names.lock().unwrap_or_else(|e| e.into_inner());
+            names.insert(path.into(), title.into());
             return Ok(None);
         }
         crate::sketch::keep_in_library(store, thread, path, title, by, now_ms())
@@ -1888,8 +1893,12 @@ impl Threads {
             let store = bridge.store();
             // One the Library took when it was attached isn't added again.
             for path in crate::sketch::sent_pictures(store.dir(), sketches) {
+                let name = {
+                    let names = self.sketch_names.lock().unwrap_or_else(|e| e.into_inner());
+                    names.get(&path).cloned().unwrap_or_default()
+                };
                 if let Err(err) =
-                    crate::sketch::keep_in_library(store, thread, &path, "", &author.name, at)
+                    crate::sketch::keep_in_library(store, thread, &path, &name, &author.name, at)
                 {
                     eprintln!("yoke: couldn't keep a sent sketch in the Library: {err}");
                 }
@@ -4002,7 +4011,10 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert_eq!(library.list().unwrap().len(), kept, "{context:?}");
+            let titles: Vec<_> = (library.list().unwrap().into_iter())
+                .map(|item| item.title)
+                .collect();
+            assert_eq!(titles, vec!["Map"; kept], "{context:?}");
         }
     }
 
