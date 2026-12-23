@@ -4270,7 +4270,8 @@ mod tests {
         // Who the file on the agents' Macs says may have a PR merged now.
         let may_merge = || {
             let snap = crate::presence::Presence::new(dir.clone()).state(0, false);
-            let file = (rig.bridge).presence_for_agents(&snap.unwrap(), std::slice::from_ref(&p));
+            let file =
+                (rig.bridge).presence_for_agents(&snap.unwrap(), std::slice::from_ref(&p), None);
             serde_json::from_str::<serde_json::Value>(&file).unwrap()["owner_merges"].clone()
         };
         let owner = serde_json::json!([crate::presence::merge_key(&p.id, "owner")]);

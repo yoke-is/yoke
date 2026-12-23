@@ -1583,6 +1583,9 @@ pub struct HostRoom {
     /// The members the relay's list, read on this connection, doesn't have as let in. None until
     /// one is read, and again once a change to who is in may have been missed.
     unlisted: Option<Vec<String>>,
+    /// Up to when the relay is known to have told us every change to who is in
+    /// (`crate::yoked::work::clock`).
+    confirmed: u64,
     /// The project's bead ids from the last beads snapshot: a guest may draw on these canvases only.
     beads: Option<std::collections::HashSet<String>>,
     /// The bead ids the last beads snapshot carried, after fitting it to a frame: what guests
@@ -1677,11 +1680,15 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
 }
 
 /// The invited Owners who count now in each open room, by its file: what [`HostRoom::save`] last
-/// published, and none once anything puts it in doubt.
-static OWNERS: std::sync::Mutex<BTreeMap<PathBuf, BTreeSet<String>>> =
-    std::sync::Mutex::new(BTreeMap::new());
+/// published, and none once anything puts it in doubt. With each, its `confirmed`.
+type Owners = BTreeMap<PathBuf, (BTreeSet<String>, u64)>;
+static OWNERS: std::sync::Mutex<Owners> = std::sync::Mutex::new(BTreeMap::new());
 
-fn owners<T>(f: impl FnOnce(&mut BTreeMap<PathBuf, BTreeSet<String>>) -> T) -> T {
+/// How long the invited Owners count after the relay last confirmed them, this Mac asleep or
+/// awake: three of the connection's pings.
+const OWNERS_FOR_MS: u64 = 60_000;
+
+fn owners<T>(f: impl FnOnce(&mut Owners) -> T) -> T {
     f(&mut OWNERS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -1694,7 +1701,12 @@ pub fn is_admitted_owner(app_dir: &Path, project: &str, member: &str) -> bool {
 
 /// The invited people [`is_admitted_owner`] says yes to.
 pub fn admitted_owners(app_dir: &Path, project: &str) -> BTreeSet<String> {
-    owners(|o| (o.get(&path(app_dir, project))).cloned()).unwrap_or_default()
+    let (ids, confirmed) =
+        owners(|o| (o.get(&path(app_dir, project))).cloned()).unwrap_or_default();
+    if crate::yoked::work::clock().saturating_sub(confirmed) > OWNERS_FOR_MS {
+        return BTreeSet::new();
+    }
+    ids
 }
 
 /// Write `room` to `path` in one step: a temp file (0600), then a rename over the old one.
@@ -1792,6 +1804,7 @@ impl HostRoom {
             closed: false,
             cut_off: false,
             unlisted: None,
+            confirmed: crate::yoked::work::clock(),
             beads: None,
             shared: None,
             canvas: Vec::new(),
@@ -1880,7 +1893,22 @@ impl HostRoom {
     /// Only after a write that worked: what isn't saved must not count.
     fn publish_owners(&self) {
         let ids = self.current_owners();
-        owners(|o| o.insert(self.path.clone(), ids));
+        owners(|o| o.insert(self.path.clone(), (ids, self.confirmed)));
+    }
+
+    /// The relay has told us every change to who is in up to `at`: when a ping it answered was
+    /// sent, or a connection it greeted was started. Not when the answer was read, which can be
+    /// after this Mac slept.
+    pub(crate) fn confirm(&mut self, at: u64) {
+        self.confirmed = at;
+        // A closed room's path may be another room's by now.
+        if !self.closed {
+            owners(|o| {
+                if let Some(e) = o.get_mut(&self.path) {
+                    e.1 = at;
+                }
+            });
+        }
     }
 
     /// Changes to who is in may be missed from here on, so no invited Owner counts until the
@@ -7395,6 +7423,18 @@ pub(crate) mod tests {
         h.lost_track();
         h.persist();
         assert!(!is("ana"));
+        h.refresh(&ana).unwrap();
+        assert!(is("ana"));
+        // The Mac slept: the relay's word is too old until it answers a later ping, and a save
+        // meanwhile doesn't renew it.
+        let now = crate::yoked::work::clock();
+        h.confirm(now.saturating_sub(OWNERS_FOR_MS + 1_000));
+        assert!(!is("ana"));
+        h.persist();
+        assert!(!is("ana") && admitted_owners(d.path(), "P").is_empty());
+        h.confirm(now);
+        assert!(is("ana"));
+        h.lost_track();
         h.refresh(&ana).unwrap();
         assert!(is("ana"));
         h.on_frame(

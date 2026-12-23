@@ -9464,12 +9464,14 @@ pub fn run() {
             if host_work_paused(&s, &g) {
                 return;
             }
-            let (snap, projects) = match (p.state(chat::now_ms(), false), b.store().load_projects())
-            {
-                (Ok(snap), Ok(projects)) => (snap, projects.unwrap_or_default()),
-                _ => return,
+            let read = |at| {
+                let snap = p.state(chat::now_ms(), false).ok()?;
+                let projects = b.store().load_projects().ok()?.unwrap_or_default();
+                Some((b.presence_for_agents(&snap, &projects, at), projects))
             };
-            let json = b.presence_for_agents(&snap, &projects);
+            let Some((json, projects)) = read(None) else {
+                return;
+            };
             let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
             let go = || !host_work_paused(&s, &g);
             let outcomes = copies.publish(
@@ -9477,7 +9479,11 @@ pub fn run() {
                 hosts.iter().copied(),
                 std::time::Instant::now,
                 go,
-                |h, j| b.publish_presence(h, j),
+                |h, j| {
+                    b.publish_dated_presence(h, j, |at| {
+                        go().then(|| read(Some(at))).flatten().map(|(json, _)| json)
+                    })
+                },
             );
             let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());
             for h in &hosts {

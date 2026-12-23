@@ -920,13 +920,22 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
 /// What agents read from `~/.yoke/presence.json`: whether the person is Here (Yoke alone reaches
 /// them) or Away (Yoke also copies agent feedback to their iMessage), and whether the timer chose it.
 /// `merges` are the [`merge_key`]s of the invited Owners whose PRs follow the host's merge
-/// threshold now, left out when there are none.
-pub fn for_agents(s: &Snapshot, merges: &BTreeSet<String>) -> String {
+/// threshold now, left out when there are none, and `at` the time on the agents' Mac just before
+/// they were read, without which [`merge_script`] never says yes.
+pub fn for_agents(s: &Snapshot, merges: &BTreeSet<String>, at: Option<u64>) -> String {
     let mut json = serde_json::json!({"mode": s.mode, "automatic": s.automatic});
     if !merges.is_empty() {
         json["owner_merges"] = serde_json::json!(merges);
+        if let Some(at) = at {
+            json["owner_merges_at"] = at.into();
+        }
     }
     json.to_string()
+}
+
+/// Whether [`for_agents`] put anyone in `json`.
+pub fn names_owners(json: &str) -> bool {
+    json.contains(r#""owner_merges":"#)
 }
 
 /// Names `member` of `project` in the presence file without giving either id to the agents' Macs.
@@ -934,8 +943,9 @@ pub fn merge_key(project: &str, member: &str) -> String {
     crate::asks::hash(&["owner merges", project, member])
 }
 
-/// How old the presence file may be for [`merge_read`]. Shorter than `AGENT_STALE_SECS`: a late
-/// write only makes a merge wait, while an old file could name someone who is no longer an Owner.
+/// How old the answer in the presence file may be for [`merge_read`], counted from its
+/// `owner_merges_at`. Shorter than `AGENT_STALE_SECS`: a late write only makes a merge wait, while
+/// an old answer could name someone who is no longer an Owner.
 pub const MERGE_STALE_SECS: u64 = 60;
 
 /// What an agent runs right before it merges a PR an invited Owner asked for. Short, since a typed
@@ -944,17 +954,14 @@ pub fn merge_read(key: &str) -> String {
     format!("sh ~/.yoke/may-merge {key}")
 }
 
-/// The script behind [`merge_read`]: `yes` only for a presence file written within
-/// `MERGE_STALE_SECS` that names the key it is given, and `no` for anything else.
+/// The script behind [`merge_read`]: `yes` only for a presence file that names the key it is given
+/// in an answer dated within `MERGE_STALE_SECS`, and `no` for anything else. The date is this Mac's
+/// own, taken before the answer was read, so the file's own time, which a late write renews, says
+/// nothing here.
 pub fn merge_script() -> String {
-    let fresh = fresh(MERGE_STALE_SECS);
-    format!("{fresh} && grep -qF \"\\\"${{1:?key}}\\\"\" \"$f\" && echo yes || echo no\n")
-}
-
-/// Shell that sets `f` to the presence file and succeeds when it was written within `secs`.
-fn fresh(secs: u64) -> String {
     format!(
-        r#"f=~/.yoke/presence.json; m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) && case $m in ''|*[!0-9]*) false;; esac && a=$(( $(date +%s) - m )) && [ "$a" -ge -5 ] && [ "$a" -le {secs} ]"#
+        r#"f=~/.yoke/presence.json; at=$(sed -n 's/.*"owner_merges_at":\([0-9]*\).*/\1/p' "$f" 2>/dev/null) && case $at in ''|*[!0-9]*) false;; esac && a=$(( $(date +%s) - at )) && [ "$a" -ge -5 ] && [ "$a" -le {MERGE_STALE_SECS} ] && grep -qF "\"${{1:?key}}\"" "$f" && echo yes || echo no
+"#
     )
 }
 
@@ -969,8 +976,9 @@ pub const AGENT_STALE_SECS: u64 = 120;
 /// file's own modification time on the agent's Mac, which the write there sets, so the two Macs'
 /// clocks never have to agree; and it needs only `sh`, `stat` (GNU's or BSD's) and `grep`.
 pub fn agent_read() -> String {
-    let fresh = fresh(AGENT_STALE_SECS);
-    format!(r#"{fresh} && grep -q '"mode":"away"' "$f" && echo away || echo here"#)
+    format!(
+        r#"f=~/.yoke/presence.json; m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) && case $m in ''|*[!0-9]*) false;; esac && a=$(( $(date +%s) - m )) && [ "$a" -ge -5 ] && [ "$a" -le {AGENT_STALE_SECS} ] && grep -q '"mode":"away"' "$f" && echo away || echo here"#
+    )
 }
 
 /// How long a Mac whose presence file couldn't be written waits before Yoke tries it again, so
@@ -1286,7 +1294,7 @@ mod tests {
         let mut snap = snapshot(&Saved::new(0), false);
         snap.mode = Mode::Away;
         assert_eq!(
-            agent_reads(Some(&for_agents(&snap, &BTreeSet::new())), 0),
+            agent_reads(Some(&for_agents(&snap, &BTreeSet::new(), None)), 0),
             "away"
         );
     }
@@ -1323,34 +1331,43 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     fn a_merge_is_a_yes_only_from_a_fresh_file_that_names_that_owner_of_that_project() {
         let snap = snapshot(&Saved::new(0), false);
         let key = merge_key("P", "kim");
-        let file = for_agents(&snap, &BTreeSet::from([key.clone(), merge_key("P", "lee")]));
-        assert!(!file.contains("kim"), "{file}");
-        let read = |key: &str, file: Option<&str>, age| {
-            let script = format!("set -- {key}\n{}", merge_script());
-            printed(&script, file, age, "/usr/bin:/bin")
+        let owners = BTreeSet::from([key.clone(), merge_key("P", "lee")]);
+        // The answer's age; the file itself was only just written.
+        let aged = |age: i64| {
+            let at = crate::chat::now_ms() as i64 / 1000 - age;
+            for_agents(&snap, &owners, Some(at as u64))
         };
-        assert_eq!(read(&key, Some(&file), 0), "yes");
-        assert_eq!(read(&key, Some(&file), 40), "yes");
-        assert_eq!(read(&key, Some(&file), MERGE_STALE_SECS as i64 + 5), "no");
-        assert_eq!(read(&key, Some(&file), -600), "no");
+        let file = aged(0);
+        assert!(!file.contains("kim"), "{file}");
+        let read = |key: &str, file: Option<&str>| {
+            let script = format!("set -- {key}\n{}", merge_script());
+            printed(&script, file, 0, "/usr/bin:/bin")
+        };
+        assert_eq!(read(&key, Some(&file)), "yes");
+        assert_eq!(read(&key, Some(&aged(40))), "yes");
+        assert_eq!(read(&key, Some(&aged(MERGE_STALE_SECS as i64 + 5))), "no");
+        assert_eq!(read(&key, Some(&aged(-600))), "no");
         for other in [merge_key("P", "sam"), merge_key("Q", "kim")] {
-            assert_eq!(read(&other, Some(&file), 0), "no");
+            assert_eq!(read(&other, Some(&file)), "no");
         }
-        let none = for_agents(&snap, &BTreeSet::new());
-        for file in [Some(none.as_str()), Some(""), None] {
-            assert_eq!(read(&key, file, 0), "no", "{file:?}");
+        let undated = for_agents(&snap, &owners, None);
+        let none = for_agents(&snap, &BTreeSet::new(), None);
+        assert!(names_owners(&file) && names_owners(&undated) && !names_owners(&none));
+        for file in [Some(undated.as_str()), Some(none.as_str()), Some(""), None] {
+            assert_eq!(read(&key, file), "no", "{file:?}");
         }
         // Here/Away still reads the same beside it.
         assert_eq!(agent_reads(Some(&file), 0), "here");
-        // A live Yoke's file is never too old: written each `AGENT_REFRESH`.
-        assert!((TICK_EVERY + AGENT_REFRESH).as_secs() < MERGE_STALE_SECS);
+        // A live Yoke's answer is never too old: read again each `AGENT_REFRESH`, over two calls.
+        let late = TICK_EVERY + AGENT_REFRESH + crate::bridge::PRESENCE_TIMEOUT * 2;
+        assert!(late.as_secs() < MERGE_STALE_SECS);
     }
 
     #[test]
     fn agents_read_here_or_away_and_each_mac_is_written_only_when_it_changes() {
         let mut snap = snapshot(&Saved::new(0), false);
         assert_eq!(
-            for_agents(&snap, &BTreeSet::new()),
+            for_agents(&snap, &BTreeSet::new(), None),
             r#"{"automatic":false,"mode":"here"}"#
         );
         let copies = AgentCopies::default();
@@ -1361,7 +1378,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         };
         let go = || true;
         let t0 = std::time::Instant::now();
-        let here = for_agents(&snap, &BTreeSet::new());
+        let here = for_agents(&snap, &BTreeSet::new(), None);
         assert_eq!(
             copies
                 .publish(&here, ["local", "imac"], || t0, go, write)
@@ -1378,7 +1395,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         );
         snap.mode = Mode::Away;
         snap.automatic = true;
-        let away = for_agents(&snap, &BTreeSet::new());
+        let away = for_agents(&snap, &BTreeSet::new(), None);
         assert_eq!(away, r#"{"automatic":true,"mode":"away"}"#);
         copies.publish(&away, ["local", "imac"], || t0, go, write);
         let w = writes.lock().unwrap().clone();
@@ -1411,7 +1428,13 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     #[test]
     fn what_agents_read_follows_the_settings_toggle() {
         let s = setup();
-        let read = |now| for_agents(&s.presence.state(now, false).unwrap(), &BTreeSet::new());
+        let read = |now| {
+            for_agents(
+                &s.presence.state(now, false).unwrap(),
+                &BTreeSet::new(),
+                None,
+            )
+        };
         assert_eq!(read(2_000), r#"{"automatic":false,"mode":"here"}"#);
         s.presence.set(Mode::Away, 3_000, false).unwrap();
         assert_eq!(read(4_000), r#"{"automatic":false,"mode":"away"}"#);

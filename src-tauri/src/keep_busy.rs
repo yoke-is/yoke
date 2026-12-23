@@ -343,7 +343,9 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
         let home = home();
         let said = |member: &str| sh(&home, &merge_read(&merge_key("P", member)), "", false).1;
         assert_eq!(said("kim"), [["no"]]);
-        let file = format!(r#"{{"owner_merges":["{}"]}}"#, merge_key("P", "kim"));
+        let at = crate::chat::now_ms() / 1000;
+        let key = merge_key("P", "kim");
+        let file = format!(r#"{{"owner_merges":["{key}"],"owner_merges_at":{at}}}"#);
         std::fs::write(home.path().join(".yoke/presence.json"), file).unwrap();
         assert_eq!(said("kim"), [["yes"]]);
         assert_eq!(said("lee"), [["no"]]);

@@ -2108,12 +2108,14 @@ impl KitchenBridge {
 
     /// The presence file for the Macs of `projects`' agents, with everyone
     /// [`Self::owner_merges`] says yes to now, which agents check again right before they merge.
+    /// `at` as in [`crate::presence::for_agents`].
     pub(crate) fn presence_for_agents(
         &self,
         snap: &crate::presence::Snapshot,
         projects: &[Project],
+        at: Option<u64>,
     ) -> String {
-        crate::presence::for_agents(snap, &self.owner_merge_keys(projects))
+        crate::presence::for_agents(snap, &self.owner_merge_keys(projects), at)
     }
 
     fn owner_merge_keys(&self, projects: &[Project]) -> std::collections::BTreeSet<String> {
@@ -2658,6 +2660,34 @@ impl KitchenBridge {
             )));
         }
         Ok(())
+    }
+
+    /// [`Self::publish_presence`], for a file that may name Owners. With any in `json`, `host`'s
+    /// clock is read first and `read` asked again after, with that time for the file to carry, so
+    /// however late the file lands, its age on `host` counts from before the answer was read.
+    pub fn publish_dated_presence(
+        &self,
+        host: &str,
+        json: &str,
+        read: impl FnOnce(u64) -> Option<String>,
+    ) -> Result<()> {
+        if !crate::presence::names_owners(json) {
+            return self.publish_presence(host, json);
+        }
+        self.no_guest()?;
+        let out = if host == LOCAL {
+            self.run_script(host, "date +%s")?
+        } else {
+            self.ssh(host, "date +%s", PRESENCE_TIMEOUT)?
+        };
+        let at = (out
+            .success()
+            .then(|| out.stdout.trim().parse().ok())
+            .flatten())
+        .ok_or_else(|| BridgeError::Failed(format!("reading its clock: {}", out.stderr.trim())))?;
+        let json = read(at)
+            .ok_or_else(|| BridgeError::Failed("Here/Away can't be read right now".into()))?;
+        self.publish_presence(host, &json)
     }
 
     /// Writes the idle check and backlog drain scripts (`keep_busy::install`) on `host`.
@@ -4419,6 +4449,52 @@ pub(crate) mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(names, ["presence.json"]);
+    }
+
+    #[test]
+    fn a_file_that_names_owners_is_dated_before_they_are_read_and_holds_the_answer_read_then() {
+        use crate::presence::{for_agents, merge_key, merge_read, Presence};
+        use std::collections::BTreeSet;
+        let rig = Rig::new();
+        let d = rig.dir.path();
+        let snap = Presence::new(d.join("support")).state(0, false).unwrap();
+        let (kim, lee) = (merge_key("P", "kim"), merge_key("P", "lee"));
+        let both = BTreeSet::from([kim.clone(), lee.clone()]);
+        rig.bridge.publish_keep_busy("box").unwrap();
+        for host in [LOCAL, "box"] {
+            let said = |key: &str| {
+                let out = rig.bridge.run_script(host, &merge_read(key)).unwrap();
+                out.stdout.trim().to_string()
+            };
+            let publish = |read: &dyn Fn(u64) -> Option<String>| {
+                rig.bridge
+                    .publish_dated_presence(host, &for_agents(&snap, &both, None), read)
+            };
+            publish(&|at| Some(for_agents(&snap, &both, Some(at)))).unwrap();
+            assert_eq!((said(&kim), said(&lee)), ("yes".into(), "yes".into()));
+            // Lee was removed after the file was first put together.
+            let left = BTreeSet::from([kim.clone()]);
+            publish(&|at| {
+                let now = crate::chat::now_ms() / 1000;
+                std::thread::sleep(Duration::from_millis(1_100));
+                assert!(at <= now, "dated before the read");
+                Some(for_agents(&snap, &left, Some(at)))
+            })
+            .unwrap();
+            assert_eq!((said(&kim), said(&lee)), ("yes".into(), "no".into()));
+            // The write landed long after the read: a new file, an old answer.
+            publish(&|at| Some(for_agents(&snap, &both, Some(at - 70)))).unwrap();
+            assert_eq!((said(&kim), said(&lee)), ("no".into(), "no".into()));
+            // Nothing to read, as when everything was stopped meanwhile: the old file stays.
+            assert!(publish(&|_| None).is_err());
+            assert_eq!(said(&kim), "no");
+            // No one to name: no clock is read.
+            let none = for_agents(&snap, &BTreeSet::new(), None);
+            (rig.bridge)
+                .publish_dated_presence(host, &none, |_| unreachable!())
+                .unwrap();
+            assert_eq!(said(&kim), "no");
+        }
     }
 
     #[test]
