@@ -106,8 +106,9 @@ for i in 0 1 2; do
   fi
 done
 # A check added to the separate job alone would be missing from every group whose macOS legs run.
-in_app_bar_fit=$(awk '/^  app-bar-fit:/ { job = 1; next } job && /^  [^ ]/ { exit } job && /check-ui\.py/ { sub(/^ *(- )?run: /, ""); print }' "$wf")
-if [ "$in_app_bar_fit" = "$(printf '%s\n' "${runs[@]}")" ]; then
+in_app_bar_fit=$(awk '/^  app-bar-fit:/ { job = 1; next } job && /^  [^ ]/ { exit } job && /^ *(- )?run:/ { sub(/^ *(- )?run: */, ""); print }' "$wf")
+setup=('npm ci' 'npx playwright-core install --with-deps chromium')
+if [ "$in_app_bar_fit" = "$(printf '%s\n' "${setup[@]}" "${runs[@]}")" ]; then
   echo "ok   app-bar-fit runs no other check"
 else
   echo "FAIL app-bar-fit runs a check this test doesn't know: add it to the macOS leg, to app-bar-fit-gate.sh and here"

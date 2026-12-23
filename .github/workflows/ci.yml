@@ -439,8 +439,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-latest
-    # 45 before the leg with the script tests took on the app-bar fit check (up to 10 as its own job).
-    timeout-minutes: 55
+    # 45 for the rest, and up to 20 for the app-bar-fit job's checks in the leg with the script tests.
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       # The Rust legs, or one leg of script tests: the changes job's classify step lists them.
