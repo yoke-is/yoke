@@ -2,7 +2,8 @@
 //! GitHub CLI.
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::exec::{self, Output, Spec};
-use serde::Serialize;
+use crate::store::Project;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 
@@ -103,6 +104,125 @@ fn pick(reference: Option<&str>, folder: &str, inside: &[String]) -> Option<Stri
     }
 }
 
+fn run_in(bridge: &KitchenBridge, project: &Project, argv: &[&str]) -> Result<Output, BridgeError> {
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    let (host, folder) = (&project.kitchen.host, &project.folder);
+    bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
+}
+
+/// What git says the origin of the project's folder is.
+fn own_origin(bridge: &KitchenBridge, project: &Project) -> Result<Output, BridgeError> {
+    let argv = ["/usr/bin/git", "remote", "get-url", "origin"];
+    run_in(bridge, project, &argv)
+}
+
+/// The origins of the repositories cloned inside the project's folder, one a line. It exits 1 when
+/// git failed on any of them, other than one with no origin (git's exit 1), and still lists the
+/// rest.
+fn inner_origins(bridge: &KitchenBridge, project: &Project) -> Result<Output, BridgeError> {
+    run_in(
+        bridge,
+        project,
+        &[
+            "/bin/sh",
+            "-c",
+            r#"bad=0; for c in */.git/config; do [ ! -e "$c" ] || /usr/bin/git config -f "$c" remote.origin.url || [ $? -eq 1 ] || bad=1; done; exit $bad"#,
+        ],
+    )
+}
+
+fn github_repos(origins: &Output) -> Vec<String> {
+    let origins = origins.stdout.lines();
+    origins.filter_map(|o| origin_repo(o).ok()).collect()
+}
+
+/// An open pull request, as `gh pr list --json number,headRefName` reports it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpenPr {
+    pub number: u64,
+    #[serde(rename = "headRefName")]
+    pub head: String,
+}
+
+/// The most open pull requests read from one repository. A list this long may be cut short, so it
+/// counts as unread.
+const MOST_OPEN: usize = 1000;
+
+/// Every open pull request of the GitHub repositories in the project's folder, or an error when one can't be
+/// read whole. A project with no such repository has none.
+pub fn open_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<OpenPr>, BridgeError> {
+    let mut open = Vec::new();
+    for repo in &repos_in(bridge, project)? {
+        open.extend(open_lately(repo, open_prs)?);
+    }
+    Ok(open)
+}
+
+/// The project folder's own GitHub repository and the ones cloned inside it, each once. An error
+/// when git can't say, which isn't the same as there being none.
+fn repos_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<String>, BridgeError> {
+    let (own, inner) = (
+        own_origin(bridge, project)?,
+        inner_origins(bridge, project)?,
+    );
+    let none = |o: &Output| {
+        ["not a git repository", "No such remote"]
+            .iter()
+            .any(|said| o.stderr.contains(said))
+    };
+    if let Some(failed) = [&own, &inner]
+        .into_iter()
+        .find(|o| !o.success() && !none(o))
+    {
+        return Err(BridgeError::Failed(failed.stderr.trim().into()));
+    }
+    let mut repos = github_repos(&inner);
+    repos.extend(github_repos(&own));
+    repos.sort_by_key(|r| r.to_lowercase());
+    repos.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    Ok(repos)
+}
+
+fn open_prs(repo: &str) -> Result<Vec<OpenPr>, BridgeError> {
+    let args = ["pr", "list", "--repo", &format!("github.com/{repo}")]
+        .into_iter()
+        .chain(["--state", "open", "--json", "number,headRefName"])
+        .chain(["--limit", &MOST_OPEN.to_string()])
+        .map(String::from)
+        .collect::<Vec<_>>();
+    whole_list(gh(&args).as_deref())
+        .ok_or_else(|| BridgeError::Failed(format!("Couldn't read {repo}'s open pull requests.")))
+}
+
+fn whole_list(json: Option<&str>) -> Option<Vec<OpenPr>> {
+    let list: Vec<OpenPr> = serde_json::from_str(json?).ok()?;
+    (list.len() < MOST_OPEN).then_some(list)
+}
+
+/// A repository's open pull requests, kept a minute so looking at several agents asks GitHub once.
+fn open_lately(
+    repo: &str,
+    read: impl FnOnce(&str) -> Result<Vec<OpenPr>, BridgeError>,
+) -> Result<Vec<OpenPr>, BridgeError> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    type Read = (Instant, Vec<OpenPr>);
+    static LISTS: Mutex<Option<HashMap<String, Read>>> = Mutex::new(None);
+    // A poisoned lock still holds whole entries: each is written in one insert.
+    let lock = || LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, list)) = lock().get_or_insert_default().get(repo) {
+        if at.elapsed() < Duration::from_secs(60) {
+            return Ok(list.clone());
+        }
+    }
+    let list = read(repo)?;
+    lock()
+        .get_or_insert_default()
+        .insert(repo.into(), (Instant::now(), list.clone()));
+    Ok(list)
+}
+
 /// The repository a reference means in project `id`. A folder of agents' work often isn't a
 /// repository itself but holds clones of the ones they work on; those count when it has no
 /// GitHub origin of its own.
@@ -114,26 +234,11 @@ fn repo_in_project(
     let project = bridge
         .store()
         .get_project(id.ok_or_else(|| BridgeError::Invalid("No project repository".into()))?)?;
-    let run = |argv: &[&str]| -> Result<Output, BridgeError> {
-        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-        let (host, folder) = (&project.kitchen.host, &project.folder);
-        bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
-    };
-    let own = run(&["/usr/bin/git", "remote", "get-url", "origin"])?;
-    let none = match origin_repo(&own.stdout) {
+    let none = match origin_repo(&own_origin(bridge, &project)?.stdout) {
         Ok(origin) => return resolve_repo(reference, Some(&origin)),
         Err(none) => none,
     };
-    let clones = run(&[
-        "/bin/sh",
-        "-c",
-        r#"for c in */.git/config; do /usr/bin/git config -f "$c" remote.origin.url; done"#,
-    ])?;
-    let inside: Vec<String> = clones
-        .stdout
-        .lines()
-        .filter_map(|origin| origin_repo(origin).ok())
-        .collect();
+    let inside = github_repos(&inner_origins(bridge, &project)?);
     pick(reference, &project.folder, &inside).ok_or(none)
 }
 
@@ -455,6 +560,87 @@ mod tests {
             ("clone", "https://github.com/someone/app.git"),
         ]);
         assert_eq!(found(LOCAL, &dir, Some("app")), own("someone/app"));
+    }
+
+    #[test]
+    fn a_projects_open_prs_come_from_its_own_repository_and_every_clone_inside() {
+        let dir = folder_with(&[
+            ("", "https://github.com/team/app.git"),
+            ("one", "https://github.com/yoke-is/yoke.git"),
+            ("again", "git@github.com:Yoke-is/Yoke.git"),
+            ("elsewhere", "https://example.com/yoke-is/tools.git"),
+        ]);
+        let rig = Rig::new();
+        for host in [LOCAL, "box"] {
+            let project = rig.project(host, "k", dir.path().join("yoke").to_str().unwrap());
+            let repos = repos_in(&rig.bridge, &project).unwrap();
+            let repos: Vec<_> = repos.iter().map(|r| r.to_lowercase()).collect();
+            assert_eq!(repos, ["team/app", "yoke-is/yoke"], "{host}");
+        }
+        let away = rig.project("down", "k", "/");
+        assert!(repos_in(&rig.bridge, &away).is_err());
+        // Nothing to list isn't a failure: no repository, or one with no origin, clones included.
+        let bare = tempfile::tempdir().unwrap();
+        for dir in ["yoke", "yoke/clone"] {
+            let dir = bare.path().join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let project = rig.project(LOCAL, "k", bare.path().join("yoke").to_str().unwrap());
+            assert!(repos_in(&rig.bridge, &project).unwrap().is_empty());
+            let git = std::process::Command::new("/usr/bin/git")
+                .args(["init", "-q", dir.to_str().unwrap()])
+                .status();
+            assert!(git.unwrap().success());
+            assert!(repos_in(&rig.bridge, &project).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_git_that_fails_isnt_read_as_a_project_with_no_repository() {
+        let rig = Rig::new();
+        for broken in ["", "clone"] {
+            let dir = folder_with(&[(broken, "https://github.com/team/app.git")]);
+            let config = dir.path().join("yoke").join(broken).join(".git/config");
+            std::fs::write(config, "[remote \"origin\nurl").unwrap();
+            let project = rig.project(LOCAL, "k", dir.path().join("yoke").to_str().unwrap());
+            assert!(repos_in(&rig.bridge, &project).is_err(), "{broken}");
+        }
+        // A reference to a clone that can be read still finds it.
+        let dir = folder_with(&[
+            ("a-broken", "https://github.com/team/app.git"),
+            ("tools", "https://github.com/team/tools.git"),
+        ]);
+        let config = dir.path().join("yoke/a-broken/.git/config");
+        std::fs::write(config, "[remote \"origin\nurl").unwrap();
+        let project = rig.project(LOCAL, "k", dir.path().join("yoke").to_str().unwrap());
+        assert!(repos_in(&rig.bridge, &project).is_err());
+        assert_eq!(
+            found(LOCAL, &dir, Some("tools")).unwrap(),
+            "https://github.com/team/tools/pull/952"
+        );
+    }
+
+    #[test]
+    fn a_list_of_open_prs_that_may_be_cut_short_counts_as_unread() {
+        let one = r#"{"headRefName":"ph-74/fix-map","number":12}"#;
+        let read = |n: usize| whole_list(Some(&format!("[{}]", vec![one; n].join(","))));
+        let list = read(999).unwrap();
+        assert_eq!((list.len(), list[0].number), (999, 12));
+        assert_eq!(list[0].head, "ph-74/fix-map");
+        assert!(read(1000).is_none());
+        assert!(whole_list(Some("not json")).is_none());
+        assert!(whole_list(None).is_none());
+    }
+
+    #[test]
+    fn open_prs_are_read_once_a_minute_and_a_failed_read_isnt_kept() {
+        let unread = |_: &str| Err(BridgeError::Failed("gh".into()));
+        assert!(open_lately("test/once", unread).is_err());
+        let pr = OpenPr {
+            number: 12,
+            head: "fix".into(),
+        };
+        assert!(open_lately("test/once", |_| Ok(vec![pr])).is_ok());
+        assert_eq!(open_lately("test/once", unread).unwrap()[0].number, 12);
     }
 
     #[test]

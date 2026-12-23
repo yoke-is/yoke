@@ -872,6 +872,7 @@ describe("agents panel", () => {
     const { readsSame } = await import("../arrivalRedraw");
     const start = Date.now();
     chat.threads.set("p", [{ type: "sent", id: "m1", at: start - 60_000, text: "m1", to: "p", label: "Concierge" }]);
+    autoRetire.projects = new Set(["p"]);
     autoRetire.idleSince.set("p:rev", { since: start - 60_000, seen: start });
     let step = 0, at = start;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += step));
@@ -894,6 +895,7 @@ describe("agents panel", () => {
     const list = (app.state.status.get("p") as { agents: unknown[] }).agents;
     list.push({ name: "improver", role: "eng", state: "idle", active: null });
     const since = { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() };
+    autoRetire.projects = new Set(["p"]);
     autoRetire.idleSince.set("p:improver", { ...since });
     expect(row(agentsPanel(p as never), "improver").querySelector(".retire-line [data-retires-at]")!.textContent).toBe("5 min until retired");
     autoRetire.idleSince.set("p:improver", { ...since });
@@ -905,6 +907,8 @@ describe("agents panel", () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
+    autoRetire.delayMs = 2 * 3600_000;
+    autoRetire.projects = new Set(["p"]);
     // Last read by the sweep long ago: rendering the cached status is no reading, and counts nothing down.
     autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() - 3 * 3600_000 });
     let el = await panel();
