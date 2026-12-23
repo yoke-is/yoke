@@ -328,6 +328,23 @@ describe("commands", () => {
     expect(await s.auth.answer("auth_person")).not.toBeNull();
   });
 
+  it("says a deletion that stopped part-way may have taken some of the account", async () => {
+    const s = setup();
+    await signIn(s);
+    const words = async (answer: Response) => {
+      s.c.fetch.mockImplementationOnce(async () => answer);
+      return s.auth.answer("auth_delete_account", { expectedUser: "user_1", erases: [] }).then(() => "deleted", (e: { message: string }) => e.message);
+    };
+    for (const step of ["previews_takedown_failed", "joined_projects_failed", "item_shares_revoke_failed", "nodes_revoke_failed", "account_deletion_failed"]) {
+      expect(await words(Response.json({ error: step }, { status: 502 })), step).toMatch(/started deleting your account but couldn't finish/);
+    }
+    expect(await words(new Response("<html>", { status: 504 }))).toMatch(/some of it may already be gone/);
+    for (const [status, error] of [[503, "account_deletion_unavailable"], [503, "projects_unavailable"], [502, "memory_purge_failed"], [429, "rate_limited"]] as const) {
+      expect(await words(Response.json({ error }, { status })), error).toBe("Your account couldn't be deleted. Try again.");
+    }
+    expect(await s.auth.answer("auth_person")).not.toBeNull();
+  });
+
   it("refuses to delete when someone else is signed in now", async () => {
     const s = setup();
     await signIn(s);

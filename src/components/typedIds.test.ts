@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 it("renders typed and stray canonical ids by looked-up kind, even inside bold prose", async () => {
  const { chat, noteBeads } = await import("../chat");
- const { chatView } = await import("./chatView");
+ const { chatView } = await import("./threadTestHelpers");
  const { chatTask } = await import("./chatTaskPanel");
  noteBeads("p", [bead("yoke-760w", "epic"), bead("yoke-760w.1")]);
  chat.threads.set("p", [{ type: "sent", id: "ask", at: 1, text: "Status", to: "p", label: "Concierge" }, { type: "reply", id: "ask", at: 2, file: "ask.md", seq: null, is_final: true, text: "**task-760w.1** belongs to epic-760w. Stray yoke-760w and yoke-760w.1. Unknown task-missing. `task-760w.1`" }] as never);
@@ -38,7 +38,7 @@ it("renders typed and stray canonical ids by looked-up kind, even inside bold pr
 });
 it("renders typed memory and full message references as clickable pills", async () => {
  const { chat } = await import("../chat");
- const { chatView } = await import("./chatView");
+ const { chatView } = await import("./threadTestHelpers");
  const { resetMemory } = await import("./memoryView");
  resetMemory();
  app.call.mockResolvedValue([{key:"release-rule",text:"Release rule",priority:null,said:null}] as never);
@@ -54,7 +54,7 @@ it("renders typed memory and full message references as clickable pills", async 
 
 it("leaves unconfirmed hyphen memory references as prose for guests", async () => {
  const { chat }=await import("../chat");
- const { chatView }=await import("./chatView");
+ const { chatView }=await import("./threadTestHelpers");
  app.state.role="guest";
  try {
   chat.threads.set("p",[{type:"sent",id:"guest-memory",at:1,text:"mem-leak, mem-pool and explicit mem:known",to:"p",label:"Concierge"}] as never);
@@ -67,7 +67,7 @@ it("leaves unconfirmed hyphen memory references as prose for guests", async () =
 
 it("waits for a fresh bead read before showing not-filed for a new typed alias", async () => {
  const { chat, noteBeads, loadBeadIds }=await import("../chat");
- const { chatView }=await import("./chatView");
+ const { chatView }=await import("./threadTestHelpers");
  noteBeads("p",[bead("yoke-old1")]);
  chat.threads.set("p",[{type:"sent",id:"new-task",at:1,text:"Make the board load faster on big projects",to:"p",label:"Concierge"},{type:"reply",id:"new-task",at:2,file:"new-task.md",seq:null,is_final:true,text:"Filed task-abcd."}] as never);
  let give!:(value:unknown)=>void;
