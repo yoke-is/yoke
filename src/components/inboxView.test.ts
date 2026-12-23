@@ -755,7 +755,7 @@ it("counts and lists a held request beside what only you can do and the tasks th
   room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "ship it" }, who: "Sam", admitted: true }];
   const order = [...inboxView().querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
   // No unread direct message, so that section isn't shown.
-  expect(order).toEqual(["Needs you", "Only you can do", "Tasks that need you", "Requests to your agents"]);
+  expect(order).toEqual(["Requests to your agents", "Needs you", "Only you can do", "Tasks that need you"]);
   // The question waiting on an answer, two Hands items, one task and one held request.
   expect(inboxBadge()).toBe(5);
   // The held request is unread until answered; Hands items and tasks need acting on, not seeing.
