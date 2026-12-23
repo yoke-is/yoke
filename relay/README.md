@@ -194,8 +194,9 @@ whose one RPC method, `whoami(token, { origin?, profile? })`, runs the checks
 above on an app's access token, or `verifyPreviewSession` on a browser session
 token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } }`,
 or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
-reads the account from Clerk's Backend API and adds the addresses Clerk verified
-(`emails`), the primary one when it is verified (`email`) and the name; a banned,
+reads the account from Clerk's Backend API and adds the addresses that count for
+an invite (`emails`, see [Your projects, and invites to an address](#your-projects-and-invites-to-an-address)),
+the primary one when it is among them (`email`) and the name; a banned,
 locked or deleted account is then signed out. RPC has no URL, so this adds
 nothing reachable from the internet (`src/identity.ts`).
 
@@ -212,7 +213,7 @@ reads no body; the error itself goes only to the Worker's log.
 |---|---|---|
 | `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2, commit}`; the app shows room controls only for a protocol it speaks. `commit` is the git commit the deploy scripts stamp with `--var BUILD_COMMIT`, so `curl …/api/health` says whether a PR's merge is live (null for a deploy run without the scripts; it ends in `-dirty` when the tree had uncommitted changes). 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
 | `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
-| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
+| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP, an IPv6 one by its /64) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
 | `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. A project room whose project is kept on the server also has `on_server: true` and its `name` (or `null`): its delete needs `?erase=project`. Rooms created before the quota existed aren't listed or counted |
 | `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once. A room that holds a moved project is its only live copy, so it is 409 `tasks_on_server` unless the request says it means to erase it, with `?erase=project` |
 | `POST /api/rooms/<room>/invites` `{role?, reusable?, lasts?, until?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `lead` (Team lead: here it writes as a Collaborator does), `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it, and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable`. `lasts` is how long the link works, in milliseconds from now: one of 60000 (a minute), 3600000 (an hour), 86400000 (a day), 604800000 (a week), 2592000000 (30 days) or 31536000000 (365 days); absent or `null` keeps it until the host revokes it (`expires` is `null`). Anything else, or any `lasts` on a single-use invite, is 400 `bad_lasts`. `until`, in place of `lasts`, is the exact time a secret link stops, in milliseconds since 1970, for one made again in place of another: the `expires` this relay gave that one. It is 409 `ended` once that time has passed, and 400 `bad_until` when it is more than 365 days off, comes with a valid `lasts` or on a single-use invite, or isn't a time. Once it runs out, opening it is 410 `invite_expired` |
@@ -596,7 +597,10 @@ and each one open to a domain where they hold a verified mailbox (below), with `
 `incomplete: true` means a room couldn't answer just now, so one may be missing.
 
 An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
-or take it, primary or not. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
+or take it, primary or not. It counts when it was verified by a code, a link or Google's sign-in, by an issuer named in
+`CLERK_DOMAIN_ISSUERS` (unset, no address counts), and isn't one of Clerk's reserved test addresses. `GET /api/projects`
+gives the caller's own verified addresses that don't count as `uncounted`, left out when there are none and the same
+whether or not an invite waits; a secret link still lets them in. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
 before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
 Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
 The room keeps the address until then. The email names the project, who invited them and the web app's address, and
@@ -708,7 +712,7 @@ Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder 
 
 `npm run package:selfhost` (`scripts/package-selfhost.mjs`) builds the download for someone hosting their own: the
 bundle, `selfhost/yoke-server.mjs` (a launcher that uses only Node's own modules and writes the workerd config at each
-start), `selfhost/front.mjs` and a `package.json` that pins workerd. The launcher binds the seven Durable Object
+start), `selfhost/front.mjs`, `selfhost/clientKey.mjs` and a `package.json` that pins workerd. The launcher binds the seven Durable Object
 classes with their data in `YOKE_DATA`, and only the settings it lists (the Clerk ones above, APNs, Resend, the project
 and node timings, `NODE_SERVER_ORIGIN`) from its environment, so nothing of Yoke's is in the download. It refuses to
 start without the four Clerk settings, listens on `127.0.0.1:8787` unless `YOKE_LISTEN` says otherwise, and refuses
@@ -718,7 +722,7 @@ a client's address: `front.mjs` takes the requests (WebSockets included) on `YOK
 certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` set to what it saw, replacing any a
 client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
 client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::`), which one client usually
-holds whole, so the limits per address count it once (`clientKey`). `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
+holds whole, so the limits per address count it once (`clientKey`, which the hosted relay uses too). `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 The launcher embeds a `.wasm` module as `wasm` and the bundle's other extra modules as `text`. The redactor isn't in

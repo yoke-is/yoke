@@ -84,6 +84,10 @@ impl From<std::io::Error> for BridgeError {
     }
 }
 
+/// Why a cancel didn't go, when the message's file can't be removed from the waiting folder.
+pub const NOT_WITHDRAWN: &str =
+    "Yoke couldn't take that message back from the agent, so it isn't cancelled. Try again.";
+
 pub type Result<T> = std::result::Result<T, BridgeError>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1822,6 +1826,7 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
         let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.");
+        let body = format!("{body}\n\n{}", crate::waiting::ahead(&project.id, agent));
         self.kitchen_call(
             &k.host,
             &k.name,
@@ -1906,8 +1911,9 @@ impl KitchenBridge {
     ) -> Result<Option<String>> {
         crate::agents::check_cook(agent)?;
         let k = self.kitchen_of(project)?;
+        let body = format!("{body}\n\n{}", crate::waiting::ahead(&project.id, agent));
         let out = self
-            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, body])
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
             .map_err(|error| match error {
                 BridgeError::Failed(detail) if refused_before_queueing(&detail) => {
                     BridgeError::NotDelivered(detail)
@@ -1998,6 +2004,14 @@ impl KitchenBridge {
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
+        // After the line that names the ticket's own message, ahead of all it asks for.
+        let body = match body.split_once('\n') {
+            Some((top, rest)) if !person => {
+                let ahead = crate::waiting::ahead(&project.id, agent);
+                format!("{top}\n{ahead}\n{rest}")
+            }
+            _ => body,
+        };
         if project.kitchen.host != LOCAL {
             crate::remote_recovery::running(self).map_err(|e| {
                 if author.role == Role::Guest {
@@ -2025,6 +2039,7 @@ impl KitchenBridge {
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));
                     }
+                    self.wait_first(project, agent, id, &body, thread, &ticket);
                 }
                 sent
             }
@@ -2163,7 +2178,7 @@ impl KitchenBridge {
     ) -> Option<Sent> {
         let dir = self.store.dir();
         let ahead = crate::waiting::last_ticket(dir, &project.id, agent)?;
-        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some("queued") {
+        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some(crate::waiting::QUEUED) {
             return None;
         }
         let entry = crate::waiting::Entry {
@@ -2172,9 +2187,11 @@ impl KitchenBridge {
             project: project.id.clone(),
             agent: agent.into(),
             ticket: ahead.clone(),
-            at: crate::chat::now_ms(),
+            at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
             body: body.into(),
             resent: false,
+            first: false,
+            copy: crate::waiting::Copied::No,
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2182,13 +2199,80 @@ impl KitchenBridge {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            let _ = crate::waiting::forget(dir, id);
+            let _ = crate::waiting::take(dir, id);
             return None;
         }
         Some(Sent {
             message_id: id.into(),
             ticket: serde_json::json!({ "ticket": ahead }).to_string(),
         })
+    }
+
+    /// Keeps message `id`, just sent as `ticket`, so that while it waits behind others the chat's
+    /// poll puts a copy in `agent`'s waiting folder ([`Self::copy_waiting`]), which the tickets
+    /// Yoke sends say to answer first.
+    fn wait_first(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        body: &str,
+        thread: &str,
+        ticket: &str,
+    ) {
+        let dir = self.store.dir();
+        let kept = crate::waiting::keep(
+            dir,
+            crate::waiting::Entry {
+                id: id.into(),
+                thread: thread.into(),
+                project: project.id.clone(),
+                agent: agent.into(),
+                ticket: ticket.into(),
+                at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
+                body: body.into(),
+                resent: false,
+                first: true,
+                copy: crate::waiting::Copied::No,
+            },
+        );
+        if let Err(e) = kept {
+            crate::report::record(&format!(
+                "waiting messages: {id} waits only as its ticket: {e}"
+            ));
+        }
+    }
+
+    /// Writes the copy of `e`, whose own ticket is queued, in its agent's waiting folder. The
+    /// message itself went, so one that can't be written only leaves it to wait its turn, or for
+    /// the next look at its ticket to write.
+    pub(crate) fn copy_waiting(&self, k: &KitchenRef, e: &crate::waiting::Entry) {
+        use crate::waiting::Copied;
+        let dir = self.store.dir();
+        // Said first: a file nothing here knows of would never be deleted.
+        if !matches!(crate::waiting::set_copied(dir, e, Copied::Maybe), Ok(true)) {
+            return;
+        }
+        let written = self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body);
+        // Cancelled, or sent again, while it was being written. One that joined another ticket
+        // meanwhile has its own file under this name.
+        let stale = !crate::waiting::is_kept(dir, e)
+            && crate::waiting::kept(dir, &e.id).is_none_or(|now| now.own_ticket());
+        let done = match written {
+            _ if stale => self.delete_waiting(k, e),
+            Ok(()) => {
+                let _ = crate::waiting::set_copied(dir, e, Copied::Yes);
+                Ok(())
+            }
+            failed => failed,
+        };
+        // Once, not at every look that tries again.
+        if let Err(err) = done.or_else(|err| match e.copy {
+            Copied::No => Err(err),
+            _ => Ok(()),
+        }) {
+            crate::report::record(&format!("waiting messages: the copy of {}: {err}", e.id));
+        }
     }
 
     /// A ticket's status in its swarm, or `None` when the swarm has no such ticket.
@@ -2305,13 +2389,48 @@ impl KitchenBridge {
         }
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
-        let body = cancel_notice(message_id, text, cook, guest);
-        self.kitchen_call(
-            &k.host,
-            &k.name,
-            &["ticket", "--notice", "--", agent, &body],
-        )?;
-        Ok(())
+        let body = format!(
+            "{}\n\n{} Message {message_id} is cancelled: skip its file if it is still there.",
+            cancel_notice(message_id, text, cook, guest),
+            crate::waiting::ahead(&project.id, agent)
+        );
+        // Out of the folder before the agent is told to answer what is there. One whose file can't
+        // be removed isn't cancelled: once it was, nothing would be sure to remove it later.
+        let dir = self.store.dir();
+        let kept = crate::waiting::take(dir, message_id)?;
+        let deleted = kept.as_ref().map_or(Ok(()), |e| self.delete_waiting(&k, e));
+        let gone = deleted.is_ok();
+        let told = deleted
+            .map_err(|err| {
+                crate::report::record(&format!("waiting messages: {message_id} stays: {err}"));
+                BridgeError::NotDelivered(NOT_WITHDRAWN.into())
+            })
+            .and_then(|()| {
+                let args = ["ticket", "--notice", "--", agent, &body];
+                self.kitchen_call(&k.host, &k.name, &args).map(drop)
+            });
+        if let Some(mut e) = kept.filter(|_| told.is_err()) {
+            // The poll writes the copy of a ticket of its own again. One that joined another
+            // ticket has only this file, for that ticket's turn.
+            if gone && !e.own_ticket() {
+                if let Err(err) = self.write_waiting(&k, &e.project, &e.agent, e.at, &e.id, &e.body)
+                {
+                    crate::report::record(&format!(
+                        "waiting messages: {message_id} waits for its ticket to end: {err}"
+                    ));
+                }
+            }
+            if e.copy != crate::waiting::Copied::No {
+                e.copy = match gone {
+                    true => crate::waiting::Copied::No,
+                    false => crate::waiting::Copied::Maybe,
+                };
+            }
+            if let Err(e) = crate::waiting::keep(dir, e) {
+                crate::report::record(&format!("waiting messages: {message_id} isn't kept: {e}"));
+            }
+        }
+        told
     }
 
     /// Tell each project's sous its new share of agents when the person's split changed it,
@@ -2340,6 +2459,7 @@ impl KitchenBridge {
                 continue;
             };
             let (_, agent) = chief_of_staff(p);
+            let body = format!("{body}\n\n{}", crate::waiting::ahead(&p.id, agent));
             let sent = self.kitchen_of(p).and_then(|k| {
                 self.kitchen_call(
                     &k.host,
@@ -5379,6 +5499,19 @@ case "$1" in
       [ $i -lt 50 ] || : > {dir}/comments-alone
     fi
     [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
+  # `export` prints each task with a `comments-<id>.json` file on one line, closed if it has a
+  # `closed-<id>` file too. Each run is a line in exports.log. An `export-delay` file holds how many
+  # seconds it takes, and an `export-fails` file makes it fail after its first lines.
+  export) echo run >> {dir}/exports.log
+    [ -e {dir}/export-delay ] && sleep "$(cat {dir}/export-delay)"
+    for f in {dir}/comments-*.json; do
+      [ -e "$f" ] || continue
+      id=${{f##*/comments-}}; id=${{id%.json}}; st=open
+      [ -e {dir}/closed-$id ] && st=closed
+      printf '{{"id":"%s","status":"%s","comments":%s}}\n' "$id" "$st" "$(tr '\n' ' ' < "$f")"
+    done
+    [ -e {dir}/export-fails ] && {{ echo "database is locked" >&2; exit 1; }}
+    exit 0 ;;
   list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
     [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;

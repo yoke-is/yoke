@@ -100,9 +100,9 @@ impl Threads {
         text: &str,
         context: Option<&str>,
     ) -> Result<Event> {
-        let _active = self.agent_enter(thread, message).map_err(|_| {
-            BridgeError::Invalid("that message is being asked again or cancelled".into())
-        })?;
+        let _active = self
+            .agent_enter(thread, message)
+            .map_err(|_| BridgeError::Invalid(BEING_UPDATED.into()))?;
         let events = self.load(thread)?;
         // Only Yoke's own retries are ever held back.
         let asked = self
@@ -831,9 +831,41 @@ mod tests {
                 at: s.sent,
                 body: "Fix the login page".into(),
                 resent: false,
+                first: false,
+                copy: crate::waiting::Copied::No,
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_first_message_with_a_copy_waiting_is_still_asked_again() {
+        let ask = |copy: bool| {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            failed(&s);
+            if copy {
+                crate::waiting::keep(
+                    s.rig.bridge.store().dir(),
+                    crate::waiting::Entry {
+                        id: "m1".into(),
+                        thread: s.project.id.clone(),
+                        project: s.project.id.clone(),
+                        agent: "sous".into(),
+                        ticket: "t0".into(),
+                        at: s.sent,
+                        body: "Fix the login page".into(),
+                        resent: false,
+                        first: true,
+                        copy: crate::waiting::Copied::No,
+                    },
+                )
+                .unwrap();
+            }
+            retries(&s, 0, 120)
+        };
+        assert!(!ask(false).is_empty());
+        assert_eq!(ask(true), ask(false));
     }
 
     #[test]
