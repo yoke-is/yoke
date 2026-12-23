@@ -5130,6 +5130,18 @@ impl HostRoom {
             .map(|(id, _)| id.clone())
     }
 
+    /// Whether the host has answered `member`'s request again since Admit made invite `id` for it.
+    /// Not once they are in the project, nor when someone else used that invite up, which leaves the
+    /// request marked invited.
+    pub fn answered_since(&self, member: &str, id: &str) -> bool {
+        match self.requester_invite(member) {
+            _ if self.member(member).is_some() => false,
+            Some(now) => now != id,
+            None => !(self.requests.iter())
+                .any(|r| r.member == member && r.status == JoinStatus::Invited),
+        }
+    }
+
     /// Mark a member admitted; their waiting messages go on, or wait for the host's approval.
     fn admitted_now(&mut self, member: &str, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
         let Some(m) = self.room.members.iter_mut().find(|m| m.id == member) else {
@@ -14530,6 +14542,11 @@ pub(crate) mod tests {
             self.named.borrow_mut().push(name.into());
             Ok(!self.refuse_names)
         }
+    }
+
+    /// The invite `id`, made by Admit on a request to join, is used up by someone else.
+    pub(crate) fn use_requester_invite(h: &mut HostRoom, id: &str) {
+        assert!(h.room.join_invites.remove(id).is_some());
     }
 
     pub(crate) fn request(member: &str) -> JoinRequest {

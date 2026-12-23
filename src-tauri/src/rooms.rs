@@ -212,6 +212,9 @@ pub const REQUESTER_NOT_EMAILED: &str =
 /// The same, when the invite couldn't be withdrawn or the request opened again.
 pub const REQUESTER_NOT_REOPENED: &str =
     "Yoke couldn't email them the invite, or open their request again. Press Undo beside their name to try again.";
+/// The same, when the host answered the request again before the send failed, which withdrew it.
+pub const REQUESTER_ANSWERED_SINCE: &str =
+    "Yoke couldn't email them the first invite, and its link is off. What you answered since stands.";
 
 /// A new single-use invite's link, for `h` to keep: without the room key, opening on `bead`'s card
 /// (and that card's `canvas`) when given, and telling the join page the role and the project's `name`.
@@ -1371,8 +1374,10 @@ impl Rooms {
         if self.emailed(project, mailer, &made.email, &invite, role, name) {
             return Ok(());
         }
-        Err(match self.answer_request(project, member, "uninvite") {
+        let undone = self.answer_unless_since(project, member, "uninvite", Some(&invite.id));
+        Err(match undone {
             Ok(()) => REQUESTER_NOT_EMAILED.into(),
+            Err(e) if e == REQUESTER_ANSWERED_SINCE => e,
             // They used it already, so it did reach them.
             Err(e) if e == room::REQUESTER_JOINED => return Ok(()),
             Err(e) => {
@@ -1385,8 +1390,23 @@ impl Rooms {
     /// Dismiss `member`'s request to join, open it again, or undo Admit on it (`act` is
     /// `dismiss`, `reopen` or `uninvite`), and log it, with the invite Undo withdrew.
     pub fn answer_request(&self, project: &str, member: &str, act: &str) -> Result<(), String> {
+        self.answer_unless_since(project, member, act, None)
+    }
+
+    /// `answer_request`, but with the invite `made` by an Admit, nothing changes once the host has
+    /// answered that request again: `REQUESTER_ANSWERED_SINCE`.
+    fn answer_unless_since(
+        &self,
+        project: &str,
+        member: &str,
+        act: &str,
+        made: Option<&str>,
+    ) -> Result<(), String> {
         let seen = self.links_seen(project);
         let (done, withdrew) = self.with(project, |h, _, api| {
+            if made.is_some_and(|id| h.answered_since(member, id)) {
+                return (Err(REQUESTER_ANSWERED_SINCE.into()), Vec::new());
+            }
             let invite = h.requester_invite(member);
             let rooms = self.join_rooms(project, api, seen);
             let done = match act {
@@ -3760,6 +3780,10 @@ mod tests {
             };
             r.with("p", |h, _, _| {
                 h.room.members.push(member);
+                // Joining used the invite up, and the relay lists the request no more.
+                crate::room::tests::use_requester_invite(h, "i1");
+                let before = h.answers();
+                assert!(h.set_requests(Vec::new(), before));
                 (Ok(()), Vec::new())
             })
             .unwrap();
@@ -3821,6 +3845,99 @@ mod tests {
             admit("502 Bad Gateway", "500 Internal Server Error"),
             (Some(words.into()), false, vec![send, withdraw])
         );
+    }
+
+    #[test]
+    fn a_failed_admit_leaves_what_the_host_answered_while_it_was_sending() {
+        use room::JoinStatus::{Dismissed, Invited, Open};
+        let since: [(&[&str], _, _); 3] = [
+            (&["dismiss"], Dismissed, None),
+            (&["uninvite"], Open, None),
+            (&["uninvite", "admit"], Invited, Some("i2")),
+        ];
+        for (acts, status, invite) in since {
+            let d = tempfile::tempdir().unwrap();
+            let sends = std::sync::atomic::AtomicUsize::new(0);
+            let made = std::sync::atomic::AtomicUsize::new(0);
+            let (base, _seen) = relay_routes(move |line| match line {
+                l if l.contains("/invites HTTP") => {
+                    let n = made.fetch_add(1, Ordering::SeqCst) + 1;
+                    let i = format!(
+                        r#"{{"id":"i{n}","secret":"s3cret{n}","role":"viewer","email":true}}"#
+                    );
+                    json_reply("201 Created", &i)
+                }
+                // The newer Admit's email goes first; the older one's then fails.
+                l if l.contains("/invite-email HTTP") => {
+                    if acts.contains(&"admit") && sends.fetch_add(1, Ordering::SeqCst) == 0 {
+                        json_reply("200 OK", r#"{"sent":true}"#)
+                    } else {
+                        json_reply("502 Bad Gateway", "{}")
+                    }
+                }
+                _ => json_reply("200 OK", "{}"),
+            });
+            let r = hosting(d.path(), &base);
+            r.with("p", |h, _, _| {
+                let asked = serde_json::from_str(&join_request("user_x", "s_own", 1)).unwrap();
+                let before = h.answers();
+                assert!(h.set_requests(vec![asked], before));
+                (Ok(()), Vec::new())
+            })
+            .unwrap();
+            // Asked once the invite is made and the room is free, before its email is answered.
+            let answered = || {
+                for act in acts {
+                    match *act {
+                        "admit" => r.admit_request("p", "user_x", "Site", || false),
+                        act => r.answer_request("p", "user_x", act),
+                    }
+                    .unwrap();
+                }
+                false
+            };
+            let refused = r.admit_request("p", "user_x", "Site", answered).err();
+            let now = r
+                .with("p", |h, _, _| {
+                    let status = h.requests()[0].status;
+                    (Ok((status, h.requester_invite("user_x"))), Vec::new())
+                })
+                .unwrap();
+            assert_eq!(now, (status, invite.map(String::from)), "{acts:?}");
+            assert_eq!(
+                refused.as_deref(),
+                Some("Yoke couldn't email them the first invite, and its link is off. What you answered since stands."),
+                "{acts:?}"
+            );
+            let log = std::fs::read_to_string(d.path().join(REQUEST_LOG)).unwrap();
+            assert_eq!(log.lines().count(), 1 + acts.len(), "{acts:?}: {log}");
+        }
+    }
+
+    #[test]
+    fn a_failed_admit_whose_invite_someone_else_used_opens_the_request_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, _) = mailing_relay(true.into(), "502 Bad Gateway");
+        let r = hosting(d.path(), &base);
+        r.with("p", |h, _, _| {
+            let asked = serde_json::from_str(&join_request("user_x", "s_own", 1)).unwrap();
+            let before = h.answers();
+            assert!(h.set_requests(vec![asked], before));
+            (Ok(()), Vec::new())
+        })
+        .unwrap();
+        let used = || {
+            r.with("p", |h, _, _| {
+                crate::room::tests::use_requester_invite(h, "i1");
+                (Ok(()), Vec::new())
+            })
+            .unwrap();
+            false
+        };
+        let refused = r.admit_request("p", "user_x", "Site", used).err();
+        assert_eq!(refused.as_deref(), Some(REQUESTER_NOT_EMAILED));
+        let status = r.with("p", |h, _, _| (Ok(h.requests()[0].status), Vec::new()));
+        assert_eq!(status, Ok(room::JoinStatus::Open));
     }
 
     #[test]
