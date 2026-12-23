@@ -152,3 +152,37 @@ it("puts a message of the host's that comes before its send answers in the chann
   expect(shown(chat)).toEqual(["old", "mine"]);
   expect(placed.mock.calls).toEqual([["p", "mine", "design"]]);
 });
+
+it("holds back only what the running read of the tasks can't settle, however busy the thread", async () => {
+  const { chat, saved } = await opened();
+  const lists: (() => void)[] = [];
+  app.call.mockImplementation((cmd: string, args: { since?: number }) => {
+    if (cmd === "chat_history") return Promise.resolve(read(args.since));
+    if (cmd === "beads_list") return new Promise((done) => lists.push(() => done({ version: "1", beads: [] })));
+    return Promise.reject({ message: cmd });
+  });
+  const reply = async (id: string, n: number) => {
+    file.push({ type: "reply", id, at: n, file: `${id}.${n}.md`, seq: n, is_final: false, text: "Working on it." });
+    saved();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  const unsettled = () => [...(chat.beadsUnread.get("p")?.keys() ?? [])];
+  await reply("m1", 1);
+  await reply("m2", 1);
+  expect(unsettled()).toEqual(["m1", "m2"]);
+  lists[0]();
+  await vi.advanceTimersByTimeAsync(0);
+  // m1's reply came before that read began; m2's came while it ran.
+  expect(unsettled()).toEqual(["m2"]);
+  await vi.advanceTimersByTimeAsync(4_000);
+  await reply("m2", 2);
+  lists[1]();
+  await vi.advanceTimersByTimeAsync(0);
+  // Read again for a message: only its newest reply counts.
+  expect(unsettled()).toEqual(["m2"]);
+  await vi.advanceTimersByTimeAsync(4_000);
+  lists[2]();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(unsettled()).toEqual([]);
+  expect(chat.beadReadPending.has("p")).toBe(false);
+});

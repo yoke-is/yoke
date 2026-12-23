@@ -230,3 +230,22 @@ it("leaves time between redraws for saved lines when each redraw is slow", () =>
   frame();
   expect(draws).toHaveBeenCalledTimes(1);
 });
+
+it("spaces the redraws for saved lines while the window is hidden, where no frame comes", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const draws = vi.fn();
+  onRender(draws);
+  render();
+  vi.advanceTimersByTime(1000);
+  draws.mockClear();
+  render(SOON);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    for (let i = 0; i < 10; i++) render(new Arrival("a", true));
+    expect(draws).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60);
+    expect(draws).toHaveBeenCalledTimes(2);
+  } finally {
+    hidden.mockRestore();
+  }
+});

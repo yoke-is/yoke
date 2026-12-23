@@ -129,12 +129,13 @@ export function render(when?: unknown) {
   if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON || when instanceof Arrival);
   if (when instanceof Arrival) arrived.add(when.project);
   else whole = true;
-  // A hidden window has no frames. What arrives there is drawn at once, so that on the way back it
+  // A hidden window has no frames. What arrives there is drawn without one, so that on the way back it
   // isn't all new, and read aloud (readAloudSwitch.ts).
-  if (when === SOON || (when instanceof Arrival && !document.hidden)) {
+  const saved = when instanceof Arrival && when.saved;
+  if (when === SOON || (when instanceof Arrival && (saved || !document.hidden))) {
     if (when !== SOON) document.addEventListener("visibilitychange", drawBeforeHidden);
-    const saved = when instanceof Arrival && when.saved;
-    if (soonFrame || (soonTimer && !saved)) return;
+    // A saved line needs no frame, so it doesn't wait for one either: a hidden window has none.
+    if (!saved && (soonFrame || soonTimer)) return;
     if (soonTimer) clearTimeout(soonTimer);
     soonTimer = 0;
     const nextFrame = () => {

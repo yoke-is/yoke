@@ -57,6 +57,9 @@ export const chat = {
   beadIds: new Map<string, Set<string>>(),
   /** A reply verdict waits for its read; failure leaves absence unknown until a retry succeeds. */
   beadReadPending: new Set<string>(),
+  /** By project, each message with a reply newer than the last read of the tasks, and its newest
+   *  reply: whether it was filed isn't known yet. */
+  beadsUnread: new Map<string, Map<string, ChatEvent>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
   /** Each project's chat messages that its beads cite, with the citing beads' ids. */
@@ -163,17 +166,18 @@ const beadsAgain = new Set<string>();
 const beadsDue = new Set<string>();
 const grewAt = new Map<string, number>();
 
-/** A thread grew: its new lines may name tasks filed since the last look. */
-function readBeadsAfterGrowth(id: string) {
+/** A thread grew by `lines`, which may name tasks filed since the last look. */
+function readBeadsAfterGrowth(id: string, lines: ChatEvent[]) {
+  const replies = lines.filter((e) => e.type === "reply");
+  if (replies.length) chat.beadsUnread.set(id, new Map([...(chat.beadsUnread.get(id) ?? []), ...replies.map((e) => [e.id, e] as const)]));
   if (beadsDue.has(id)) return;
   const wait = (grewAt.get(id) ?? -Infinity) + POLL_MS - Date.now();
   const read = () => {
     beadsDue.delete(id);
     grewAt.set(id, Date.now());
-    void loadBeadIds(id, true);
+    void loadBeadIds(id);
   };
   if (wait <= 0) return read();
-  chat.beadReadPending.add(id);
   beadsDue.add(id);
   setTimeout(read, wait);
 }
@@ -211,6 +215,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   }
   loadingBeads.add(projectId);
   const revision = trackerRevision.get(projectId);
+  const unread = [...(chat.beadsUnread.get(projectId) ?? [])];
   try {
     const known = heldBeads.get(projectId)?.version ?? null;
     const read = beadsRead();
@@ -224,9 +229,12 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     if (where) keepList(where, beads);
     const changed = noteBeads(projectId, beads, read);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
-    const verdictReady = !beadsAgain.has(projectId) && !beadsDue.has(projectId) && chat.beadReadPending.delete(projectId);
+    const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
+    // Those whose newest reply came before the read; one that came during it waits for the next.
+    const still = chat.beadsUnread.get(projectId);
+    const settled = unread.filter(([message, reply]) => still?.get(message) === reply && still.delete(message));
     // A verdict is drawn beside its reply, in this project's chat alone.
-    if (changed || verdictReady) render(changed ? SOON : new Arrival(projectId));
+    if (changed || verdictReady || settled.length) render(changed ? SOON : new Arrival(projectId));
   } catch (e) {
     if (revision !== trackerRevision.get(projectId)) return;
     heldBeads.delete(projectId);
@@ -1041,11 +1049,12 @@ function takeLines(id: string, sent: Held | undefined, got: Polled) {
 function showCopy(id: string, events: ChatEvent[]): boolean {
   const savedChanged = tookBackendCopy(id, events);
   // Lines recorded (or unsavable) while the read ran aren't in its snapshot: keep them.
+  const before = new Set(chat.threads.get(id));
   const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
   placeSending(id, thread);
   chat.threads.set(id, thread);
   noteThread(id, thread, viewerIn(id));
-  if (grew) readBeadsAfterGrowth(id);
+  if (grew) readBeadsAfterGrowth(id, thread.filter((e) => !before.has(e)));
   // The inbox reads the saved copy, so it changing is reason to redraw even when the screen's didn't.
   return grew || savedChanged;
 }
