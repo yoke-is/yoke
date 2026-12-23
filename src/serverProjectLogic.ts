@@ -1,5 +1,6 @@
 // A project whose tasks and chat are on the server rather than one person's Mac: the words the window
 // uses for it where a project on someone's Mac would speak of that Mac.
+import { roleLabel } from "./directoryLogic";
 import type { RoomRole } from "./room";
 
 export interface ServerPerson { id: string; name: string; photo: string | null; role: RoomRole; admitted: boolean; online: boolean; email?: string }
@@ -24,13 +25,19 @@ export function requestLine(request: { state: string; reason?: string } | undefi
   }
 }
 
+/** What to do about an invite sent to an address of theirs that can't use one. It shows whether or not
+ *  anyone sent one, so it never says that one waits. */
+export const uncountedWords = (addresses: string[]): string | null => addresses.length
+  ? `Invites sent to ${addresses.join(" or ")} can't be used with this sign-in. If someone invited you there, ask them for a secret link.`
+  : null;
+
 /** An invite as the person invited reads it. */
 export const invitationWords = (i: Invitation) => {
-  const as = `as ${/^[aeiou]/.test(i.role) ? "an" : "a"} ${i.role[0].toUpperCase()}${i.role.slice(1)}`;
+  const as = `as ${/^[aeiou]/.test(i.role) ? "an" : "a"} ${roleLabel(i.role)}`;
   return i.domain
     ? `${i.host || "Someone"} opened ${i.name ?? "a project"} to everyone at ${i.domain}. Join ${as}.`
     : `${i.host || "Someone"} invited you to ${i.name ?? "a project"} ${as}.`;
 };
 
 /** Why joining through a domain was refused, naming the domain, as the server's code can't. */
-export const notAtDomain = (domain: string) => `This project is for people at ${domain}. Sign in with your ${domain} email.`;
+export const notAtDomain = (domain: string) => `This project is for people at ${domain}. Log in with your ${domain} email.`;

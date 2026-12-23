@@ -137,7 +137,8 @@ export function resumeUrl(value, issuer, client, mac, web) {
   // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
   const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
   const returnsToMac = !!loopback && Number(loopback[1]) <= 65535;
-  const returnsToApp = returnsToMac || one('redirect_uri') === 'is.yoke.ios://oauth/callback';
+  // The iPhone app's own URL scheme, or the yoke.is address only it can claim (iOS 17.4 and newer).
+  const returnsToApp = returnsToMac || ['is.yoke.ios://oauth/callback', 'https://yoke.is/signed-in/iphone'].includes(one('redirect_uri'));
   const forMac = !!mac && mac !== client && one('client_id') === mac;
   const forWeb = !!web && web !== client && web !== mac && one('client_id') === web;
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
