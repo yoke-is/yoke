@@ -79,6 +79,26 @@ it("leaves a member who comes through the domain at their own role, and a remove
   expect((await p.api(ada, "GET", "/tasks")).status).toBe(403);
 });
 
+it("keeps the device chain of a member whose address at the domain lapsed, and ends it when the domain goes", async () => {
+  const p = await openTo();
+  const ada = await person("ada");
+  at(ada, "ada@ibm.com", "email_code");
+  await p.api(ada, "POST", "/join", { domain: "ibm.com" });
+  const row = { member: ada.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null };
+  expect((await p.rooms("PUT", "/chain", { rows: [row] })).status).toBe(204);
+  const chain = () => runInDurableObject(p.stub, (_, ctx) => ctx.storage.sql.exec("SELECT count(*) AS c FROM device_chain").one().c);
+  at(ada, "ada@ibm.com", null);
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0 WHERE id = ?", ada.user));
+  expect((await p.api(ada, "GET", "/tasks")).body).toEqual({ error: "not_member" });
+  expect(await chain()).toBe(1);
+  // Verified again, she is back with it; the domain's removal ends it.
+  at(ada, "ada@ibm.com", "email_code");
+  await p.api(ada, "POST", "/join", { domain: "ibm.com" });
+  expect(await chain()).toBe(1);
+  await p.api(p.host, "DELETE", "/domains/ibm.com");
+  expect(await chain()).toBe(0);
+});
+
 it("normalizes a domain on entry, refuses free mail and caps the list", async () => {
   const p = await project();
   expect((await p.api(p.host, "POST", "/domains", { domain: "IBM.com ", role: "viewer" })).body).toMatchObject({ domain: "ibm.com", role: "viewer" });
@@ -135,6 +155,10 @@ it("takes out a member whose verified address at the domain is gone, at the next
   await stale();
   expect((await p.api(ada, "GET", "/tasks")).body).toEqual({ error: "not_member" });
   expect((await p.api(p.host, "GET", "/domains")).body.domains[0].joined).toBe(0);
+  const left = await runInDurableObject(p.stub, (_, ctx) =>
+    ctx.storage.sql.exec<{ frame: string }>("SELECT frame FROM frames ORDER BY seq").toArray().map((r) => JSON.parse(r.frame)).filter((f) => f.left),
+  );
+  expect(left).toEqual([expect.objectContaining({ from: "relay", type: "member", member: ada.user, left: true, left_domain: "ibm.com" })]);
 });
 
 it("tells the host's app each person a domain's removal took out, so People drops them", async () => {
@@ -147,6 +171,33 @@ it("tells the host's app each person a domain's removal took out, so People drop
   const left = await runInDurableObject(p.stub, (_, ctx) =>
     ctx.storage.sql.exec<{ frame: string }>("SELECT frame FROM frames ORDER BY seq").toArray().map((r) => JSON.parse(r.frame)).filter((f) => f.left),
   );
-  expect(left).toEqual([expect.objectContaining({ from: "relay", type: "member", member: ada.user, left: true })]);
+  expect(left).toEqual([expect.objectContaining({ from: "relay", type: "member", member: ada.user, left: true, taken_out: true })]);
   expect(left[0].left_domain).toBeUndefined();
+});
+
+it("keeps the record of how a domain's member went when they come back and leave", async () => {
+  for (const how of ["closed", "lapsed"]) {
+    for (const leaves of ["while waiting", "once let in", "removed by the host"]) {
+      const p = await openTo();
+      const ada = await person("ada");
+      at(ada, "ada@ibm.com", "email_code");
+      await p.api(ada, "POST", "/join", { domain: "ibm.com" });
+      if (how === "closed") await p.api(p.host, "DELETE", "/domains/ibm.com");
+      else {
+        at(ada, "ada@ibm.com", null);
+        await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0 WHERE id = ?", ada.user));
+        expect((await p.api(ada, "GET", "/tasks")).status).toBe(403);
+      }
+      await p.join(ada, "viewer", leaves !== "while waiting");
+      if (leaves === "while waiting") expect((await call(ada, "POST", `/api/rooms/${p.room}/leave`)).status).toBe(204);
+      else if (leaves === "once let in") expect((await p.api(ada, "POST", "/leave", {})).status).toBe(204);
+      else expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
+      const about = await runInDurableObject(p.stub, (_, ctx) =>
+        ctx.storage.sql.exec<{ frame: string }>("SELECT frame FROM frames ORDER BY seq").toArray().map((r) => JSON.parse(r.frame)).filter((f) => f.member === ada.user),
+      );
+      expect(about[0], `${how}, ${leaves}`).toMatchObject({ left: true, ...(how === "closed" ? { taken_out: true } : { left_domain: "ibm.com" }) });
+      // Nothing else about them stays, their coming back included.
+      expect(about.every((f) => f.left), `${how}, ${leaves}`).toBe(true);
+    }
+  }
 });

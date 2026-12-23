@@ -4,6 +4,7 @@
 
 use super::{Refusal, Server};
 use crate::beads::Write;
+use crate::bridge::BridgeError;
 use serde_json::{json, Value};
 
 /// How many times a change worked out from what the task held is tried when someone else changed
@@ -12,6 +13,27 @@ const TRIES: usize = 3;
 
 pub fn priority(server: &dyn Server, id: &str, priority: u8) -> Result<(), String> {
     patch(server, id, json!({ "priority": priority }))
+}
+
+/// Adds an open task with `labels` on it from the start; returns the id the server gave it. An ask
+/// the server didn't refuse in so many words may have been taken, so it is `Unconfirmed`.
+pub fn add_labelled(
+    server: &dyn Server,
+    title: &str,
+    words: &str,
+    labels: &[&str],
+) -> Result<String, BridgeError> {
+    let body = json!({ "title": title, "description": words, "labels": labels });
+    let made = server.ask("POST", "/tasks", Some(body)).map_err(|r| {
+        if r.code.is_some() || r.why == super::SIGN_IN_AGAIN {
+            BridgeError::Refused(self::words(r))
+        } else {
+            BridgeError::Unconfirmed(r.why)
+        }
+    })?;
+    made["id"].as_str().map(str::to_string).ok_or_else(|| {
+        BridgeError::Unconfirmed("the project server didn't say what it added".into())
+    })
 }
 
 /// Applies `w`, as `beads::write` would to bd, to task `id`. `w` was checked by then.
@@ -169,8 +191,9 @@ fn labels(task: &Value) -> Vec<String> {
 }
 
 /// What to tell the person about a write the server didn't take. A refusal that names no code is
-/// Yoke's own words (the server couldn't be reached, or didn't take the sign-in); a code is
-/// the relay's, so each one gets words here and none reaches the person as it is.
+/// Yoke's own words, shown as they are: there was no sign-in to send, the server didn't take the
+/// sign-in, it couldn't be reached, or its answer couldn't be read. A code is the relay's, so each
+/// one gets words here and none reaches the person as it is.
 pub(crate) fn words(r: Refusal) -> String {
     let Some(code) = r.code.as_deref() else {
         return r.why;

@@ -1,10 +1,9 @@
 // @vitest-environment happy-dom
-import { SquarePen } from "lucide";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import shareBoxSvg from "../assets/share-box.svg?raw";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
 import { attachmentTile, sentAttachmentStrip, useReveal } from "./attachmentTile";
-import { icon } from "./icons";
+import { CanvasIcon, icon } from "./icons";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
 vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: vi.fn() }));
@@ -65,7 +64,7 @@ describe("the attachment viewer", () => {
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
     expect(buttons.slice(2, 4).map((b) => b.querySelector("svg")?.innerHTML))
-      .toEqual([icon(SquarePen).innerHTML, icon(shareBoxSvg).innerHTML]);
+      .toEqual([icon(CanvasIcon).innerHTML, icon(shareBoxSvg).innerHTML]);
     expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
     expect(buttons[2].getAttribute("aria-disabled")).toBeNull();
     expect(buttons[3].getAttribute("aria-expanded")).toBe("false");
@@ -88,6 +87,16 @@ describe("the attachment viewer", () => {
     buttons[4].click();
     expect(chat).toHaveBeenCalledOnce();
     expect(chat).toHaveBeenCalledWith(page(1));
+    expect(viewer.isConnected).toBe(false);
+  });
+
+  it("offers Video for a selection, closing the viewer before the recording starts", () => {
+    const video = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn(), video })!;
+    const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Video", "Share", "Chat"]);
+    buttons[3].click();
+    expect(video).toHaveBeenCalledOnce();
     expect(viewer.isConnected).toBe(false);
   });
 

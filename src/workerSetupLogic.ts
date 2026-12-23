@@ -73,7 +73,9 @@ export function keyCopyCommand(host: string): string | null {
 export const REMOTE_LOGIN_COMMAND = "sudo systemsetup -setremotelogin on";
 /** Where a worker Mac stands before setup can check it (`first_contact.rs`). */
 export interface WorkerContact {
-  step: "ready" | "trust" | "changed" | "revoked" | "login" | "proxied" | "unreachable";
+  step: "ready" | "trust" | "changed" | "revoked" | "login" | "own_key" | "proxied" | "unreachable";
+  /** Why Yoke won't use a password for this Mac, at `own_key`. */
+  no_password?: "proxied" | "not_own_key" | null;
   address: string;
   fingerprint: string | null;
   key_type: string | null;
@@ -113,6 +115,12 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
   if (c.step === "login") return {
     title: `Let this Mac connect to ${mac}`,
     say: `Type the password of your account on ${mac}. Yoke uses it once to add this Mac's SSH key there, so setup never asks again. The password isn't saved. If this Mac has no SSH key yet, Yoke first makes one here, in ~/.ssh, without a passphrase, as Terminal's ssh-keygen would; it stays after an undo. If that Mac doesn't take passwords over SSH, set up the key yourself instead.`,
+  };
+  if (c.step === "own_key") return {
+    title: `Set up this Mac's key on ${mac} yourself`,
+    say: c.no_password === "proxied"
+      ? `Your ssh config reaches ${mac} through another machine, so Yoke won't send your password there. Put this Mac's SSH key on ${mac} yourself (ssh-copy-id in Terminal does it), then go on.`
+      : `Yoke sends your password only to a Mac whose key is in your own known_hosts file, and ${mac}'s isn't there; it may be only in this Mac's shared list. Put this Mac's SSH key on ${mac} yourself (ssh-copy-id in Terminal does it), then go on.`,
   };
   return null;
 }

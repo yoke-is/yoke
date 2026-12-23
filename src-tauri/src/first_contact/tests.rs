@@ -896,6 +896,41 @@ fn a_key_saved_under_the_bare_name_does_not_count_when_an_alias_applies() {
 }
 
 #[test]
+fn a_mac_the_password_wont_be_used_for_is_shown_without_asking_for_one() {
+    let proxied = Fake::new(ReachStep::Login);
+    proxied.proxied.set(true);
+    let shared = Fake::new(ReachStep::Login);
+    std::fs::remove_file(shared.known_hosts()).unwrap();
+    shared.write(
+        "etc/ssh_known_hosts",
+        &format!("mini.local ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&proxied, "Mini.local").unwrap();
+    assert_eq!(
+        (c.step, c.no_password),
+        ("own_key", Some(NoPassword::Proxied))
+    );
+    let c = look(&shared, "Mini.local").unwrap();
+    assert_eq!(
+        (c.step, c.no_password),
+        ("own_key", Some(NoPassword::NotOwnKey))
+    );
+    assert_eq!(
+        serde_json::to_value(&c).unwrap()["no_password"],
+        "not_own_key",
+        "the window reads the reason by this name"
+    );
+    // The person's own key: the password step, with no reason.
+    let own = Fake::new(ReachStep::Login);
+    let c = look(&own, "Mini.local").unwrap();
+    assert_eq!((c.step, c.no_password), ("login", None));
+    for f in [&proxied, &shared, &own] {
+        assert!(f.authorized.borrow().is_empty());
+        assert_eq!(f.log_text(), "");
+    }
+}
+
+#[test]
 fn a_key_trusted_only_under_another_name_shows_as_that_mac_and_trust_adds_the_new_name() {
     let f = Fake::new(ReachStep::HostKey);
     f.write(

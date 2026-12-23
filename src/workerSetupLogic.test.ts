@@ -92,3 +92,14 @@ it("gives a proxied Mac one copyable command that lets ssh itself confirm its ke
   expect(firstSshCommand("-oProxyCommand=x")).toBe("ssh -- '-oProxyCommand=x' true");
   expect(firstSshCommand("a b")).toBe("ssh -- 'a b' true");
 });
+
+it("says why a Mac Yoke won't send the password to has its key set up by the person", () => {
+  const own = (no_password: "proxied" | "not_own_key"): WorkerContact => ({ ...contact("own_key"), no_password });
+  expect(contactStep(own("proxied"), "Studio")).toEqual({
+    title: "Set up this Mac's key on Studio yourself",
+    say: "Your ssh config reaches Studio through another machine, so Yoke won't send your password there. Put this Mac's SSH key on Studio yourself (ssh-copy-id in Terminal does it), then go on.",
+  });
+  expect(contactStep(own("not_own_key"), "Studio")?.say).toBe(
+    "Yoke sends your password only to a Mac whose key is in your own known_hosts file, and Studio's isn't there; it may be only in this Mac's shared list. Put this Mac's SSH key on Studio yourself (ssh-copy-id in Terminal does it), then go on.",
+  );
+});
