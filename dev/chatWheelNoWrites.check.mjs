@@ -88,7 +88,8 @@ async function run(engine) {
     await page.evaluate(() => {
       const t = document.querySelector('.thread');
       const mid = t.getBoundingClientRect().top + t.clientHeight / 2;
-      const m = [...t.querySelectorAll('[data-msg]')].find((e) => { const r = e.getBoundingClientRect(); return r.top <= mid && r.bottom > mid; });
+      // Or the next one down, when the middle falls in the gap between two.
+      const m = [...t.querySelectorAll('[data-msg]')].find((e) => e.getBoundingClientRect().bottom > mid);
       const key = m.dataset.msg;
       const seen = (window.__seen = []);
       const tick = () => { const e = t.querySelector(`[data-msg="${CSS.escape(key)}"]`); seen.push({ at: performance.now(), top: e.getBoundingClientRect().top, scrollTop: t.scrollTop }); window.__tick = requestAnimationFrame(tick); };
