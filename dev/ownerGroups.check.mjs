@@ -34,9 +34,9 @@ try {
   // These follow the roster in dev/mock.ts (`status`): the lead and two agents are DROdio's, reviewer
   // is Bo's (named from this Mac's account), ops is Maximiliana's, and guest has no owner. Nobody is
   // signed in to the mock, so on the host Bo's are this Mac's own and come first; a guest's view
-  // starts with the lead's owner.
+  // starts with the guest's own row (withViewerFirst in src/ownerLogic.ts), then the lead's owner.
   assert.equal(host[0], '# Bo', 'this Mac\'s own agents come first on the host');
-  assert.equal(guest[0], '# DROdio', 'the lead\'s owner comes first for a guest');
+  assert.deepEqual(guest.slice(0, 2), ['# You', '# DROdio'], 'a guest sees their own row first, then the lead\'s owner');
   for (const lines of [host, guest]) {
     const heads = lines.filter((l) => l.startsWith('# '));
     assert.ok(heads.length >= 2, `a header per person: ${lines.join(' | ')}`);
