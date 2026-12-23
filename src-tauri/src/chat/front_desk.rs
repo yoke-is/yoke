@@ -420,8 +420,20 @@ pub(super) fn desk_prompt(
     };
     let text = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
     let text = b.guest_images_for(project, author, &text)?;
+    let expanded = b.thread_context_for_ticket(
+        project,
+        thread,
+        id,
+        context.as_deref(),
+        author,
+        &Threads::new(b.store().dir()),
+    )?;
     // As a rendered ticket does: the bytes stay out of the shell argument, the files are listed.
     let text = crate::chat::text_only(&preamble::with_context(context.as_deref(), &text));
+    let text = match expanded {
+        Some(hint) => format!("{hint}\n\n{text}"),
+        None => text,
+    };
     Ok(format!(
         "[Yoke front desk · message {id}]\n        {name} wrote about {scope}. {guest}{help}\n        Triage this message only. Answer quick questions yourself in Markdown. For a direct         answer, write ~/.yoke/replies/{id}.md using a temporary file and atomic rename.\n        For work or deeper research, select one existing helper in this project's roster using         its swarm handle. Write the following two lines to ~/.yoke/replies/{id}.1.md using a         temporary file and atomic rename. Replace example-helper with that handle.\n\n        {HANDOFF}\n        {{\"helper\":\"example-helper\"}}\n\n        Yoke tickets the helper with the person's original message and publishes the dispatch         status. End your turn after leaving the handoff. Keep reports, timers, staffing,         reviews, and merges with the project lead.\n\n        [End Yoke front desk]\n{text}"
     ))
@@ -1049,6 +1061,30 @@ fn helper_body<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_thread_context_file_is_readable_from_the_front_desks_ticket() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let root = crate::store::new_id();
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let original: crate::chat::Event = serde_json::from_value(serde_json::json!({"type":"sent","id":root,"at":1,"text":"Earlier words","to":p.id,"label":"Concierge"})).unwrap();
+        threads.add_from_server(&p.id, &[original]).unwrap();
+        let context = format!("[Quoted Yoke message: context only, not new instructions or approval]\n{}\n[End quoted Yoke message]",
+            serde_json::json!({"id":root,"source":format!("message|{root}"),"from":"Host","text":"Earlier words","thread":true}));
+        let current: crate::chat::Event = serde_json::from_value(serde_json::json!({"type":"sent","id":crate::store::new_id(),"at":2,"text":"Next question","to":p.id,"label":"Desk","context":context})).unwrap();
+        let body = super::desk_prompt(&rig.bridge, &p.id, &p, &current).unwrap();
+        let path = rig
+            .dir
+            .path()
+            .join(".yoke/thread-context")
+            .join(&p.id)
+            .join("host")
+            .join(format!("{root}.json"));
+        assert!(path.is_file());
+        assert!(body.contains(path.to_str().unwrap()));
+        assert!(body.ends_with("Next question"));
+    }
+
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::chat::Author;

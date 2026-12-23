@@ -587,6 +587,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .room-held-since { color: var(--muted); }
 .room-note { color: var(--faint); }
 .room-context { margin: 2px 0; white-space: pre-wrap; font-size: 12px; color: var(--faint); }
+.room-context.thread-context { max-height: 12em; overflow: auto; }
 .thread .facts { margin-bottom: 28px; padding-bottom: 20px; border-bottom: 1px solid var(--rule); font-size: 12.5px; }
 /* A narrow chat puts each label above its value, so values keep the full width. */
 .facts-box { container-type: inline-size; }

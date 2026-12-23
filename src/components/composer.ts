@@ -31,7 +31,7 @@ import { encodeReply, type ReplyReference } from "../replyLogic";
 import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
-import { contextForThread, knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { kindIcon } from "./kindIcon";
@@ -1009,7 +1009,7 @@ function build(): Built {
       const messageId = retry?.same === same && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply, place ? contextForThread(p, place) : undefined) : undefined, true, text, sketches, true, messageId);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply, !!place) : undefined, true, text, sketches, true, messageId);
       } catch (error) {
         failed = { error };
       }

@@ -8,6 +8,7 @@ import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
 import type { ServerPerson as Person } from '../serverProjectLogic';
 import type { GuestEnv } from './guest';
+import { wantsThreadContext } from '../replyLogic';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
 export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
@@ -261,6 +262,7 @@ export class ServerProject {
     if (!text.trim()) throw new Error('Say something first.');
     if (this.removed) throw new ApiError('not_member', true);
     if (this.listed.role === 'viewer') throw new ApiError('viewer', true);
+    if (typeof context === 'string' && wantsThreadContext(context)) throw new Error("This project can't send replies in a thread yet. Copy your draft, then write in the channel instead.");
     this.sending.push({ id: newId(), text: typeof context === 'string' && context ? `${context}\n\n${text}` : text, at: this.env.now(), channel, ...(cook && { cook }) });
     this.env.changed();
     await this.flush();

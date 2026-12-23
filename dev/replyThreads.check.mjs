@@ -76,8 +76,7 @@ async function run(engine) {
     await page.waitForFunction(() => /[56] replies/.test(document.querySelector('.thread .thread-bar[data-thread="a"]').textContent));
     const sent = await page.evaluate(async (id) => (await import('/src/chat.ts')).chat.threads.get(id).find((e) => e.text === 'And on the monthly plan?'), ID);
     assert.match(sent.context, /"id":"c","source":"reply\|c\|/, 'it answers the newest answer');
-    const conversation = JSON.parse(sent.context.split('\n')[1]).thread;
-    assert.deepEqual(conversation.map((m) => m.text), [events[0].text, events[2].text, events[3].text, events[4].text, events[5].text], 'the agent receives all earlier messages in this conversation');
+    assert.equal(JSON.parse(sent.context.split('\n')[1]).thread, true, 'delivery asks for the thread without copying its history into the message');
     await box(panel).fill('Half written');
     await page.keyboard.press('Escape');
     await panel.waitFor({ state: 'detached' });
