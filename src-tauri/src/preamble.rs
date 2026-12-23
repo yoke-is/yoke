@@ -1274,10 +1274,10 @@ mod tests {
         let t = render("01JTEST", "P", &host("Pat"), "Make epics stand out").replace("\n  ", " ");
         for line in [
             "Lead UI or design answers and UI change reports with a picture labelled concept or actual, then briefly explain and recommend.",
-            "Show finished changes before and after at one window size",
+            "Show finished changes as actual before/after at one window size",
             "interactions as a prototype or mock-data recording, never their screen.",
             "Before the rename, fix what perl ~/.yoke/check-pictures.pl FILE lists.",
-            "Draw concepts from the app's real parts and status colors.",
+            "Draw concepts from the app's parts and status colors.",
             "Show options before departing from a look they named.",
             "Other answers need none.",
         ] {
