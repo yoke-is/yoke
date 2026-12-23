@@ -112,6 +112,48 @@ it("says how far taking a label off got when an item refuses it, and undoes that
   expect(shelf[0].labels).toEqual(["Launch"]);
 });
 
+it("undoes both tries when a rename goes through on the second", async () => {
+  refused.add("b");
+  const rename = async () => {
+    (named("New name for the label Launch") as HTMLInputElement).value = "Release";
+    named("Save").click();
+    await settle();
+  };
+  named("Labels").click();
+  named("Rename the label Launch").click();
+  await rename();
+  expect($('[role="alert"]').textContent).toContain("Couldn't rename the label Launch on 1 of 2 items");
+  refused.clear();
+  await rename();
+  expect(document.body.textContent).toContain("Renamed the label Launch to Release on 2 items.");
+  named("Undo").click();
+  await settle();
+  expect(shelf.map((i) => i.labels)).toEqual([["Launch"], ["Launch", "Q1"], undefined]);
+});
+
+it("leaves an item's labels out of a change to its title, however others spell them", async () => {
+  shelf = [file("a", "Plan", { labels: ["image"] }), file("b", "Shot", { mime: "image/png", file: "b.png" })];
+  view.forgetLibrary("p");
+  draw();
+  await vi.waitFor(() => expect(labelsOn("a")).toEqual(["image"]));
+  named("Label Plan").click();
+  ($(".lib-editor .lib-title") as HTMLInputElement).value = "Plan 2";
+  named("Save").click();
+  await settle();
+  expect(call).toHaveBeenCalledWith("library_edit", { id: "p", item: "a", change: { title: "Plan 2", expected: { title: "Plan" } } });
+});
+
+it("moves focus to the next item shown, not a filtered-out one, after Remove", async () => {
+  shelf = [file("a", "Plan", { labels: ["Launch"] }), file("c", "Page"), file("b", "Shot", { labels: ["Launch"] })];
+  view.forgetLibrary("p");
+  draw();
+  await vi.waitFor(() => expect(titles()).toEqual(["Plan", "Page", "Shot"]));
+  $('[data-item="a"] .lib-label').click();
+  $('[data-item="a"] .lib-remove').click();
+  await settle();
+  expect(document.activeElement).toBe($('[data-item="b"] .lib-remove'));
+});
+
 it("lets someone who can't change items filter by label only", () => {
   app.state.role = "guest";
   app.state.joined = { access: "viewer" };

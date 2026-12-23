@@ -828,6 +828,9 @@ mod tests {
         }
         assert_eq!(memory_refusal(OWNERS_MEMORY.into()), OWNERS_MEMORY);
         assert_eq!(memory_refusal("é".into()), "é");
+        let old = format!("{NOT_AN_ASK}: unknown field `labels`");
+        assert_eq!(labels_refusal(old), LABELS_HOST_UPDATE);
+        assert_eq!(labels_refusal(OWNERS_EDIT.into()), OWNERS_EDIT);
     }
 
     #[test]

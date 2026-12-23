@@ -44,8 +44,9 @@ interface Shelf {
   local: LocalChange[];
   /** The item being edited, with its fields, kept across redraws. */
   editing?: Editing;
-  /** The change made last, as each item it touched was, for Undo. `says` is what happened. */
-  edited?: { says: string; title: string; edits: { item: string; edit: UndoEdit }[]; renamed?: { from: string; to: string } };
+  /** The change made last, as each item it touched was, for Undo. `says` is what happened;
+   *  `unfinished` is the label change that stopped partway. */
+  edited?: { says: string; title: string; edits: { item: string; edit: UndoEdit }[]; renamed?: { from: string; to: string }; unfinished?: { name: string; to: string | null } };
   labels: LabelFilter;
   memoryItem?: LibraryItem;
   finding: Map<string, string>;
@@ -255,7 +256,7 @@ async function remove(p: Project, item: LibraryItem) {
   // Stamped before the core's own clock starts, so Undo is never offered past the core's day.
   const at = Date.now();
   // The Remove button goes with its card: focus moves on rather than dropping to the page.
-  const shown = Array.isArray(s.items) ? matching(s.items, inputs(p).search.value, cardName(p.id)).map((i) => i.id) : [];
+  const shown = Array.isArray(s.items) ? matching(withLabels(s.items, s.labels.chosen), inputs(p).search.value, cardName(p.id)).map((i) => i.id) : [];
   let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
@@ -358,7 +359,9 @@ async function saveEdit(p: Project, i: LibraryItem) {
   const labels = typedLabels(e.labels.value, knownLabels(s));
   if (e.title.value.trim() !== e.before.title) change.title = e.title.value;
   if (e.box && saved !== undefined && e.box.value !== saved) change.text = e.box.value;
-  if (labels.join() !== (e.before.labels ?? []).join()) change.labels = labels;
+  // A field left alone changes nothing, though another item spells one of its labels differently.
+  const wrote = e.labels.value !== (e.before.labels ?? []).join(", ");
+  if (wrote && labels.join() !== (e.before.labels ?? []).join()) change.labels = labels;
   if (!Object.keys(change).length) {
     s.editing = undefined;
     render();
@@ -431,23 +434,29 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
   f.saving = true;
   s.error = undefined;
   render();
-  const edits: { item: string; edit: UndoEdit }[] = [];
+  // Trying again after a failure adds to what the first try changed, so one Undo takes back both.
+  const again = s.edited?.unfinished;
+  const edits: { item: string; edit: UndoEdit }[] = again?.name === l.name && again.to === to ? [...s.edited!.edits] : [];
+  let left = l.given.length;
+  let unfinished: { name: string; to: string | null } | undefined;
   try {
     for (const i of l.given) {
       const before = { labels: i.labels ?? [] };
       const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change: { labels: relabelled(before.labels, l.name, to), expected: before } });
       confirmed(s, { put: after });
       edits.push({ item: i.id, edit: { before, expected: { labels: after.labels ?? [] } } });
+      left--;
     }
     f.renaming = undefined;
     f.chosen = relabelled(f.chosen, l.name, to);
   } catch (e) {
-    s.error = `Couldn't ${to === null ? "take off" : "rename"} the label ${l.name}${edits.length ? ` on ${l.given.length - edits.length} of ${l.given.length} items` : ""}: ${why(e)}`;
+    unfinished = { name: l.name, to };
+    s.error = `Couldn't ${to === null ? "take off" : "rename"} the label ${l.name}${edits.length ? ` on ${left} of ${left + edits.length} items` : ""}: ${why(e)}`;
   }
   f.saving = false;
   if (edits.length) {
     const on = `${edits.length} ${edits.length === 1 ? "item" : "items"}`;
-    s.edited = { says: to === null ? `Took the label ${l.name} off ${on}.` : `Renamed the label ${l.name} to ${to} on ${on}.`, title: `the label ${l.name}`, edits, ...(to === null ? {} : { renamed: { from: l.name, to } }) };
+    s.edited = { says: to === null ? `Took the label ${l.name} off ${on}.` : `Renamed the label ${l.name} to ${to} on ${on}.`, title: `the label ${l.name}`, edits, unfinished, ...(to === null ? {} : { renamed: { from: l.name, to } }) };
   }
   render();
 }
