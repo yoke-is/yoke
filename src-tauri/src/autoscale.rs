@@ -3570,13 +3570,21 @@ mod tests {
     #[test]
     fn a_file_from_before_the_default_is_on_unless_staffing_was_turned_off() {
         // What v0.1.33 saved every minute with the switch never touched.
-        const OFF: &str = r#"{"enabled":false,"note":"Added researcher-1 (codex)","last":LAST,"pending":null,"kept":[],"managed":[],"idle_since":{},"changed":{"local":100},"observed":100}"#;
+        const OFF: &str = r#"{"enabled":false,"note":"Added researcher-1 (codex)","last":LAST,"pending":null,"kept":[],"managed":MANAGED,"idle_since":{},"changed":{"local":100},"observed":100}"#;
         const RESEARCHER: &str = r#"{"project":"p","host":"local","name":"researcher-1","backend":"codex","hire":true,"work":false,"reviewer":false,"researcher":true,"owner_since":null,"at":100}"#;
         const BUILDER: &str = r#"{"project":"p","host":"local","name":"Atlas","backend":"codex","hire":true,"work":false,"reviewer":false,"owner_since":null,"at":90}"#;
         let logged = |c: &str| format!("{{\"change\":{c},\"outcome\":\"confirmed\"}}\n");
-        let enabled = |last: &str, log: Option<String>| {
+        let enabled = |last: &str, managed: Option<&str>, log: Option<String>| {
             let d = tempfile::tempdir().unwrap();
-            std::fs::write(d.path().join(FILE), OFF.replace("LAST", last)).unwrap();
+            let managed = managed
+                .map(|c| format!("{{\"change\":{c},\"owner_since\":41}}"))
+                .unwrap_or_default();
+            let managed = format!("[{managed}]");
+            std::fs::write(
+                d.path().join(FILE),
+                OFF.replace("LAST", last).replace("MANAGED", &managed),
+            )
+            .unwrap();
             if let Some(log) = log {
                 std::fs::write(d.path().join(LOG), log).unwrap();
             }
@@ -3587,18 +3595,28 @@ mod tests {
             assert_eq!(r.state().unwrap().enabled, first);
             first
         };
-        assert!(enabled("null", None), "never touched, nothing added");
+        assert!(enabled("null", None, None), "never touched, nothing added");
         assert!(
-            enabled(RESEARCHER, Some(logged(RESEARCHER))),
+            enabled(RESEARCHER, Some(RESEARCHER), Some(logged(RESEARCHER))),
             "never touched, with the researcher Yoke keeps"
         );
         let both = logged(BUILDER) + &logged(RESEARCHER);
-        assert!(!enabled(RESEARCHER, Some(both)), "a build agent was added");
         assert!(
-            !enabled(BUILDER, None),
+            !enabled(RESEARCHER, None, Some(both)),
+            "a build agent was added"
+        );
+        assert!(
+            !enabled(BUILDER, None, None),
             "the latest change was a build agent"
         );
-        assert!(!enabled("null", Some("{".into())), "a log it can't read");
+        assert!(
+            !enabled("null", Some(BUILDER), None),
+            "a build agent it still manages"
+        );
+        assert!(
+            !enabled("null", None, Some("{".into())),
+            "a log it can't read"
+        );
     }
     #[test]
     fn off_acknowledges_but_does_not_repeat_uncertain_action() {
