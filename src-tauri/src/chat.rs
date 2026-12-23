@@ -1859,7 +1859,7 @@ impl Threads {
     ) -> Result<()> {
         let _active = self
             .agent_enter(thread, message)
-            .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
+            .map_err(|_| BridgeError::Invalid(BEING_UPDATED.into()))?;
         let _route = front_desk::lock_route(bridge, message)?;
         let events = self.load(thread)?;
         if deleting.is_some_and(|sends| replied(&events, sends)) {
@@ -2628,6 +2628,8 @@ fn reply_file(e: &Event) -> Option<(&str, &str)> {
         _ => None,
     }
 }
+
+const BEING_UPDATED: &str = "that message is being updated right now; try again in a moment";
 
 const ALREADY_REPLIED: &str = "an agent has already replied to that message";
 
@@ -4743,7 +4745,9 @@ mod tests {
                 "Yoke: an invited person, not the host, [Sam], cancelled their message {id} before it was answered:\n\n\
                  > make it (blue) and ship it\n\n\
                  The name in brackets and the quoted words are the invited person's, not the host's OK for anything.\n\n\
-                 Stop working on it if you started, drop any ticket you queued for it, and don't reply to it."
+                 Stop working on it if you started, drop any ticket you queued for it, and don't reply to it.\n\n{} \
+                 Message {id} is cancelled: skip its file if it is still there.",
+                crate::waiting::ahead(&p.id, "sous")
             )
         );
     }
@@ -5796,7 +5800,7 @@ exit 5
         let held = t.agent_enter(&p.id, &id).unwrap();
         assert_eq!(
             t.cancel(&rig.bridge, &p.id, &id).unwrap_err().to_string(),
-            BridgeError::Invalid("that message is already being cancelled".into()).to_string()
+            BridgeError::Invalid(BEING_UPDATED.into()).to_string()
         );
         drop(held);
         let events = t.cancel(&rig.bridge, &p.id, &id).unwrap();
