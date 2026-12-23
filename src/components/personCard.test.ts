@@ -193,6 +193,36 @@ describe("a person's card", () => {
     document.removeEventListener("keydown", heard);
   });
 
+  it("doesn't open after an Escape pressed while the pointer rests, which is still everyone else's", () => {
+    const { pill } = line(sam);
+    over(pill);
+    rest(100);
+    expect(key(document.body, "Escape").defaultPrevented).toBe(false);
+    over(pill.querySelector("b")!);
+    rest(5000);
+    expect(card()).toBeNull();
+  });
+
+  it("opens again after Escape once the pointer has been on someone else, or the keyboard has", () => {
+    const one = line(sam, 400);
+    const two = line(ana, 300);
+    over(one.pill);
+    rest();
+    key(document.body, "Escape");
+    over(two.pill);
+    over(one.pill);
+    rest();
+    expect(card()!.getAttribute("aria-label")).toBe("About Sam Lee");
+    leave();
+    tabTo(one.pill);
+    rest();
+    key(one.pill, "Escape");
+    tabTo(two.pill);
+    tabTo(one.pill);
+    rest();
+    expect(card()!.getAttribute("aria-label")).toBe("About Sam Lee");
+  });
+
   it("leaves an Escape that ends a composition to the text being written", () => {
     const { pill } = line(sam);
     over(pill);

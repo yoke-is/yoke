@@ -48,6 +48,11 @@ const keyOf = (pill: HTMLElement) => {
   return of ? `${of.p.id}|${of.who.role}|${of.who.id ?? ""}` : null;
 };
 
+/** On another person's name: the one sent away may open again. */
+function elsewhere(pill: HTMLElement) {
+  if (keyOf(pill) !== quiet) quiet = null;
+}
+
 /** The name `target` belongs to, or whose picture it is. */
 function nameAt(target: EventTarget | null): { pill: HTMLElement; beside: HTMLElement } | null {
   if (!(target instanceof Element)) return null;
@@ -183,6 +188,7 @@ function pointerOver(e: PointerEvent) {
   }
   const name = nameAt(e.target);
   if (name) {
+    elsewhere(name.pill);
     if (shown && name.pill !== shown.pill) leave();
     want(name.pill, name.beside, false);
   } else {
@@ -204,6 +210,7 @@ function focusIn(e: FocusEvent) {
   const name = nameAt(e.target);
   // A dialog that opens takes the focus with it.
   if (shown && name?.pill !== shown.pill && (shown.keys || (e.target instanceof Element && e.target.closest("dialog, [role='dialog']")))) close();
+  if (name) elsewhere(name.pill);
   if (name && name.pill === name.beside && name.pill.matches(":focus-visible")) want(name.pill, name.pill, true);
   else if (!name) {
     if (opening) dontOpen();
@@ -212,7 +219,15 @@ function focusIn(e: FocusEvent) {
 }
 
 function keyDown(e: KeyboardEvent) {
-  if (!shown || e.isComposing) return;
+  if (e.isComposing) return;
+  if (!shown) {
+    // One about to open doesn't, and the key is still the rest of the app's: nothing was up to close.
+    if (e.key === "Escape" && opening) {
+      quiet = keyOf(opening.pill);
+      dontOpen();
+    }
+    return;
+  }
   const { el, pill } = shown;
   if (e.key === "Escape") {
     e.preventDefault();
