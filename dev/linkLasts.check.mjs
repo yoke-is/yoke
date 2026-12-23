@@ -38,7 +38,7 @@ try {
   const change = dialog.getByRole('combobox', { name: 'Change to: Viewer secret link' });
   await change.selectOption({ label: '1 hour' });
   await dialog.locator('.room-note', { hasText: 'Viewer secret link now works for 1 hour from now.' }).waitFor();
-  await dialog.locator('.share-invite-state', { hasText: /^Open · expires \d/ }).waitFor();
+  await dialog.locator('.share-invite-state', { hasText: /^Open · expires (?:[A-Z][a-z]{2} \d+, )?\d/ }).waitFor();
   await dialog.locator('.share-history').screenshot({ path: `${out}/2-history-hour.png` });
   await dialog.screenshot({ path: `${out}/3-dialog.png` });
   assert.deepEqual(await page.evaluate(() => window.__asked), [['room_link', 604_800_000], ['room_link_lasts', 3_600_000]]);

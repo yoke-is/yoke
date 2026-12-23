@@ -7,6 +7,8 @@ export interface WebBanner {
   title: string;
   body: string;
   message?: string | null;
+  /** A click opens the Inbox, not the thread. */
+  inbox?: boolean;
 }
 
 interface Shown {
@@ -27,7 +29,7 @@ const browserNotify = (): NotifyEnv => ({
 /** Shows `b` as a browser notification when the person allowed them; a click brings the tab
  *  forward and opens the thread and message, as a click on the Mac's banner does. One per thread:
  *  a newer one replaces the last. Says whether it was shown. */
-export function showBanner(b: WebBanner, open: (payload: { thread: string; message?: string | null }) => void, env: NotifyEnv = browserNotify()): boolean {
+export function showBanner(b: WebBanner, open: (payload: { thread: string; message?: string | null; inbox?: boolean }) => void, env: NotifyEnv = browserNotify()): boolean {
   const N = env.Notification;
   if (!N || N.permission !== "granted") return false;
   try {
@@ -36,7 +38,7 @@ export function showBanner(b: WebBanner, open: (payload: { thread: string; messa
     shown.onclick = () => {
       env.focus();
       shown.close();
-      open({ thread: b.thread, message: b.message ?? null });
+      open({ thread: b.thread, message: b.message ?? null, ...(b.inbox ? { inbox: true } : {}) });
     };
     return true;
   } catch {
