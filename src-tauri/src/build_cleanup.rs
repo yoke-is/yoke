@@ -244,6 +244,9 @@ struct Item {
     action: Action,
     #[serde(default)]
     reason: Option<String>,
+    /// Kept because it couldn't be checked, not because a check said to keep it.
+    #[serde(default)]
+    unchecked: bool,
 }
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -261,6 +264,10 @@ impl Item {
             Action::WouldRemove => mode == "dry-run" && self.known(),
             Action::Removed | Action::Error => mode == "apply" && self.known(),
         }
+    }
+    fn trouble(&self) -> Option<String> {
+        let why = self.reason.as_deref().unwrap_or("no reason given");
+        self.unchecked.then(|| format!("{}: {why}", self.worktree))
     }
     fn known(&self) -> bool {
         FOLDERS.contains(&self.artifact.as_str())
@@ -354,6 +361,9 @@ fn clean(
         Ok(look) => look,
         Err(NoReport::Refused(e) | NoReport::Lost(e)) => return failed(run, e),
     };
+    // What couldn't be checked holds up nothing else, and is told once the rest is done.
+    let mut unchecked = look.failed;
+    unchecked.extend(look.items.iter().flatten().filter_map(Item::trouble));
     let mut found: BTreeMap<String, Vec<Cleared>> = BTreeMap::new();
     for i in look
         .items
@@ -413,6 +423,7 @@ fn clean(
             run.free_before.get_or_insert(free.before);
             run.free_after = Some(free.after);
         }
+        unchecked.extend(removed.items.iter().flatten().filter_map(Item::trouble));
         for i in removed.items.iter().flatten() {
             match i.action {
                 Action::Removed => run.cleared.push(cleared(&i.worktree, &i.artifact)),
@@ -433,8 +444,8 @@ fn clean(
             return failed(run, why);
         }
     }
-    if !look.failed.is_empty() {
-        return failed(run, look.failed.join("; "));
+    if !unchecked.is_empty() {
+        return failed(run, unchecked.join("; "));
     }
     Ok(Some(run))
 }
@@ -528,6 +539,8 @@ mod tests {
         found: Vec<&'static str>,
         /// What removing one answers, instead of having removed it.
         answer: Option<Result<String>>,
+        /// The one worktree `answer` is for; every one when unset.
+        answer_for: Option<&'static str>,
         look: Option<Result<String>>,
         calls: RefCell<Vec<String>>,
         /// Paused once this many calls were made.
@@ -548,6 +561,7 @@ mod tests {
             targets: vec![target("local", "/p")],
             found: found.to_vec(),
             answer: None,
+            answer_for: None,
             look: None,
             calls: RefCell::default(),
             pause_after: Cell::new(usize::MAX),
@@ -617,7 +631,8 @@ mod tests {
             };
             // A removal is never cut off, whatever is pressed meanwhile.
             assert!(!cancelled());
-            if let Some(answer) = &self.answer {
+            let mine = self.answer_for.is_none_or(|one| one == *w);
+            if let Some(answer) = self.answer.as_ref().filter(|_| mine) {
                 return answer.clone().map(out);
             }
             let n = self.calls.borrow().len() as u64;
@@ -742,6 +757,45 @@ mod tests {
         let run = run_of(d.path());
         assert_eq!((run.outcome, run.cleared.len()), (Outcome::Failed, 1));
         assert_eq!(run.problem.as_deref(), Some("acme/app: no answer"));
+        assert_eq!(run.unconfirmed, None);
+    }
+
+    #[test]
+    fn a_folder_that_could_not_be_checked_leaves_the_others_cleared_and_the_run_unfinished() {
+        let unchecked = r#"{"worktree":"/a","artifact":"node_modules","action":"skip","reason":"no permission","unchecked":true}"#;
+        let found = r#"{"worktree":"/b","artifact":"node_modules","action":"would-remove"}"#;
+        // Nothing else to clear, which must not read as nothing to clear.
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&[]);
+        w.look = Some(Ok(format!(r#"{{"mode":"dry-run","items":[{unchecked}]}}"#)));
+        w.tick(d.path(), 1000).unwrap();
+        let run = run_of(d.path());
+        assert_eq!((run.outcome, run.cleared.len()), (Outcome::Failed, 0));
+        assert_eq!(run.problem.as_deref(), Some("/a: no permission"));
+        assert_eq!(run.unconfirmed, None);
+        // Beside one that can go.
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&["/b"]);
+        w.look = Some(Ok(format!(
+            r#"{{"mode":"dry-run","items":[{unchecked},{found}],"failed":["acme/app: no answer"]}}"#
+        )));
+        w.tick(d.path(), 1000).unwrap();
+        let run = run_of(d.path());
+        assert_eq!((run.outcome, run.cleared.len()), (Outcome::Failed, 1));
+        assert_eq!(
+            run.problem.as_deref(),
+            Some("acme/app: no answer; /a: no permission")
+        );
+        // Found by the look, and not checked again before its removal: the next one still goes.
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&["/a", "/b"]);
+        w.answer = Some(Ok(format!(r#"{{"mode":"apply","items":[{unchecked}]}}"#)));
+        w.answer_for = Some("/a");
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(w.calls(), ["local look", "local /a", "local /b"]);
+        let run = run_of(d.path());
+        assert_eq!((run.outcome, run.cleared.len()), (Outcome::Failed, 1));
+        assert_eq!(run.problem.as_deref(), Some("/a: no permission"));
         assert_eq!(run.unconfirmed, None);
     }
 

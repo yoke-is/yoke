@@ -19,6 +19,31 @@ spec = importlib.util.spec_from_file_location("cleanup", Path(__file__).resolve(
 cleanup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cleanup)
 
+# Reasons that are an answer. Said to be unchecked, one would have Settings report trouble every day
+# over a folder that is simply kept.
+ANSWERS = {
+    "artifact contains tracked files", "checkout does not match a merged PR", "the merged PR's base branch is unknown",
+    "its history is cut short", "this checkout doesn't have the merged PR's base branch",
+    "its commits cite a task no tracker here has", "its commits cite no task", "a waiting ticket names it",
+    "an agent's folder is in it", "its path can't be matched to processes", "artifact root is not a real directory",
+    "a checkout is inside it", "indirect artifact path", "artifact parent changed", "artifact changed since inspection",
+    "artifact replaced during claim", "worktree became active; artifact restored", "ownership or live activity changed",
+}
+
+
+def setUpModule():
+    """Every report any test here gets is held to that."""
+    real = cleanup.clean
+    def held(*args, **more):
+        report = real(*args, **more)
+        wrong = [row for row in report["items"] if row.get("unchecked") and row.get("reason") in ANSWERS]
+        if wrong:
+            raise AssertionError(f"an answer said to be unchecked: {wrong}")
+        return report
+    held_to = patch.object(cleanup, "clean", held)
+    held_to.start()
+    unittest.addModuleCleanup(held_to.stop)
+
 
 class FakeReader:
     def __init__(self, root, tree):
@@ -290,14 +315,16 @@ class CleanupTest(unittest.TestCase):
         (self.artifact / ".package-lock.json").unlink()
         self.artifact.rmdir()
         self.artifact.symlink_to(outside, target_is_directory=True)
-        self.assertEqual(self.actions(True)[0]["action"], "skip")
+        self.assertEqual(self.actions(True)[0]["reason"], "indirect artifact path")
         self.assertTrue(self.artifact.is_symlink())
         self.assertTrue((outside / "precious").exists())
         self.artifact.unlink()
         (self.path / "src-tauri").symlink_to(outside, target_is_directory=True)
         (outside / "target").mkdir()
-        self.assertEqual(self.actions(True)[0]["action"], "skip")
+        self.assertEqual(self.actions(True)[0]["reason"], "indirect artifact path")
         self.assertTrue((outside / "target").exists())
+        self.artifact.write_text("a file by that name")
+        self.assertEqual([row["reason"] for row in self.actions(True)], ["indirect artifact path", "artifact root is not a real directory"])
 
     def test_internal_package_symlink_does_not_traverse_or_delete_its_destination(self):
         outside = self.root / "outside"
@@ -326,7 +353,7 @@ class CleanupTest(unittest.TestCase):
         self.artifact.rename(old)
         self.artifact.mkdir()
         (self.artifact / "new-work").write_text("live output")
-        with self.assertRaisesRegex(ValueError, "changed since inspection"):
+        with self.assertRaisesRegex(cleanup.Kept, "changed since inspection"):
             cleanup.remove_artifact(self.artifact, expected, lambda _quarantine: True, ".package-lock.json")
         self.assertTrue((self.artifact / "new-work").exists())
         self.assertTrue((old / "cache").exists())
@@ -491,7 +518,7 @@ class ReaderTest(unittest.TestCase):
     def test_generated_directory_names_do_not_authorize_removing_tracked_files(self):
         reader = cleanup.Reader(Path("/work"), Path("/work/repo"), "org/repo")
         with patch.object(cleanup, "run", side_effect=["", "src-tauri/target/kept.txt\0", "/work/git"]), patch.object(Path, "lstat", return_value=SimpleNamespace(st_mtime=0, st_ctime=0)):
-            with self.assertRaisesRegex(ValueError, "tracked files"):
+            with self.assertRaisesRegex(cleanup.Kept, "tracked files"):
                 reader.checkout(Path("/work/old"))
 
     def test_foreign_cook_or_unparseable_process_table_is_not_assumed_idle(self):
@@ -592,6 +619,61 @@ class ProjectTest(unittest.TestCase):
         return {Path(row["worktree"]).name: row.get("reason", row["action"]) for row in (report or self.look())["items"]
                 if row.get("reason") != "main, shared cache, or indirect path" or "wt" in Path(row["worktree"]).parts or ".build-cache" in row["worktree"]}
 
+    def unchecked(self, report):
+        return sorted(Path(row["worktree"]).name for row in report["items"] if row.get("unchecked"))
+
+    def test_a_folder_that_could_not_be_checked_is_told_from_one_that_is_kept(self):
+        path = self.worktree("done", "app-a1b")
+        self.worktree("open", "app-open")
+        self.worktree("fine", "app-a1b")
+        self.assertEqual(self.unchecked(self.look()), [])
+        target = path / "src-tauri" / "target"
+        scandir, lstat = os.scandir, os.lstat
+        def refused(real, place):
+            def one(name, **more):
+                if str(name) == str(place):
+                    raise PermissionError(13, "no", str(name))
+                return real(name, **more)
+            return one
+        # What can't be read could also be a link into another worktree's folder, which then can't be told either.
+        for call, real, place, unsure in (("scandir", scandir, target, ["done"]), ("lstat", lstat, target, ["done", "fine"]), ("lstat", lstat, path / ".git", ["done"])):
+            with self.subTest(call=call, place=place.name), patch.object(cleanup.os, call, side_effect=refused(real, place)):
+                report = self.look()
+                self.assertEqual(self.unchecked(report), unsure)
+                self.assertEqual(self.reasons(report)["open"], "work is not a closed task")
+                self.assertEqual(self.reasons(report)["fine"] == "would-remove", "fine" not in unsure)
+        def slow(args, cwd):
+            if "status" in args and str(path) in args:
+                raise subprocess.TimeoutExpired(args, 30)
+            return self.fake_run(args, cwd)
+        with patch.object(cleanup, "run", side_effect=slow):
+            self.assertEqual(self.unchecked(self.look()), ["done"])
+
+    def test_a_removal_whose_checks_could_not_be_made_says_so_and_one_kept_does_not(self):
+        path = self.worktree("done", "app-a1b")
+        def remove():
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+            self.assertEqual([row["action"] for row in report["items"]], ["skip"])
+            self.assertTrue((path / "src-tauri" / "target" / "big").exists())
+            return self.unchecked(report)
+        # The first look of a removal reports its own trouble; the two after it are told here.
+        for turn in (2, 3):
+            for trouble, unchecked in ((RuntimeError("no process list"), True), (ValueError("the tasks can't be read"), True), (None, False)):
+                with self.subTest(turn=turn, trouble=trouble):
+                    asked = [0]
+                    def process_list(_cwd):
+                        asked[0] += 1
+                        if asked[0] == turn:
+                            if trouble:
+                                raise trouble
+                            return [str(path / "file")]
+                        return []
+                    with patch.object(cleanup, "activity", side_effect=process_list):
+                        self.assertEqual(remove(), ["done"] if unchecked else [])
+                    self.assertGreaterEqual(asked[0], turn)
+        with patch.object(cleanup.os, "rename", side_effect=PermissionError(13, "no")):
+            self.assertEqual(remove(), ["done"])
+
     def test_a_worktree_is_finished_when_every_task_its_commits_cite_is_closed(self):
         self.worktree("done", "Fix it\n\nTask: app-a1b.2.")
         self.worktree("open", "Fix it (app-a1b)\n\nand app-open")
@@ -615,7 +697,12 @@ class ProjectTest(unittest.TestCase):
 
     def test_a_base_branch_this_checkout_does_not_have_keeps_the_worktree(self):
         self.worktree("stacked", "app-a1b", base="gone")
-        self.assertNotEqual(self.reasons()["stacked"], "would-remove")
+        report = self.look()
+        self.assertEqual(self.reasons(report)["stacked"], "this checkout doesn't have the merged PR's base branch")
+        # An answer, and the same one every day: not a check to try again.
+        self.assertEqual(self.unchecked(report), [])
+        self.git("update-ref", "refs/remotes/origin/gone/deeper", "main")
+        self.assertEqual(self.reasons()["stacked"], "this checkout doesn't have the merged PR's base branch")
         self.prs[0]["baseRefName"] = None
         self.assertEqual(self.reasons()["stacked"], "the merged PR's base branch is unknown")
 

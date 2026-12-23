@@ -26,6 +26,10 @@ MADE_BY = {"src-tauri/target": "CACHEDIR.TAG", "node_modules": ".package-lock.js
 MOST = 20
 
 
+class Kept(ValueError):
+    """An answer: this must stay. Any other error means it couldn't be told, which a report says."""
+
+
 def run(args, cwd):
     return subprocess.run(args, cwd=cwd, env={**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, "GIT_OPTIONAL_LOCKS": "0"},
                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -184,7 +188,7 @@ class Reader:
             return None
         files = run(["git", "-C", str(path), "ls-files", "-z"], self.root).split("\0")
         if any(name == artifact or name.startswith(artifact + "/") for name in files for artifact in ARTIFACTS):
-            raise ValueError("artifact contains tracked files")
+            raise Kept("artifact contains tracked files")
         gitdir = Path(run(["git", "-C", str(path), "rev-parse", "--absolute-git-dir"], self.root).strip())
         latest = 0
         for item in [path / name for name in files if name] + [gitdir / "index", gitdir / "HEAD"]:
@@ -275,14 +279,18 @@ class ProjectReader(Reader):
     def cited(self, snapshot, tree):
         pr = merged_pr(snapshot, tree)
         if pr is None:
-            raise ValueError("checkout does not match a merged PR")
+            raise Kept("checkout does not match a merged PR")
         base = pr.get("baseRefName")
         if not isinstance(base, str) or not base:
-            raise ValueError("the merged PR's base branch is unknown")
+            raise Kept("the merged PR's base branch is unknown")
         git = ["git", "-C", str(self.repo)]
         if run([*git, "rev-parse", "--is-shallow-repository"], self.root).strip() != "false":
-            raise ValueError("its history is cut short")
-        text = run([*git, "log", "--format=%B", tree["head"], "--not", f"refs/remotes/origin/{base}", "--"], self.root)
+            raise Kept("its history is cut short")
+        ref = f"refs/remotes/origin/{base}"
+        # Lists the branches under that name too.
+        if ref not in run([*git, "for-each-ref", "--format=%(refname)", ref], self.root).splitlines():
+            raise Kept("this checkout doesn't have the merged PR's base branch")
+        text = run([*git, "log", "--format=%B", tree["head"], "--not", ref, "--"], self.root)
         # People write ids in any case, and run them into other words: app-a1-notes is app-a1.
         ids = {}
         for key in snapshot["issues"]:
@@ -296,21 +304,21 @@ class ProjectReader(Reader):
                           if word[:end] in ids and not re.match(r"[a-z0-9]|\.\d", word[end:])), None)
             # Anything shaped like a task counts as one: it may be open where this Mac can't look.
             if known is None:
-                raise ValueError("its commits cite a task no tracker here has")
+                raise Kept("its commits cite a task no tracker here has")
             cited.update(ids[known])
             # Another can follow in the same word: app-a1-app-b2.
             at = match.start() + len(known)
         if not cited:
-            raise ValueError("its commits cite no task")
+            raise Kept("its commits cite no task")
         path = tree["path"]
         names = {Path(path).name.lower(), *(key.lower() for key in cited), *([tree["branch"].lower()] if tree["branch"] else [])}
         if any(re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", words) for name in names for words in snapshot["waiting"]):
-            raise ValueError("a waiting ticket names it")
+            raise Kept("a waiting ticket names it")
         if any(under(folder, path) for folder in snapshot["agents"]):
-            raise ValueError("an agent's folder is in it")
+            raise Kept("an agent's folder is in it")
         # The process list writes these characters its own way, so a process there wouldn't be seen.
         if re.search(r"[\\\x00-\x1f\x7f]", path):
-            raise ValueError("its path can't be matched to processes")
+            raise Kept("its path can't be matched to processes")
         return sorted(cited)
 
 
@@ -336,13 +344,14 @@ def reason(reader, snapshot, tree, now, idle_seconds):
         return "main, shared cache, or indirect path"
     if tree.get("main"):
         return "main checkout"
-    if (path / ".git").is_symlink():
+    git = there(path / ".git")
+    if git and stat.S_ISLNK(git.st_mode):
         return "indirect Git metadata"
     if tree.get("locked"):
         return "locked worktree"
     if not isinstance(tree.get("head"), str) or not re.fullmatch(r"[0-9a-f]{40}", tree["head"]):
         return "unreadable checkout commit"
-    if not (path / ".git").is_file():
+    if not git or not stat.S_ISREG(git.st_mode):
         return "not a linked worktree"
     if any(under(item, str(path)) for item in snapshot["paths"]):
         return "live process cwd or open file"
@@ -379,14 +388,14 @@ def artifact_info(path):
     """No symlink traversal, even for package-manager links inside a dependency tree."""
     root = path.lstat()
     if not stat.S_ISDIR(root.st_mode) or path.is_symlink():
-        raise ValueError("artifact root is not a real directory")
+        raise Kept("artifact root is not a real directory")
     latest, size, count = root.st_mtime, 0, 0
     def walk(folder):
         nonlocal latest, size, count
         with os.scandir(folder) as entries:
             for entry in entries:
                 if entry.name == ".git":
-                    raise ValueError("a checkout is inside it")
+                    raise Kept("a checkout is inside it")
                 info = entry.stat(follow_symlinks=False)
                 latest, count = max(latest, info.st_mtime, info.st_ctime), count + 1
                 if stat.S_ISDIR(info.st_mode):
@@ -399,8 +408,8 @@ def artifact_info(path):
 
 
 def reproducible(artifact, name):
-    marker = artifact / MADE_BY[name]
-    return marker.is_file() and not marker.is_symlink()
+    marker = there(artifact / MADE_BY[name])
+    return marker is not None and stat.S_ISREG(marker.st_mode)
 
 
 def record(manifest, row):
@@ -417,8 +426,9 @@ def direct_artifact(tree, name):
     path = Path(tree["path"])
     for part in Path(name).parts:
         path /= part
-        if path.is_symlink():
-            raise ValueError("indirect artifact path")
+        info = there(path)
+        if info and stat.S_ISLNK(info.st_mode):
+            raise Kept("indirect artifact path")
     return path
 
 
@@ -430,7 +440,7 @@ def anchored(parent):
     try:
         actual = os.fstat(fd)
         if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
-            raise ValueError("artifact parent changed")
+            raise Kept("artifact parent changed")
         os.fchdir(fd)
         yield
     finally:
@@ -445,7 +455,7 @@ def remove_artifact(path, expected, still_retired, marker):
     with anchored(path.parent):
         info = os.lstat(path.name)
         if (info.st_dev, info.st_ino) != tuple(expected):
-            raise ValueError("artifact changed since inspection")
+            raise Kept("artifact changed since inspection")
         quarantine = Path(tempfile.mkdtemp(prefix=".yoke-cleanup-", dir=".")).name
         placeholder = os.lstat(quarantine).st_ino
         removing = False
@@ -457,9 +467,9 @@ def remove_artifact(path, expected, still_retired, marker):
                 raise ValueError(f"it couldn't be set aside: {error}") from None
             info = os.lstat(quarantine)
             if (info.st_dev, info.st_ino) != tuple(expected) or stat.S_ISLNK(info.st_mode):
-                raise ValueError("artifact replaced during claim")
+                raise Kept("artifact replaced during claim")
             if not still_retired(path.parent / quarantine):
-                raise ValueError("worktree became active; artifact restored")
+                raise Kept("worktree became active; artifact restored")
             removing = True
             shutil.rmtree(quarantine)
         finally:
@@ -514,7 +524,7 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                 deleting = False
                 try:
                     artifact = direct_artifact(tree, name)
-                    if not artifact.exists() and not artifact.is_symlink():
+                    if there(artifact) is None:
                         continue
                     info = artifact_info(artifact)
                     inactivity = idle_seconds if name == "node_modules" else 0
@@ -536,11 +546,11 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                         fresh = reader.snapshot()
                         current = next((row for row in fresh["worktrees"] if row["path"] == str(path)), None)
                         if not current or current != tree or reason(reader, fresh, current, time.time(), inactivity) or used_elsewhere(fresh, artifact):
-                            raise ValueError("ownership or live activity changed")
+                            raise Kept("ownership or live activity changed")
                         again = artifact_info(artifact)
                         if (again["inode"] != info["inode"] or again["latest"] != info["latest"] or
                                 again["content"] != info["content"] or time.time() - again["latest"] < inactivity):
-                            raise ValueError("artifact changed since inspection")
+                            raise Kept("artifact changed since inspection")
                         def retired(quarantine):
                             reader._quarantine = quarantine
                             try:
@@ -572,6 +582,8 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                     item["reason"] = str(error)
                     if deleting and not isinstance(error, ValueError):
                         item["action"] = "error"
+                    elif not isinstance(error, Kept):
+                        item["unchecked"] = True
                 report["items"].append(item)
                 if deleting:
                     try:
@@ -580,7 +592,8 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                         report["stopped"] = f"the manifest can't be written: {error}"
                         return measured(report)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            report["items"].append({"worktree": str(path), "action": "skip", "reason": str(error)})
+            report["items"].append({"worktree": str(path), "action": "skip", "reason": str(error),
+                                    **({} if isinstance(error, Kept) else {"unchecked": True})})
     return measured(report)
 
 

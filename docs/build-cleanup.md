@@ -10,8 +10,9 @@ Deleting counts as a high-risk action, so it runs only while Autonomy lets those
 at Senior and YOLO, unless **Ask before other actions at** is set to High or lower. It never runs on
 a Mac that has joined someone else's project as a guest, or for a project whose tasks aren't in bd.
 The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
-that was asleep, or whose check failed, is tried again after six hours. One checkout that can't be
-checked doesn't hold up the project's others, unless git can't list the worktrees of one an agent is
+that was asleep, or where something couldn't be checked, is tried again after six hours, and Settings
+says it couldn't check everything. One folder or checkout that can't be checked doesn't hold up the
+project's others, unless git can't list the worktrees of one an agent is
 in: a link from there would go unseen, so nothing of that project's goes until it can.
 
 Stop ends it. A look under way ends at once on this Mac; on another Mac it may finish. A look
@@ -38,9 +39,18 @@ only when all of this holds:
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
 at a time, checking all of it again right before each removal and once more after setting the folder
-aside; if anything in it changed meanwhile, it goes back. An agent that starts there in the instant
-after that can find its build output gone; the next build makes it again. One run takes at most 20
+aside; if anything in it changed meanwhile, it goes back. One run takes at most 20
 folders. Source files, branches and the worktrees themselves stay.
+
+## Known limits
+
+- **A folder goes whole, with anything a person put in it.** Cargo's or npm's marker shows that the
+  tool made the folder, not that it made every file there. A file you saved in `src-tauri/target` or
+  `node_modules` is deleted with the rest, and building again doesn't bring it back. Keep your own
+  files elsewhere.
+- An agent that starts in a worktree in the instant after the last check can find its build output
+  gone; the next build makes it again.
+- A task whose tracker isn't in the project's folder or beside it isn't recognised.
 
 ## The record
 
