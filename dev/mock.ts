@@ -2335,6 +2335,8 @@ mockIPC(async (cmd, args) => {
       mockBadge = (args as { count: number | null } | undefined)?.count ?? 0;
       document.title = mockBadge ? `(${mockBadge}) ${mockTitle}` : mockTitle;
       return null;
+    case "set_theme":
+      return null;
     case "set_title":
       mockTitle = (args as { title: string }).title;
       document.title = mockBadge ? `(${mockBadge}) ${mockTitle}` : mockTitle;

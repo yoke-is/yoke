@@ -1,0 +1,107 @@
+/* The colours that aren't in styles.css's or agents.css's :root, and every colour's dark value.
+   src/theme.ts sets data-theme on <html>. A rule never names a colour itself (src/theme.test.ts):
+   it uses one of these, so both themes follow. */
+:root {
+  color-scheme: light;
+  /* Tints a surface toward the text: hovers, wells, hairline rings. Used as rgb(var(--tint) / 0.06). */
+  --tint: 21 20 15;
+  /* What darkens in both themes: shadows, and the scrim behind a dialog. */
+  --shade: 21 20 15;
+  --paper-rgb: 255 255 255;
+  /* Behind cards; a quiet well; a border stronger than --rule. */
+  --ground: #fafaf8;
+  --wash: #f3f2ee;
+  --rule-mid: #d9d7d0;
+  --rule-strong: #cfccc4;
+  /* An agent's live screen. */
+  --screen: #eef0f2;
+  --screen-hover: #e6e8eb;
+  --bad-wash: #fbedeb;
+  --bad-edge: #f1d3cf;
+  --warn-wash: #fff4d6;
+  --warn-edge: #f0d48a;
+  --warn-ink: #5c4300;
+  --info-wash: #e8f0fb;
+  --info-ink: #1a3f73;
+  --epic: #e5effa;
+  --epic-edge: #c1d4ea;
+  --epic-edge-strong: #94b3d6;
+  --risk: #7c3aed;
+  --toast: #15140f;
+  --toast-ink: #ffffff;
+  /* The same in both themes. Paper a drawing, a web page or a QR code sits on, and the ink on it
+     and on amber; a What's new drawing's paper; words on a coloured badge or over a photo. */
+  --sheet: #ffffff;
+  --on-light: #15140f;
+  --art: #faf8f2;
+  --on-colour: #ffffff;
+  /* The bar that says everything is stopped. */
+  --alarm: #a61b1b;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #efece4;
+  /* The page, and the text on an --ink button: both turn over with --ink. */
+  --white: #181715;
+  --paper-rgb: 24 23 21;
+  --muted: #b8b3a8;
+  --faint: #9d988d;
+  --rule: #35322d;
+  --rule-mid: #46423b;
+  --rule-strong: #575249;
+  --side: #211f1c;
+  --side-hover: #2a2825;
+  --side-sel: #37342f;
+  --ground: #121110;
+  --wash: #272521;
+  --tint: 239 236 228;
+  --shade: 0 0 0;
+  --code-ink: #ff9aa8;
+  --code-bg: #24221f;
+  --code-line: #3a3731;
+  --danger: #f2897f;
+  --bad: #f2897f;
+  --bad-wash: #3b211e;
+  --bad-edge: #63362f;
+  --warn: #f0953a;
+  --warn-mark: #e59a3c;
+  --warn-text: #e8b65c;
+  --warn-wash: #3a2f14;
+  --warn-edge: #6b5520;
+  --warn-ink: #f2d58c;
+  --ok: #4cb679;
+  --ok-text: #6cc58d;
+  --idle: #98948a;
+  --mention: #7fb0f5;
+  --mention-text: #9cc1f7;
+  --info-wash: #1c2a3d;
+  --info-ink: #b5d0f5;
+  --screen: #1f2124;
+  --screen-hover: #2a2c30;
+  --epic: #1d2a3a;
+  --epic-edge: #34506f;
+  --epic-edge-strong: #5479a3;
+  --risk: #a78bfa;
+  --toast: #37342f;
+  --toast-ink: #efece4;
+}
+
+/* Until theme.ts runs there is nothing on the page: no white flash on a dark Mac. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) { --white: #181715; }
+}
+
+/* A plain field is white by default; dark, the browser would make it grey. Any rule wins. */
+:where(:root[data-theme="dark"]) :where(textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])) { background-color: var(--white); }
+
+/* Urgent's badge is --bad, too light for white words here. */
+:root[data-theme="dark"] .prio[style*="--bad"]:not(.outline) { color: var(--white); }
+
+/* The Memory map's groups (memory.css). */
+:root[data-theme="dark"] .memory .mem-tone-rules { --thought-color: #8fb4ec; --thought-tint: #1d2a3d; }
+:root[data-theme="dark"] .memory .mem-tone-decisions { --thought-color: #c79be0; --thought-tint: #33243d; }
+:root[data-theme="dark"] .memory .mem-tone-preferences { --thought-color: #dda56e; --thought-tint: #3a2a1a; }
+:root[data-theme="dark"] .memory .mem-tone-people { --thought-color: #6cc3b4; --thought-tint: #18332e; }
+:root[data-theme="dark"] .memory .mem-tone-work { --thought-color: #cfa56f; --thought-tint: #35291a; }
+:root[data-theme="dark"] .memory .mem-tone-knowledge { --thought-color: #9db6cf; --thought-tint: #232d37; }
