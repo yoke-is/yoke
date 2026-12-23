@@ -15,10 +15,26 @@ vi.mock("./scrollStill", (real) => real());
 STILL.ms = 0;
 // The real one: a file can end with its timers still faked.
 const later = setTimeout;
+const clear = clearTimeout;
+/** The timers this file started, so the ones still waiting when it ends can be dropped. */
+const started: ReturnType<typeof setTimeout>[] = [];
+for (const name of ["setTimeout", "setInterval"] as const) {
+  const real = globalThis[name] as unknown as (...args: unknown[]) => ReturnType<typeof setTimeout>;
+  const kept = (...args: unknown[]) => {
+    const timer = real(...args);
+    started.push(timer);
+    return timer;
+  };
+  // With what Node hangs on it, such as its promise form.
+  globalThis[name] = Object.defineProperties(kept, Object.getOwnPropertyDescriptors(real)) as never;
+}
 // A redraw still waiting when the file ends is dropped once its thread is off the page, rather than
 // looking for a DOM that has been torn down.
 afterAll(async () => {
-  if (typeof document === "undefined") return;
-  document.body?.replaceChildren();
-  await new Promise((done) => later(done, 20));
+  if (typeof document !== "undefined") {
+    document.body?.replaceChildren();
+    await new Promise((done) => later(done, 20));
+  }
+  // One that fired after this would look for a page that is gone, and fail whichever run it landed in.
+  started.forEach(clear);
 });
