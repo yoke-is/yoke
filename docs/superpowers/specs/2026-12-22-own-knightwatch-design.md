@@ -49,7 +49,8 @@ GitHub App ──▶ review Worker ──▶ one instance per person or team ─
   at most. The clone, prompts and working files exist only there, and it is destroyed when the review
   ends, whatever the result. The instance keeps the sandbox's name and an alarm from before it starts,
   so after a crash it refuses the review's further model calls, marks it "didn't finish", settles it once
-  the calls in flight are counted or, after a minute, stand at their reservations, and keeps trying until the sandbox is confirmed gone.
+  the calls in flight are counted or, after a minute, stand at their reservations, and keeps trying
+  until the sandbox is confirmed gone.
 
 ### Keeping a review's code harmless
 A pull request's code and text are untrusted, a teammate's included. KnightWatch runs Codex with its own
@@ -166,8 +167,9 @@ the rest (`relay/src/credits.ts`). A review does the same:
 **When there is no verdict**, the payer is charged for what was used, whatever the cause, because a hostile
 pull request could cause it again and again. Where the fault was ours, a person at Yoke gives the credits
 back, which also frees them in the month's limit. Step 1 shows how often that happens, and so whether it
-needs a rule. The ledger can't give credits back today, so step 3 adds a logged entry for it, once per
-review, and each unfinished review keeps its failed step and cause and has a way to report it.
+needs a rule. The ledger can't give credits back today, so step 3 adds an entry only an operator can
+make: once per review, never more than its charge, logged and reversible, counted in the charge's month.
+Each unfinished review keeps its failed step and a cause from a fixed list, and has a way to report it.
 
 **The payer's own limits.** When turning it on, the payer approves a maximum for one review, a limit for
 the month, and who may ask. A request in Yoke shows the maximum again first. One made by a comment, or
@@ -186,7 +188,8 @@ Today a project's code stays on the Mac. This service reads code from GitHub, on
 parts of it to OpenAI. That is a new hosted piece and a new kind of data, and AGENTS.md says both need a
 person's approval first. The screen that turns it on says so in those words, for each repository.
 
-We keep the pull request, commit, verdict, cost and who asked. The checkout, prompts and working files go
+We keep the pull request, commit, verdict, cost, who asked and, for an unfinished review, the step and
+cause code, never raw output. The checkout, prompts and working files go
 with the sandbox. OpenAI keeps what it is sent for as long as our account's settings there say, which
 the screen states too. Removing the App or deleting the account deletes the instance.
 
@@ -198,8 +201,8 @@ want to use their own sign-ins and pay no credits.
 ## Steps
 Each one stops if the one before doesn't earn it.
 1. **Measure.** After yes 1 and 2: the image, sandbox and a bare instance on staging, run by hand on five
-   of our own pull requests, posting nothing: three small, one of middle size and one large, smallest first. All five
-   run on `gpt-6.2-sol`, and all but the large one on KnightWatch's models too. By the estimates that is
+   of our own pull requests, posting nothing: three small, one of middle size and one large, smallest
+   first. All five run on `gpt-6.2-sol`, and all but the large one on KnightWatch's models too. By the estimates that is
    under $90; it stops at $100 whatever is left. Record tokens, cost, time and which findings were
    right, beside a vendor's own review of the same five. Test that the refusals above
    hold, that a review with one step made to fail is marked "didn't finish" with that step named, and that
