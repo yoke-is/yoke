@@ -343,8 +343,9 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
   );
 }
 
-/** The Accounts section; refreshes every 30 s while on screen. */
-export function accountsSection(call: Call, now = () => Date.now(), onRead?: (accounts: AccountView[], sequence: number) => void): HTMLElement {
+/** The Accounts section; refreshes every 30 s while on screen. `agents` draws what goes under the
+ * cards, from the accounts just read. */
+export function accountsSection(call: Call, now = () => Date.now(), onRead?: (accounts: AccountView[], sequence: number) => void, agents?: (accounts: AccountView[], nowSec: number) => HTMLElement | null): HTMLElement {
   const el = h("section", { class: "accounts" });
   const name = h("input", { placeholder: "Name, e.g. Work Max", "aria-label": "Account name", autocomplete: "off" });
   const provider = h("select", { "aria-label": "Provider" }, h("option", { value: "claude" }, "Claude"), h("option", { value: "codex" }, "Codex"));
@@ -480,6 +481,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       // This Mac's own login on a saved account is that account's card, not a second one.
       h("ul", { class: "account-list" }, ...list.filter((a) => !shownAsSaved(a, list)).map((a) => card(a, act, nowSec, rename, tokens, (a.mac_login && list.find((x) => shownAsSaved(x, list))) || null))),
       add,
+      list.length ? agents?.(list, nowSec) ?? null : null,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));
     if (keep?.id) [...(el.querySelector(`.account[data-id="${CSS.escape(keep.id)}"]`)?.querySelectorAll("button") ?? [])].find((b) => b.textContent === keep.text)?.focus();
