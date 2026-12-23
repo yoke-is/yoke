@@ -366,7 +366,7 @@ impl Agents {
         self.by_id.values()
     }
 
-    /// Every agent, one `running` shown as `exited` once nothing of it runs. One still
+    /// Every agent, one `running` shown as `exited` once nothing of it may run. One still
     /// running from before the node restarted stays `running`, with Stop, until it ends: the node
     /// can't talk to it, but global Stop and the socket's agent check still count it.
     /// When this Mac's processes can't be listed, each agent is shown as it was saved.
@@ -394,7 +394,7 @@ impl Agents {
             .cloned()
             .map(|mut a| {
                 if let Some(procs) = &procs {
-                    if a.life == Life::Running && !a.runs(procs) {
+                    if a.life == Life::Running && !a.may_run(procs) {
                         a.life = Life::Exited;
                     }
                 }
@@ -427,8 +427,9 @@ impl Agents {
     }
 
     /// Whether anything agent `id` started may still run, whatever its saved life: its session, a
-    /// process carrying its tag wherever it went, or a spawn not yet confirmed. When this Mac's
-    /// processes can't be listed, it may.
+    /// process carrying its tag wherever it went, or a spawn not yet confirmed; for one saved as
+    /// running, its own pid too, which a listing can skip. When this Mac's processes can't be
+    /// listed, it may.
     pub fn may_still_run(&self, id: &str) -> bool {
         let Some(a) = self.by_id.get(id) else {
             return false;
@@ -439,7 +440,9 @@ impl Agents {
         let Some(procs) = (self.listed)().filter(|p| !p.is_empty()) else {
             return true;
         };
-        a.session_runs(&procs) || a.tag.is_some() && tree::tagged_runs(&procs, a.tag())
+        a.session_runs(&procs)
+            || a.tag.is_some() && tree::tagged_runs(&procs, a.tag())
+            || a.life == Life::Running && a.leader_may_run()
     }
 
     /// Read this Mac's processes from `listed` from now on.
@@ -1083,18 +1086,24 @@ fn send(out: &Mutex<UnixStream>, reply: &Message) -> io::Result<()> {
 pub const UNLISTED: &str =
     "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again.";
 
+/// Why a Stop fails when the listing skipped the agent's own process and it can't be read alone.
+pub const UNREAD: &str =
+    "Stop ended nothing: the node couldn't read the agent's own process, which may still be running. Try Stop again.";
+
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
-/// Errs, ending nothing, when this Mac's processes can't be listed.
+/// Errs, ending nothing, when this Mac's processes can't be listed, or when nothing of a running
+/// agent is found but its own pid, which can't be read, still runs.
 pub fn stop(a: Option<&Agent>, grace: Duration) -> Result<(Outcome, bool), &'static str> {
-    stop_listing(a, grace, tree::listed)
+    stop_listing(a, grace, tree::listed, tree::info)
 }
 
-/// [`stop`], with the processes read from `listed`.
+/// [`stop`], with the processes read from `listed`, and one it skipped from `info`.
 pub(super) fn stop_listing(
     a: Option<&Agent>,
     grace: Duration,
     mut listed: impl FnMut() -> Option<Vec<tree::Proc>>,
+    info: impl Fn(i32) -> Option<tree::Proc>,
 ) -> Result<(Outcome, bool), &'static str> {
     let Some(a) = a else {
         return Ok((Outcome::NotFound, true));
@@ -1110,7 +1119,15 @@ pub(super) fn stop_listing(
     // With no listing every check below reads "nothing runs", which would answer
     // already_finished while the agent still runs. A real listing holds the node itself, so an
     // empty one failed too.
-    let procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
+    let mut procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
+    // A listing skips a process it couldn't read just then, so the agent's own is read again.
+    let mut skipped = !procs.iter().any(|p| p.pid == pid);
+    if skipped {
+        if let Some(p) = info(pid) {
+            procs.push(p);
+            skipped = false;
+        }
+    }
     if a.life == Life::Running && a.leads(&procs) {
         return Ok((Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace)));
     }
@@ -1123,8 +1140,15 @@ pub(super) fn stop_listing(
     } else {
         tagged_root(&procs, a.tag()).map(|p| p.pid)
     };
+    // Its own process may run, yet nothing shows that the pid is still this agent's, so it isn't
+    // signalled, and the agent isn't said to have ended.
+    let unsure = skipped && a.life == Life::Running && root != Some(pid) && a.leader_may_run();
     let Some(root) = root else {
-        return Ok((Outcome::AlreadyFinished, true));
+        return if unsure {
+            Err(UNREAD)
+        } else {
+            Ok((Outcome::AlreadyFinished, true))
+        };
     };
     // One still listed as running is by what it left, though its own process has ended.
     let outcome = if a.life == Life::Running {
@@ -1132,7 +1156,7 @@ pub(super) fn stop_listing(
     } else {
         Outcome::AlreadyFinished
     };
-    Ok((outcome, tree::end(root, Some(a.tag()), grace)))
+    Ok((outcome, tree::end(root, Some(a.tag()), grace) && !unsure))
 }
 
 /// The process that shows the unconfirmed agent `a` did start, in `procs`: it carries `a`'s own

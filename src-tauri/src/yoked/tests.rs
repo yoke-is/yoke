@@ -4535,7 +4535,9 @@ fn a_stop_that_cant_list_the_macs_processes_fails_and_ends_nothing() {
     let grace = Duration::from_millis(500);
     // A failed listing, and an empty one, which can't be a real listing: it would hold the node.
     for listed in [None, Some(Vec::new())] {
-        let refused = agents::stop_listing(after.get("a1"), grace, || listed.clone()).unwrap_err();
+        let refused =
+            agents::stop_listing(after.get("a1"), grace, || listed.clone(), super::tree::info)
+                .unwrap_err();
         assert_eq!(
             refused,
             "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again."
@@ -4826,10 +4828,15 @@ fn a_stop_whose_second_listing_fails_never_says_nothing_is_left() {
     let mut spawned = tagged_sleep(home.path(), tag);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     let mut listings = 0;
-    let got = agents::stop_listing(after.get(id), Duration::from_millis(500), || {
-        listings += 1;
-        (listings == 1).then(super::tree::snapshot)
-    });
+    let got = agents::stop_listing(
+        after.get(id),
+        Duration::from_millis(500),
+        || {
+            listings += 1;
+            (listings == 1).then(super::tree::snapshot)
+        },
+        super::tree::info,
+    );
     let _ = spawned.kill();
     let _ = spawned.wait();
     assert_eq!(got, Ok((Outcome::Cancelled, false)));
@@ -5082,9 +5089,13 @@ fn stop_of_an_agent_that_may_not_have_started_ends_nothing_when_processes_cant_b
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     // Nothing would seem to carry its tag, and the node would record it as stopped while it runs.
     for listed in [None, Some(Vec::new())] {
-        let refused =
-            agents::stop_listing(after.get(id), Duration::from_millis(500), || listed.clone())
-                .unwrap_err();
+        let refused = agents::stop_listing(
+            after.get(id),
+            Duration::from_millis(500),
+            || listed.clone(),
+            super::tree::info,
+        )
+        .unwrap_err();
         assert_eq!(refused, UNLISTED);
     }
 }
@@ -6190,6 +6201,100 @@ fn an_agent_a_listing_skipped_keeps_its_place_while_its_pid_runs() {
     // Once its pid has ended too, the same listing frees its place.
     super::tree::end(pid, None, Duration::ZERO);
     assert!(agents.live().is_empty());
+}
+
+/// [`survivor`]'s agent saved again as `id`, with a tag of its own: Stop also ends what carries an
+/// agent's tag, and a parallel test's untagged `a1` is matched by that bare id.
+fn survivor_as(home: &Path, id: &str) -> (i32, String) {
+    let pid = survivor(home, "sleep 60\n");
+    let file = home.join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let tag = format!("{id}.{}", std::process::id());
+    let mut a = saved["a1"].take();
+    a["id"] = json!(id);
+    a["tag"] = json!(tag);
+    fs::write(&file, json!({ id: a }).to_string()).unwrap();
+    (pid, tag)
+}
+
+#[test]
+fn global_stop_ends_a_running_agent_the_listing_skipped() {
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-skipped-global-stop";
+    let (pid, _) = survivor_as(home.path(), id);
+    let _end = EndSession(pid);
+    let n = node(home.path(), Arc::default(), Timing::default());
+    n.shared.lock().agents.set_listing(listed_only_this);
+    let mut c = Client::connected(&n);
+    assert_eq!(life_of(&mut c, id), "running");
+    let r = body(&c.ask("s1", "stop", json!({"agents_only": true})));
+    assert!(!super::tree::running(pid), "Stop left the agent out: {r:?}");
+    assert_eq!(r["result"], "Stopped 1 agents.", "{r:?}");
+    assert_eq!(life_of(&mut c, id), "stopped");
+}
+
+#[test]
+fn a_stop_ends_a_running_agent_the_listing_skipped() {
+    use super::agents::{self, Agents, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-skipped-stop";
+    let (pid, _) = survivor_as(home.path(), id);
+    let _end = EndSession(pid);
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let grace = Duration::from_millis(500);
+    let stop = || agents::stop_listing(after.get(id), grace, listed_only_this, super::tree::info);
+    assert_eq!(stop(), Ok((Outcome::Cancelled, true)));
+    assert!(!super::tree::running(pid));
+    // Once it has ended, the same listing says so.
+    assert_eq!(stop(), Ok((Outcome::AlreadyFinished, true)));
+}
+
+#[test]
+fn a_stop_that_cant_read_a_running_agents_own_process_never_says_it_ended() {
+    use super::agents::{self, Agents, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unread-stop";
+    let (pid, tag) = survivor_as(home.path(), id);
+    let _end = EndSession(pid);
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let grace = Duration::from_millis(500);
+    let unread = agents::stop_listing(after.get(id), grace, listed_only_this, |_| None);
+    assert_eq!(
+        unread,
+        Err("Stop ended nothing: the node couldn't read the agent's own process, which may still be running. Try Stop again.")
+    );
+    assert!(super::tree::running(pid));
+    // What it started elsewhere is listed: that ends, and the agent still isn't said to have.
+    let mut escaped = tagged_sleep(home.path(), &tag);
+    let _end_escaped = EndSession(escaped.id() as i32);
+    let listed = || {
+        let procs = super::tree::listed()?;
+        Some(procs.into_iter().filter(|p| p.sid != pid).collect())
+    };
+    let got = agents::stop_listing(after.get(id), grace, listed, |_| None);
+    assert_eq!(got, Ok((Outcome::Cancelled, false)));
+    assert!(!super::tree::running(escaped.id() as i32));
+    let _ = escaped.wait();
+    assert!(super::tree::running(pid));
+}
+
+#[test]
+fn a_start_reusing_the_id_of_a_running_agent_the_listing_skipped_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-skipped-reused";
+    let (pid, _) = survivor_as(home.path(), id);
+    let _end = EndSession(pid);
+    let n = agent_node(home.path());
+    n.shared.lock().agents.set_listing(listed_only_this);
+    let mut c = Client::connected(&n);
+    let start = json!({"name": "again", "project": "p1", "folder": home.path(), "prompt": "work", "autonomy": "teammate"});
+    let r = c.ask(id, "agent.start", start);
+    assert_eq!(
+        body(&r)["error"],
+        "An agent with this id may still be running. Start it under another id.",
+        "{r:?}"
+    );
+    assert_eq!(n.shared.lock().agents.get(id).unwrap().pid, Some(pid));
 }
 
 #[test]
