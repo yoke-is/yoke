@@ -1,8 +1,9 @@
 // The Mac's real node against this relay on plain workerd, so both sides must sign the same text. It starts
 // the server workerd-local.mjs does, then runs the one Rust test that pairs a node with it, follows a project,
-// goes through Stop and Resume, and sends an agent's output (`the_node_works_with_the_real_relay` in
-// src-tauri/src/yoked/tests.rs). The node reaches the relay through `losingOneAck`, which loses one acknowledgement
-// and keeps what went each way, so this can check where each part of the output began.
+// has its agents take, finish and be stopped on tasks, goes through Stop and Resume, and sends an agent's output
+// (`the_node_works_with_the_real_relay` in src-tauri/src/yoked/tests.rs). The node reaches the relay through
+// `losingOneAck`, which loses one acknowledgement and keeps what went each way, so this can check where each part of
+// the output began.
 //
 //   node scripts/node-local.mjs
 //
@@ -93,6 +94,9 @@ await endAfter(async () => {
   const { base, host, guest, start, call } = await localServer();
   await start();
   const { room } = await call(host, "POST", "/api/rooms", { org: host.org, guest_scope: "project" });
+  // Its tasks are on the server once a Mac has moved them there.
+  const write = (path, body) => call(host, "POST", `/api/projects/${room}${path}`, { id: randomUUID(), ...body });
+  await write("/import/finish", await write("/import", { tasks: [{ id: "old-1", title: "Brought over" }], first: true }));
   const { room: other } = await call(guest, "POST", "/api/rooms", { org: guest.org, guest_scope: "project" });
   const output = `agent-output-${randomUUID()}`;
   const { base: lossy, parts } = await losingOneAck(base);
@@ -118,5 +122,5 @@ await endAfter(async () => {
     ["b", room, 0, output, false],
   ], "each part begins where the last acknowledged one ended, and none goes for another team's project");
   for (const p of parts) assert.deepEqual([p.said, p.ack], [p.text.length, p.frame], "the relay acknowledges the whole part");
-  console.log("PASS node: the real node paired with the real relay, and Stop and Resume closed and reopened its connection without losing a message. The relay acknowledged an agent's output, the node sent the part whose acknowledgement was lost again from the same place, and it sent none for another team's project, which the relay refused.");
+  console.log("PASS node: the real node paired with the real relay, its agents took, finished and were stopped on tasks, and Stop and Resume closed and reopened its connection without losing a message. The relay acknowledged an agent's output, the node sent the part whose acknowledgement was lost again from the same place, and it sent none for another team's project, which the relay refused.");
 });

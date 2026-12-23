@@ -194,8 +194,9 @@ whose one RPC method, `whoami(token, { origin?, profile? })`, runs the checks
 above on an app's access token, or `verifyPreviewSession` on a browser session
 token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } }`,
 or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
-reads the account from Clerk's Backend API and adds the addresses Clerk verified
-(`emails`), the primary one when it is verified (`email`) and the name; a banned,
+reads the account from Clerk's Backend API and adds the addresses that count for
+an invite (`emails`, see [Your projects, and invites to an address](#your-projects-and-invites-to-an-address)),
+the primary one when it is among them (`email`) and the name; a banned,
 locked or deleted account is then signed out. RPC has no URL, so this adds
 nothing reachable from the internet (`src/identity.ts`).
 
@@ -596,7 +597,10 @@ and each one open to a domain where they hold a verified mailbox (below), with `
 `incomplete: true` means a room couldn't answer just now, so one may be missing.
 
 An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
-or take it, primary or not. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
+or take it, primary or not. It counts when it was verified by a code, a link or Google's sign-in, by an issuer named in
+`CLERK_DOMAIN_ISSUERS` (unset, no address counts), and isn't one of Clerk's reserved test addresses. `GET /api/projects`
+gives the caller's own verified addresses that don't count as `uncounted`, left out when there are none and the same
+whether or not an invite waits; a secret link still lets them in. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
 before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
 Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
 The room keeps the address until then. The email names the project, who invited them and the web app's address, and
@@ -778,15 +782,15 @@ so it misses nothing, a Stop included, and its other projects go on.
 
 **Work.** `{"type":"take","project","id","task","agent"}` takes a task for one of the person's agents;
 `{"type":"finish","project","id","task","fence"}` says it is done; `{"type":"stopped","project","id","task","fence","outcome"}`
-says how its Stop ended. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
+says how its Stop ended. A finish that comes after a Stop is taken, and answered `{task, stopped: true}`: end the agent. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
 would give (a project that isn't a room id is `refused`, `bad_project`). A take's body is `{task, fence, expires}`, or 409 `leased`, `stopping`, `stopped`, `done`, `not_open`, or `not_live` until the project it is in is live on this connection. The `id` runs once, as a
-write's does: with no answer, or 503 `unavailable`, send the same one again; after 503 `unread`, send it again once the project is live again. A `take` sent again after its task was stopped,
+write's does: with no answer, or 503 `unavailable`, send the same one again; after 503 `unread`, send it again once the project is live again or, in one the node no longer follows, after a wait (Yoke's node waits 30 seconds either way). A `take` sent again after its task was stopped,
 taken over or finished is 409, `stopping` or `stale_lease`: start nothing for it. A Viewer's node may only send `stopped`.
 
 Name what the node holds in each ping, `"held":[{"project","task","fence"}]` (at most 200: a ping naming more is `refused`, `bad_held`, and renews nothing), to renew it. Each project
-answers `{"type":"leases","project","lost","stops"}`: end the agents of the tasks in `lost`, and stop those in `stops`, each
-`{task, fence}`. No answer means nothing was renewed. The same message comes when a followed project has Stops the node hasn't
-answered, before its events and `live`, so after connecting run nothing in a project until it is live.
+answers `{"type":"leases","project","lost","stops"}`, with `"ping"` the ping's `"id"` when it gave a whole number as one: end the agents of the tasks in `lost`, and stop those in `stops`, each
+`{task, fence}`. No answer means nothing was renewed. The same message, with no `ping`, renews nothing and comes when a followed project has Stops the node hasn't
+answered, before its events and `live`, and, for a project it took work in and no longer follows, when it connects or that project changes, so after connecting run nothing in a project until it is live.
 
 One connection per node: a new one closes the one before with 4009. Revoking closes it with 4003; a node
 told 4003 pairs again with a new key rather than reconnecting. Connecting is limited per address (`ROOMS_RL`), apart from data connections.
