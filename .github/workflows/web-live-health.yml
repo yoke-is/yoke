@@ -1,0 +1,56 @@
+name: Web app live health
+
+# Fails when a change to the web app has been on main for more than two days without reaching
+# app.yoke.is, or when it can't tell (the live app names no commit). app.yoke.is is deployed by hand,
+# so merged work can otherwise sit unapplied until someone tests old code. Runs daily. Makes no
+# Cloudflare call and needs no secret.
+# A red run opens one issue here (or adds to the open one); the next green run closes it.
+on:
+  schedule:
+    - cron: "23 16 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: web-live-health
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  TITLE: "Web app live health: app.yoke.is is behind main"
+
+jobs:
+  check:
+    name: app.yoke.is runs a recent main
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check
+        run: node scripts/ci/web-live.mjs
+      - name: Tell someone it is red
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BODY: >-
+            The web app on app.yoke.is is missing changes that merged more than 2 days ago, or it names
+            no commit, so how far behind it is can't be told. The run lists what is waiting. The steps to
+            deploy it are under Web app in .yoke/deploy.md; a person approves a production deploy first.
+            The next check then passes and closes this issue.
+        run: bash scripts/ci/health-notice.sh red
+      - name: Close the issue once it passes
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/ci/health-notice.sh green
