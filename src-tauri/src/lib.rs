@@ -6069,20 +6069,7 @@ fn memory_read_for(
         });
         let ask_transcripts = config.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
-        let asking = |mut state: sparkle::MemoryState| {
-            if let sparkle::MemoryState::Ready {
-                ask_agents: a,
-                ask_transcripts: tr,
-                sessions_unkept,
-                ..
-            } = &mut state
-            {
-                *a = ask_agents;
-                *tr = ask_transcripts;
-                *sessions_unkept = unkept;
-            }
-            state
-        };
+        let asking = |state| memory_asking(state, ask_agents, ask_transcripts, unkept);
         let Some(seconds) = sparkle::needed_seconds(&dir, &id, &events, &host) else {
             return Ok(asking(sparkle::cached(&dir, &id)));
         };
@@ -6120,12 +6107,33 @@ fn memory_read_for(
     Ok(state)
 }
 
+/// `state` with what the host is still to allow, and whether the agents' sessions couldn't be kept.
+fn memory_asking(
+    mut state: sparkle::MemoryState,
+    agents: bool,
+    transcripts: bool,
+    unkept: bool,
+) -> sparkle::MemoryState {
+    if let sparkle::MemoryState::Ready {
+        ask_agents,
+        ask_transcripts,
+        sessions_unkept,
+        ..
+    } = &mut state
+    {
+        *ask_agents = agents;
+        *ask_transcripts = transcripts;
+        *sessions_unkept = unkept;
+    }
+    state
+}
+
 /// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
 /// host allowed them (`sparkle_transcripts_allowed`, asked of the live config `config` reads).
 /// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`)
 /// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
 /// the config still allows them then; the log's chunks are added in time order. True beside them
-/// when the host allowed the sessions but their log can't be read, so none are kept.
+/// when the host allowed the sessions but their log can't be read or written, so none are kept.
 fn memory_events(
     id: &str,
     mut events: Vec<chat::Event>,
@@ -6140,6 +6148,7 @@ fn memory_events(
         return (events, false);
     }
     let due = transcripts::due(dir, id, now);
+    let mut unkept = due.is_err();
     if due == Ok(true) {
         // A read that fails counts too, so an unreachable swarm isn't asked on every open.
         let (read, failed) = match screens() {
@@ -6154,7 +6163,9 @@ fn memory_events(
             if !allowed() {
                 return Ok(());
             }
-            transcripts::capture(dir, id, screens, now).map_err(|e| e.to_string())
+            // `capture` tells the app log why.
+            unkept = transcripts::capture(dir, id, screens, now).is_err();
+            Ok(())
         });
         if let Some(e) = failed.or(kept.err()) {
             applog::write(&format!(
@@ -6164,7 +6175,7 @@ fn memory_events(
     }
     events.extend(transcripts::events(dir, id));
     events.sort_by_key(chat::Event::at);
-    (events, due.is_err())
+    (events, unkept)
 }
 
 /// After this long, one Memory read starts no more screen reads; the rest wait for the next.
@@ -10580,6 +10591,53 @@ mod tests {
             !d.path().join("memory/transcripts-p1.json").exists(),
             "the deleted log isn't written again"
         );
+    }
+
+    #[test]
+    fn sessions_that_cant_be_written_show_and_screens_are_read_again_only_a_minute_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let memory = d.path().join("memory");
+        std::fs::create_dir_all(&memory).unwrap();
+        let mode =
+            |m| std::fs::set_permissions(&memory, std::fs::Permissions::from_mode(m)).unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let reads = std::cell::Cell::new(0);
+        let look = |now, hold: crate::sparkle::Holder| {
+            let live = || config.clone();
+            super::memory_events("p1", Vec::new(), d.path(), now, hold, &live, || {
+                reads.set(reads.get() + 1);
+                Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
+            })
+            .1
+        };
+        mode(0o555);
+        // An account change mid-read writes nothing either, but the log is fine.
+        assert!(!look(1_000, &|_| Err("signed out".into())));
+        assert_eq!(reads.get(), 1);
+        assert!(look(1_001, &|c| c()), "the read that failed says so");
+        assert!(look(61_000, &|c| c()), "so does a look within the minute");
+        assert_eq!(reads.get(), 2);
+        assert!(look(61_001, &|c| c()));
+        assert_eq!(reads.get(), 3);
+        mode(0o755);
+        assert!(!look(121_001, &|c| c()), "kept again");
+        assert_eq!(reads.get(), 4);
+    }
+
+    #[test]
+    fn memory_tells_the_window_when_sessions_arent_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let sent = |agents, transcripts, unkept| {
+            let state = crate::sparkle::paused(d.path(), "p1", "Paused.");
+            let v = serde_json::to_value(super::memory_asking(state, agents, transcripts, unkept));
+            let v = v.unwrap();
+            ["ask_agents", "ask_transcripts", "sessions_unkept"].map(|k| v[k] == true)
+        };
+        assert_eq!(sent(false, false, true), [false, false, true]);
+        assert_eq!(sent(true, false, false), [true, false, false]);
+        assert_eq!(sent(false, true, false), [false, true, false]);
     }
 
     #[test]
