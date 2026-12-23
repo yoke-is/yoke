@@ -40,9 +40,12 @@ On a Mac that has all of these:
 - Room for one more short-lived swarm: a review opens its own, with a Claude Code lead and about 18
   Codex steps, and closes it when done. KnightWatch gives 4 to 7 minutes as usual, and stops at an hour.
 
+- No copy of the CLI installed by Yoke (`tools/knightwatch/` in Yoke's data folder). Without one Yoke
+  starts no reviews. With one, and setup complete, it queues **every** open pull request of each
+  project set to Automatic, the default, forks included.
+
 The binary goes in `~/.knightwatch/bin/v0.1.0-8/`, checked against the release's `SHA256SUMS`, and
-never in Yoke's own tools folder. A project's review mode is Automatic unless someone changed it, so
-once Yoke finds its own copy installed and setup complete, it queues **every** open pull request.
+never in Yoke's own tools folder.
 
 ## Which model account pays
 The Mac's own sign-ins: Codex for every review step, Claude Code for the lead. Both must be
@@ -107,22 +110,19 @@ Until then the verdict is advice. `ci-gate` stays the only required check, and t
 AGENTS.md still decides.
 
 ## Steps
-1. **One review by hand** (yoke-f8m9o.1). If Yoke's own copy of the CLI is installed on that Mac, set
-   the project's reviews to Off first and note on the task what they were. They stay Off until step 2
-   has made Yoke refuse forks: this step's setup could otherwise start Automatic reviews. Pick a small, open, low-risk pull request that waits for
+1. **One review by hand** (yoke-f8m9o.1). Pick a small, open, low-risk pull request that waits for
    nothing. Follow the steps above, then record on the task: the pull request, `H`, the verdict, how
    long it took, usage before and after, and which findings were right. Undo: delete the comment, that
    review's folder under `~/.knightwatch/repos/` and `~/.knightwatch/bin/v0.1.0-8/`. Other saved
    reviews stay.
-2. **On request from Yoke.** First make Yoke refuse pull requests from forks, both the ones it queues
-   and the ones a person asks for: today its list doesn't read where a pull request comes from
-   (`src-tauri/src/knightwatch_runner.rs`). Then set the project to On request, move Yoke's pin to the
-   version we ran, make its setup check refuse what the CLI refuses, and let a person choose to post a
-   finished review. Each post gets a log line and an Undo.
+2. **On request from Yoke.** First Yoke refuses pull requests from forks, both the ones it queues and
+   the ones a person asks for (yoke-f8m9o.2). Then set the project to On request, move Yoke's pin to
+   the version we ran, make its setup check refuse what the CLI refuses, and let a person choose to
+   post a finished review. Each post gets a log line and an Undo.
 3. **An identity of its own.** #1007's GitHub App, so that a verdict can be told from any other
    comment. Installing an App needs the host's yes.
 
-Steps 2 and 3 get tasks once step 1 shows that the reviews are worth their usage.
+The rest of steps 2 and 3 gets tasks once step 1 shows that the reviews are worth their usage.
 
 ## Needs the host's yes
 Any spend, a new model account, a hosted machine, the GitHub App, or making the check required.
