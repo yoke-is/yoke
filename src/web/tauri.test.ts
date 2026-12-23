@@ -107,7 +107,7 @@ it('names the project’s Viewers from its tasks too, and this Viewer by the nam
   const tasks = (choices: unknown[] | undefined, viewers: unknown) => ({ beads: [], omitted: 0, accountable: { host: 'Dana Mac', people: ['Dana Mac', 'Kim'], choices, viewers, chosen: {} } });
   const named = ['Dana Mac', { id: 'm1', name: 'Kim' }];
   try {
-    say('beads', tasks(named, [{ id: 'm4', name: 'Vera' }, null, 'x', { id: 'm5' }, { id: 'm6', name: ' ' }]));
+    say('beads', tasks(named, [{ id: 'm4', name: 'Vera' }, null, 'x', { id: 'm5' }, { id: 'm6', name: ' ' }, { name: 'Nobody' }]));
     await vi.waitFor(async () => expect((await view()).people).toEqual(['Dana Mac', 'Kim', 'Vera']));
     // This person is a Viewer, under a name they have changed since they joined.
     say('beads', tasks(named, [{ id: 'm4', name: 'Vera' }, { id: 'me', name: 'Newname' }]));

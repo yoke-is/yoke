@@ -515,7 +515,7 @@ export class GuestRoom {
   }
   private sharedViewers(): { id?: unknown; name?: unknown }[] {
     const viewers: unknown = (this.record.beads as any)?.accountable?.viewers;
-    return Array.isArray(viewers) ? viewers.filter((v) => v && typeof v === 'object') : [];
+    return Array.isArray(viewers) ? viewers.filter((v) => typeof v?.id === 'string') : [];
   }
   /** This person's name as the project's people see it now; the one they joined with until the tasks bring it. */
   private ownName(): string {
