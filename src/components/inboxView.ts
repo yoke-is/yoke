@@ -8,8 +8,9 @@ import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
 import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine, REF_LINE } from "../attention";
-import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
+import { mentionedPeople, ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
+import { namesKey } from "../peopleMentionLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
 import { landOn, openBead } from "../board";
@@ -162,6 +163,7 @@ export function currentInbox(now = Date.now()): Inbox {
   // What the chat's rail marks blue: the viewer's handles there and the mentions they opened.
   const handles = own.map(ownHandles);
   const selves = own.map(selfHandles);
+  const people = own.map(mentionedPeople);
   const opened = own.map((p) => openedIn(browserStore(), p.id));
   let read = readCursors(chat.viewer);
   const start = startCursors(projects, threads, read);
@@ -174,7 +176,7 @@ export function currentInbox(now = Date.now()): Inbox {
     read,
     projects.map((p, i) => {
       const events = threads.get(p.id) ?? [];
-      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]]];
+      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], namesKey(people[i]), [...opened[i]]];
     }),
     // A mention stops being marked once it is older than the marks reach.
     Math.floor(now / 3_600_000),
@@ -184,7 +186,7 @@ export function currentInbox(now = Date.now()): Inbox {
   const marked = withMentionMarks(listed, own.map((p, i) => {
     const turns = turnsOf((threads.get(p.id) ?? []) as ChatEvent[]);
     const answers = new Set(listed.answer.filter((a) => a.project === p.id).map((a) => a.key));
-    return { project: p.id, projectName: p.name, turns, unread: mentionMarks(turns, viewerIn(p.id), handles[i], opened[i], answers, now, selves[i]) };
+    return { project: p.id, projectName: p.name, turns, unread: mentionMarks(turns, viewerIn(p.id), handles[i], opened[i], answers, now, selves[i], people[i]) };
   }));
   // A mention inside a card is read there. The lead's answers there stay listed: the main chat hides
   // them, and the person's card message already took the question off Needs you, so this row

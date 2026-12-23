@@ -6,6 +6,7 @@ vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.f
 vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const { Attention, QUIET_MS, bannerAboutTask, firstLine, itemsIn, tellAboutTask } = await import("./attention");
+import { personMentions } from "./peopleMentionLogic";
 import { authoredMentions, HOST, ROOM_MARKER, turns, type Author, type ChatEvent } from "./thread";
 
 const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
@@ -151,7 +152,7 @@ it("news told only by banner while Yoke was in the background is said in the win
 it("a mention in a project not on screen is a notice in the window while Yoke is in front, not a Mac banner", async () => {
   vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true, querySelector: () => ({ inert: false }) });
   const { mentionHandlesFrom, noteThread } = await import("./attention");
-  mentionHandlesFrom(() => ["Mark"]);
+  mentionHandlesFrom(() => ["Mark"], () => personMentions("q", [{ name: "Mark" }, { name: "Mark Ku" }], []));
   state.projects = [{ id: "q", name: "Site" }];
   state.selected = "other";
   state.mode.kind = "view";
@@ -162,6 +163,10 @@ it("a mention in a project not on screen is a notice in the window while Yoke is
   noteThread("q", [said("a", "@Mark can you check the copy?")], HOST);
   expect(toast.mock.calls).toEqual([["Sam mentioned you in Site: @Mark can you check the copy?", { plain: true }]]);
   expect(call.mock.calls.filter((c: unknown[]) => c[0] === "notify")).toEqual([]);
+  // Another Mark's whole name, written with a space, is no mention of this one.
+  toast.mockClear();
+  noteThread("q", [said("a", "@Mark can you check the copy?"), said("k", "@Mark Ku can you?")], HOST);
+  expect(toast).not.toHaveBeenCalled();
   // In the project's chat it is in sight already: no notice.
   state.selected = "q";
   toast.mockClear();
@@ -206,6 +211,24 @@ describe("Attention", () => {
     // A handle in code, or someone else's, is no mention of the viewer.
     expect(a.observe("Y", [...events, said("c", "`@Mark` and @Mary")], HOST, { ...me, now: me.now + 2 })).toBeNull();
     expect(itemsIn([said("d", "@Mark-Smith hi")], HOST, "AD", me.me)[0].mentionsYou).toBe(true);
+  });
+
+  it("tells the viewer of their whole name written with a space, and not of who shares their first name", () => {
+    const a = new Attention();
+    const said = (id: string, text: string): ChatEvent => ({ ...sent(id, sam), text } as ChatEvent);
+    const people = personMentions("Y", [{ name: "Mark Ku", self: true }, { name: "Mark Smith" }], []);
+    const me = { ...away, inFront: true, me: ["Mark-Ku"], people };
+    a.observe("Y", [], HOST, me);
+    const events = [said("a", "@Mark Smith, look")];
+    expect(a.observe("Y", events, HOST, me)).toBeNull();
+    expect(a.observe("Y", [...events, said("b", "@Mark Ku, look")], HOST, me)?.title).toBe("Sam mentioned you");
+  });
+
+  it("reads a message again when who is in the project changes", () => {
+    const events = [{ ...sent("a", sam), text: "@Mark Ku, look" } as ChatEvent];
+    const named = (...names: string[]) => itemsIn(events, HOST, "AD", ["Mark"], personMentions("Y", names.map((name) => ({ name })), []))[0].mentionsYou;
+    expect(named("Mark")).toBe(true);
+    expect(named("Mark", "Mark Ku")).toBeUndefined();
   });
 
   it("tells a mention in the window while Yoke is in front showing something else, and nothing else", () => {

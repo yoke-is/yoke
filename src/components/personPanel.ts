@@ -73,8 +73,9 @@ function asker(p: Project, e: ChatEvent): string {
 /** The agents' questions waiting on `who`'s answer in the chat, and for the project's owner its tasks
  *  labelled needs-you (those not already a checklist item under Only you can do). */
 function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement {
-  const handles = knownMentions(p).filter(isPersonMention).filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase()).map((m) => m.handle);
-  const asks = asksFor(chat.threads.get(p.id) ?? [], who, writableAgents(p), handles, you && who.role === "host");
+  const people = knownMentions(p).filter(isPersonMention);
+  const handles = people.filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase()).map((m) => m.handle);
+  const asks = asksFor(chat.threads.get(p.id) ?? [], who, writableAgents(p), handles, you && who.role === "host", people);
   const rows = asks.map((e) => {
     const by = asker(p, e);
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;

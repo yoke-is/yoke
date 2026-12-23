@@ -141,6 +141,28 @@ describe("mentionsAny", () => {
     expect(mentionsAny("mail mark@example.com", ["Mark"])).toBe(false);
     expect(mentionsAny("@Mark", [])).toBe(false);
   });
+
+  it("counts a whole name written with a space for that person alone", () => {
+    const named = (text: string, ...names: string[]) => {
+      const people = personMentions("p", names.map((name) => ({ name })), []);
+      return names.filter((name) => mentionsAny(text, people.filter((m) => m.person.name === name).map((m) => m.handle), people));
+    };
+    expect(named("@Sam Rivera can you look?", "Sam Rivera", "Sam Lee")).toEqual(["Sam Rivera"]);
+    expect(named("thanks @sam  lee.", "Sam Rivera", "Sam Lee")).toEqual(["Sam Lee"]);
+    expect(named("@Sam-Rivera and @Sam Lee", "Sam Rivera", "Sam Lee")).toEqual(["Sam Rivera", "Sam Lee"]);
+    // Someone called just Sam, or a shorter whole name, isn't the one named.
+    expect(named("@Sam Rivera can you look?", "Sam Rivera", "Sam")).toEqual(["Sam Rivera"]);
+    expect(named("@Mary Anne Lee: look", "Mary Anne", "Mary Anne Lee")).toEqual(["Mary Anne Lee"]);
+    expect(named("@Sam can you look?", "Sam Rivera", "Sam")).toEqual(["Sam"]);
+    expect(named("@Sam can you look?", "Sam Rivera", "Sam Lee")).toEqual([]);
+    expect(named("@Sam Rivers can you look?", "Sam Rivera", "Sam Lee")).toEqual([]);
+    // What follows the name isn't read into it.
+    expect(named("@Sam Rivera-led work", "Sam Rivera", "Sam Lee")).toEqual(["Sam Rivera"]);
+    // Code and quotes name no one.
+    expect(named("`@Sam Rivera` is how", "Sam Rivera", "Sam Lee")).toEqual([]);
+    expect(named("> @Sam Rivera look\n\nDone", "Sam Rivera", "Sam Lee")).toEqual([]);
+    expect(named("```\n@Sam Rivera\n```", "Sam Rivera", "Sam Lee")).toEqual([]);
+  });
 });
 
 describe("whose side panel a person's mention opens", () => {

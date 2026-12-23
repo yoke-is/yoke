@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
+import { personMentions, type PersonMention } from "../peopleMentionLogic";
 import { HOST, NEEDS_ANSWER_MARKER, eventKey, type ChatEvent } from "../thread";
 
 const app = vi.hoisted(() => ({
@@ -33,9 +34,9 @@ vi.mock("./hands", () => ({ markTaskHandled: () => null, handsCount: () => hands
 const needs = vi.hoisted(() => ({ ids: [] as string[], q: [] as string[] }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? needs.ids : p === "q" ? needs.q : []) }));
 const showInChat = vi.hoisted(() => vi.fn());
-const handles = vi.hoisted(() => ({ own: [] as string[], self: [] as string[] }));
+const handles = vi.hoisted(() => ({ own: [] as string[], self: [] as string[], people: [] as PersonMention[] }));
 const showAnswerInChat = vi.hoisted(() => vi.fn());
-vi.mock("./chatView", () => ({ showInChat, showAnswerInChat, ownHandles: () => handles.own, selfHandles: () => handles.self }));
+vi.mock("./chatView", () => ({ showInChat, showAnswerInChat, ownHandles: () => handles.own, selfHandles: () => handles.self, mentionedPeople: () => handles.people }));
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
 vi.mock("./inboxCard", () => card);
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
@@ -64,6 +65,7 @@ beforeEach(async () => {
   localStorage.clear();
   handles.own = [];
   handles.self = [];
+  handles.people = [];
   hands.count = 0;
   hands.tasks = [];
   hands.hide = false;
@@ -398,6 +400,16 @@ it("lists a mention of you blue until it is opened there or from the rail, even 
   localStorage.removeItem("yoke.mentionsOpened");
   [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
   expect(blue()).toHaveLength(0);
+});
+
+it("lists your whole name written with a space under Mentions once someone shares your first name", async () => {
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  chat.threads = new Map([["p", [{ type: "sent", id: "s1", at: Date.now() - 60_000, text: "@Ana Lee can you check the copy?", to: "p", label: "AD", author: priya }]]]);
+  handles.own = ["Ana-Lee"];
+  const { mentionCounts } = await import("./inboxView");
+  expect(mentionCounts().get("p") ?? 0).toBe(0);
+  handles.people = personMentions("p", [{ name: "Ana Lee", self: true }, { name: "Ana Ortiz" }], []);
+  expect(mentionCounts().get("p")).toBe(1);
 });
 
 it("lists a reminder you left yourself with your own @name under Mentions until you open it", async () => {

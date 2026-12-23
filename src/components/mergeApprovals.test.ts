@@ -26,7 +26,7 @@ vi.mock("../chat", () => ({
 }));
 vi.mock("./hands", () => ({ handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => ((world.beads[p] ?? []) as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) }));
-vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
+vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [], mentionedPeople: () => [] }));
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
 vi.mock("./inboxCard", () => card);
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));

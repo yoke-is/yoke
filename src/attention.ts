@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { call, inboxShown, select, setMode, setView, showNotice, state } from "./app";
 import { conciergeName } from "./agentLogic";
 import { toast } from "./components/toast";
-import { mentionsAny } from "./peopleMentionLogic";
+import { mentionsAny, namesKey, type PersonMention } from "./peopleMentionLogic";
 import type { Project } from "./logic";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
@@ -43,8 +43,8 @@ const asksUnmarked = (text: string) =>
 /** Another person's message, what the Concierge posted unasked when it needs the viewer or
  *  @-mentions them (its routine updates only show in the chat), and each answer to one of the
  *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
- *  viewer. */
-export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = []): Item[] {
+ *  viewer. `people`: the project's people (see `mentionsAny`). */
+export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = [], people: readonly PersonMention[] = []): Item[] {
   const { talk } = talkIn(events);
   const quiet = (e: ChatEvent) => ["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && readOnce(e, e.text, "quiet", isQuiet);
   // The same array when nothing in it is quiet: its turns are then the ones the chat draws.
@@ -52,9 +52,9 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   const all = turns(events);
   const mine = new Map(all.filter((t) => isMine(t, viewer)).map((t) => [t.id, t]));
   const byId = new Map(all.map((t) => [t.id, t]));
-  // Kept per message, for these handles.
-  const names = `names ${JSON.stringify(me)}`;
-  const namesMe = (text: string) => mentionsAny(text, me);
+  // Kept per message, for these handles and people.
+  const names = `names ${JSON.stringify(me)} ${namesKey(people)}`;
+  const namesMe = (text: string) => mentionsAny(text, me, people);
   const mention = (named: boolean, message: string) => (named ? { mentionsYou: true, message } : {});
   /** Where an agent's answer sits in its turn, as `showInChat` names it. */
   const replyAt = (t: (typeof all)[number], e: ChatEvent) => {
@@ -114,8 +114,8 @@ export class Attention {
    * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last, and
    * while Yoke is in front, showing something else, a notice in the window (`inApp`) instead.
    */
-  observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[] }): Banner | null {
-    const items = itemsIn(events, viewer, o.concierge, o.me);
+  observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[]; people?: readonly PersonMention[] }): Banner | null {
+    const items = itemsIn(events, viewer, o.concierge, o.me, o.people);
     const seen = this.seen.get(thread);
     if (!seen) {
       this.seen.set(thread, new Set(items.map((i) => i.key)));
@@ -179,10 +179,12 @@ function showBadge() {
 }
 
 let ownHandles: (p: Project) => string[] = () => [];
-/** How to find the handles that @-mention the viewer in a project: the chat, which knows them,
- *  says when it loads. */
-export function mentionHandlesFrom(f: (p: Project) => string[]) {
+let mentionedPeople: (p: Project) => PersonMention[] = () => [];
+/** How to find the handles that @-mention the viewer in a project, and its people: the chat, which
+ *  knows them, says when it loads. */
+export function mentionHandlesFrom(f: (p: Project) => string[], people: (p: Project) => PersonMention[] = () => []) {
   ownHandles = f;
+  mentionedPeople = people;
 }
 
 /** A thread's events, after any load or poll. */
@@ -190,7 +192,8 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const project = state.projects.find((p) => p.id === thread);
   const concierge = project ? conciergeName(project) : undefined;
   const me = project ? ownHandles(project) : [];
-  const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge, me });
+  const people = project ? mentionedPeople(project) : [];
+  const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge, me, people });
   if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`, { plain: true });
   else if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();

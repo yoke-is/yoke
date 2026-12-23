@@ -218,7 +218,9 @@ agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reach
 export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPersonMention(m) && m.person.self) || (isGroupMention(m) && reachesPeople(m.group))).map((m) => m.handle);
 /** The viewer's own name's handles alone: what makes their own message a reminder to themself. */
 export const selfHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
-mentionHandlesFrom(ownHandles);
+/** The project's people by the handles the chat marks them by, none where an agent has the name. */
+export const mentionedPeople = (p: Project) => knownMentions(p).filter(isPersonMention);
+mentionHandlesFrom(ownHandles, mentionedPeople);
 showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
@@ -332,7 +334,7 @@ export function chatView(p: Project): HTMLElement {
   const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
   for (const key of answerIds) wanted.push(firstId.get(key) ?? key);
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
-  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
+  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p), mentionedPeople(p));
   for (const t of mentioned) wanted.push(firstId.get(t.id) ?? t.id);
   // The place New messages left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
@@ -437,7 +439,7 @@ export function chatView(p: Project): HTMLElement {
   const unsent = guest ? state.joined?.outbox ?? [] : [];
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
-  const mentionIds = new Set(mentionMarks(chatTurns(p), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id));
+  const mentionIds = new Set(mentionMarks(chatTurns(p), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p), mentionedPeople(p)).map((t) => t.id));
   const body = (s.box ??= h("div", { class: "thread-box" }));
   mount(body, [hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) })), mentionIds) : null, s.el, s.rail.el, s.pill]);
   const main = (s.main ??= h("main", {}));

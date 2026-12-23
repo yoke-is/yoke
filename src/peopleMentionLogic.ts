@@ -90,12 +90,19 @@ export function personMentions(project: string, people: readonly Person[], taken
   return out;
 }
 
-/** Whether `text` @-mentions one of `handles` outside code and quotes. */
-export function mentionsAny(text: string, handles: readonly string[]): boolean {
-  if (!handles.length) return false;
+/** Whether `text` @-mentions one of `handles` outside code and quotes. `people`: everyone in the
+ *  project, so a whole name written with spaces ("@Sam Rivera") is a mention of that person, as
+ *  the chat draws it in an agent's words, and not of someone called just Sam. */
+export function mentionsAny(text: string, handles: readonly string[], people: readonly PersonMention[] = []): boolean {
+  if (!handles.length || !text.includes("@")) return false;
   const mine = new Set(handles.map(mentionKey));
-  return authoredMentions(text, (m) => mine.has(m)).some((m) => mine.has(m));
+  // The comma ends the handle, whatever follows the name.
+  const handled = spacedNameRuns(text, people).map((r) => (typeof r === "string" ? r : `@${r.mention.handle},`)).join("");
+  return authoredMentions(handled, (m) => mine.has(m)).some((m) => mine.has(m));
 }
+
+/** What `people` answer to, to tell whether an answer read with them still stands. */
+export const namesKey = (people: readonly PersonMention[]): string => JSON.stringify(people.map((m) => [m.handle, m.person.name]));
 
 /** `text` split around @-mentions of people by their whole name written with spaces, the way an
  *  agent writes it ("@Mark Ku"), longest name first, in any case. Only names of two or more words;
