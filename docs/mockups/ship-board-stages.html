@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Ship board mockup, with an added stage</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fafaf8; color: #15140f; font: 13px/1.4 system-ui, sans-serif; }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 12px 22px; border-bottom: 1px solid #e5e3dd; }
+  .seg { display: inline-flex; border: 1px solid #d9d6ce; border-radius: 6px; overflow: hidden; }
+  .seg span { padding: 5px 12px; } .seg .on { background: #ffb200; font-weight: 600; }
+  .sub .on { background: #e9e6de; }
+  .bar .link { text-decoration: underline; } .bar .age { margin-left: auto; color: #6b6962; }
+  .lanes { display: grid; grid-template-columns: repeat(4, 1fr); padding: 14px 14px 22px; }
+  .lane { padding: 0 12px; border-left: 1px solid #e5e3dd; min-width: 0; } .lane:first-child { border: 0; }
+  h3 { margin: 4px 0 2px; font-size: 13px; } h3 span { font-weight: 400; margin-left: 6px; }
+  .how { margin: 0 0 10px; color: #55534b; font-size: 12px; min-height: 17px; }
+  .pr { margin: 0 0 14px; } .head { display: flex; align-items: center; gap: 6px; }
+  .pill { border: 1px solid #d9d6ce; border-radius: 5px; padding: 2px 7px; background: #fff; font-weight: 600; white-space: nowrap; }
+  .fold { width: 12px; color: #55534b; } .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #55534b; }
+  .tree { margin: 6px 0 0 6px; border-left: 1px solid #c9c5ba; }
+  .task { position: relative; margin: 0 0 6px 14px; padding: 8px 10px; background: #fff; border-radius: 6px; box-shadow: 0 0 0 1px #e5e3dd; }
+  .task::before { content: ""; position: absolute; left: -14px; top: 18px; width: 14px; border-top: 1px solid #c9c5ba; }
+  .task:last-child { margin-bottom: 0; }
+  .id { font: 600 11.5px ui-monospace, monospace; } .m { color: #6b6962; font-size: 11.5px; }
+  .task b { display: block; margin: 3px 0 2px; font-weight: 600; } .none { margin: 6px 0 0 20px; color: #6b6962; font-size: 12px; }
+</style>
+<div class="bar"><span class="seg"><span>Discuss</span><span>Build</span><span class="on">Ship</span><span>Use</span></span>
+  <span class="seg sub"><span class="on">Board</span><span>Deploys</span></span><span class="link">Collapse all</span><span class="age">Read from GitHub 1 minute ago</span></div>
+<div class="lanes">
+  <div class="lane"><h3>Open pull request<span>3 PRs, 4 tasks</span></h3><p class="how"></p>
+    <div class="pr"><div class="head"><span class="fold">▾</span><span class="pill">PR #412</span><span class="t">Settings remembers the last tab</span></div>
+      <div class="tree"><div class="task"><span class="id">task-a1b2</span> <span class="m">P1 · S</span><b>Settings opens where you left it</b><span class="m">In progress</span></div>
+        <div class="task"><span class="id">task-a1b2.3</span> <span class="m">P2 · XS</span><b>Remember the scroll position too</b><span class="m">In progress</span></div></div></div>
+    <div class="pr"><div class="head"><span class="fold">▾</span><span class="pill">PR #409</span><span class="t">Export a project as a file</span></div>
+      <div class="tree"><div class="task"><span class="id">task-k7m2</span> <span class="m">P2 · M</span><b>Take a project to another computer</b><span class="m">In progress · 1 of its 2 PRs is merged</span></div></div></div>
+    <div class="pr"><div class="head"><span class="fold">▸</span><span class="pill">PR #405</span><span class="t">Faster search</span><span class="m">1 task</span></div></div></div>
+  <div class="lane"><h3>Merged pull request<span>2 PRs, 1 task</span></h3><p class="how">Not on web-staging</p>
+    <div class="pr"><div class="head"><span class="fold">▾</span><span class="pill">PR #401</span><span class="t">Project file format</span></div>
+      <div class="tree"><div class="task"><span class="id">task-k7m2</span> <span class="m">P2 · M</span><b>Take a project to another computer</b><span class="m">In progress · its other PR is open</span></div></div></div>
+    <div class="pr"><div class="head"><span class="fold">▾</span><span class="pill">PR #398</span><span class="t">Fix a typo in the welcome screen</span></div><p class="none">No task named in this PR</p></div></div>
+  <div class="lane"><h3>On web-staging<span>1 PR, 1 task</span></h3><p class="how">Deployed Dec 22 · Remove</p>
+    <div class="pr"><div class="head"><span class="fold">▾</span><span class="pill">PR #395</span><span class="t">Print a project</span></div>
+      <div class="tree"><div class="task"><span class="id">task-p9rt</span> <span class="m">P2 · S</span><b>Print a project from the menu</b><span class="m">In progress</span></div></div></div></div>
+  <div class="lane"><h3>Delivered to production<span>1 PR, 1 task</span></h3><p class="how">In release v1.8.0 · Change · Add a stage</p>
+    <div class="pr"><div class="head"><span class="fold">▾</span><span class="pill">PR #390</span><span class="t">Dark mode</span></div>
+      <div class="tree"><div class="task"><span class="id">task-d4rk</span> <span class="m">P1 · L</span><b>Dark mode follows the Mac's setting</b><span class="m">Done</span></div></div></div></div>
+</div>

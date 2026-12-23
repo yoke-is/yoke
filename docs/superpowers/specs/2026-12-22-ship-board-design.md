@@ -17,7 +17,7 @@ The sketch has three columns, PR headings in each, and the Board's own task card
 
 Ship (the `deploy` view today, renamed by the header work) gets a switch: **Board** and **Deploys**. Deploys is today's page, unchanged: preview deploys, access, history, the deployment note, Knightwatch, CI and shipping stats. A project with a GitHub repository opens on Board. One without shows Deploys alone, with no switch.
 
-Three columns, named as DROdio did:
+Three columns by default, named as DROdio did. A project can add stages between the last two (§5).
 
 | Column | Holds |
 |---|---|
@@ -80,11 +80,20 @@ Once settled, the column's second line says what was read, "In release v0.1.33" 
 
 A rollback to an older deployment moves PRs back to Merged, which is true.
 
-**Limit.** One repository can ship several things: this one has an app, a server and a web app. The board follows one shipment, and its second line names which. Following several is left out until someone needs it (§8).
+**Limit.** One repository can ship several things: this one has an app, a server and a web app. The last column follows one of them, and its second line names which. Following several to production at once is left out until someone needs it (§8).
 
 ## 5. Learning what shipping means
 
-Yoke works it out where the evidence is clear, and otherwise asks once with a recommendation (§4). Deploys already lists the same evidence and lets the Concierge write `.yoke/deploy.md`. That note is prose, so the board doesn't parse it. The column names stay the same in every project; the second line changes with the evidence.
+Yoke works it out where the evidence is clear, and otherwise asks once with a recommendation (§4). Deploys already lists the same evidence and lets the Concierge write `.yoke/deploy.md`. That note is prose, so the board doesn't parse it.
+
+What differs between projects:
+
+- **What the last column follows.** A site deploy ("In the production deployment of Dec 22"), a release ("In release v0.1.33"), or an app build that the repository records as an environment, such as `ios-release`. Its name stays Delivered to production.
+- **The stages before it.** A project may pass through staging first. Yoke lists every other environment that has a successful deployment under **Add a stage**, beside Change. Adding one puts a column before Delivered, named for it: "On web-staging". It holds the merged PRs in that environment's newest successful deployment that aren't delivered yet. [Mockup](../../mockups/ship-board-stages.png).
+
+Yoke finds the stages; the host turns them on. They aren't added by themselves, because the three columns are the default and this repository alone would gain several.
+
+A PR shows once, in the furthest column that it is known to have reached. Added stages stand in the order they were added. Each costs one more comparison, checked as in §4. If a stage can't be read, its column says so and its PRs stay in the column before it. A stage is removed from its own heading. Adding and removing go in the same file and log as the host's choice, with Undo.
 
 A project with no GitHub repository has no Ship board in this version. Its tasks have no pull request to follow, so any column would be a guess.
 
@@ -92,7 +101,7 @@ A project with no GitHub repository has no Ship board in this version. Its tasks
 
 - One new command, `ship_board`, read through the `gh` sign-in and repository lookup that PR pills use (`repo_for`), which also finds the repository cloned inside a project folder. Deploy discovery reads only the folder's own origin, so it finds none for such a project.
 - One GraphQL query a page, 50 PRs each, for number, title, description, state, draft, branch, base, times, merge commit and the messages of its first 100 commits. A PR with more has the rest read once per head; until then, or if that fails, it says "Not all of its commits were read", never "No task named". Measured here: 261 open PRs is 6 pages at 1 point each, from an allowance of 5,000 an hour.
-- Merged PRs are read by last update, newest first. A PR's last update is never before its merge, so once a page is older than the oldest unshipped commit, no unshipped PR is left to find; with nothing unshipped, that is so from the start. Reading stops there if 100 delivered PRs are found too, and at 500 either way. When what shipped is unknown, only 100 merged PRs are read. Commits pushed without a PR don't affect this. A window in days wouldn't do: this repository merged 2,276 PRs in its last 30.
+- Merged PRs are read by last update, newest first. A PR's last update is never before its merge, so once a page is older than the oldest unshipped commit (undelivered ones, so added stages are covered too), no unshipped PR is left to find; with nothing unshipped, that is so from the start. Reading stops there if 100 delivered PRs are found too, and at 500 either way. When what shipped is unknown, only 100 merged PRs are read. Commits pushed without a PR don't affect this. A window in days wouldn't do: this repository merged 2,276 PRs in its last 30.
 - Whenever a limit cuts the read off, the headings say so: "from the latest 500 merged PRs", or 100. Delivered can then be short or empty, which is honest: what was read is all still waiting to ship.
 - Read when Ship's Board opens, then every 2 minutes while it is on screen, and on Refresh. Never while everything is stopped. The last answer stays up with its age; a failed read says so and keeps it.
 - The Mac keeps the last answer in memory only.
@@ -103,9 +112,9 @@ The done-task line on the Board (`pull_request_stage`) uses the same shipment, i
 
 ## 7. Verification
 
-- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases (asks, and nothing is delivered until picked), a production environment under another name (asks), the recommendation with one marked environment (that one, ahead of Releases), with two (Releases), with none marked as in this repository (Releases), and with none marked and no releases (none), an empty `production` environment beside a release, nothing to pick from (says unknown, doesn't ask), a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, a cut-short comparison, a PR merged into another branch (not shown), a PR merged between the two reads, or in the same second as the first (Merged, never Delivered), the newest PR with a merge time later than its commit's date (Delivered once shipped) and a rollback. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
+- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases (asks, and nothing is delivered until picked), a production environment under another name (asks), the recommendation with one marked environment (that one, ahead of Releases), with two (Releases), with none marked as in this repository (Releases), and with none marked and no releases (none), an empty `production` environment beside a release, nothing to pick from (says unknown, doesn't ask), a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, a cut-short comparison, a PR merged into another branch (not shown), a PR merged between the two reads, or in the same second as the first (Merged, never Delivered), the newest PR with a merge time later than its commit's date (Delivered once shipped) and a rollback. An added stage: a PR in staging only, one in staging and production (Delivered), a stage that can't be read, and two stages. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
 - **TypeScript:** ids that aren't in the tracker are dropped; a task in two PRs; a PR with none; one whose commits weren't all read; the heading's notice at the 100 and 500 limits, and none when everything was read; counts match the cards.
-- **Headless check in the mock:** the three columns, folding, the task panel, the question, Change with Undo, Stop, a failed read, and 300 open PRs.
+- **Headless check in the mock:** the three columns, folding, the task panel, the question, Change and Add a stage with Undo, Stop, a failed read, and 300 open PRs.
 - **Column overflow:** DROdio reported that some Board columns scroll sideways. `.lane-cards` sets only `overflow-y`, which lets the browser scroll the other way too. The check asserts that no column on Board or Ship is wider inside than out, with a long unbroken title, at 1280, 900 and 700 px, in Chromium and WebKit.
 - **On this repository:** the numbers on the board against `gh` for the same minute.
 
@@ -116,6 +125,7 @@ The done-task line on the Board (`pull_request_stage`) uses the same shipment, i
 3. `ship_board`: PRs, their tasks and their column.
 4. The Board screen in Ship, with the switch. Waits for the header work that renames Deploy.
 5. The host's choice: the question, Change, its log and Undo.
+6. Added stages.
 
 Left out: invited people's Ship board, several shipments in one project, projects without a GitHub repository, and starting a merge or release from the board.
 
@@ -123,4 +133,5 @@ Left out: invited people's Ship board, several shipments in one project, project
 
 - **PRs open by default.** DROdio showed them open and said they expand. Open shows tasks moving, which is the larger goal.
 - **One question instead of a guess** when a repository has deployments but none to `production`. The other way, using the release anyway, would call a site delivered when only its release was cut.
+- **Stages are offered, not added.** The other way, a column for every environment found, would crowd out the three that DROdio named.
 - **Any mention in a commit links a task.** Stricter rules would drop real links for projects that write ids differently.
