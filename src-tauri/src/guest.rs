@@ -11967,6 +11967,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_message_held_in_a_private_channel_is_refused_once_it_was_opened_and_is_for_others() {
+        // The host presses Approve, or the project starts letting everyone's messages through.
+        for by_hand in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
+            let host_dir = d.path().join("host");
+            let (mut seq, mut sent) = (0, 0);
+            for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            g.queue_for("just us", None, None, None, Some(&plans))
+                .unwrap();
+            let (id, f) = g.unacked().remove(0);
+            let sous = FakeSous::default();
+            h.room.auto_approve = false;
+            h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+            assert!(h.room.held[0].in_private);
+
+            for people in [None, Some(vec!["m2".into()])] {
+                crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+            }
+            let out = if by_hand {
+                let (out, result) = h.approve("m1", &id, &sous);
+                let why = "Sam's message may not have gone (That channel is gone. Choose another \
+                           one.); they can send it again";
+                assert_eq!(result, Err(why.into()));
+                out
+            } else {
+                h.room.auto_approve = true;
+                h.release_passing(&sous)
+            };
+            assert!(sous.sent.borrow().is_empty(), "no agent got it");
+            let placed = crate::channels::view(&host_dir, "P").unwrap().placed;
+            assert!(placed.is_empty(), "it is in no channel: {placed:?}");
+            assert!(h.room.held.is_empty(), "nothing goes later");
+            for f in delivered_to(out, "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            let error = "That channel is gone. Choose another one.".into();
+            assert_eq!(
+                g.j.outbox.last().unwrap().ack,
+                Some(Ack::Failed { error }),
+                "its writer hears it wasn't sent"
+            );
+        }
+    }
+
+    #[test]
     fn a_message_held_in_a_private_channel_stays_its_peoples_when_approved_after_it_is_opened() {
         for private in [true, false] {
             let d = tempfile::tempdir().unwrap();
