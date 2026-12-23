@@ -62,6 +62,15 @@ try {
   await page.locator(".command-scrim").waitFor();
   const onTop = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".camera-bubble"), { x: corner.left + 80, y: corner.bottom - 80 });
   assert.equal(onTop, true, "the bubble stays over the command palette");
+  const stopOnTop = await bar.getByRole("button", { name: "Stop", exact: true }).evaluate((el) => {
+    const r = el.getBoundingClientRect(), bubble = document.querySelector(".camera-bubble"), was = bubble.style.cssText;
+    // The bubble as it could end up after the window moved: right over Stop.
+    Object.assign(bubble.style, { left: `${r.left - 40}px`, top: `${r.top - 40}px` });
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
+    bubble.style.cssText = was;
+    return hit;
+  });
+  assert.equal(stopOnTop, true, "Stop stays over the bubble and the command palette");
   await page.keyboard.press("Escape");
   await page.locator(".command-scrim").waitFor({ state: "detached" });
 

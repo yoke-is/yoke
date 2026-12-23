@@ -1030,8 +1030,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .short-clip .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .short-clip .short-clip-length { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .short-clip .status.error { color: var(--danger); }
-/* A screen video recording: one bar at the bottom of the window, with its Stop. */
-.screen-video-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; max-width: min(560px, calc(100vw - 32px)); padding: 10px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-control); box-shadow: 0 4px 16px rgb(0 0 0 / 0.18); }
+/* A screen video recording: one bar with its Stop, over the camera bubble and the app's scrims. */
+.screen-video-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 10002; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; max-width: min(560px, calc(100vw - 32px)); padding: 10px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-control); box-shadow: 0 4px 16px rgb(0 0 0 / 0.18); }
 .screen-video-bar.at-top { bottom: auto; top: 16px; }
 .screen-video-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
 .screen-video-time { font-variant-numeric: tabular-nums; }
@@ -1703,7 +1703,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 
 /* Whether a screen video shows the camera: beside Video in the viewer, and in the recording bar. */
 .camera-toggle { display: flex; align-items: center; flex: none; gap: 5px; padding: 0 6px; color: var(--ink); font-size: 13px; cursor: pointer; }
-/* Camera bubble over a screen video's area, above whatever the person opens while recording. Its controls are recorded with it, so they show only
+/* Camera bubble over a screen video's area, above the app's scrims and popovers. A native
+   modal dialog (showModal) still covers it. Its controls are recorded with it, so they show only
    while the pointer or focus is on the bubble. */
 .camera-bubble { position: absolute; z-index: 10001; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(0 0 0 / 0.35), 0 0 0 3px var(--white); }
 .camera-bubble-video { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; transform: scaleX(-1); display: block; }
