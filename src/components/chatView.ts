@@ -61,7 +61,8 @@ import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
-import { decodeReply, type ReplyReference } from "../replyLogic";
+import { previewOn, type PreviewRow } from "./threadPreview";
+import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
@@ -605,10 +606,40 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
   }, `thread-bar${unread ? " unread" : ""}`), `thread:${p.id}|${root}`);
   el.setAttribute("aria-label", `${unread ? "New: " : ""}${label} in thread${waiting ? ", needs your answer" : ""}${state ? `, ${state.text.toLowerCase()}` : ""}`);
   el.dataset.thread = root;
+  previewOn(el, {
+    key: `thread:${p.id}|${root}`,
+    version: () => chat.threads.get(p.id),
+    read: () => threadPreviewRows(p, root),
+    open: () => el.click(),
+    shown: () => openThread(p.id)?.root === root,
+  });
   const was = bars.get(`${p.id}|${root}`);
   if (was?.isEqualNode(el)) return was;
   bars.set(`${p.id}|${root}`, el);
   return el;
+}
+
+/** The replies in the thread under `root` as its preview shows them: who, when and the plain words. An
+ *  answer's progress is among them only until the answer comes. */
+function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; count: number } {
+  const { groups, threads } = channelThreads(p);
+  const top = groups.find(([t]) => t.id === root);
+  if (!top) return { rows: [], count: 0 };
+  const viewer = viewerIn(p.id);
+  const replies = threads.under.get(root) ?? [];
+  const rows: (PreviewRow & { at: number })[] = [];
+  const add = (who: string, at: number, text: string, progress = false) => rows.push({ who, at, when: lastReplyAt(at), text, progress });
+  for (const group of [top, ...replies]) {
+    const [first] = group;
+    if (group !== top) add(isMine(first, viewer) ? "You" : authorName(first.author), first.at, first.interrupted ? `Interrupted ${first.label}` : quoteText(sentWithFiles(first.text)));
+    for (const t of group) {
+      const said = answersInThread(t) ? t.replies.filter((r) => !r.note) : [];
+      const answered = said.some((r) => r.isFinal);
+      for (const r of said) if (r.isFinal || !answered) add(r.from || answererOf(p, t), r.at, quoteText(withoutTicket(r.text)), !r.isFinal);
+    }
+  }
+  rows.sort((a, b) => a.at - b.at);
+  return { rows: rows.map(({ who, when, text, progress }) => ({ who, when, text, progress })), count: summarize(top, replies, (t) => isMine(t, viewer))?.count ?? 0 };
 }
 
 function lastReplyAt(at: number): string {
