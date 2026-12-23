@@ -178,7 +178,9 @@ midnight UTC. Three rules keep that from happening again:
   stops nothing.
 - **Keep staging cheap in its own code and settings.** The row-read tests above keep each tested
   operation small, and `SPEECH_MONTHLY_CHARS` in `wrangler.toml` caps speech for a month. Nothing
-  caps staging's total reads, so only the budget alert shows a runaway loop.
+  caps staging's total reads. A budget alert shows a runaway loop only once it costs money, and a
+  repeat of that bug would stay inside what the plan includes, so after a change to storage compare
+  the Room namespace's rows read in Cloudflare's Durable Objects metrics with the days before.
 
 Workers Paid has no daily cap for staging to use up, so staging doesn't have an account of its own.
 Think again if production needs a spending limit, or if staging's use starts to cost real money.
