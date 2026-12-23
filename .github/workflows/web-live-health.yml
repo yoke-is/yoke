@@ -29,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
@@ -42,10 +43,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           BODY: >-
-            The web app on app.yoke.is is missing changes that merged more than 2 days ago, or it names
-            no commit, so how far behind it is can't be told. The run lists what is waiting. The steps to
-            deploy it are under Web app in .yoke/deploy.md; a person approves a production deploy first.
-            The next check then passes and closes this issue.
+            Either the web app on app.yoke.is is missing changes that merged more than 2 days ago, or the
+            check couldn't tell (app.yoke.is didn't answer, it names no commit on main, or the run itself
+            failed). Read the run's log first: it says which, and lists what is waiting. If a deploy is
+            needed, the steps are under Web app in .yoke/deploy.md, and a person approves it first. This
+            issue closes at the next check that passes.
         run: bash scripts/ci/health-notice.sh red
       - name: Close the issue once it passes
         if: success()

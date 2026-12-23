@@ -11,6 +11,7 @@ on:
       - relay/package.json
       - scripts/check-web-build.mjs
       - scripts/web-bundle-origin.ts
+      - src-tauri/agent-names.txt
       - src/**
       - tsconfig*.json
       - vite*.ts

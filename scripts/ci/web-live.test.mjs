@@ -43,6 +43,8 @@ describe("whether app.yoke.is has fallen behind main", () => {
       git("init", "-q");
       const live = commits("src/app.ts", "live");
       commits("relay/src/room.ts", "relay only");
+      commits("src/web/main.test.ts", "a test only");
+      commits("web/worker.test.mjs", "another test only");
       const one = commits("src/web/main.ts", "one");
       const two = commits("web/worker.mjs", "two\twith a tab");
       expect(since(live, "HEAD", git).map((c) => [c.sha, c.title])).toEqual([[one, "one"], [two, "two\twith a tab"]]);

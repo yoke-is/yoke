@@ -17,7 +17,9 @@ import { fileURLToPath } from "node:url";
 const HEALTH_URL = "https://app.yoke.is/health.json";
 export const MAX_DAYS = 2;
 // What the web build is made of. web-live.test.mjs holds it to what deploys staging.
-export const WEB_PATHS = ["package.json", "package-lock.json", "public", "scripts/web-bundle-origin.ts", "src", "tsconfig*.json", "vite*.ts", "web.html", "web"];
+export const WEB_PATHS = ["package.json", "package-lock.json", "public", "scripts/web-bundle-origin.ts", "src", "src-tauri/agent-names.txt", "tsconfig*.json", "vite*.ts", "web.html", "web"];
+// Tests live beside the code and change nothing a person sees.
+const TESTS = [":(exclude)*.test.ts", ":(exclude)*.test.mjs"];
 const DEPLOY = "Deploy it with the steps for the web app in .yoke/deploy.md.";
 
 // health: the parsed /health.json answer. since(sha): the commits on main after it that change
@@ -47,7 +49,7 @@ export function since(sha, head = "HEAD", run = git) {
   } catch {
     return null;
   }
-  return run("log", "--first-parent", "--reverse", "--format=%H%x09%ct%x09%s", `${sha}..${head}`, "--", ...WEB_PATHS)
+  return run("log", "--first-parent", "--reverse", "--format=%H%x09%ct%x09%s", `${sha}..${head}`, "--", ...WEB_PATHS, ...TESTS)
     .split("\n").filter(Boolean).map((line) => {
       const [commit, at, ...title] = line.split("\t");
       return { sha: commit, at: Number(at) * 1000, title: title.join("\t") };
