@@ -2090,9 +2090,11 @@ impl HostRoom {
                 (Some(id), _) if f.left == Some(true) => {
                     let was = self.member(id).cloned();
                     let by_domain = f.taken_out == Some(true) || f.left_domain.is_some();
-                    if by_domain {
+                    if f.taken_out == Some(true) {
                         // As in `remove`: they may own the address of one still unused.
                         self.room.emailed_invites.clear();
+                    }
+                    if by_domain {
                         self.taken_out(id);
                     }
                     self.left(id, members);
@@ -14499,6 +14501,21 @@ pub(crate) mod tests {
             assert!(!h.member("m1").is_some_and(|m| m.admitted), "{by_relay}");
             assert!(!hands_key(&h, &out, &secret, &token), "{by_relay}");
         }
+    }
+
+    #[test]
+    fn someone_whose_domain_mailbox_lapsed_ends_no_emailed_invite() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = linked_room(d.path());
+        h.joined("m0", "Ada", None, RoomRole::Viewer);
+        let token = emailed_token(&mut h);
+        let relay = vouching(serde_json::json!({"addressed": "inv-2"}));
+        let left = r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m0","left":true,"left_domain":"ibm.com"}"#;
+        h.on_frame(relay_frame(left), &sous, &relay);
+        let (_, ask) = key_ask(&h, 2, "m1", &token);
+        h.on_frame(ask, &sous, &relay);
+        assert!(h.member("m1").unwrap().admitted);
     }
 
     #[test]

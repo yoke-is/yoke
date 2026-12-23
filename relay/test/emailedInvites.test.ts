@@ -205,6 +205,18 @@ it("vouches for no one by an invite sent before a removal, whose address another
   expect((await listed(p, bo)).addressed).toBe(after.id);
 });
 
+it("vouches for no one by an invite sent before a domain was closed, which takes people out", async () => {
+  const p = await project();
+  const [ada, bo] = [await person("ada"), await person("bo")];
+  addresses.set(ada.user, [verified("ada@ibm.com")]);
+  expect((await p.api(p.host, "POST", "/domains", { domain: "ibm.com", role: "viewer" })).status).toBe(201);
+  expect((await p.api(ada, "POST", "/join", { domain: "ibm.com" })).status).toBe(201);
+  const { secret } = await emailed(p, mail(bo));
+  expect((await p.api(p.host, "DELETE", "/domains/ibm.com")).body).toEqual({ domain: "ibm.com", removed: [ada.user] });
+  expect((await redeem(p, bo, secret)).status).toBe(201);
+  expect(await listed(p, bo)).toMatchObject({ admitted: false, addressed: null });
+});
+
 it("vouches for nobody when the app didn't ask for it, as an older one doesn't", async () => {
   const p = await project();
   for (const admit of [undefined, false]) {

@@ -128,7 +128,7 @@ lets them in: that press, or having made the invite for one person, who then get
 is the invite Admit on a request to join makes, for whoever asked, and one the host had emailed, for
 whoever the relay says owns the address (`admit_requester` and `admit_addressee` in
 `src-tauri/src/room.rs`). Someone the host removed waits for Admit
-again when they come back. On the server, someone invited by email address is let in without Admit when
+again when they come back, and after a removal so does everyone who uses an invite emailed before it. On the server, someone invited by email address is let in without Admit when
 they take the invite, since Clerk has verified that address is theirs, unless the creator removed them before.
 
 ## D14. Identity comes from the server, never from what is sent
