@@ -4753,6 +4753,28 @@ fn a_folder_swapped_for_a_link_while_the_person_is_asked_starts_nothing_there() 
 }
 
 #[test]
+fn another_folder_put_at_its_path_while_the_person_is_asked_starts_nothing_there() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let (work, moved) = (home.path().join("work"), home.path().join("moved"));
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let (at, away) = (work.clone(), moved);
+    *n.confirm.during.lock().unwrap() = Some(Box::new(move || {
+        fs::rename(&at, &away).unwrap();
+        fs::create_dir(&at).unwrap();
+    }));
+    let r = start_at(&mut c, "a1", &work, "agent", "teammate");
+    assert_eq!(r["error"], agents::FOLDER_MOVED, "{r}");
+    assert!(agent_ids(&n).is_empty(), "{:?}", agent_ids(&n));
+    // Nothing was confirmed, so the next start asks.
+    let r = start_at(&mut c, "a2", &work, "agent", "teammate");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(n.confirm.asked(), 2);
+}
+
+#[test]
 fn a_stop_of_one_start_that_cant_be_saved_still_ends_it() {
     let d = tempfile::tempdir().unwrap();
     let mut s = Server::open(d.path(), None).unwrap();

@@ -603,6 +603,7 @@ fn begin_start(
     shared: &Shared,
     id: &str,
     start: &Start,
+    place: &agents::Place,
     by: Option<&str>,
 ) -> Result<(std::path::PathBuf, String), String> {
     let level = start.autonomy.ok_or("An agent starts with a level.")?;
@@ -621,7 +622,7 @@ fn begin_start(
         not_stopped(&shared.lock(), id)?;
         answer?;
     }
-    agents::folder_stays(&start.folder)?;
+    agents::folder_stays(place)?;
     let mut s = shared.lock();
     not_stopped(&s, id)?;
     if ask {
@@ -659,15 +660,15 @@ fn start_agent(
             )
         }
     };
-    let folder = match agents::real_folder(&start.folder) {
+    let place = match agents::real_folder(&start.folder) {
         // A Concierge's folder was a real path when it started; one that is a link now isn't it.
-        Ok(f) if by.is_some() && f != start.folder => {
+        Ok(f) if by.is_some() && f.path != start.folder => {
             return (State::Failed, agents::FOLDER_MOVED.into())
         }
         Ok(f) => f,
         Err(e) => return (State::Failed, e),
     };
-    start.folder = folder;
+    start.folder = place.path.clone();
     let Some(adapter) = adapters::adapter(&start.runtime) else {
         return (
             State::Failed,
@@ -687,7 +688,7 @@ fn start_agent(
     if let Err(e) = adapter.check(&shared.path) {
         return (State::Failed, e);
     }
-    let (output, tag) = match begin_start(shared, id, &start, by) {
+    let (output, tag) = match begin_start(shared, id, &start, &place, by) {
         Ok(begun) => begun,
         Err(why) => return (State::Failed, why),
     };
@@ -699,7 +700,7 @@ fn start_agent(
             return (State::Failed, e);
         }
     };
-    if let Err(e) = agents::folder_stays(&start.folder) {
+    if let Err(e) = agents::folder_stays(&place) {
         let _ = shared.lock().agents.set(id, Life::Exited, None, None);
         return (State::Failed, e);
     }

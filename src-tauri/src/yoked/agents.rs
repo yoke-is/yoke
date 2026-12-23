@@ -285,24 +285,39 @@ impl Start {
     }
 }
 
-/// `folder` by its real path, with no link in it: what the person is asked about is then where the
-/// agent works. An agent that may write near it could point a link somewhere else meanwhile.
-pub fn real_folder(folder: &str) -> Result<String, String> {
+/// A folder as it was when a start asked for it.
+pub struct Place {
+    /// Its real path, with no link in it.
+    pub path: String,
+    /// Its device and inode, which another folder put at that path doesn't have.
+    id: (u64, u64),
+}
+
+/// The folder at `folder` by its real path: what the person is asked about is then where the agent
+/// works. An agent that may write near it could put a link or another folder there meanwhile.
+pub fn real_folder(folder: &str) -> Result<Place, String> {
+    use std::os::unix::fs::MetadataExt;
     fs::canonicalize(folder)
+        .and_then(|f| Ok((fs::symlink_metadata(&f)?, f)))
         .ok()
-        .filter(|f| f.is_dir())
-        .and_then(|f| f.into_os_string().into_string().ok())
+        .filter(|(m, _)| m.is_dir())
+        .and_then(|(m, f)| {
+            Some(Place {
+                path: f.into_os_string().into_string().ok()?,
+                id: (m.dev(), m.ino()),
+            })
+        })
         .ok_or_else(|| format!("{folder} isn't a folder on this Mac."))
 }
 
-/// Why a start fails whose folder was swapped for a link after it was asked for.
+/// Why a start fails whose folder was swapped for a link or another folder after it was asked for.
 pub const FOLDER_MOVED: &str =
     "The agent's folder changed while it was starting, so it wasn't started. Start it again.";
 
-/// Whether `folder`, a real path when it was read, still is one.
-pub fn folder_stays(folder: &str) -> Result<(), String> {
-    match real_folder(folder) {
-        Ok(now) if now == folder => Ok(()),
+/// Whether the folder at `place`'s path is still that one.
+pub fn folder_stays(place: &Place) -> Result<(), String> {
+    match real_folder(&place.path) {
+        Ok(now) if now.path == place.path && now.id == place.id => Ok(()),
         _ => Err(FOLDER_MOVED.into()),
     }
 }
