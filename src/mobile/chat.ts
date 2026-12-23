@@ -116,10 +116,16 @@ export function createChat(deps: ChatDeps): Chat {
   /** The newest message was in view when the list last moved. The keyboard, or a taller text box,
    *  shrinks the list without scrolling it: whoever was at the end stays there. */
   let following = true;
+  let height = 0;
   page.addEventListener("scroll", () => {
+    // Scrolled before the list changed size, told after: it says nothing about where the person is.
+    if (page.clientHeight !== height) return;
     following = page.scrollHeight - page.scrollTop - page.clientHeight < NEAR_END;
   });
-  new ResizeObserver(() => following && toEnd()).observe(page);
+  new ResizeObserver(() => {
+    height = page.clientHeight;
+    if (following) toEnd();
+  }).observe(page);
   function toEnd() {
     following = true;
     page.scrollTop = page.scrollHeight;

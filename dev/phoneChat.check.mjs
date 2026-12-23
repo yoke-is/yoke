@@ -89,10 +89,14 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   assert.equal(await page.getByText('Order the seeds').count(), 1, 'shown once');
 
   // The keyboard takes about the bottom 336 px. A browser here has none, so the page is told of one.
-  const keyboard = (up) => page.evaluate((up) => {
-    Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => window.innerHeight - (up ? 336 : 0) });
-    window.visualViewport.dispatchEvent(new Event('resize'));
-  }, up);
+  const settled = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const keyboard = async (up) => {
+    await page.evaluate((up) => {
+      Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => window.innerHeight - (up ? 336 : 0) });
+      window.visualViewport.dispatchEvent(new Event('resize'));
+    }, up);
+    await settled();
+  };
   await keyboard(true);
   await page.waitForFunction(() => { const el = document.querySelector('.chat-page'); return el.scrollHeight - el.scrollTop - el.clientHeight < 2; });
   const above = await box.boundingBox();
@@ -104,8 +108,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await keyboard(false);
 
   await list.evaluate((el) => { el.scrollTop = 0; });
-  // The scroll event comes with the next frame.
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await settled();
   await page.evaluate(() => window.core.say({ type: 'posted', id: 'o2', at: Date.now(), file: 'b.md', text: 'One more thing.' }));
   await page.getByText('One more thing.').waitFor({ state: 'attached' });
   assert.equal(await list.evaluate((el) => el.scrollTop), 0, 'someone reading back is left there');
