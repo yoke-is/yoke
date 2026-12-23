@@ -32,7 +32,7 @@ it("renders typed and stray canonical ids by looked-up kind, even inside bold pr
  expect(pills[0].querySelector(".prio")?.textContent).toBe("P1");
  expect(view.textContent).toContain("Unknown task-missing");
  // One in backticks alone is the same pill, not code.
- expect(view.querySelector("code")).toBeNull();
+ expect(view.querySelector("code:not(.project-id)")).toBeNull();
  pills[0].click(); expect(chatTask(project.id)).toBe("yoke-760w.1");
  pills[1].click(); expect(chatTask(project.id)).toBe("yoke-760w");
  expect(openBead).not.toHaveBeenCalled();

@@ -17,6 +17,7 @@ import { PASTED } from "../pasteLogic";
 import { sentPaste } from "./pastedPill";
 import { unwrapPills } from "./pillParens";
 import { isTaskPill, taskAlone } from "./taskAlone";
+import { docLink } from "./docLink";
 
 /** Turns a run of plain text into nodes (e.g. bead chips). Links are left alone, and so is code,
  *  but for a task or epic reference alone in backticks, which is a mention of it, not a command. */
@@ -27,13 +28,14 @@ export type CodeAction = (text: string, lang: string | undefined) => HTMLElement
 
 /** `literal` restores source text in links and captions that bypass inline decoration. `agent`:
  *  an agent wrote it, so a bare `#1234` there is taken for a pull request to confirm, in bold
- *  and in list items too, even where nothing says "PR". */
-export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false): HTMLElement[] {
+ *  and in list items too, even where nothing says "PR". `folder`: where `text` is itself a document,
+ *  its folder with a final slash, which its links to other documents start from. */
+export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false, folder = ""): HTMLElement[] {
   const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
     const context = saysPr(literal(prose(xs)));
     const pr = agent ? (t: string) => prText(t, project, decorate, call, context, true) : (t: string) => prText(t, project, decorate, call, context);
-    return unwrapPills(xs.flatMap(x => inline(x, pr, project, literal)), isTaskPill);
+    return unwrapPills(xs.flatMap(x => inline(x, pr, project, literal, folder)), isTaskPill);
   };
   let images = 0;
   let pastes = 0;
@@ -64,7 +66,7 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   return grouped;
 }
 
-function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, inLink = false): Child[] {
+function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, folder: string, inLink = false): Child[] {
   switch (x.kind) {
     case "text":
       return decorate(x.text);
@@ -73,9 +75,13 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
       return [inLink ? codeText(literal(x.text)) : taskAlone(x.text, decorate) ?? codeChip(literal(x.text))];
     case "strong":
     case "em":
-      return [h(x.kind, {}, ...unwrapPills(x.children.flatMap((c) => inline(c, decorate, project, literal, inLink)), isTaskPill))];
+      return [h(x.kind, {}, ...unwrapPills(x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink)), isTaskPill))];
     case "link":
-      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, true)), project)];
+      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), project)];
+    case "doc": {
+      const id = project ?? state.selected ?? "";
+      return [docLink(x.path.startsWith("/") ? x.path : folder + x.path, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), { call, project: id, guest: roleIn(id) !== "host" })];
+    }
   }
 }
 

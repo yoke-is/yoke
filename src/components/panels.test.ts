@@ -800,9 +800,29 @@ describe("agents panel", () => {
     expect(el.querySelector(".hover-acts")).toBeNull();
     expect(css).not.toContain("hover-acts");
     expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
-    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Open live view", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
     click(row(await panel(), "rev").querySelector("button.name"));
     expect((await panel()).querySelector<HTMLInputElement>("form.agent-rename input")!.value).toBe("rev");
+  });
+
+  it("starts an agent's ⋯ menu with Open live view and its icon, which never closes a view already open", async () => {
+    const { liveCook, closeLive } = await import("./liveView");
+    // Held with a note on why, which comes after it.
+    const st = app.state.status.get("p") as unknown as { agents: { name: string; blocked?: unknown }[] };
+    st.agents.find((a) => a.name === "ops")!.blocked = { reason: "Claude blocked, needs approval: Bash" };
+    await menuOf("ops");
+    const menu = row(await panel(), "ops").querySelector(".agent-menu")!;
+    expect(menu.querySelector(".held-details")).not.toBeNull();
+    expect([menu.firstElementChild!.textContent, menu.firstElementChild!.querySelector("svg.icon") !== null]).toEqual(["Open live view", true]);
+    try {
+      for (const _ of ["closed", "already open"]) {
+        await pick("ops", "Open live view");
+        expect(liveCook()).toEqual({ project: "p", cook: "ops" });
+      }
+      expect((await panel()).querySelector(".agent-menu")).toBeNull();
+    } finally {
+      closeLive();
+    }
   });
 
   it("renames the Concierge from its row, as the project's Concierge", async () => {
@@ -843,6 +863,28 @@ describe("agents panel", () => {
     );
     click([...row(el, "app").querySelectorAll("button")].find((b) => b.textContent === "Retire")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
+  });
+
+  it("reads the same drawn again, even when the clock moves on during a draw", async () => {
+    const { chat } = await import("../chat");
+    const { autoRetire } = await import("../agents");
+    const { readsSame } = await import("../arrivalRedraw");
+    const start = Date.now();
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: start - 60_000, text: "m1", to: "p", label: "Concierge" }]);
+    autoRetire.idleSince.set("p:rev", { since: start - 60_000, seen: start });
+    let step = 0, at = start;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += step));
+    try {
+      const was = await panel();
+      expect(was.querySelector("[data-retires-at]")).not.toBeNull();
+      expect(was.querySelector(".oldest-wait [data-since]")).not.toBeNull();
+      step = 1;
+      expect(readsSame(was, await panel())).toBe(true);
+    } finally {
+      clock.mockRestore();
+      chat.threads.delete("p");
+      autoRetire.idleSince.delete("p:rev");
+    }
   });
 
   it("shows no retire countdown on the improver of a project that keeps improving", async () => {
@@ -914,7 +956,7 @@ describe("agents panel", () => {
     await pick("rev", "Keep");
     el = await panel();
     expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
-    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Open live view", "Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
     expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
     vi.unstubAllGlobals();
   });
@@ -929,13 +971,13 @@ describe("agents panel", () => {
     try {
       let el = await panel();
       expect(row(el, "rev").querySelector(".ring, .retire-line, .menu-note")).toBeNull();
-      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Open live view", "Keep", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
       // A staffed agent at work has nothing to keep it from yet.
       expect((await menuOf("app")).map((b) => b.textContent)).not.toContain("Keep");
       await pick("rev", "Keep");
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: ["p:rev"] }));
       el = await panel();
-      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Open live view", "Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
       await pick("rev", "Auto-retire");
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: [] }));
       expect((await menuOf("rev")).map((b) => b.textContent)).toContain("Keep");
@@ -1222,6 +1264,26 @@ describe("remote agents", () => {
     expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
   });
 
+  it("lists the person once over all their Macs when their agents were recorded under two sign-ins", async () => {
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_now", name: "DROdio", email: "drodio@example.com", org: null, org_name: null });
+    const by = (user_id: string, name: string) => ({ name, user_id, this_mac: false });
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: by("user_now", "drodio@example.com") },
+      { name: "researcher-1", role: "researcher", state: "idle", active: null, owner: by("user_before", "drodio@example.com") },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: by("user_before", "DROdio") },
+      { name: "eng2", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: by("user_before", "drodio@example.com") },
+    ] } as never);
+    const { agentsPanel } = await import("./agentsPanel");
+    const panel = agentsPanel(p as never);
+    expect([...panel.querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["DROdio"]);
+    expect([...panel.querySelectorAll(".mac-head .name")].map((n) => n.textContent)).toEqual(["This Mac", "Pool House iMac"]);
+    expect(panel.querySelectorAll(".agent.on-mac")).toHaveLength(4);
+  });
+
   it("folds the person's row and each Mac's from its caret, keeping its counts, and the rows that need them under the person alone, and keeps the choice", async () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [
       { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
@@ -1503,6 +1565,7 @@ describe("sidebar", () => {
     expect(el.querySelector(".trash")!.parentElement!.innerHTML).toBe(row);
     const ask = document.querySelector("dialog.confirm-dialog")!;
     expect(ask.textContent).toContain("Forget Yoke?");
+    expect(ask.textContent).toContain("Its folder stays, and its Library and past sketches are deleted.");
     expect(ask.textContent).toContain("Links you shared from it stop working.");
     expect(ask.textContent).toContain("takes down any previews with the account that deployed them");
     expect(ask.textContent).toContain("retries on launch or sign-in");
