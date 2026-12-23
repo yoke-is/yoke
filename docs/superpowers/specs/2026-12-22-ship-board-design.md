@@ -69,13 +69,13 @@ Rules 2 and 3 are today's (`shipped_point` in `src-tauri/src/pull_requests.rs`),
 
 **Picking.** This repository needs rule 4: it records staging deployments and ships releases, so today no PR here can ever read as delivered. Until the host picks, merged PRs stay under Merged and the Delivered column holds one question, "What counts as in production?", with a button for each environment and for Releases, and the recommended one first. The recommendation is the environment GitHub marks as production when there is exactly one, else Releases when there are any, else none. GitHub keeps that mark on deployments, so Yoke reads it from each environment's own newest one. It only orders the buttons: nothing reads as delivered because of it.
 
-Once settled, the column's second line says what was read, "In release v0.1.33" or "In the production deployment of Dec 22", with **Change** beside it, which offers the same list and None. The choice is saved on the Mac in `ship-target.json`, each change a line in `ship-target.jsonl` with who, when, before and after, and Undo.
+Once settled, the column's second line says what was read, "In release v0.1.33" or "In the production deployment of Dec 22", with **Change** beside it, which offers the same list and None. After None the line says "Not following a deployment or release", with Change still beside it, and Delivered stays empty. The choice is saved on the Mac in `ship-target.json`, each change a line in `ship-target.jsonl` with who, when, before and after, and Undo.
 
 **The check.** One comparison, `compare/<shipped>...<default branch>`, lists the commits not shipped yet. A merged PR whose merge commit is in that list isn't delivered; one that isn't in the list is. The default branch is resolved to its newest commit first and the comparison uses that commit, so pages can't shift under it. A PR that merged at or after GitHub's own time on the answer naming that commit stays under Merged until the next read, or one that merged between the two reads would look delivered. The commit's date can't decide it: a merge queue makes the commit minutes before the PR merges. Tried here against v0.1.33: it found 14 PRs not in the release, agreed with a separate comparison for each of 12 PRs, and caught 2 that merged before the release was published but aren't in it, which comparing dates would have got wrong.
 
 **Unknown is said, not guessed.** Each of these leaves a merged PR under Merged, with the reason in the column's second line or on the PR:
 
-- No production deployment succeeded, or GitHub couldn't be read: "Can't tell what's in production".
+- What the column follows has nothing Yoke can use (no successful deployment, only prereleases, or a tag Yoke won't put in a request, such as `release/1.0`), or GitHub couldn't be read: "Can't tell what's in production".
 - The comparison is cut short (GitHub lists commits in pages; Yoke reads up to 1,000). Then a PR in the part that was read is "not delivered", and every other merged PR is unknown, so Delivered is empty and says why.
 
 A rollback that records a deployment of the older commit moves PRs back to Merged.
@@ -118,8 +118,8 @@ The done-task line on the Board (`pull_request_stage`) uses the same shipment, i
 
 ## 7. Verification
 
-- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases (asks, and nothing is delivered until picked), a production environment under another name (asks), the recommendation with one marked environment (that one, ahead of Releases), with two (Releases), with none marked as in this repository (Releases), and with none marked and no releases (none), an empty `production` environment beside a release, nothing to pick from (says GitHub has no record, doesn't ask), a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, a cut-short comparison, a PR merged into another branch (not shown), a PR merged between the two reads, or in the same second as the first (Merged, never Delivered), the newest PR with a merge time later than its commit's date (Delivered once shipped) and a rollback. An added stage: a PR in staging only, one in staging and production (Delivered), a stage that can't be read, and one whose environment becomes production. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
-- **TypeScript:** ids that aren't in the tracker are dropped; a task in two PRs; a PR with none; one whose commits weren't all read; the heading's notice at the 100 and 500 limits, and none when everything was read; counts match the cards. Both sides test against the JSON in §8, kept as one fixture file.
+- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases (asks, and nothing is delivered until picked), a production environment under another name (asks), the recommendation with one marked environment (that one, ahead of Releases), with two (Releases), with none marked as in this repository (Releases), and with none marked and no releases (none), an empty `production` environment beside a release, nothing to pick from (says GitHub has no record, doesn't ask), only prereleases, a tag Yoke won't use, None picked, a `ship-target.json` that can't be read (and isn't written over), a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, a cut-short comparison, a PR merged into another branch (not shown), a PR merged between the two reads, or in the same second as the first (Merged, never Delivered), the newest PR with a merge time later than its commit's date (Delivered once shipped) and a rollback. An added stage: a PR in staging only, one in staging and production (Delivered), a stage that can't be read, and one whose environment becomes production. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
+- **TypeScript:** ids that aren't in the tracker are dropped; one task written both ways in a PR shows once; a task in two PRs; a PR with none; one whose commits weren't all read; the heading's notice at the 100 and 500 limits, and none when everything was read; counts match the cards. Both sides test against the JSON in §8, kept as one fixture file.
 - **Headless check in the mock:** the three columns, folding, the task panel, the question, Change and Add a stage with Undo, Stop, a failed read, and 300 open PRs.
 - **Column overflow:** DROdio reported that some Board columns scroll sideways. `.lane-cards` sets only `overflow-y`, which lets the browser scroll the other way too. The check asserts that no column on Board or Ship is wider inside than out, with a long unbroken title, at 1280, 900 and 700 px, in Chromium and WebKit.
 - **On this repository:** the numbers on the board against `gh` for the same minute.
@@ -178,7 +178,7 @@ Made in step 3, read by 4, 5 and 6. Every field is always there; one that doesn'
       "unknown": [],
       "tasks": [
         { "id": "task-a1b2", "from": "commit" },
-        { "id": "task-a1b2.3", "from": "branch" }
+        { "id": "notes-a1b2.3", "from": "branch" }
       ],
       "commits_all_read": true
     },
@@ -224,18 +224,18 @@ Made in step 3, read by 4, 5 and 6. Every field is always there; one that doesn'
 
 | Field | Values |
 |---|---|
-| `shipped.state` | `known`; `ask`: the host has to pick (rule 4); `nothing`: nothing to pick from (rule 5); `failed`: no production deployment succeeded; `unread`: GitHub couldn't be read; `none`: the host picked None. Except in `known`, `tag`, `sha`, `at` and `compared` are `null`. |
-| `shipped.target` | What the column follows: `kind` is `releases` or `environment`, and only an environment has a `name`. `null` in `ask`, `nothing`, `none`, and in `unread` when the failed read left it undecided. |
+| `shipped.state` | `known`; `ask`: the host has to pick (rule 4); `nothing`: nothing to pick from (rule 5); `failed`: the target has nothing Yoke can use (no successful deployment among its latest 30, only prereleases, or a tag Yoke won't put in a request); `unread`: GitHub couldn't be read; `choice_unread`: `ship-target.json` couldn't be read; `none`: the host picked None. Except in `known`, `tag`, `sha`, `at` and `compared` are `null`. |
+| `shipped.target` | What the column follows: `kind` is `releases` or `environment`, and only an environment has a `name`. `null` in `ask`, `nothing`, `none`, `choice_unread`, and in `unread` when the failed read left it undecided. |
 | `shipped.chosen` | Whether the host picked it. `true` for `none`. |
 | `shipped.tag` | The release's tag; `null` for an environment. |
 | `compared` | `all`; `cut`: the comparison was cut short; `unread`: it couldn't be read. |
-| `stage` | `null` with no added stage, so always `null` before step 6. Its `state` is `known`, `failed` (none of its latest 30 deployments succeeded) or `unread`; in the last two, `sha`, `at` and `compared` are `null`. |
+| `stage` | `null` with no added stage, so always `null` before step 6, and in `choice_unread`. Its `state` is `known`, `failed` (none of its latest 30 deployments succeeded) or `unread`; in the last two, `sha`, `at` and `compared` are `null`. |
 | `choices` | What Change and the question list, recommended first. `at` is the newest successful deployment or release, `null` when there is none. Add a stage lists the environments that have an `at`, less the one followed. |
 | `merged_limit` | `500` or `100` when that limit cut the read off. |
 | `changed_at` | When the PR last changed column on GitHub: opened, or merged. Columns sort by it. |
 | `column` | `open`, `merged`, `stage` or `delivered`. |
 | `unknown` | Which checks couldn't be made for a merged PR: `delivered`, `stage`, both or neither. It has `delivered` whenever `shipped.state` isn't `known`. |
-| `tasks` | Every word shaped like a task id, once, with the first place it was found: `commit`, `branch` or `description`. The window keeps those the tracker has and adds tasks whose close reason names the PR. |
+| `tasks` | Every word shaped like a task id, as written, with the first place it was found: `commit`, `branch` or `description`. Both forms count: the tracker's own (`notes-a1b2.3`) and the one Yoke shows (`task-a1b2`). The window turns them into tracker ids with `beadReferences` (`src/beadReferenceLogic.ts`), which drops any the tracker doesn't have, keeps each task once, and adds tasks whose close reason names the PR. |
 | `commits_all_read` | `false` shows "Not all of its commits were read". |
 
 When the PRs themselves can't be read, the command fails with a message for the window, which keeps its last answer.
@@ -253,7 +253,7 @@ Made in step 5, with `stage` always `null` until step 6. One entry for each proj
 }
 ```
 
-`target.kind` is `releases`, `environment` or `none`. `target` is `null` when the host has added a stage and left the target to Yoke. A file that can't be read counts as unknown, never as no choice: `shipped.state` is `unread`, and nothing is written over it.
+`target.kind` is `releases`, `environment` or `none`. `target` is `null` when the host has added a stage and left the target to Yoke. A file that can't be read is never taken as no choice. `shipped.state` is `choice_unread`, Delivered says "Couldn't read this project's saved choice on this Mac", with no Change or Add a stage, and nothing is written over the file.
 
 Each change is one line in `ship-target.jsonl`. `before` and `after` are whole entries, `null` for none, and Undo writes `before` back as a change of its own:
 
