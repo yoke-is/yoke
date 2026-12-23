@@ -6,13 +6,13 @@ import { confirmDialog } from "./confirmDialog";
 import { icon, iconButton } from "./icons";
 import "./inlineSketch.css";
 
-/** `entry`: the history entry this draft was kept as, so keeping it again updates that one. */
+/** `entry`: the history entry this draft was kept as, so keeping it again updates that one unless it is attached. */
 export interface SketchDraft { scene: string; note: string; entry?: string }
 /** A sketch kept in the project's history: a draft someone kept, or one they attached. */
 export interface SketchHistoryItem { id: string; name: string; kind: "draft" | "attached"; at: number; thumb: string | null }
 export interface SketchHistory {
   list(): Promise<SketchHistoryItem[]>;
-  /** Keep `scene` as entry `id`, or as a new one when `id` is null; `thumb` is a small PNG of it. */
+  /** Keep `scene` as entry `id`, or as a new one when `id` is null or attached; `thumb` is a small PNG of it. */
   keep(keep: { id: string | null; name: string; kind: SketchHistoryItem["kind"]; scene: string }, thumb: Blob): Promise<{ id: string }>;
   scene(id: string): Promise<string>;
 }
@@ -37,6 +37,8 @@ export interface SketchIO {
   seeded?: boolean;
   /** Where kept and attached sketches are listed, to reopen one. */
   history?: SketchHistory;
+  /** One of them has just taken the place of the sketch that was open; its draft is saved next. */
+  reopened?(): void;
 }
 
 /** The longer side of a history thumbnail, in pixels. */
@@ -116,8 +118,9 @@ class Sketch {
     const discard: HTMLButtonElement = iconButton(X, "Discard sketch", () => {
       if (this.busy) return;
       if (this.editor && this.empty && !this.note.value.trim()) { void this.discard(); return; }
-      // Discard deletes the working draft; a copy Keep draft put in the history stays there.
-      const detail = this.entry ? "Its drawing and note are deleted from this Mac. The copy kept in your sketches below stays." : "Its drawing and note are deleted from this Mac.";
+      // Discard deletes the working draft; a copy kept in the history, as a draft or attached, stays.
+      // Said even when none is known of: the history may not have been read, or a keep may be under way.
+      const detail = "Its drawing and note are deleted from this Mac. Any copy of it in your sketches stays.";
       confirmDialog({ title: "Discard this sketch?", detail, yes: "Discard sketch", from: discard, act: () => void this.discard() });
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
@@ -309,6 +312,8 @@ class Sketch {
     this.empty = !hasDrawing({ scene, note: item.name });
     this.attach.disabled = this.snapshot.disabled = this.empty;
     this.revision++;
+    this.io.reopened?.();
+    this.refresh();
     this.persist(true, { scene, note: item.name, ...(this.entry ? { entry: this.entry } : {}) });
     void this.showHistory();
   }
