@@ -267,6 +267,8 @@ pub struct RoomView {
     pub left_domain: Vec<room::LeftDomain>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
+    /// Whether the relay has listed them since the room opened.
+    pub requests_read: bool,
 }
 
 /// A request to join, and the item whose shared link they asked from, when this Mac has it.
@@ -1090,6 +1092,7 @@ impl Rooms {
                     request: r.clone(),
                 })
                 .collect(),
+            requests_read: h.requests_read(),
         })
     }
 

@@ -6,7 +6,7 @@ const app = vi.hoisted(() => {
   return { call: vi.fn(), render: vi.fn(), state, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock("./app", () => app);
-const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string; id?: string }[] => []), askingToJoin: vi.fn((): { member: string; name: string }[] => []), joinersRead: vi.fn(() => true) }));
+const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string; id?: string }[] => []), askingToJoin: vi.fn((): { member: string; name: string }[] => []), joinersUnread: vi.fn((): string[] => []) }));
 vi.mock("./room", () => room);
 
 const { BEADS_EVERY, LIGHT_MS, lightBesidesInbox, lightOf, redFacts, startLights, unreadFacts } = await import("./statusLights");
@@ -61,8 +61,8 @@ describe("status lights", () => {
     expect(unread({ kind: "timeout", message: "slow" })).toEqual(["agent", "unreachable"]);
     expect(unread({ kind: "unreachable", message: "no route" })).toEqual(["agent"]);
     expect(unread(busy)).toEqual([]);
-    room.joinersRead.mockReturnValueOnce(false);
-    expect(unread()).toEqual(["joining", "asking"]);
+    room.joinersUnread.mockReturnValueOnce(["asking"]);
+    expect(unread()).toEqual(["asking"]);
     const had = [chat.beadNeedsYou.has("p"), chat.threads.has("p")];
     expect(had).toEqual([false, false]);
     expect(unread(busy, true)).toEqual(["task", "question"]);

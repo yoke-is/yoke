@@ -3268,11 +3268,14 @@ mockIPC(async (cmd, args) => {
     case "inbox_dismiss":
     case "inbox_dismissed_end": {
       type Kept = { key: string; ask: string | null; at: number; title: string };
-      const x = args as { item?: Omit<Kept, "at">; dismissed?: boolean; over?: { key: string; at: number }[] } | undefined;
+      const x = args as { item?: Omit<Kept, "at">; dismissed?: boolean; over?: { key: string; at: number; ask?: string }[] } | undefined;
       const was: Kept[] = JSON.parse(localStorage.getItem("yoke-mock-inbox-dismissed") ?? "[]");
       let list = was;
       if (cmd === "inbox_dismiss" && x?.item) list = [...was.filter((d) => d.key !== x.item!.key), ...(x.dismissed ? [{ ...x.item, at: Date.now() }] : [])];
-      if (cmd === "inbox_dismissed_end") list = was.filter((d) => !x?.over?.some((o) => o.key === d.key && o.at === d.at));
+      if (cmd === "inbox_dismissed_end") list = was.flatMap((d) => {
+        const over = x?.over?.find((o) => o.key === d.key && o.at === d.at);
+        return !over ? [d] : over.ask ? [{ ...d, ask: over.ask }] : [];
+      });
       if (list !== was) localStorage.setItem("yoke-mock-inbox-dismissed", JSON.stringify(list));
       return list;
     }

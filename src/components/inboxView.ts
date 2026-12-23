@@ -34,7 +34,7 @@ import { anyDismissed, endDismissNotice, isDismissed, settleDismissed } from "..
 import { kindOf, type DismissItem } from "../inboxDismissLogic";
 import { prompts } from "../agentPrompts";
 import { dismissButton, dismissItem, dismissedNote, dismissedSection } from "./inboxDismiss";
-import { dmItem, messageItem, factsRead, orphanItem, noteFacts, projectItem, questionItem, requestItem, taskItem } from "./inboxItems";
+import { dmItem, messageItem, orphanItem, projectItem, questionItem, requestItem, stillHolds, taskItem } from "./inboxItems";
 import { NEEDS_YOU_TITLE, endNeedsSearch, needsDisclosure, revealNeedsDisclosure } from "./needsDisclosure";
 
 const FILTER_KEY = "yoke.inbox.filter";
@@ -256,8 +256,8 @@ function waitingItems(now = Date.now()): DismissItem[] {
 /** The gone projects' merge approvals still waiting for the person to look at them. */
 const waitingOrphans = (now = Date.now()) => orphanMergeAsks(now).filter((a) => a.handled === undefined);
 
-/** The items listed since launch: one of them that went away stopped, even where not everything its
- *  kind is read from has been. */
+/** The items listed since launch: an on-screen choice that went away stopped, even while another
+ *  agent's screen can't be read. */
 const seenItems = new Set<string>();
 
 /** Whether the item `key` names, which isn't waiting now, is known to have stopped: not merely
@@ -270,7 +270,6 @@ function stopped(key: string): boolean {
     case "ask": return answered && !!savedThread(project);
     case "task": return chat.beadNeedsYou.has(project);
     case "prompt": return prompts.read.has(project) || (answered && seenItems.has(key));
-    case "project": return factsRead(project) || (answered && seenItems.has(key));
     default: return false;
   }
 }
@@ -278,10 +277,9 @@ function stopped(key: string): boolean {
 /** Forget the dismissals that are over, reading what the dismissed tasks ask now. */
 function settle(now: number) {
   if (anyDismissed("task")) readMergeAsks(waitingTasks(), now);
-  noteFacts(now);
   const waiting = waitingItems(now);
   for (const i of waiting) seenItems.add(i.key);
-  settleDismissed(waiting, stopped);
+  settleDismissed(waiting, stopped, stillHolds);
 }
 
 /** What the sidebar's Inbox row counts. */

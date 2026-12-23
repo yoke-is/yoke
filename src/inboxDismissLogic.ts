@@ -1,6 +1,13 @@
 /** Which dismissed Inbox items stay hidden. A dismissal keeps what the item asked then, so an item
  *  that asks something new shows again and a repeat of the same ask doesn't. */
 
+/** A dismissal that is over, or with `ask`, one of whose reasons only those are left. */
+export interface Over {
+  key: string;
+  at: number;
+  ask?: string;
+}
+
 /** One Inbox item as dismissing sees it. */
 export interface DismissItem {
   /** The same item each time it is listed, whichever section lists it. */
@@ -12,8 +19,6 @@ export interface DismissItem {
   askAt?: number;
   /** When it last began waiting, for an item that can stop and start again. */
   since?: number;
-  /** For a project, whose reasons are read in parts: whether all of them have been. */
-  whole?: boolean;
   /** The words it is listed by. */
   title: string;
   /** The project it is in, as listed. */
@@ -65,21 +70,20 @@ export function hides(d: Dismissed | null | undefined, item: DismissItem): boole
   return item.ask.split(" ").every((one) => asked.has(one));
 }
 
-/** Whether something that was asked when `d` was made no longer is. */
-function cleared(d: Dismissed, item: DismissItem): boolean {
-  const asked = new Set(item.ask?.split(" "));
-  return !!d.ask && d.ask.split(" ").some((one) => !asked.has(one));
-}
-
 /** The dismissals that are over: the item asks something new, or `ended` says it stopped waiting.
- *  Why a project needs the person is put together from several reads, and after a launch an agent at a
- *  prompt reads as blocked at first: such a row shows while it asks more, and its dismissal ends
- *  once it stops, or once something dismissed cleared while it asks more. */
-export function overNow(dismissed: Iterable<Dismissed>, waiting: readonly DismissItem[], ended: (key: string) => boolean): Dismissed[] {
+ *  A project's row stands for several reasons, each of which can stop on its own: `left` says which of
+ *  the dismissed ones still hold, and the rest are taken off the dismissal, so one that returns is new.
+ *  While others show the row its dismissal stays, for the reasons that are left. */
+export function overNow(dismissed: Iterable<Dismissed>, waiting: readonly DismissItem[], ended: (key: string) => boolean, left: (d: Dismissed) => string = (d) => d.ask ?? ""): Over[] {
   const now = new Map<string, DismissItem[]>();
   for (const i of waiting) now.set(i.key, [...(now.get(i.key) ?? []), i]);
-  return [...dismissed].filter((d) => {
+  return [...dismissed].flatMap((d): Over[] => {
+    const over = { key: d.key, at: d.at };
+    if (kindOf(d.key) === "project" && d.ask) {
+      const ask = left(d);
+      return ask === d.ask ? [] : ask ? [{ ...over, ask }] : [over];
+    }
     const items = now.get(d.key);
-    return items ? items.some((i) => !hides(d, i) && (kindOf(d.key) !== "project" || (!!i.whole && cleared(d, i)))) : ended(d.key);
+    return (items ? items.some((i) => !hides(d, i)) : ended(d.key)) ? [over] : [];
   });
 }

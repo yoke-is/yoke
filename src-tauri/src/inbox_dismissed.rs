@@ -35,11 +35,14 @@ pub struct Item {
     pub title: String,
 }
 
-/// A dismissal that is over, by its item and when it was made: one made since stays.
+/// A dismissal that is over, by its item and when it was made: one made since stays. With `ask`, it
+/// goes on for that much of what it was made for, the rest having stopped.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Over {
     pub key: String,
     pub at: u64,
+    #[serde(default)]
+    pub ask: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -161,9 +164,14 @@ pub fn end(bridge: &KitchenBridge, over: Vec<Over>) -> Result<Vec<Dismissed>> {
     let _lock = bridge.store().lock();
     let mut saved = load(bridge)?;
     let now = crate::chat::now_ms();
-    let before = saved.items.len();
-    for Over { key, at } in over {
-        if saved.items.get(&key).is_none_or(|d| d.at != at) {
+    let mut changed = false;
+    for Over { key, at, ask } in over {
+        let Some(d) = saved.items.get_mut(&key).filter(|d| d.at == at) else {
+            continue;
+        };
+        changed = true;
+        if ask.is_some() {
+            d.ask = ask;
             continue;
         }
         if let Some(d) = saved.items.remove(&key) {
@@ -177,7 +185,7 @@ pub fn end(bridge: &KitchenBridge, over: Vec<Over>) -> Result<Vec<Dismissed>> {
             });
         }
     }
-    if saved.items.len() != before {
+    if changed {
         write(bridge, &mut saved)?;
     }
     Ok(saved.items.into_values().collect())
@@ -240,6 +248,7 @@ mod tests {
             vec![Over {
                 key: "a".into(),
                 at,
+                ask: None,
             }]
         };
         assert_eq!(end(&rig.bridge, over(at + 1)).unwrap().len(), 1);
@@ -257,6 +266,24 @@ mod tests {
         assert!(read(&rig.bridge).is_err());
         assert!(set(&rig.bridge, item("a", None), true).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+    }
+
+    #[test]
+    fn a_dismissal_cut_down_to_what_still_holds_stays_and_only_the_one_it_was_worked_out_for() {
+        let rig = Rig::new();
+        let kept = set(&rig.bridge, item("project|p", Some("task:a task:b")), true).unwrap();
+        let cut = |at| {
+            let over = Over {
+                key: "project|p".into(),
+                at,
+                ask: Some("task:b".into()),
+            };
+            end(&rig.bridge, vec![over]).unwrap();
+            read(&rig.bridge).unwrap()[0].ask.clone()
+        };
+        assert_eq!(cut(kept[0].at + 1).as_deref(), Some("task:a task:b"));
+        assert_eq!(cut(kept[0].at).as_deref(), Some("task:b"));
+        assert_eq!(log(&rig).len(), 1, "nothing was put back");
     }
 
     #[test]

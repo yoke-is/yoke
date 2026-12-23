@@ -89,6 +89,8 @@ export interface RoomView {
   /** Owners' own agents: those the host approved, and those waiting for Approve. */
   owner_agents?: SharedOwnerAgent[];
   requests?: JoinRequest[];
+  /** False until the relay has listed them since the room opened. */
+  requests_read?: boolean;
   /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
   left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
 }
@@ -1031,8 +1033,12 @@ export function askingToJoin(p: Project): { member: string; name: string }[] {
   return (rooms.get(p.id)?.requests ?? []).filter((x) => x.status === "open");
 }
 
-/** Whether who waits to join `p` is known: its room has been read, or isn't this Mac's to let into. */
-export const joinersRead = (p: Project): boolean => isGuestIn(p.id) || rooms.has(p.id);
+/** What isn't known yet of who waits on the host to join `p`: the room, then the relay's list of requests. */
+export function joinersUnread(p: Project): ("joining" | "asking")[] {
+  if (isGuestIn(p.id)) return [];
+  const r = rooms.get(p.id);
+  return r === undefined ? ["joining", "asking"] : r?.requests_read === false ? ["asking"] : [];
+}
 
 /** One card at the end of the host's chat for each person waiting to join, with the Share dialog's
  *  actions, and for each open request to join from a shared item, with Admit and Dismiss. */

@@ -10,7 +10,7 @@ vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLEle
 const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), awaitsSignIn: () => false }));
 vi.mock("./signin", () => auth);
 
-const { watchRelay, prepareInvite, roomFacts, memberAvatars, waitingCards, liveServerMove, liveServerMoveKey, PEEK_RETRY_MS } = await import("./room");
+const { watchRelay, prepareInvite, roomFacts, memberAvatars, waitingCards, waitingToJoin, joinersUnread, liveServerMove, liveServerMoveKey, PEEK_RETRY_MS } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
@@ -340,4 +340,21 @@ it("a guest sees no one else's request to join", async () => {
   expect(waitingCards(p)).toEqual([]);
   expect(app.call).not.toHaveBeenCalled();
   Object.assign(app.state, { role: undefined });
+});
+
+it("doesn't take a room whose requests to join the relay hasn't listed yet for one with none", async () => {
+  const rooms: [string, unknown, string[]][] = [
+    ["early", { online: false, members: [], held: [], requests: [], requests_read: false }, ["asking"]],
+    ["listed", { online: true, members: [], held: [], requests: [], requests_read: true }, []],
+    ["never-shared", null, []],
+  ];
+  app.state.relayUp = true;
+  for (const [id, view, unread] of rooms) {
+    const p = { id, name: "Sparkle" } as Parameters<typeof waitingToJoin>[0];
+    app.call.mockReset();
+    app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? view : null));
+    expect([id, joinersUnread(p)]).toEqual([id, ["joining", "asking"]]);
+    waitingToJoin(p);
+    await vi.waitFor(() => expect(joinersUnread(p)).toEqual(unread));
+  }
 });

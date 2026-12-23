@@ -1478,8 +1478,8 @@ pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, chang
     let before = lock().answers();
     match members.join_requests() {
         Ok(list) => {
-            lock().join_read_ok();
-            if lock().set_requests(list, before) {
+            let first = lock().join_read_ok();
+            if lock().set_requests(list, before) || first {
                 changed();
             }
         }
@@ -2159,6 +2159,14 @@ mod tests {
         let room = Mutex::new(host_room(d.path()));
         let told = std::cell::Cell::new(0);
         let changed = || told.set(told.get() + 1);
+        // The first list tells the window even when nobody asked: until then it can't know that.
+        assert!(!room.lock().unwrap().requests_read());
+        poll_requests(&room, &Asking::default(), &changed);
+        assert!(room.lock().unwrap().requests_read());
+        assert_eq!(told.get(), 1);
+        poll_requests(&room, &Asking::default(), &changed);
+        assert_eq!(told.get(), 1, "still nobody");
+        told.set(0);
         let relay = Asking {
             requests: vec![request("user_a")],
             ..Default::default()

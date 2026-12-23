@@ -2,7 +2,7 @@
 import { state } from "../app";
 import { firstLine } from "../attention";
 import type { DmInboxItem } from "../dmLogic";
-import { fingerprint, itemKey, type DismissItem } from "../inboxDismissLogic";
+import { fingerprint, itemKey, type Dismissed, type DismissItem } from "../inboxDismissLogic";
 import type { InboxItem } from "../inboxLogic";
 import { projectLabel, type Project } from "../logic";
 import type { KeptAsk } from "../mergeAskStore";
@@ -57,40 +57,26 @@ export const requestItem = (x: HeldRequest): DismissItem => ({ key: itemKey("req
 /** A conversation with unread messages: a newer message asks anew. */
 export const dmItem = (i: DmInboxItem): DismissItem => ({ key: itemKey("dm", i.project, i.with), ask: String(i.at), title: `${i.who}: ${firstLine(i.text, TITLE)}`, where: i.projectName, logged: `A direct message in ${i.projectName}` });
 
-/** A project's row: it asks each thing that makes it red, and one that cleared and came back is new. */
+/** A project's row: it asks each thing that makes it red. */
 export function projectItem(i: { project: string; name: string; why: string }): DismissItem {
   const p = state.projects.find((x) => x.id === i.project);
-  const facts = p ? redFacts(p, isGuestIn(p.id)) : [];
-  const anew = facts.flatMap((f) => noted.get(i.project)?.since.get(f) ?? []);
-  return { key: itemKey("project", i.project), ask: (facts.length ? facts : [i.why]).map(fingerprint).join(" "), since: anew.length ? Math.max(...anew) : undefined, whole: factsRead(i.project), title: i.why, where: i.name, logged: `${i.name} needs you` };
+  return { key: itemKey("project", i.project), ask: p ? factPrints(p).join(" ") : "", title: i.why, where: i.name, logged: `${i.name} needs you` };
 }
-
-/** Whether all that could make project `id`'s row red has been read. */
-export function factsRead(id: string): boolean {
-  const p = state.projects.find((x) => x.id === id);
-  return !!p && !unreadFacts(p, isGuestIn(p.id)).size;
-}
-
-/** What makes each project's row red, with when each thing appeared: null for one that the first read
- *  of its kind after a launch found, which has nothing to compare with. */
-const noted = new Map<string, { read: Set<string>; since: Map<string, number | null> }>();
 
 const factKind = (fact: string) => fact.split(" ", 1)[0];
 
-/** Note when each thing that makes a project's row red appears. */
-export function noteFacts(now = Date.now()) {
-  for (const p of state.projects) {
-    const whole = isGuestIn(p.id);
-    const unread = unreadFacts(p, whole);
-    const last = noted.get(p.id) ?? { read: new Set<string>(), since: new Map<string, number | null>() };
-    // One that can't be read now may still hold, so it isn't new when it is read again.
-    const since = new Map([...last.since].filter(([f]) => unread.has(factKind(f))));
-    for (const f of redFacts(p, whole)) since.set(f, last.since.has(f) ? last.since.get(f)! : last.read.has(factKind(f)) ? now : null);
-    const read = new Set([...last.read, ...FACT_KINDS.filter((k) => !unread.has(k))]);
-    noted.set(p.id, { read, since });
-  }
+/** Each thing that makes `p`'s row red, as its kind and a fingerprint. */
+const factPrints = (p: Project) => redFacts(p, isGuestIn(p.id)).map((f) => `${factKind(f)}:${fingerprint(f)}`);
+
+/** What dismissal `d` of a project's row was made for that still holds, or isn't known to have
+ *  stopped: right after a launch, and while its Mac can't be reached, not everything can be read. */
+export function stillHolds(d: Dismissed): string {
+  const p = state.projects.find((x) => itemKey("project", x.id) === d.key);
+  if (!p || !d.ask) return d.ask ?? "";
+  const unread = unreadFacts(p, isGuestIn(p.id));
+  const now = new Set(factPrints(p));
+  return d.ask.split(" ").filter((one) => now.has(one) || unread.has(one.split(":", 1)[0])).join(" ");
 }
-const FACT_KINDS = ["agent", "unreachable", "joining", "asking", "prompt", "task", "question"];
 
 /** A merge approval whose project left Yoke. */
 export const orphanItem = (a: KeptAsk): DismissItem => ({ key: itemKey("orphan", a.project, a.id), ask: fingerprint(JSON.stringify(a.prs)), title: firstLine(a.title, TITLE), where: "Project unavailable", logged: `Task ${a.id}` });

@@ -10,7 +10,7 @@ import { eventKey, waitingAsks, waitingOnYou } from "./thread";
 import { readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type AgentState, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
-import { askingToJoin, joinersRead, waitingToJoin } from "./room";
+import { askingToJoin, joinersUnread, waitingToJoin } from "./room";
 import { viewerIn } from "./role";
 
 export const LIGHT_MS = 15000;
@@ -76,7 +76,7 @@ export function unreadFacts(p: Project, whole: boolean): Set<string> {
   return new Set([
     ...(answered ? [] : ["agent"]),
     ...(answered || unreachable(p, st) ? [] : ["unreachable"]),
-    ...(joinersRead(p) ? [] : ["joining", "asking"]),
+    ...joinersUnread(p),
     ...(whole && !chat.beadNeedsYou.has(p.id) ? ["task"] : []),
     ...(whole && !chat.threads.has(p.id) ? ["question"] : []),
   ]);

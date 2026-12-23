@@ -33,7 +33,12 @@ const app = vi.hoisted(() => ({
       if (args!.dismissed) core.items.set(item.key, { ...item, at: Date.now() });
       else core.items.delete(item.key);
     }
-    if (cmd === "inbox_dismissed_end") for (const o of args!.over as { key: string; at: number }[]) if (core.items.get(o.key)?.at === o.at) core.items.delete(o.key);
+    if (cmd === "inbox_dismissed_end") for (const o of args!.over as { key: string; at: number; ask?: string }[]) {
+      const d = core.items.get(o.key);
+      if (d?.at !== o.at) continue;
+      if (o.ask) d.ask = o.ask;
+      else core.items.delete(o.key);
+    }
     return structuredClone([...core.items.values()]);
   }),
 }));
@@ -120,7 +125,7 @@ const kinds: Record<string, { wait: () => void; anew?: () => void; prompt?: stri
   mention: { wait: () => { read("sent|s1"); chat.threads.set("p", [SENT, { type: "posted", id: "m1", at: Date.now(), file: "g", text: "@Dan the build is green." }]); }, anew: () => chat.threads.get("p")!.push({ type: "posted", id: "m2", at: Date.now() + 5, file: "h", text: "@Dan the build is green." }) },
   reply: { wait: () => { read("sent|s1"); chat.threads.set("p", [SENT, { type: "reply", id: "s1", at: Date.now(), file: "f", seq: 1, is_final: true, text: "Shipped." }]); } },
   "unavailable approval": { wait: () => localStorage.setItem("yoke.inbox.mergeAsks", JSON.stringify([{ project: "gone", id: "t-9", title: "Land it", prs: [{ repo: "a/b", number: 9 }] }])) },
-  "project row": { wait: () => (outside.light = { color: "red", why: "AD is blocked" }), anew: () => (outside.light = { color: "red", why: "Bea is waiting to join" }) },
+  "project row": { wait: () => { outside.facts = ["agent AD"]; outside.light = { color: "red", why: "AD is blocked" }; }, anew: () => { outside.facts = ["joining u7"]; outside.light = { color: "red", why: "Bea is waiting to join" }; } },
 };
 
 for (const [name, kind] of Object.entries(kinds)) {
@@ -370,6 +375,30 @@ for (const fact of ["unreachable imac", "joining u7", "asking u7", "task t-1", "
     expect(w.badge()).toBe(1);
   });
 }
+
+it("one of several dismissed reasons that cleared is new when it returns, through a restart or during one", async () => {
+  const both = () => red("task t-1", "task t-2");
+  both();
+  let w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  red("task t-2");
+  await w.settle();
+  expect(w.badge()).toBe(0);
+  both();
+  await w.settle();
+  expect(w.badge()).toBe(1);
+  w = await open();
+  expect(w.badge()).toBe(1);
+  // Dismissed again, with t-1 clearing now and returning while Yoke is closed.
+  dismissButtons()[0].click();
+  await w.settle();
+  red("task t-2");
+  await w.settle();
+  both();
+  w = await open();
+  expect(w.badge()).toBe(1);
+});
 
 it("a dismissed block that can't be read for a while is the same one when it is read again", async () => {
   blocked("ant");

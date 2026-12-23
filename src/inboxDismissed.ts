@@ -2,12 +2,12 @@
  *  (src-tauri/src/inbox_dismissed.rs); this window shows a change at once and puts it back when it
  *  wasn't saved. Dismissing hides an item in the Inbox and changes nothing else. */
 import { call, render, state } from "./app";
-import { hides, kindOf, overNow, type DismissItem, type Dismissed } from "./inboxDismissLogic";
+import { hides, kindOf, overNow, type DismissItem, type Dismissed, type Over } from "./inboxDismissLogic";
 
 let saved = new Map<string, Dismissed>();
 /** Changes on their way to the core, by item: what each one makes it. */
 const sending = new Map<string, { to: Dismissed | null }>();
-/** Dismissals being ended, by item and when it was made, so a redraw doesn't ask twice. */
+/** Dismissals being ended or cut down, so a redraw doesn't ask twice. */
 const ending = new Set<string>();
 /** One change goes at a time, so an Undo never lands before what it undoes. */
 let last: Promise<void> = Promise.resolve();
@@ -69,18 +69,20 @@ export function putBack(item: DismissItem) {
   send(item, false);
 }
 
-/** Forget each dismissal that is over, so the same ask counts as new if it comes later. */
-export function settleDismissed(waiting: readonly DismissItem[], ended: (key: string) => boolean) {
-  const over = overNow([...saved.values()].filter((d) => !sending.has(d.key)), waiting, ended).filter((d) => !ending.has(`${d.at} ${d.key}`));
+const asking = (o: Over) => `${o.at} ${o.key} ${o.ask ?? ""}`;
+
+/** Forget each dismissal, or each part of one, that is over, so the same ask counts as new if it comes later. */
+export function settleDismissed(waiting: readonly DismissItem[], ended: (key: string) => boolean, left: (d: Dismissed) => string) {
+  const over = overNow([...saved.values()].filter((d) => !sending.has(d.key)), waiting, ended, left).filter((o) => !ending.has(asking(o)));
   if (!over.length) return;
-  for (const d of over) ending.add(`${d.at} ${d.key}`);
+  for (const o of over) ending.add(asking(o));
   last = last.then(async () => {
     try {
-      take(await call<Dismissed[]>("inbox_dismissed_end", { over: over.map(({ key, at }) => ({ key, at })) }));
-      for (const d of over) ending.delete(`${d.at} ${d.key}`);
+      take(await call<Dismissed[]>("inbox_dismissed_end", { over }));
+      for (const o of over) ending.delete(asking(o));
       render();
     } catch {
-      setTimeout(() => over.forEach((d) => ending.delete(`${d.at} ${d.key}`)), RETRY_MS);
+      setTimeout(() => over.forEach((o) => ending.delete(asking(o))), RETRY_MS);
     }
   });
 }

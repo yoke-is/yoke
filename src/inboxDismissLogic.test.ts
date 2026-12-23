@@ -44,4 +44,10 @@ describe("overNow", () => {
     const waiting = [item({ ask: "a" }), item({ key: "task|p|t-2", ask: "b" })];
     expect(overNow(list, waiting, (k) => k === "task|p|t-3" || k === "task|p|t-1").map((d) => d.key)).toEqual(["task|p|t-2", "task|p|t-3"]);
   });
+  it("cuts a project's down to the reasons that still hold, and ends it when none does", () => {
+    const d = (key: string, ask: string) => ({ ...gone(ask), key });
+    const list = [d("project|a", "x y"), d("project|b", "x"), d("project|c", "x y")];
+    const left: Record<string, string> = { "project|a": "y", "project|b": "", "project|c": "x y" };
+    expect(overNow(list, [item({ key: "project|c", ask: "x y z" })], () => true, (x) => left[x.key])).toEqual([{ key: "project|a", at: 100, ask: "y" }, { key: "project|b", at: 100 }]);
+  });
 });

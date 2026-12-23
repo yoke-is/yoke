@@ -1639,6 +1639,8 @@ pub struct HostRoom {
     name_refused: Option<String>,
     /// Reads of the requests to join that failed since the last one that went through.
     join_read_failures: u32,
+    /// The requests to join have been read since this app opened the room.
+    requests_read: bool,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -1784,6 +1786,7 @@ impl HostRoom {
             key_failed: None,
             name_refused: None,
             join_read_failures: 0,
+            requests_read: false,
         })
     }
 
@@ -5774,9 +5777,16 @@ impl HostRoom {
         self.join_read_failures >= 2
     }
 
-    /// A read of the requests to join went through.
-    pub fn join_read_ok(&mut self) {
+    /// A read of the requests to join went through: true for the first since the room opened.
+    pub fn join_read_ok(&mut self) -> bool {
         self.join_read_failures = 0;
+        !std::mem::replace(&mut self.requests_read, true)
+    }
+
+    /// Whether the requests to join have been read since the room opened: none listed before then
+    /// doesn't mean nobody asked.
+    pub fn requests_read(&self) -> bool {
+        self.requests_read
     }
 
     /// Record that the relay refused to keep `name`, so it isn't asked again until the name changes.
