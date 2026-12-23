@@ -423,6 +423,31 @@ fn a_second_press_is_the_same_jump_and_another_pull_request_waits_its_turn() {
 }
 
 #[test]
+fn someone_elses_press_while_a_jump_waits_is_told_whose_it_is_and_never_taken_as_theirs() {
+    use crate::room::tests::room_of_an_owner;
+    let k = kitchen(&[1, 2, 3], 300);
+    let _room = room_of_an_owner(&k.at.dir, "P", "ana");
+    let ask = |name: &str, member: Option<&str>, number| {
+        let by = Asker {
+            name: name.into(),
+            member: member.map(Into::into),
+        };
+        k.queues.jump(&k.at, &k.gh, number, &by).map(|_| ())
+    };
+    let told = Err("A jump is already waiting, asked by Ana.".to_string());
+    ask("Ana", Some("ana"), 3).unwrap();
+    assert_eq!(ask("Ben", Some("ben"), 3), told);
+    assert_eq!(ask("Ben", Some("ben"), 2), told);
+    // A shared name doesn't make two people one, nor a new name one person two.
+    assert_eq!(ask("Ana", None, 3), told);
+    assert_eq!(ask("Ana B", Some("ana"), 3), Ok(()));
+    assert_eq!(k.settled().step, Step::Front);
+    let said = |c: &str| k.hub.changes().iter().filter(|x| x.starts_with(c)).count();
+    assert_eq!((said("jump"), said("comment")), (1, 1));
+    assert!(k.hub.changes()[0].contains("Ana"), "{:?}", k.hub.changes());
+}
+
+#[test]
 fn only_a_queued_pull_request_behind_another_can_jump() {
     let k = kitchen(&[1, 3], 0);
     assert_eq!(k.jump(1), Err(FIRST_ALREADY.into()));

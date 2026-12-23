@@ -178,6 +178,8 @@ struct Read {
 
 struct Pending {
     number: u64,
+    /// Who asked, as in `Asker`.
+    member: Option<String>,
     due: Instant,
     /// Told apart from a later jump of the same pull request.
     turn: u64,
@@ -326,6 +328,10 @@ impl Queues {
                 return Err(BUSY.to_string());
             }
             match &b.pending {
+                Some(p) if p.member != member => {
+                    let asked = b.jump.as_ref().map_or("someone else", |j| &j.by);
+                    return Err(format!("A jump is already waiting, asked by {asked}."));
+                }
                 // Pressed twice, or asked again after a lost answer: the same jump.
                 Some(p) if p.number == number => return Ok((None, String::new())),
                 Some(_) => return Err(BUSY.into()),
@@ -341,6 +347,7 @@ impl Queues {
             b.turns += 1;
             b.pending = Some(Pending {
                 number,
+                member: member.clone(),
                 due: Instant::now() + wait,
                 turn: b.turns,
             });
