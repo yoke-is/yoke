@@ -111,11 +111,12 @@ fn refusal(label: &str) -> bool {
     label
         .to_lowercase()
         .strip_prefix("no")
-        .is_some_and(|r| !r.starts_with(|c: char| c.is_alphabetic()) && !r.contains("ask again"))
+        .is_some_and(|r| !r.starts_with(|c: char| c.is_alphabetic()))
 }
 
 /// Whether `label` settles only the prompt in front of it. Only wordings known to are: any other
-/// yes may also change what the agent may do later ("Yes, and use auto mode").
+/// yes or no may also change what the agent may do later ("Yes, and use auto mode", "No, and block
+/// this host in the future").
 fn one_off(label: &str) -> bool {
     let l = label.to_lowercase();
     // Only the key that picks it may follow, not words that widen it ("Yes (for this session)").
@@ -125,7 +126,8 @@ fn one_off(label: &str) -> bool {
         .find_map(|k| l.strip_suffix(k))
         .unwrap_or(&l)
         .trim();
-    ["yes", "yes, proceed", "yes, just this once"].contains(&plain) || refusal(label)
+    ["yes", "yes, proceed", "yes, just this once", "no"].contains(&plain)
+        || (plain.starts_with("no, and tell ") && plain.ends_with(" what to do differently"))
 }
 
 /// Whether `ask` is a permission prompt: a plain yes or a no to one thing. A plan to approve, a
@@ -670,6 +672,8 @@ mod tests {
             "Yes, and bypass permissions",
             "Yes, and auto-accept edits",
             "Yes (for this session)",
+            "No, and block this host in the future",
+            "No, and don't ask again",
             "November",
         ] {
             assert!(!one_off(more), "{more}");

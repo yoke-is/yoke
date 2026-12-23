@@ -549,6 +549,14 @@ describe("agents panel", () => {
       lv.openLive(p as never, "stuck");
       expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-amber");
       lv.closeLive();
+      // The project's lead has this one's permission prompt: it waits, and not on the person.
+      const { prompts } = await import("../agentPrompts");
+      prompts.open.set("p", [{ id: "x", project: "p", agent: "ops", question: "Proceed?", options: ["Yes", "No"], route: { at: "lead" } } as never]);
+      lv.openLive(p as never, "ops");
+      expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name problem mark-amber");
+      lv.closeLive();
+      expect(row(await panel(), "ops").className).toMatch(/ problem mark-amber/);
+      prompts.open.delete("p");
     } finally {
       call.mockImplementation(async () => null);
     }

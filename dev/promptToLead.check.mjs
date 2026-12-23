@@ -32,6 +32,11 @@ try {
   await lead.waitForFunction(() => [...window.__p.prompts.open.values()].flat().length > 0);
   await lead.screenshot({ path: `${out}/prompt-lead-${tag}.png` });
   assert.equal(await lead.locator('.agent-prompt').count(), 0, 'a prompt the lead has shows nowhere');
+  // Its row says who has it, in amber: it isn't blocked on the person.
+  const row = lead.locator('aside.panel li.agent', { has: lead.locator('[title$="waiting on the lead\'s answer"]') }).first();
+  await row.waitFor();
+  assert.match(await row.getAttribute('class'), /(^|\s)problem mark-amber(\s|$)/);
+  assert.equal(await row.locator('.now').first().textContent(), "Waits on the lead's answer to its permission prompt");
   assert.ok(!(await lead.locator('body').innerText()).includes('Do you want to proceed?'));
   console.log('ok');
 } finally {
