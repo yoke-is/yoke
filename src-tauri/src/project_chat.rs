@@ -130,10 +130,10 @@ pub fn sync(
     let room = crate::project_tasks::room_of(dir, project);
     // In a new room, the event numbers and ids of the old one mean nothing: the project is seen
     // moved afresh.
-    let saved = saved.filter(|p| match (&p.room, &room) {
-        (Some(was), Some(now)) => was == now,
-        _ => true,
-    });
+    let (saved, left) = match saved {
+        Some(p) if in_another_room(&p, &room) => (None, Some(p)),
+        saved => (saved, None),
+    };
     let mut place = match saved {
         Some(place) => place,
         // bd is read-only from the start of a move, which can still fail: until the server says it
@@ -142,6 +142,10 @@ pub fn sync(
         // First seen moved: what the thread held before stays on this Mac, and only what is said
         // from now on goes to the server.
         None => {
+            if let Some(mut left) = left {
+                // What was deleted here and is still in the room left behind stays there.
+                post_deletes(dir, threads, project, &LeftBehind, &|| true, &mut left)?;
+            }
             let held = threads.load(project).map_err(|e| e.to_string())?.len();
             Place {
                 posted: held,
@@ -497,6 +501,23 @@ impl Server for OutOfReach {
     }
 }
 
+/// The server of a room the project has left: nothing there is this project's to delete any more.
+struct LeftBehind;
+
+impl Server for LeftBehind {
+    fn ask(&self, _: &str, _: &str, _: Option<Value>) -> Result<Value, Refusal> {
+        Err(Refusal {
+            code: Some("not_yours".into()),
+            why: "the project is in another room now".into(),
+        })
+    }
+}
+
+/// Whether `place` was kept for another room than the project's `room` now.
+fn in_another_room(place: &Place, room: &Option<String>) -> bool {
+    matches!((&place.room, room), (Some(was), Some(now)) if was != now)
+}
+
 /// Tell the host of each message deleted here that may still be on `project`'s server, when it
 /// can't be asked: everything is stopped, no one is signed in, or the project's folder is away.
 fn tell_of_deletes(dir: &Path, threads: &Threads, project: &str) -> Result<(), String> {
@@ -506,12 +527,14 @@ fn tell_of_deletes(dir: &Path, threads: &Threads, project: &str) -> Result<(), S
     }
     let mut place = read(dir, project).map_err(|e| e.to_string())?;
     let was = place.clone();
+    let left = in_another_room(&place, &crate::project_tasks::room_of(dir, project));
+    let server: &dyn Server = if left { &LeftBehind } else { &OutOfReach };
     // Fails whenever one waits for the server, which is what the host is told.
     drop(post_deletes(
         dir,
         threads,
         project,
-        &OutOfReach,
+        server,
         &|| true,
         &mut place,
     ));
@@ -1012,6 +1035,24 @@ fn answer_line(message: &str, file: &str) -> String {
 /// thread's delete lines name.
 pub(crate) fn deleted_answer(message: &str, file: &str, deleted: &HashSet<&str>) -> bool {
     deleted.contains(answer_line(message, file).as_str())
+}
+
+/// Whether the chat no longer shows the reply to `message` in `file`, which says `text`: it was
+/// deleted, or is a reviewer's edit of one that was.
+pub(crate) fn reply_gone(message: &str, file: &str, text: &str, deleted: &HashSet<&str>) -> bool {
+    let of = (text.strip_suffix(" -->"))
+        .and_then(|t| t.rsplit_once("\n\n<!-- yoke:reviews "))
+        .map(|(_, of)| of);
+    deleted_answer(message, file, deleted)
+        || of.is_some_and(|of| deleted_answer(message, of, deleted))
+}
+
+/// Whether the chat no longer shows posted message `id`, which says `text`, as [`reply_gone`].
+pub(crate) fn post_gone(id: &str, text: &str, deleted: &HashSet<&str>) -> bool {
+    let of = (text.strip_suffix('.'))
+        .and_then(|t| t.rsplit_once("\n\nReply check for msg-"))
+        .map(|(_, of)| of);
+    deleted.contains(id) || of.is_some_and(|of| deleted.contains(of))
 }
 
 /// A message read from the server as the thread shows it. An agent's answer to the message it was

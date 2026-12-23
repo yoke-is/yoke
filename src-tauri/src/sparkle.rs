@@ -441,7 +441,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 ..
             } => {
                 if gone.contains(id.as_str())
-                    || crate::project_chat::deleted_answer(id, file, &deleted)
+                    || crate::project_chat::reply_gone(id, file, text, &deleted)
                 {
                     continue;
                 }
@@ -458,7 +458,9 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     asked.get(id.as_str()).cloned(),
                 ));
             }
-            Event::Posted { id, at, text, .. } if !deleted.contains(id.as_str()) => {
+            Event::Posted { id, at, text, .. }
+                if !crate::project_chat::post_gone(id, text, &deleted) =>
+            {
                 said.push((
                     format!("posted-{id}"),
                     "agent:Concierge".into(),
@@ -2457,6 +2459,43 @@ mod tests {
         let (t, _) = turns(&events, "Marcus Webb");
         let said: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(said, ["Keep this"]);
+    }
+
+    #[test]
+    fn a_reviewers_edit_is_not_remembered_once_what_it_corrects_is_deleted() {
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2_000,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+        };
+        let answer = |file: &str, text: &str| Event::Reply {
+            id: "m1".into(),
+            at: 2_000,
+            file: file.into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: text.into(),
+        };
+        let gone = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 3_000,
+            deleted: true,
+        };
+        let said = [
+            sent("m1", 1_000, "ask", Author::default(), None),
+            post("p", "a secret"),
+            post("e", "the secret\n\nReply check for msg-p."),
+            answer("r1.md", "a key"),
+            answer("r2.md", "the key\n\n<!-- yoke:reviews r1.md -->"),
+        ];
+        assert_eq!(turns(&said, "Hana").0.len(), 5);
+        let events = [&said[..], &[gone("p"), gone("m1/r1.md")]].concat();
+        let (t, _) = turns(&events, "Hana");
+        let left: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(left, ["ask"]);
     }
 
     #[test]

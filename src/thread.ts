@@ -265,7 +265,11 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
     if (!t || e.type !== "reply") continue;
-    if (deletedAnswer(e, deleted)) continue;
+    if (deletedAnswer(e, deleted)) {
+      // It was answered: nothing waits on its agent.
+      t.answered ||= e.is_final;
+      continue;
+    }
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);
@@ -897,8 +901,10 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
 
 const deletedIds = (events: readonly ChatEvent[]) => new Set(events.flatMap((e) => (e.type === "cancelled" && e.deleted ? [e.id] : [])));
 
-// An answer deleted on the project's server is named by its message and file, as `project_chat.rs` does.
-const deletedAnswer = (e: ChatEvent, deleted: ReadonlySet<string>) => e.type === "reply" && deleted.has(`${e.id}/${e.file}`);
+// An answer deleted on the project's server is named by its message and file, as `project_chat.rs`
+// does. A reviewer's edit of it goes too.
+const deletedAnswer = (e: ChatEvent, deleted: ReadonlySet<string>) =>
+  e.type === "reply" && deleted.size > 0 && (deleted.has(`${e.id}/${e.file}`) || deleted.has(`${e.id}/${reviewed(e, e.text)?.file}`));
 
 /** The deleted messages the chat no longer shows. One to several agents goes only once every send of
  *  it is deleted: one whose delete stopped partway still shows, with its other sends open. */
@@ -911,7 +917,7 @@ function hiddenIds(events: readonly ChatEvent[]): Set<string> {
 }
 
 /** Whether an event of `events` is gone from the chat: a deleted message, what was answered to it, a
- *  deleted answer, or a reviewer's edit of a deleted post. */
+ *  deleted answer, or a reviewer's edit of a deleted answer or post. */
 export function goneFrom(events: readonly ChatEvent[]): (e: ChatEvent) => boolean {
   const hidden = hiddenIds(events);
   return (e) => hidden.size > 0 && (("id" in e && hidden.has(e.id)) || deletedAnswer(e, hidden) || (e.type === "posted" && hidden.has(postedEdit(e, e.text)?.of ?? "")));

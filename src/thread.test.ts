@@ -375,6 +375,23 @@ describe("turns", () => {
     expect(drawnPlaces(without("e")).map((d) => d.edit)).toEqual([false, false, false]);
   });
 
+  it("keeps a message answered whose answer was deleted on the project's server", () => {
+    const sent: ChatEvent = { type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" };
+    const answer: ChatEvent = { type: "reply", id: "a", at: 2, file: "r1.md", seq: 0, is_final: true, text: "a secret" };
+    const all = turns([sent, answer, { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }]);
+    expect(all[0].replies).toEqual([]);
+    expect(waitState(all[0], 20 * 60_000)).toBe("answered");
+    expect(oldestWaiting(all, "I", 20 * 60_000)).toBe(null);
+    expect(canDelete(all, HOST, 100)).toBe(false);
+  });
+
+  it("drops a reviewer's edit of an answer with the answer", () => {
+    const reply = (file: string, text: string): ChatEvent => ({ type: "reply", id: "a", at: 2, file, seq: 0, is_final: true, text });
+    const events: ChatEvent[] = [{ type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" }, reply("r1.md", "_Shown before review._\n\na secret"), reply("r2.md", "_Reviewer edit: shorter_\n\nthe secret\n\n<!-- yoke:reviews r1.md -->"), { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }];
+    expect(turns(events).map((t) => t.replies)).toEqual([[]]);
+    expect(events.slice(0, 3).map(goneFrom(events))).toEqual([false, true, true]);
+  });
+
   it("drops a message its sender deleted, for everyone, and only that one", () => {
     const events: ChatEvent[] = [
       { type: "sent", id: "a", group_id: "g", at: 0, text: "@ap @dragon hi", to: "I", label: "AP" },

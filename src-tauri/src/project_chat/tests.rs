@@ -2718,3 +2718,59 @@ fn a_request_whose_id_a_member_used_first_is_set_aside_and_never_taken_or_answer
     );
     assert!(!posted_texts(&log).contains(&json!("Shipped")));
 }
+
+#[test]
+fn a_delete_the_old_rooms_server_never_got_is_said_to_stay_there() {
+    for told_first in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let threads = Threads::new(dir.path());
+        in_room(dir.path(), "room-a");
+        moved(dir.path());
+        let old = Log::new();
+        threads
+            .add_from_server(PROJECT, &[host_message(ASKED, "my password", None)])
+            .unwrap();
+        sync(dir.path(), &threads, PROJECT, &old, &always).unwrap();
+        delete(&threads, ASKED);
+        if told_first {
+            tell_of_deletes(dir.path(), &threads, PROJECT).unwrap();
+            assert_eq!(notices(&threads), [NOT_YET_DELETED]);
+        }
+        in_room(dir.path(), "room-b");
+        for _ in 0..2 {
+            tell_of_deletes(dir.path(), &threads, PROJECT).unwrap();
+        }
+        let new = Log::new();
+        for _ in 0..2 {
+            sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+        }
+        assert_eq!(notices(&threads).last().unwrap(), NOT_DELETED);
+        assert_eq!(notices(&threads).len(), 1 + usize::from(told_first));
+        assert!(new.deletes.borrow().is_empty());
+        assert_eq!(held(&old), ["my password"]);
+    }
+}
+
+#[test]
+fn a_delete_pending_when_the_room_changes_is_said_to_stay_there_by_the_next_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    in_room(dir.path(), "room-a");
+    moved(dir.path());
+    let old = Log::new();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "my password", None)])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &old, &always).unwrap();
+    delete(&threads, ASKED);
+    in_room(dir.path(), "room-b");
+    let new = Log::new();
+    new.importing.set(true);
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    }
+    new.importing.set(false);
+    sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    assert_eq!(notices(&threads), [NOT_DELETED]);
+    assert!(new.deletes.borrow().is_empty());
+}

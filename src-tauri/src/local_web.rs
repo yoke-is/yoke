@@ -127,18 +127,18 @@ fn undeleted(events: Vec<Event>) -> Vec<Event> {
                 let kept = group_id.as_ref().is_some_and(|g| kept_groups.contains(g));
                 (!kept).then(|| id.clone())
             }
-            Event::Posted { id, .. } | Event::Bot { id, .. } if deleted.contains(id) => {
-                Some(id.clone())
-            }
+            Event::Bot { id, .. } if deleted.contains(id) => Some(id.clone()),
             _ => None,
         })
         .collect();
+    let ids: HashSet<&str> = deleted.iter().map(String::as_str).collect();
     (events.into_iter())
         .filter(|e| match e {
-            Event::Sent { id, .. }
-            | Event::Reply { id, .. }
-            | Event::Posted { id, .. }
-            | Event::Bot { id, .. } => !gone.contains(id),
+            Event::Reply { id, file, text, .. } => {
+                !gone.contains(id) && !crate::project_chat::reply_gone(id, file, text, &ids)
+            }
+            Event::Posted { id, text, .. } => !crate::project_chat::post_gone(id, text, &ids),
+            Event::Sent { id, .. } | Event::Bot { id, .. } => !gone.contains(id),
             _ => true,
         })
         .collect()
@@ -528,6 +528,21 @@ mod tests {
             gone("m2"),
         ];
         assert_eq!(bodies(thread), ["Keep this", "On it"]);
+    }
+
+    #[test]
+    fn the_page_leaves_out_an_answer_deleted_on_the_projects_server_and_its_edit() {
+        let mut edit = reply("m1", "the secret\n\n<!-- yoke:reviews r.md -->");
+        if let Event::Reply { file, .. } = &mut edit {
+            *file = "r2.md".into();
+        }
+        let events = vec![
+            sent("m1", "ask", None),
+            reply("m1", "a secret"),
+            edit,
+            gone("m1/r.md"),
+        ];
+        assert_eq!(bodies(events), ["ask"]);
     }
 
     #[test]
