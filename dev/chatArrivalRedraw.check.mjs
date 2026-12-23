@@ -10,8 +10,7 @@ const HERE = '01SEEDLOCAL';
 const ELSEWHERE = '01SEEDREMOTEREPO';
 
 const events = Array.from({ length: 20 }, (_, i) => [
-  { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: HERE, label: 'Concierge', text: `Question ${i}` },
-  { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}.` },
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.` },
 ]).flat();
 
 /** In the page: record two messages in project `id` and what the polls that bring them redraw. */
@@ -86,7 +85,7 @@ async function run(engine) {
     // A message here that went to the other project, answered or not, says how it stands there.
     await page.evaluate(([id, to]) => import('/src/app.ts').then(({ call }) => call('chat_record', { id, event: { type: 'sent', id: 'across', at: Date.now(), to, label: 'Concierge', text: 'Over to you.' } })), [HERE, ELSEWHERE]);
     await page.locator('.thread', { hasText: 'Over to you.' }).waitFor();
-    await page.evaluate((id) => import('/src/app.ts').then(({ call }) => call('chat_record', { id, event: { type: 'reply', id: 'across', at: Date.now(), file: 'across.md', seq: null, is_final: true, text: 'Got it.' } })), HERE);
+    await page.evaluate((id) => import('/src/app.ts').then(({ call }) => call('chat_record', { id, event: { type: 'posted', id: 'got', at: Date.now(), file: 'got.md', text: 'Got it.' } })), HERE);
     await page.locator('.thread', { hasText: 'Got it.' }).waitFor();
     const across = await page.evaluate(arrive, { id: ELSEWHERE, tag: 'answer' });
     console.log(`${name}: in a project a message here went to, ${JSON.stringify(across)}`);

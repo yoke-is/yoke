@@ -8,6 +8,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { jsonWithin } from "./body";
+import { senderAddress } from "./senderAddress";
 import type { Room } from "./room";
 import type { Answer, NodeWork, Page } from "./projectLog";
 import { leaseMs, type Lease, type LeaseEnv } from "./leases";
@@ -621,13 +622,13 @@ export async function nodes(request: Request, env: NodeRoutesEnv, path: string):
     const params = new URL(request.url).searchParams;
     const [user, node] = [params.get("user") ?? "", params.get("node") ?? ""];
     if (!USER.test(user) || !/^n-[0-9a-f]{16}$/.test(node) || !env.NODE_DATA) return json({ error: "bad_node" }, 400);
-    if (await limited(`node-data:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
+    if (await limited(`node-data:${senderAddress(request)}`)) return json({ error: "rate_limited" }, 429);
     return env.NODE_DATA.get(env.NODE_DATA.idFromName(dataName(env, user, node))).fetch(request);
   }
   if (path === "/connect") {
     const user = new URL(request.url).searchParams.get("user") ?? "";
     if (!USER.test(user)) return json({ error: "bad_user" }, 400);
-    if (await limited(`node-connect:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
+    if (await limited(`node-connect:${senderAddress(request)}`)) return json({ error: "rate_limited" }, 429);
     return env.NODES.get(env.NODES.idFromName(user)).fetch(request);
   }
   const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
