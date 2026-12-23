@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { memoryId } from "../memoryIdLogic";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "../logic";
 
 const calls: [string, Record<string, unknown> | undefined][] = [];
@@ -12,6 +12,9 @@ let listFails = false;
 let holdSave: Promise<void> | null = null;
 let saveFails = false;
 let forgetFails = false;
+/** When set, the next save, delete or undo is made ("made") or not ("lost"), and answers that nobody can tell. */
+let unsure: "made" | "lost" | null = null;
+const cantTell = { kind: "unconfirmed", message: "Yoke couldn't read the project server's answer, so it can't tell whether that change was made." };
 /** memory_restore answers with an error. */
 let restoreFails = false;
 /** When set, memory_forget, memory_restore, allow_memory_agents and change_memory_provider wait for it before answering. */
@@ -72,22 +75,28 @@ vi.mock("../app", () => ({
       if (holdSave) await holdSave;
       if (gated) await new Promise<void>((done) => gated!.push(done));
       if (saveFails) throw { kind: "failed", message: "bd is locked" };
+      if (unsure === "lost") throw cantTell;
       saved = saved.map((m) => (m.key === a?.key ? { ...m, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
+      if (unsure) throw cantTell;
       return null;
     }
     if (cmd === "memory_forget") {
       if (holdForget) await holdForget;
       if (forgetFails) throw { kind: "failed", message: "bd is locked" };
+      if (unsure === "lost") throw cantTell;
       const was = saved.find((m) => m.key === a?.key)!;
       saved = saved.filter((m) => m !== was);
+      if (unsure) throw cantTell;
       return was;
     }
     if (cmd === "memory_restore") {
       if (holdForget) await holdForget;
       if (restoreFails) throw { message: "bd is locked" };
+      if (unsure === "lost") throw cantTell;
       const m = a?.memory as (typeof saved)[number];
       if (saved.some((x) => x.key === m.key)) throw { kind: "invalid", message: `mem:${m.key} was saved again after it was deleted` };
       saved = [...saved, m];
+      if (unsure) throw cantTell;
       return null;
     }
     if (cmd === "beads_list") return [{ id: "srch-44", title: "Raise the crawl rate", issue_type: "task", parent: "srch-41", description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null }, { id: "srch-41", title: "Fresher results", issue_type: "epic", parent: null, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null }];
@@ -1295,6 +1304,116 @@ describe("editing and deleting a saved memory from its card", () => {
     const after = memoryView(p);
     expect(after.querySelector('[role="alert"]')?.textContent).toBe("Couldn't delete mem:never-idle: bd is locked");
     expect(after.querySelector('[data-id="mem:never-idle"]')).not.toBeNull();
+  });
+
+  describe("a change whose answer couldn't be read", () => {
+    const before = saved;
+    beforeEach(() => { memory = { state: "no_key" }; });
+    afterEach(() => { saved = before; unsure = null; listFails = false; });
+    const press = (el: Element, word: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === word)!.click();
+    const settle = async () => { for (let i = 0; i < 4; i++) await flush(); return memoryView(p); };
+    const reads = () => calls.filter(([c]) => c === "memories_list").length;
+    const remove = (el: Element) => el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+    const saveEdit = async () => {
+      focusMemory("crawl-cap");
+      const el = await drawn();
+      const box = el.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!;
+      box.value = "Cap srch-44 at 8x";
+      box.dispatchEvent(new Event("input"));
+      const was = reads();
+      press(el.querySelector(".mem-edit")!, "Save");
+      return was;
+    };
+
+    it("a save the list then shows is saved", async () => {
+      unsure = "made";
+      const was = await saveEdit();
+      const after = await settle();
+      expect(reads()).toBe(was + 1);
+      expect(after.querySelector(".mem-edit")).toBeNull();
+      expect(after.querySelector('.mem-history [data-id="mem:crawl-cap"]')!.textContent).toContain("Cap srch-44 at 8x");
+      expect(after.textContent).not.toMatch(/Couldn't|can't tell/);
+    });
+
+    it("a save the list doesn't show can't be told, and what was typed stays", async () => {
+      unsure = "lost";
+      const was = await saveEdit();
+      const after = await settle();
+      expect(reads()).toBe(was + 1);
+      expect(after.querySelector(".mem-edit .mem-error")!.textContent).toBe("Yoke can't tell whether this was saved.");
+      expect(after.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe("Cap srch-44 at 8x");
+      expect(after.textContent).not.toContain("Couldn't");
+    });
+
+    it("a save that can't be told after the person moved on says so on the list, with what they typed", async () => {
+      unsure = "lost";
+      await saveEdit();
+      focusMemory("never-idle");
+      const after = await settle();
+      expect(after.querySelector(".mem-edit .mem-error")).toBeNull();
+      expect(after.querySelector(".mem-history")!.textContent).toContain(`Yoke can't tell whether mem:crawl-cap ("Cap srch-44 at 8x") was saved.`);
+      expect(after.textContent).not.toContain("Couldn't");
+    });
+
+    it("a delete the list then shows keeps its Undo", async () => {
+      unsure = "made";
+      const el = await drawn();
+      const was = reads();
+      remove(el);
+      let after = await settle();
+      expect(reads()).toBe(was + 1);
+      expect(after.querySelector('[data-id="mem:crawl-cap"]')).toBeNull();
+      expect(after.querySelector(".mem-deleted")!.textContent).toBe("Deleted mem:crawl-cap. Undo");
+      expect(after.textContent).not.toMatch(/Couldn't|can't tell/);
+      // The Undo's own answer can't be read either; the list shows it was made.
+      press(after.querySelector(".mem-deleted")!, "Undo");
+      after = await settle();
+      expect(reads()).toBe(was + 2);
+      expect(calls).toContainEqual(["memory_restore", { id: "p1", provider: "beads", memory: before[0] }]);
+      expect(after.querySelector(".mem-deleted")).toBeNull();
+      expect(after.querySelector('[data-id="mem:crawl-cap"]')!.textContent).toContain("Lena Ortiz");
+      expect(after.textContent).not.toMatch(/Couldn't|can't tell/);
+    });
+
+    it("a delete the list doesn't show can't be told, and offers no Undo", async () => {
+      unsure = "lost";
+      const el = await drawn();
+      const was = reads();
+      remove(el);
+      const after = await settle();
+      expect(reads()).toBe(was + 1);
+      expect(after.querySelector('[role="alert"]')!.textContent).toBe("Yoke can't tell whether mem:crawl-cap was deleted.");
+      expect(after.querySelector('[data-id="mem:crawl-cap"]')).not.toBeNull();
+      expect(after.querySelector(".mem-deleted")).toBeNull();
+      expect(after.textContent).not.toContain("Couldn't");
+    });
+
+    it("an Undo the list doesn't show can't be told, and can be pressed again", async () => {
+      remove(await drawn());
+      let after = await settle();
+      const was = reads();
+      unsure = "lost";
+      press(after.querySelector(".mem-deleted")!, "Undo");
+      after = await settle();
+      expect(reads()).toBe(was + 1);
+      expect(after.querySelector(".mem-deleted")!.textContent).toBe("Deleted mem:crawl-cap. Undo Yoke can't tell whether mem:crawl-cap was restored.");
+      expect(after.textContent).not.toContain("Couldn't");
+      unsure = null;
+      press(after.querySelector(".mem-deleted")!, "Undo");
+      after = await settle();
+      expect(after.querySelector('[data-id="mem:crawl-cap"]')).not.toBeNull();
+    });
+
+    it("says the list couldn't be read again without saying the delete was made", async () => {
+      unsure = "made";
+      const el = await drawn();
+      listFails = true;
+      remove(el);
+      const after = await settle();
+      expect(after.querySelector('[role="alert"]')!.textContent).toBe("Yoke can't tell whether mem:crawl-cap was deleted.");
+      expect(after.textContent).toContain("Couldn't reload the list: bd is busy");
+      expect(after.querySelector(".mem-deleted")).toBeNull();
+    });
   });
 });
 
