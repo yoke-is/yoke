@@ -247,12 +247,12 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         &format!(
             r#"(?i)--(?:password|passwd|token|secret|api-?key)\s+(?:{quoted}|(?P<o>[^\s"'`-]\S*))"#
         ),
-        // `curl -u name:password`; a numeric user is `docker run -u 1000:1000`.
+        // `curl -u name:password`.
         &format!(
-            r#"(?i)(?:^|\s){user}[^\s:"'+]*[a-z][^\s:"']*:(?:{quoted}|(?P<y>(?:[^\s"'`/]|/[^\s/])\S*))"#
+            r#"(?i)(?:^|\s){user}(?P<n>[^\s:"'+][^\s:"']*):(?:{quoted}|(?P<y>(?:[^\s"'`/]|/[^\s/])\S*))"#
         ),
         &format!(
-            r#"(?i)(?:^|\s){user}(?:"[^\s:"]+:(?P<v>(?:\\.|[^"\\\n])+)|'[^\s:']+:(?P<w>[^'\n]+))"#
+            r#"(?i)(?:^|\s){user}(?:"[^\s:"+][^\s:"]*:(?P<v>(?:\\.|[^"\\\n])+)|'[^\s:'+][^\s:']*:(?P<w>[^'\n]+))"#
         ),
         r"(?i)\b(?:authorization\s*:\s*)?(?:bearer|basic)\s+(?P<v>[A-Za-z0-9._~+/=-]{16,})",
         r"(?i)\b(?:set-)?cookie\s*:\s*(?P<v>[^\s=:;,]+=[^\n]+)",
@@ -288,15 +288,19 @@ fn random_key(word: &str) -> bool {
     // Upper case, lower case and digits, broken by the few other characters a key may have. It
     // changes among them often, and in short parts: "iPhone15ProMax" changes as often, but its
     // parts are words, and "linux-x64-1-2" has short parts, but changes seldom. A short name packed
-    // with initials, "OAuth2PKCEFlowWithS256", comes close, so fewer than 32 characters need more.
+    // with initials, "OAuth2PKCEFlowWithS256", comes close, so fewer than 32 characters must change
+    // more. Of random keys in both cases, about 4 in 100 of 20 characters slip by, and fewer than
+    // 1 in 100 of 32.
     let mixed = |w: &str| {
         let kinds: Vec<u8> = w
             .bytes()
             .filter(u8::is_ascii_alphanumeric)
             .map(|b| b.is_ascii_uppercase() as u8 + 2 * b.is_ascii_digit() as u8)
             .collect();
-        let often = |n: usize| n * 10 >= kinds.len() * if w.len() < 32 { 4 } else { 3 };
-        kinds.contains(&2) && often(changes(&kinds)) && often(PARTS.find_iter(w).count())
+        let changed = if w.len() < 32 { 4 } else { 3 };
+        kinds.contains(&2)
+            && changes(&kinds) * 10 >= kinds.len() * changed
+            && PARTS.find_iter(w).count() * 10 >= kinds.len() * 3
     };
     // One unbroken run. In one case, digits all through it are enough: "base64Sha256Digest" has
     // as many, so a run in both cases needs the short parts too.
@@ -322,6 +326,14 @@ pub fn redact_for_memory(text: &str) -> String {
             let value = GROUPS.iter().find_map(|n| c.name(n));
             if c.name("o").is_some_and(|o| {
                 PROSE.contains(&o.as_str().trim_end_matches(|c: char| !c.is_alphanumeric()))
+            }) {
+                continue;
+            }
+            // `docker run -u 1000:1000` and `-u node:node` name a user and a group.
+            let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+            if c.name("n").zip(value).is_some_and(|(n, v)| {
+                let (n, v) = (n.as_str(), v.as_str());
+                n == v || (number(n) && number(v))
             }) {
                 continue;
             }
@@ -515,6 +527,8 @@ mod tests {
             "the password is ab*hunter2",
             "curl -u me+ci@example.com:hunter2 host",
             "curl -fsSu me:hunter2 host",
+            "curl -u 12345:hunter2 host",
+            r#"curl -u 12345:"two hunter2" host"#,
             "curl https://api.test/v1/items\n    -u me:hunter2",
             r#"curl -u me:"two hunter2" host"#,
             "curl --user=me:/hunter2 host",
@@ -573,6 +587,7 @@ mod tests {
             "v0-rust-linux-clippy-Linux-x64-5711143c-355cd422",
             "yoke/canvas/b-1/sends/19700101T000000Z-c1",
             "date -u +%Y-%m-%dT%H:%M:%SZ and docker run -u 1000:1000 app",
+            r#"date -u "+%Y-%m-%dT%H:%M:%SZ" and docker run -u node:node app"#,
             "use cookie::Cookie; then the cookie: the banner that asks",
             "the --token option, or --password for a prompt",
             "`--token option`, the --token option? and the --secret parameter;",
