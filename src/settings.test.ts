@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search" }, { id: "p2", name: "Mail" }] } }));
+vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search", kitchen: { host: "local" } }, { id: "p2", name: "Mail", kitchen: { host: "imac" } }] } }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
 
@@ -628,6 +628,32 @@ describe("Settings backlog sweep", () => {
     } finally {
       closeSettings();
       el.remove();
+    }
+  });
+});
+
+describe("Settings: Idle agents", () => {
+  it("retires in this Mac's projects at first, and in another Mac's only once it is ticked", async () => {
+    vi.resetModules();
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    const call = vi.fn(async (cmd: string) => (cmd === "get_settings" ? { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" } : cmd === "accounts_list" ? [] : null));
+    const { closeSettings, settingsView } = await import("./settings");
+    const { loadAutoRetire } = await import("./autoRetire");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    try {
+      await flush();
+      const boxes = () => [...el.querySelectorAll<HTMLInputElement>(".retire-in input")];
+      expect(boxes().map((b) => [b.closest("label")!.textContent, b.checked])).toEqual([["Search", true], ["Mail, on imac", false]]);
+      boxes()[1].click();
+      boxes()[0].click();
+      expect([...loadAutoRetire().projects!]).toEqual(["p2"]);
+    } finally {
+      closeSettings();
+      el.remove();
+      vi.unstubAllGlobals();
     }
   });
 });

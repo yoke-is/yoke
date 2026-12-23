@@ -4,7 +4,7 @@
 import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
 import { SOON } from "./renderSoon";
 import { agentName, unknownTickets } from "./agentLogic";
-import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
+import { clockKey, loadAutoRetire, observe, optIn, retires, saveAutoRetire, shortTime, standBy } from "./autoRetire";
 import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
 import { shownStatus } from "./statusLights";
 import { ownProjects } from "./role";
@@ -95,6 +95,17 @@ export async function retireAgent(project: string, cook: string, warned: boolean
   }
 }
 
+/** Auto-retire's look at an idle agent: retired, or kept for now. `idle`: ms since it went idle. */
+async function retireFinished(project: string, cook: string, idle: number): Promise<"retired" | "waiting" | UiError> {
+  try {
+    return (await call<{ state: "retired" | "waiting" }>("agent_retire_finished", { id: project, cook, idle })).state;
+  } catch (e) {
+    return e as UiError;
+  } finally {
+    void refreshProject(project);
+  }
+}
+
 export const autoRetire = loadAutoRetire();
 
 /** Pin an agent so auto-retire passes it by, or let the clock run again. */
@@ -111,6 +122,8 @@ let sweeping = false;
 export async function sweepIdle(now = Date.now()) {
   if (sweeping || state.role !== "host") return;
   sweeping = true;
+  // A list that failed to load would record that no project opted in.
+  if (state.loaded && !state.loadError) optIn(autoRetire, ownProjects());
   const said: string[] = [];
   // When each idle clock started is on screen (the retire countdown); when it was last seen isn't.
   const onScreen = () => JSON.stringify([ownProjects().map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since]), [...(autoRetire.staffed ?? [])]]);
@@ -127,16 +140,23 @@ export async function sweepIdle(now = Date.now()) {
       publish(st);
       // Only a fresh read moves the clocks: a cached one would hide the gaps.
       for (const cook of observe(autoRetire, p.id, st.agents, now, !!p.improving)) {
-        // Keep, the switch or the delay may have changed while an earlier retire ran.
+        // Keep, either switch or the delay may have changed while an earlier retire ran.
         const k = clockKey(p.id, cook);
-        if (!autoRetire.on || autoRetire.kept.has(k) || !autoRetire.idleSince.has(k)) continue;
+        if (!retires(autoRetire, p.id) || autoRetire.kept.has(k) || !autoRetire.idleSince.has(k)) continue;
         const shown = agentName(p, st.agents.find((a) => a.name === cook)!, agents.aliases[p.id]);
-        const idle = shortTime(autoRetire.delayMs);
-        // Not warned: the backend refuses one that picked up work since this read.
-        const err = await retireAgent(p.id, cook, false);
-        // A failed one waits a whole delay before the next try.
-        if (err) autoRetire.idleSince.delete(k);
-        said.push(err ? `Couldn't auto-retire ${shown} in ${p.name}: ${err.message}` : `Retired ${shown} in ${p.name}, idle ${idle}`);
+        const idle = now - autoRetire.idleSince.get(k)!.since;
+        // The backend refuses one that picked up work since this read.
+        const did = await retireFinished(p.id, cook, idle);
+        if (did === "waiting") {
+          standBy(autoRetire, k, now);
+          continue;
+        }
+        // One that failed gets a whole delay before the next try.
+        if (did !== "retired") autoRetire.idleSince.delete(k);
+        said.push(
+          did === "retired" ? `Retired ${shown} in ${p.name}, idle ${shortTime(idle)}`
+          : `Couldn't auto-retire ${shown} in ${p.name}: ${did.message}`,
+        );
       }
     }),
   );
