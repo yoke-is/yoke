@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
+import { openReplies } from './threadFixture.mjs';
 
 const { audioContent } = JSON.parse(await readFile(new URL("../relay/test/fixtures/google-silence.json", import.meta.url), "utf8"));
 const syntheticSecret = ["ghp_", "TEST_ONLY_123456"].join("");
@@ -43,7 +44,7 @@ try {
   }, [thread, audioContent]);
   await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  const reply = page.locator("[data-msg^='naturalspeech#']");
+  const reply = (await openReplies(page, "Second paragraph")).locator("[data-msg^='naturalspeech#']");
   const log = (cmd) => page.evaluate((cmd) => window.__tts.filter(([entry]) => entry === cmd).map(([, args]) => args), cmd);
   await page.evaluate(async () => {
     const { state, setMode } = await import("/src/app.ts");

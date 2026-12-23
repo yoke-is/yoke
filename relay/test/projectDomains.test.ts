@@ -79,6 +79,26 @@ it("leaves a member who comes through the domain at their own role, and a remove
   expect((await p.api(ada, "GET", "/tasks")).status).toBe(403);
 });
 
+it("keeps the device chain of a member whose address at the domain lapsed, and ends it when the domain goes", async () => {
+  const p = await openTo();
+  const ada = await person("ada");
+  at(ada, "ada@ibm.com", "email_code");
+  await p.api(ada, "POST", "/join", { domain: "ibm.com" });
+  const row = { member: ada.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null };
+  expect((await p.rooms("PUT", "/chain", { rows: [row] })).status).toBe(204);
+  const chain = () => runInDurableObject(p.stub, (_, ctx) => ctx.storage.sql.exec("SELECT count(*) AS c FROM device_chain").one().c);
+  at(ada, "ada@ibm.com", null);
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0 WHERE id = ?", ada.user));
+  expect((await p.api(ada, "GET", "/tasks")).body).toEqual({ error: "not_member" });
+  expect(await chain()).toBe(1);
+  // Verified again, she is back with it; the domain's removal ends it.
+  at(ada, "ada@ibm.com", "email_code");
+  await p.api(ada, "POST", "/join", { domain: "ibm.com" });
+  expect(await chain()).toBe(1);
+  await p.api(p.host, "DELETE", "/domains/ibm.com");
+  expect(await chain()).toBe(0);
+});
+
 it("normalizes a domain on entry, refuses free mail and caps the list", async () => {
   const p = await project();
   expect((await p.api(p.host, "POST", "/domains", { domain: "IBM.com ", role: "viewer" })).body).toMatchObject({ domain: "ibm.com", role: "viewer" });

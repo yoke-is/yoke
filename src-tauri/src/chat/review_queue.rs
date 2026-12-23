@@ -267,7 +267,13 @@ impl Threads {
                 None => Some("<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.".into()),
             };
             if let Some(text) = text {
-                self.append(thread, &[pending.anchor.follow_up(&hash, text)])?;
+                let event = pending.anchor.follow_up(&hash, text);
+                if let (Anchor::Post { id, .. }, Event::Posted { id: check, .. }) =
+                    (&pending.anchor, &event)
+                {
+                    crate::channels::place_beside(bridge.store().dir(), thread, check, id)?;
+                }
+                self.append(thread, &[event])?;
             }
         }
         fs::remove_file(path)?;
