@@ -75,6 +75,7 @@ fn a_message_is_timed_from_the_press_to_its_answer_and_none_of_its_words_are_sto
     let press = began - 1_500;
     let id = ulid::Ulid::from_parts(press, 7).to_string();
     let poll = || {
+        t.local_read_due();
         t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
             .unwrap()
     };
@@ -99,6 +100,7 @@ fn a_message_is_timed_from_the_press_to_its_answer_and_none_of_its_words_are_sto
     assert_eq!(names(&app_dir), ["sent", "received"]);
     swarm_says(&rig, "completed");
     poll();
+    assert_eq!(names(&app_dir), ["sent", "received", "picked_up"]);
     let replies = rig.dir.path().join(".yoke/replies");
     fs::create_dir_all(&replies).unwrap();
     fs::write(replies.join(format!("{id}.1.md")), "giraffe progress").unwrap();
@@ -220,6 +222,7 @@ fn a_message_that_joins_a_waiting_one_has_no_pickup_time_but_its_answer_is_timed
     let app_dir = rig.bridge.store().dir().to_path_buf();
     let t = Threads::new(&app_dir);
     let poll = || {
+        t.local_read_due();
         t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
             .unwrap()
     };

@@ -365,6 +365,12 @@ impl Threads {
         })
     }
 
+    /// Let the next poll read a swarm on this Mac again, as if [`LOCAL_EVERY`] had passed.
+    #[cfg(test)]
+    pub(crate) fn local_read_due(&self) {
+        self.local_activity.lock().unwrap().clear();
+    }
+
     /// Whether a project on this Mac may have its activity read now, and if so, when next.
     fn local_due(&self, thread: &str) -> bool {
         let now = Instant::now();
