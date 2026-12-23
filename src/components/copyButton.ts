@@ -35,6 +35,8 @@ export function copyButton(text: () => string | Promise<string>, label: string, 
   b.className = "copy";
   let timer: ReturnType<typeof setTimeout> | undefined;
   const show = (done: "copied" | "failed" | null) => {
+    // A copy's answer and its timer can outlive the page (a test file's environment torn down).
+    if (typeof document === "undefined") return;
     b.classList.toggle("copied", done === "copied");
     b.classList.toggle("failed", done === "failed");
     const tip = done === "copied" ? "Copied" : done === "failed" ? "Copy failed" : "Copy";
