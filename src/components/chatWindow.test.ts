@@ -50,6 +50,18 @@ beforeEach(() => {
   document.body.replaceChildren();
 });
 
+it("gives a person's message their colour, and Yoke's own notice none", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  const from = (id: string, author: object) => ({ type: "sent", id, at: 1, to: "w", label: "AD", text: "Hello", author });
+  chat.threads.set("w", [from("kim", { id: "m2", name: "Kim", role: "guest" }), from("told", { name: "Yoke", role: "notice" })] as never);
+  const view = chatView(p as never);
+  const ring = (id: string) => view.querySelector<HTMLElement>(`[data-msg="${id}"] > .who .member-avatar`)!.style.getPropertyValue("--ring");
+  expect(ring("kim")).toMatch(/^#/);
+  expect(ring("told")).toBe("");
+});
+
 it("draws a bounded window of a long thread, so a redraw costs the same at 1,000 turns as at 30", async () => {
   const { chat } = await import("../chat");
   const { chatView, dropScrollers } = await import("./chatView");
