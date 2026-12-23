@@ -1396,6 +1396,24 @@ impl Threads {
         )
     }
 
+    /// Keep the picture at `path`, a sketch the composer just attached, in the project's Library
+    /// before its message is sent. None when the Library already took it, or when the thread holds
+    /// a message only the host sees: what this one will quote isn't known yet, so sending it
+    /// decides ([`Self::send_from_host`]).
+    pub(crate) fn keep_attached_sketch(
+        &self,
+        store: &crate::store::Store,
+        thread: &str,
+        path: &Path,
+        title: &str,
+        by: &str,
+    ) -> io::Result<Option<crate::library::Item>> {
+        if !private_ids(&self.load(thread)?).is_empty() {
+            return Ok(None);
+        }
+        crate::sketch::keep_in_library(store, thread, path, title, by, now_ms())
+    }
+
     /// The host's message from the composer, to `cook` or the Concierge: one recipient's ticket
     /// of a message to several agents when `group_id` is given. Once it is sent, the Library keeps
     /// the sketches `sketches` names, the composer's own list of what it attached. With `intake`,
@@ -3921,7 +3939,9 @@ mod tests {
             crate::sketch::save(store.dir(), b"\x89PNG\r\n\x1a\nsketch", scene).unwrap()
         };
         let attach = |path: &Path, title| {
-            crate::sketch::keep_in_library(store, &p.id, path, title, "Ada", 1).unwrap()
+            threads
+                .keep_attached_sketch(store, &p.id, path, title, "Ada")
+                .unwrap()
         };
 
         let first = save();
@@ -3941,6 +3961,49 @@ mod tests {
         library.remove(&kept.id, "Ada", 2).unwrap();
         send(&second);
         assert_eq!(library.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_sketch_attached_beside_a_message_only_the_host_sees_waits_for_what_it_is_sent_with() {
+        use crate::library::Library;
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/");
+        let store = rig.bridge.store();
+        let t = Threads::new(store.dir());
+        let library = Library::of(store.dir(), &p.id).unwrap();
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        let imessage = imessage_text(&from, "Book the clinic");
+        let id = sent_id(t.send(&rig.bridge, &p.id, &p, &imessage));
+        let quote = format!(r#"[Quoted]{{"id":"{id}","text":"Book the clinic"}}"#);
+        for (context, kept) in [(Some(quote.as_str()), 0), (None, 1)] {
+            let scene = r#"{"type":"excalidraw","elements":[]}"#;
+            let path = crate::sketch::save(store.dir(), b"\x89PNG\r\n\x1a\nsketch", scene).unwrap();
+            let attached = t.keep_attached_sketch(store, &p.id, &path, "Map", "Ada");
+            assert!(attached.unwrap().is_none());
+            assert!(library.list().unwrap().is_empty());
+            let sketch = path.file_stem().unwrap().to_str().unwrap()["Sketch-".len()..].to_string();
+            let text = format!("Look\n\nAttached:\n- {}", path.display());
+            t.send_from_host(
+                &rig.bridge,
+                &p.id,
+                &p,
+                None,
+                &text,
+                context,
+                None,
+                &[sketch],
+                true,
+                None,
+            )
+            .unwrap();
+            assert_eq!(library.list().unwrap().len(), kept, "{context:?}");
+        }
     }
 
     #[test]

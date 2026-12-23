@@ -5560,21 +5560,24 @@ async fn library_add_attachment(
 }
 
 /// Keep the picture of `sketch`, one the composer just attached, in project `id`'s Library as
-/// `title`, under the host's name. None when the Library already took that sketch.
+/// `title`, under the host's name. None when the Library already took that sketch, or takes it
+/// only once its message is sent (`Threads::keep_attached_sketch`).
 #[tauri::command]
 async fn library_add_sketch(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     id: String,
     sketch: String,
     title: String,
 ) -> R<Option<library::Shown>> {
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let store = b.store();
         let path = sketch::sent_pictures(store.dir(), &[sketch])
             .pop()
             .ok_or_else(|| BridgeError::Invalid("That sketch isn't saved on this Mac.".into()))?;
         let by = b.host_author().name;
-        let kept = sketch::keep_in_library(store, &id, &path, &title, &by, chat::now_ms())?;
+        let kept = t.keep_attached_sketch(store, &id, &path, &title, &by)?;
         Ok(kept.map(|item| item.shown(true)))
     })
     .await
@@ -10900,7 +10903,8 @@ mod tests {
         let store = crate::store::Store::new(d.path().into());
         let kitchen = crate::store::KitchenRef {
             host: "local".into(),
-            name: "k".into(),
+            // Unnamed, so the read never asks this Mac which swarm it is.
+            name: String::new(),
         };
         let quiet = store
             .add_project("Quiet", "/quiet", kitchen.clone())

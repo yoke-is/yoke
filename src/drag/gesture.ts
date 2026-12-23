@@ -61,9 +61,9 @@ export function collect(sel: Rect): YokeContext[] {
  * Visible text under the box, for a box that covers no described element. A text node
  * counts whole when any of its lines meets the box (the prompt is clipped to MAX_TEXT).
  */
-function visibleText(sel: Rect, max?: number, skip?: string): string {
+function visibleText(sel: Rect, max?: number, skip?: string, within: Element = topLayer()): string {
   const runs: { text: string; rects: Rect[] }[] = [];
-  const walk = document.createTreeWalker(topLayer(), NodeFilter.SHOW_TEXT);
+  const walk = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
   // Each parent's visible box, or null when it is hidden or nowhere near the selection.
   const clips = new Map<Element, Rect | null>();
   const clipOf = (parent: Element): Rect | null => {
@@ -88,10 +88,10 @@ function visibleText(sel: Rect, max?: number, skip?: string): string {
 }
 
 /** Whether the box covers something only the host sees: its words or its picture would go in a
- *  message without what says they're private. */
+ *  message without what says they're private. The picture shows what is behind an open dialog too. */
 function coversHostOnly(sel: Rect): boolean {
   const rows = [...document.querySelectorAll(`[${HOST_ONLY}]`)].map(visibleRect);
-  return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW));
+  return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body));
 }
 
 /** Say why nothing came of the box, where the person drew it, then clear it. */

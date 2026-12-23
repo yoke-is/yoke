@@ -124,6 +124,16 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   expect(await drag(200)).toEqual([false, refused]);
   expect(await drag(300)).toEqual([false, refused]);
   expect(await drag(400)).toEqual([true, null]);
+  // An open dialog doesn't take what is behind it out of the picture.
+  const dialog = document.createElement("dialog");
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.append(other);
+  expect(await drag(300)).toEqual([false, refused]);
+  expect(await drag(400)).toEqual([true, null]);
+  document.body.append(other);
+  dialog.close();
+  dialog.remove();
   // The same words in a chat row anyone there can read are that row's own.
   copy.className = "msg";
   copy.dataset.msg = "m1";
