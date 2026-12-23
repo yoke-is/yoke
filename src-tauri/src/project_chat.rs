@@ -332,10 +332,15 @@ impl<'a> Outgoing<'a> {
             Event::Sent { id, text, .. } if self.posts.contains(id.as_str()) => {
                 Some((id.clone(), json!({ "text": shared(text) })))
             }
-            Event::Posted { id, text, .. } if self.said.contains(id.as_str()) => Some((
-                id.clone(),
-                json!({ "text": shared(text), "agent": self.concierge }),
-            )),
+            // Neither one deleted, nor a reviewer's edit of one, which says its words again.
+            Event::Posted { id, text, .. }
+                if self.said.contains(id.as_str()) && !post_gone(id, text, &self.deleted) =>
+            {
+                Some((
+                    id.clone(),
+                    json!({ "text": shared(text), "agent": self.concierge }),
+                ))
+            }
             Event::Steered { id, text, cook, .. } if self.said.contains(id.as_str()) => {
                 let text = format!("@{cook} {}", shared(text));
                 Some((id.clone(), json!({ "text": text })))
@@ -349,7 +354,10 @@ impl<'a> Outgoing<'a> {
                 text,
                 is_final: true,
                 ..
-            } if !file.starts_with(FILE) && !self.deleted.contains(id.as_str()) => {
+            } if !file.starts_with(FILE)
+                && !self.deleted.contains(id.as_str())
+                && !reply_gone(id, file, text, &self.deleted) =>
+            {
                 let (asked, group) = self.sends.get(id.as_str())?;
                 let re = match group {
                     Some(g) => *self.posts_as.get(g)?,

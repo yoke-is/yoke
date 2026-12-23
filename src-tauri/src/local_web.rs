@@ -531,7 +531,14 @@ mod tests {
     }
 
     #[test]
-    fn the_page_leaves_out_an_answer_deleted_on_the_projects_server_and_its_edit() {
+    fn the_page_leaves_out_what_was_deleted_on_the_projects_server_and_its_edit() {
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+        };
         let mut edit = reply("m1", "the secret\n\n<!-- yoke:reviews r.md -->");
         if let Event::Reply { file, .. } = &mut edit {
             *file = "r2.md".into();
@@ -541,6 +548,9 @@ mod tests {
             reply("m1", "a secret"),
             edit,
             gone("m1/r.md"),
+            post("p", "a key"),
+            post("e", "the key\n\nReply check for msg-p."),
+            gone("p"),
         ];
         assert_eq!(bodies(events), ["ask"]);
     }

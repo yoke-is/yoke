@@ -2774,3 +2774,35 @@ fn a_delete_pending_when_the_room_changes_is_said_to_stay_there_by_the_next_pass
     assert_eq!(notices(&threads), [NOT_DELETED]);
     assert!(new.deletes.borrow().is_empty());
 }
+
+#[test]
+fn a_reviewers_edit_of_what_was_deleted_on_the_server_never_goes_there() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let post = |id: &str, text: &str| Event::Posted {
+        id: id.into(),
+        at: 1,
+        file: format!("{id}.md"),
+        text: text.into(),
+        by_concierge: true,
+    };
+    let said = [
+        host_message(ASKED, "ask", Some("ada")),
+        reply(ASKED, "r1.md", "a secret"),
+        post("01POST", "a key"),
+    ];
+    threads.add_from_server(PROJECT, &said).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    delete(&threads, &format!("{ASKED}/r1.md"));
+    delete(&threads, "01POST");
+    let edits = [
+        reply(ASKED, "r2.md", "the secret\n\n<!-- yoke:reviews r1.md -->"),
+        post("01EDIT", "the key\n\nReply check for msg-01POST."),
+        reply(ASKED, "r3.md", "the rest"),
+    ];
+    threads.add_from_server(PROJECT, &edits).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(posted_texts(&log), ["ask", "a secret", "a key", "the rest"]);
+}

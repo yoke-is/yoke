@@ -383,6 +383,9 @@ describe("turns", () => {
     expect(waitState(all[0], 20 * 60_000)).toBe("answered");
     expect(oldestWaiting(all, "I", 20 * 60_000)).toBe(null);
     expect(canDelete(all, HOST, 100)).toBe(false);
+    // One that only said it was under way answered nothing.
+    const under = turns([sent, { ...answer, is_final: false }, { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }]);
+    expect(under[0].answered).toBe(false);
   });
 
   it("drops a reviewer's edit of an answer with the answer", () => {
