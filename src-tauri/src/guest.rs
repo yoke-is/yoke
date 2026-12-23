@@ -12009,7 +12009,7 @@ pub(crate) mod tests {
             assert_eq!(
                 g.j.outbox.last().unwrap().ack,
                 Some(Ack::Failed { error }),
-                "its writer hears it wasn't sent"
+                "its writer hears it may not have gone"
             );
         }
     }
