@@ -286,6 +286,15 @@ jobs:
       # WebKit, as the Mac app draws it: a redraw keeps a scrolled-up reader's place.
       - name: Chat keeps a reader's place through redraws
         run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatRedrawKeepsPlace.check.mjs
+      # A long chat stays responsive: opening 30,000 events, sending and an answer arriving.
+      # The ceilings are about twice main's slower times on these runners (opening 1.5-2.0 s,
+      # sending or an answer 0.7-1.1 s, over two runs), so only a large slowdown fails; the
+      # check's own budget, 100 ms a step, is the target they come down to.
+      - name: A large thread stays responsive
+        env:
+          LARGE_THREAD_OPEN_MS: 4000
+          LARGE_THREAD_ADD_MS: 2000
+        run: python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs
       - name: Chat writes no scroll position while the reader scrolls
         run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatWheelNoWrites.check.mjs
       - name: Every release scene captures
@@ -564,6 +573,20 @@ jobs:
         if: matrix.rust
         working-directory: src-tauri
         run: cargo test --locked ${{ matrix.features }}
+      # These mount throwaway encrypted disk images, so they run here alone, never on anyone's Mac.
+      # A filter that matches nothing passes too, so the count is checked.
+      # The limit is over the 120 s one hdiutil call may take, so a stuck call is ended and named first.
+      - name: Private image on the real hdiutil
+        if: matrix.ui && matrix.rust
+        working-directory: src-tauri
+        timeout-minutes: 5
+        env:
+          YOKE_REAL_HDIUTIL: '1'
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/real-hdiutil.log"
+          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored 2>&1 | tee "$log"
+          grep -q '^test result: ok\. 3 passed; 0 failed' "$log" || { echo "expected all three real hdiutil tests to run"; exit 1; }
       - name: Clippy
         if: matrix.rust
         working-directory: src-tauri

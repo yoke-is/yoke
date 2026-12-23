@@ -245,6 +245,19 @@ describe("the Memory view", () => {
     expect(el.querySelector(".mem-notice")).toBeNull();
   });
 
+  it("says when agents' sessions can't be kept, beside what else it says", async () => {
+    memory = { state: "ready", moments: [], reading: true, sessions_unkept: true };
+    let el = await drawn();
+    const note = el.querySelector(".mem-notice")!;
+    expect(note.textContent).toContain("Agents' sessions can't be kept for this project right now.");
+    expect(note.textContent).toContain("Sparkle is still reading the newest lines");
+    document.body.replaceChildren();
+    resetMemory();
+    memory = { state: "ready", moments: [], sessions_unkept: false };
+    el = await drawn();
+    expect(el.querySelector(".mem-notice")).toBeNull();
+  });
+
   it("says Sparkle is still reading lines just sent, and says nothing once it isn't", async () => {
     memory = { state: "ready", moments: [], reading: true };
     let el = await drawn();
