@@ -1106,6 +1106,11 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
     await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
   };
+  const openPast = async (name: string) => {
+    document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe(name));
+    await flush();
+  };
   beforeEach(async () => {
     app.state.role = "host";
     app.state.joined = null;
@@ -1146,7 +1151,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(went()).toEqual([]);
   });
 
-  it("a past sketch asks where it goes, whatever was open before it and wherever the chat is", async () => {
+  it("a past sketch kept without its channel asks where it goes, whatever was open before it and wherever the chat is", async () => {
     pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
     for (const before of ["general", "c1"]) for (const on of ["general", "c1"]) {
       sends = [];
@@ -1168,6 +1173,85 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       await enter();
       expect(went(), `${before}, ${on}`).toEqual([[expect.any(String), on]]);
     }
+  });
+
+  for (const role of ["host", "guest"] as const) {
+    it(`the ${role}'s past sketch asks only when the chat shows another channel than it was drawn in`, async () => {
+      app.state.role = role;
+      if (role === "guest") app.state.joined = view([general, secret]);
+      for (const drawn of ["general", "c1"]) for (const on of ["general", "c1"]) {
+        sends = [];
+        // A sketch that was open before, from the other channel, says nothing of this one.
+        keptSketch = { scene, note: "Move the logo", channel: drawn === "c1" ? "general" : "c1" };
+        pastSketches = [{ id: "h1", name: "Plan", kind: "draft", at: 1, thumb: null, channel: drawn }];
+        await launch();
+        panel.choose("p", on);
+        await canvas();
+        await openPast("Plan");
+        expect(keptSketch, `${drawn}, ${on}`).toMatchObject({ note: "Plan", channel: drawn });
+        await attach();
+        expect(asks(), `${drawn}, ${on}`).toBe(drawn === on ? "" : `You wrote this message for ${drawn === "c1" ? "secret" : "General"}. Choose where it goes:`);
+        await enter();
+        expect(went(), `${drawn}, ${on}`).toEqual(drawn === on ? [[expect.any(String), on]] : []);
+      }
+    });
+
+    it(`the ${role}'s sketch goes in the history with its channel, or none when nobody knows it`, async () => {
+      app.state.role = role;
+      if (role === "guest") app.state.joined = view([general, secret]);
+      for (const [drawn, expected] of [["c1", "c1"], [undefined, undefined]]) {
+        keptSketch = { scene, note: "Plan", ...(drawn ? { channel: drawn } : {}) };
+        await launch();
+        await canvas();
+        call.mockClear();
+        await attach();
+        await flush();
+        const kept = call.mock.calls.filter(([cmd]) => cmd === "sketch_history_keep").map(([, a]) => a!.keep as { kind: string; channel?: string });
+        expect(kept.map((k) => [k.kind, k.channel])).toEqual([["attached", expected]]);
+      }
+    });
+
+    it(`the ${role}'s sketch of a channel nobody knows still asks about itself once the chat moves`, async () => {
+      app.state.role = role;
+      if (role === "guest") app.state.joined = view([general, secret]);
+      for (const when of ["after", "during"]) {
+        sends = [];
+        keptSketch = { scene, note: "" };
+        await launch();
+        await canvas();
+        const move = () => { panel.showChannel("p", "c1"); draw(); };
+        if (when === "during") {
+          document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+          move();
+          await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
+        } else {
+          await attach();
+          move();
+        }
+        expect(asks(), when).toBe(unknown);
+        // Once chosen it is for that channel, as words are.
+        pick("c1");
+        await flush();
+        expect(asks(), when).toBe("");
+        panel.showChannel("p", "general");
+        draw();
+        expect(asks(), when).toBe("You wrote this message for secret. Choose where it goes:");
+        await enter();
+        expect(went(), when).toEqual([]);
+      }
+    });
+  }
+
+  it("a past sketch of a channel that is gone asks, though nothing on this Mac says there was another", async () => {
+    hostChannels = [general];
+    pastSketches = [{ id: "h1", name: "Plan", kind: "attached", at: 1, thumb: null, channel: "c1" }];
+    await launch(true);
+    await canvas();
+    await openPast("Plan");
+    await attach();
+    expect(asks()).toContain("that channel is gone");
+    await enter();
+    expect(went()).toEqual([]);
   });
 
   it("a past sketch in a thread's box can go only where the thread is", async () => {

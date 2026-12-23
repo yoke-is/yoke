@@ -231,7 +231,7 @@ export function waitingWords(project: string): { channel: string; gone: boolean 
 }
 
 /** The channel Send asks about for a sketch whose own nobody knows, one kept before drafts had a
- *  channel or opened from the history: no channel has this id. */
+ *  channel or the history did: no channel has this id. */
 export const UNPLACED = "";
 
 /** Whether the message box holds such a sketch, and settling where it goes; told by the
@@ -354,7 +354,7 @@ export function showChannel(project: string, channel: string) {
 export function choose(project: string, channel: string) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   chosen.set(project, channel);
-  if (written.has(project)) written.set(project, [channel]);
+  if (written.has(project) || unplaced.attached(project)) written.set(project, [channel]);
   unplaced.place(project);
   // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
