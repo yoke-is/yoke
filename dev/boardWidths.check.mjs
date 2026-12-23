@@ -62,6 +62,20 @@ for (const engine of [chromium, webkit]) {
         assert(c.inside <= c.outside && c.moved === 0, `${c.column} scrolls sideways at ${width}px in ${engine.name()}`);
         assert.equal(c.cut, 0, `${c.column} cuts off a long word at ${width}px in ${engine.name()}`);
       }
+      // The copy that follows the pointer is drawn outside the Board, so it wraps by its own rule.
+      const dragged = await page.evaluate(() => {
+        const card = document.querySelector('.lane-cards .card[data-drag]:not(.epic-card)');
+        card.querySelector('.t').textContent = 'a_slow_sign_in_check_doesnt_hold_the_concierges_connection'.repeat(3);
+        const fire = (type, target, x) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX: x, clientY: 20 }));
+        fire('pointerdown', card, 20);
+        fire('pointermove', document.body, 60);
+        const ghost = document.querySelector('.card-ghost');
+        const size = ghost && { inside: ghost.scrollWidth, outside: ghost.clientWidth };
+        fire('pointerup', document.body, 60);
+        return size;
+      });
+      assert(dragged, 'Dragging a card must show its copy');
+      assert(dragged.inside <= dragged.outside, `A dragged card's long word spills out at ${width}px in ${engine.name()}: ${JSON.stringify(dragged)}`);
       await page.close();
     }
   } finally { await browser.close(); }

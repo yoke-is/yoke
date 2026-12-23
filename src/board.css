@@ -224,7 +224,7 @@
 .board-view .card[data-drag] { cursor: grab; }
 .board-view .card.lifted { opacity: 0.35; }
 .card-ghost {
-  position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; text-align: left;
+  position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; text-align: left; overflow-wrap: anywhere;
   background: #fff; border-radius: 7px; padding: 9px 10px; box-shadow: 0 0 0 1px #cfccc4, 0 8px 20px rgba(21, 20, 15, 0.16);
 }
 .card-ghost.epic-ghost { background: var(--epic-card); box-shadow: 0 0 0 1px var(--edge), 0 8px 20px rgba(21, 20, 15, 0.16); }
