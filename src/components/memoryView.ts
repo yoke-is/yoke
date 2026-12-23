@@ -444,8 +444,8 @@ function keep(p: Project, it: Item): Promise<void> {
     // The find is the saved memory now, so what was open or focused on it moves there, and a
     // filter that showed the find doesn't hide it.
     const now = savedItems([memory], new Set())[0];
-    if (shown === p.id && !passes(now, filter)) filter = "all";
-    if (shown === p.id && !passesKind(now, kindFilter)) kindFilter = null;
+    if (shown === p.id && passes(it, filter) && !passes(now, filter)) filter = "all";
+    if (shown === p.id && passesKind(it, kindFilter) && !passesKind(now, kindFilter)) kindFilter = null;
     const nav = navFor(p.id);
     if (nav.focus === `item:${it.id}`) nav.focus = `item:mem:${key}`;
     const focused = document.activeElement as HTMLElement | null;

@@ -630,18 +630,35 @@ describe("the Memory view", () => {
       expect(keep()).toBeNull();
     });
 
-    it("clears a filter that would hide the memory it became", async () => {
-      (memory as { moments: unknown[] }).moments.push(moment("mom_B", "decision", "Launch on Friday", "person:Pat", 2_000, "Pat"));
-      await drawn();
-      const kind = () => memoryView(p).querySelector<HTMLSelectElement>(".mem-kind-filter")!;
-      const pick = kind();
-      pick.value = "decision";
+    const choose = (list: string, value: string) => {
+      const pick = memoryView(p).querySelector<HTMLSelectElement>(list)!;
+      pick.value = value;
       pick.dispatchEvent(new Event("change"));
-      expect(savedRow()).toBeNull();
+      expect(memoryView(p).querySelector<HTMLSelectElement>(list)!.value).toBe(value);
+    };
+    const others = (...more: unknown[]) => (memory as { moments: unknown[] }).moments.push(...more);
+
+    it.each([[".mem-kind-filter", "decision"], [".mem-who-filter", "agent:Eng"]])("clears %s when it would hide the memory the find became", async (list, value) => {
+      memory = { state: "ready", moments: [] };
+      others(moment("mom_A", "decision", "Ship at 5%", "agent:Eng", 1_000, undefined, "m1"), moment("mom_B", "decision", "Launch on Friday", "agent:Eng", 2_000, undefined, "m2"));
+      await drawn();
+      choose(list, value);
+      expect(memoryView(p).querySelector('[data-id="mem:crawl-cap"]')).toBeNull();
       keep()!.click();
       land();
       await flush();
       expect(savedRow()).not.toBeNull();
+    });
+
+    it("leaves alone a filter picked while it was being kept", async () => {
+      others(moment("mom_B", "request.do", "Book the room", "person:Pat", 2_000, "Pat"));
+      await drawn();
+      keep()!.click();
+      choose(".mem-kind-filter", "request.do");
+      land();
+      await flush();
+      expect(memoryView(p).querySelector<HTMLSelectElement>(".mem-kind-filter")!.value).toBe("request.do");
+      choose(".mem-kind-filter", "");
     });
 
     it("stays in the pills' list when a pill's own read began before it", async () => {
