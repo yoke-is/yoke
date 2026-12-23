@@ -124,8 +124,9 @@ swarm runtime under the same license, and their notice is beside Sparkle's.
 ## Worktree hygiene
 
 `python3 scripts/worktree-cleanup.py --root /path/to/agents` prints a JSON dry run. Add
-`--apply` to remove only generated artifacts that still satisfy the guards immediately before
-removal. Run it from the managed workspace’s Beads and swarm context; `git`, `bd`, `kitchen`,
+`--apply --manifest FILE` to remove only generated artifacts that still satisfy the guards immediately
+before removal. FILE gets a line before and after each removal, and nothing is removed when it can't
+be written. One run removes at most 20 artifacts (`--most N`). Run it from the managed workspace’s Beads and swarm context; `git`, `bd`, `kitchen`,
 `gh`, `ps` and `lsof` must all work. Unknown metadata or incomplete process visibility refuses
 cleanup. No process is stopped by this tool.
 
@@ -137,14 +138,16 @@ for that exact legacy checkout. The bound task must exist and remain closed at e
 A bare path is refused, and the binding never overrides an active path-derived claim or any
 other guard.
 
-Only `src-tauri/target` and `node_modules` can be removed. Rust output becomes disposable with
+Only `src-tauri/target` and `node_modules` can be removed, and each only when it holds the file its
+tool leaves there (`CACHEDIR.TAG`, `.package-lock.json`): being ignored by git doesn't show that a
+directory can be rebuilt. Rust output becomes disposable with
 its retired task; dependencies additionally require two days without changes to the checkout
 or dependency tree. This does **not** assume `target` is unused merely because Cargo has an
 external build directory: final binaries and bundles can still land there. Source files and
 worktrees are retained, and symlink destinations are never traversed. Removal claims a directory
 by renaming it, checks live ownership again, then removes that exact artifact; a failed check
-restores it. JSON reports logical bytes removed, not physical disk savings (APFS clones may share
-blocks).
+restores it. JSON reports logical bytes removed, which can be more than the disk gains (APFS clones may
+share blocks), and, after `--apply`, the free disk before and after.
 
 For a headless UI check, run `python3 scripts/check-ui.py --timeout 120 -- <command> <args>`.
 It starts its own Vite server on a free localhost port and passes the dev-mock URL to the

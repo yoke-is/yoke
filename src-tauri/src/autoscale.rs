@@ -16,8 +16,10 @@ const IDLE: i64 = 600;
 const REVIEWER_FLOOR: usize = 2;
 const REVIEW_BACKLOG: usize = 2;
 const MAX_REVIEWERS: usize = 6;
-/// A project with work waiting that others were hired ahead of this many times goes next, however
-/// much more active they are, so none waits forever.
+/// A project with work waiting that others were hired ahead of this many times, for each other
+/// project waiting there, goes next, however much more active they are, so none waits forever.
+/// Each pick passes over every other project, so a limit that didn't grow with them would have
+/// someone always due, and the places would just go round.
 const MOST_PASSED_OVER: u32 = 3;
 /// The kitchen role of the agents a project's lead hands research questions to.
 pub(crate) const RESEARCHER: &str = "researcher";
@@ -464,9 +466,11 @@ fn can_make_build_room(host: &Host) -> bool {
 /// The project whose waiting work gets `h`'s next free place: one passed over too often, else the
 /// one the person has been most active in, then the one with the most work waiting.
 fn next_build<'a>(state: &State, h: &'a Host) -> Option<&'a Pool> {
+    let waiting = h.pools.iter().filter(|p| p.needs_builder()).count();
+    let limit = MOST_PASSED_OVER * waiting.saturating_sub(1).max(1) as u32;
     let passed = |p: &Pool| {
         let n = state.passed_over.get(&p.project.id).copied().unwrap_or(0);
-        if n >= MOST_PASSED_OVER {
+        if n >= limit {
             n
         } else {
             0
@@ -3409,6 +3413,16 @@ mod tests {
         assert_eq!(places(&mut s, &mut h, 1), ["busy"]);
         (h.pools[1].ready, h.pools[1].work_known) = (100, true);
         assert_eq!(places(&mut s, &mut h, 2), ["busy", "calm"]);
+    }
+    #[test]
+    fn with_four_projects_waiting_the_most_active_still_gets_most_places() {
+        let mut h = host();
+        h.pools = ["a", "b", "c", "d"].map(|id| pool(id, 100)).into();
+        for (p, activity) in h.pools.iter_mut().zip([50.0, 3.0, 2.0, 1.0]) {
+            p.activity = activity;
+        }
+        let got = places(&mut State::default(), &mut h, 32).concat();
+        assert_eq!(got, "aaaaaaaaabcdaaaaaaabcdaaaaaaabcd");
     }
     #[test]
     fn activity_never_adds_past_the_macs_room_or_stops_a_working_agent() {

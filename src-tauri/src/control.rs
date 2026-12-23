@@ -70,6 +70,11 @@ pub trait Host {
     /// The desktop board's comment: on the bead, and passed to the Concierge.
     fn comment(&self, project: &str, bead: &str, text: &str) -> Result<(), String>;
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String>;
+    /// A held agent's screen, to find what it waits on: past what Yoke clears by itself. An answer
+    /// is checked against `screen`, so it never meets a key of Yoke's own.
+    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
+        self.screen(project, agent)
+    }
     /// Press `key` in `agent`'s pane while `expect` is on its screen.
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
     /// The global stop, as the phone asked for it, and where it got within
@@ -251,7 +256,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let mut prompts = Vec::new();
             let mut unread = agents.is_err();
             for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
-                match host.screen(&id, &a.name) {
+                match host.held_screen(&id, &a.name) {
                     // An optional offer or tip waits on nobody: the phone isn't told of it.
                     Ok(s) => prompts.extend(asks::prompt(&s).filter(|p| !p.optional).map(|p| {
                         let p = p.answerable(|| a.backend.clone());
@@ -1381,6 +1386,11 @@ impl Host for AppHost {
             .map(|s| s.lines)
             .map_err(|e| e.to_string())
     }
+    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
+        crate::codex_update::screen(&self.bridge, &self.project(project)?, agent)
+            .map(|s| s.lines)
+            .map_err(|e| e.to_string())
+    }
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String> {
         let p = self.project(project)?;
         let k = self.bridge.kitchen_of(&p).map_err(|e| e.to_string())?;
@@ -2189,6 +2199,8 @@ mod tests {
         /// The tasks as an agent has since changed them, which `beads` doesn't show yet.
         changed: RefCell<Option<serde_json::Value>>,
         screen: RefCell<String>,
+        /// Reads to find a held agent's prompt, which can press a key of Yoke's own.
+        held_reads: RefCell<usize>,
         thread: RefCell<Vec<Event>>,
         calls: RefCell<Vec<String>>,
         fail_beads: RefCell<bool>,
@@ -2272,6 +2284,10 @@ mod tests {
                 return Err("kitchen peek failed".into());
             }
             Ok(self.screen.borrow().lines().map(String::from).collect())
+        }
+        fn held_screen(&self, p: &str, agent: &str) -> Result<Vec<String>, String> {
+            *self.held_reads.borrow_mut() += 1;
+            self.screen(p, agent)
         }
         fn press(&self, p: &str, agent: &str, expect: &str, key: &str) -> Result<(), String> {
             if *self.fail_press.borrow() {
@@ -3144,6 +3160,7 @@ mod tests {
         // Still up on the next read: no second ask, no second notify.
         let again = c.tick(&h);
         assert!(!kinds(&again).contains(&"ask") && !kinds(&again).contains(&"notify"));
+        assert_eq!(*h.held_reads.borrow(), 2);
 
         let out = c.on_frame(
             cmd(
@@ -3159,6 +3176,8 @@ mod tests {
             h.calls(),
             ["press P eng1 1 expect=Do you want to run this?"]
         );
+        // The answer's own look at the screen presses nothing but the answer.
+        assert_eq!(*h.held_reads.borrow(), 2);
         let closed = out
             .iter()
             .find(|f| f.kind == "ask")
