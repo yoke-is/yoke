@@ -580,6 +580,7 @@ jobs:
       # These mount throwaway encrypted disk images, so they run here alone, never on anyone's Mac.
       # A filter that matches nothing passes too, so the count is checked.
       # The limit is over the 120 s one hdiutil call may take, so a stuck call is ended and named first.
+      # power-loss is what a person starts on a spare Mac with a real power cut: here each cut is a kill.
       - name: Private image on the real hdiutil
         if: matrix.ui && matrix.rust
         working-directory: src-tauri
@@ -591,6 +592,9 @@ jobs:
           log="$RUNNER_TEMP/real-hdiutil.log"
           cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored 2>&1 | tee "$log"
           grep -q '^test result: ok\. 4 passed; 0 failed' "$log" || { echo "expected all four real hdiutil tests to run"; exit 1; }
+          cargo build --locked ${{ matrix.features }} --example power-loss
+          target/debug/examples/power-loss ci "$RUNNER_TEMP/power-loss" 2>&1 | tee "$log"
+          grep -qx 'PASS: killed at 10 steps' "$log" || { echo "expected power-loss to pass at all ten steps"; exit 1; }
       - name: Clippy
         if: matrix.rust
         working-directory: src-tauri

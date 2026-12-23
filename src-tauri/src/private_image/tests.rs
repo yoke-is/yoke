@@ -965,19 +965,14 @@ fn a_link_where_an_image_opens_is_refused() {
 
 mod moving;
 
-/// Whether the tests of the real `hdiutil` may run: on CI's Mac, when its step asks, never on a
-/// person's.
-#[cfg(target_os = "macos")]
-fn real_allowed(var: impl Fn(&str) -> Option<String>) -> bool {
-    var("GITHUB_ACTIONS").as_deref() == Some("true")
-        && var("YOKE_REAL_HDIUTIL").as_deref() == Some("1")
-}
+mod power_loss;
+mod second;
 
 #[test]
 #[cfg(target_os = "macos")]
 fn the_real_hdiutil_tests_run_on_ci_alone_and_only_when_asked() {
     let with = |set: &'static [(&str, &str)]| {
-        real_allowed(|k| {
+        super::power_loss::real_allowed(|k| {
             (set.iter())
                 .find(|(n, _)| *n == k)
                 .map(|(_, v)| v.to_string())
@@ -994,7 +989,7 @@ fn the_real_hdiutil_tests_run_on_ci_alone_and_only_when_asked() {
 
 /// The real `hdiutil`, on throwaway images in a temp folder. Its key goes in on standard input, so
 /// nothing asks for a password; the Keychain is still the stand-in. These mount volumes, so they run
-/// only in ci.yml's macOS job ([`real_allowed`]).
+/// only in ci.yml's macOS job ([`real_allowed`](super::power_loss::real_allowed)).
 #[cfg(target_os = "macos")]
 mod real {
     use super::*;
@@ -1002,7 +997,7 @@ mod real {
     /// Refuses to go on anywhere else, so `--ignored` alone mounts nothing.
     fn asked() {
         assert!(
-            real_allowed(|k| std::env::var(k).ok()),
+            crate::private_image::power_loss::real_allowed(|k| std::env::var(k).ok()),
             "mounts disk images: runs only in ci.yml's macOS job"
         );
     }
@@ -1030,7 +1025,8 @@ mod real {
     #[test]
     #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
     fn hdiutil_opens_an_image_cut_off_at_any_step_of_copying_files_in() {
-        use super::move_in::{copy_until, Step};
+        use super::move_in::Step;
+        use crate::private_image::second::{copy_twice, Which};
         asked();
         let d = tempfile::tempdir().unwrap();
         let (keys, p) = (FakeKeys::default(), place(d.path()));
@@ -1038,19 +1034,26 @@ mod real {
         let sources = moving::originals(d.path());
         let words = moving::contents(d.path());
         let cuts = RefCell::new(Vec::new());
-        let copied = copy_until(&p, &keys, &Hdiutil, "p-1", &sources, &|step| {
-            let to = d.path().join(format!("{step:?}.sparsebundle"));
-            as_cut_off(&p.bundle, &to);
-            cuts.borrow_mut().push((step, to));
+        let second = p.second();
+        let _second = Opened(&second);
+        let of = |which| match which {
+            Which::First => &p,
+            Which::Second => &second,
+        };
+        let copied = copy_twice(&p, &keys, &Hdiutil, "p-1", &sources, &|which, step| {
+            let to = d.path().join(format!("{which:?}-{step:?}.sparsebundle"));
+            as_cut_off(&of(which).bundle, &to);
+            cuts.borrow_mut().push((which, step, to));
             Ok(())
         });
         drop(copied.unwrap());
+        assert!(!Hdiutil.mounted(&second.at));
         close(&p, &Hdiutil, false).unwrap();
         assert!(!contains(&d.path().join("private"), b"private words"));
         assert_eq!(moving::contents(d.path()), words, "the originals changed");
-        let key = keys.items.borrow()[&p.id().unwrap()].clone();
-        assert_eq!(cuts.borrow().len(), 5);
-        for (step, bundle) in cuts.into_inner() {
+        assert_eq!(cuts.borrow().len(), 10);
+        for (which, step, bundle) in cuts.into_inner() {
+            let key = keys.items.borrow()[&of(which).id().unwrap()].clone();
             let cut = Place {
                 at: bundle.with_extension("open"),
                 bundle,
@@ -1059,11 +1062,15 @@ mod real {
             let _guard = Opened(&cut);
             std::fs::create_dir(&cut.at).unwrap();
             (Hdiutil.attach(&cut.bundle, &cut.at, &key))
-                .unwrap_or_else(|e| panic!("cut off at {step:?}: {e}"));
+                .unwrap_or_else(|e| panic!("cut off at {which:?} {step:?}: {e}"));
             // Once the copy is said to be flushed, every file is there whole.
             if !matches!(step, Step::Opened | Step::Cleared) {
                 let kept = cut.at.join("incoming/p-1");
-                assert_eq!(moving::read(&kept), moving::as_copied(&words), "{step:?}");
+                assert_eq!(
+                    moving::read(&kept),
+                    moving::as_copied(&words),
+                    "{which:?} {step:?}"
+                );
             }
             unmount(&cut, &Hdiutil, &cut.bundle, true).unwrap();
         }

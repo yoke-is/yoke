@@ -2,6 +2,7 @@
 //! account they belong to is signed in. A moved project has one per account; an account's direct
 //! messages have one of their own, whose key belongs to the account and not to a project, so losing a
 //! project doesn't lose them. [`move_in`] copies files into them; nothing deletes one outside.
+//! [`second`] makes each copy twice, and keeps the second for a while.
 //!
 //! Each image has a random key, kept in the Keychain. What is in an image may be the only copy, so a
 //! key is deleted only when it is known to be from a making that never finished: an image that can't
@@ -12,6 +13,9 @@
 //! start of every [`make`] and [`open`] and should run at launch.
 
 pub mod move_in;
+#[cfg(any(test, feature = "dev-tools"))]
+pub mod power_loss;
+pub mod second;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -313,6 +317,22 @@ impl Place {
             private,
             whose: format!("{of}/{name}"),
         })
+    }
+
+    /// The image that holds the second copy of what is copied into this one, with a key of its own, so
+    /// neither losing an image nor losing a key loses both. It opens in a folder of its own, and
+    /// whatever closes this one closes it too.
+    pub fn second(&self) -> Self {
+        let there = |at: &Path| {
+            let below = at.strip_prefix(&self.private).expect("in Yoke's folder");
+            self.private.join("second").join(below)
+        };
+        Self {
+            bundle: there(&self.bundle),
+            at: there(&self.at),
+            private: self.private.clone(),
+            whose: format!("second/{}", self.whose),
+        }
     }
 
     /// The image while it is being made: only [`make`] renames it to [`Place::bundle`], once checked.

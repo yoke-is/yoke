@@ -72,6 +72,10 @@ name = "yoke-voice-probe"
 path = "src/bin/yoke-voice-probe.rs"
 required-features = ["voice", "dev-tools"]
 
+[[example]]
+name = "power-loss"
+required-features = ["dev-tools"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

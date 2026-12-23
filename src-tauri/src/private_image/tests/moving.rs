@@ -103,14 +103,20 @@ fn with_roots<T>(dir: &Path, then: impl FnOnce(&Roots) -> T) -> T {
 
 /// A Mac's files in `dir`, and the project's own among them.
 pub(super) fn originals(dir: &Path) -> Vec<Source> {
+    small_originals(dir);
+    // Big enough to cross the image's bands, with a last line a kill cut short.
+    let chat = "{\"text\":\"private words\"}\n".repeat(500_000) + "{\"text\":\"pri";
+    std::fs::write(dir.join("mac/data/threads/p-1.jsonl"), chat).unwrap();
+    listed(dir)
+}
+
+/// [`originals`] with a short chat, for where only which files are there matters.
+pub(super) fn small_originals(dir: &Path) -> Vec<Source> {
     for path in OWN.iter().map(|(from, _)| *from).chain(OTHERS) {
         let at = dir.join("mac").join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, format!("private words of {path}\n")).unwrap();
     }
-    // Big enough to cross the image's bands, with a last line a kill cut short.
-    let chat = "{\"text\":\"private words\"}\n".repeat(500_000) + "{\"text\":\"pri";
-    std::fs::write(dir.join("mac/data/threads/p-1.jsonl"), chat).unwrap();
     listed(dir)
 }
 

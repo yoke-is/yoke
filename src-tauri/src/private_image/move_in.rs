@@ -10,11 +10,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Where in an image a copy waits until it is taken into use, in a folder per project.
-const INCOMING: &str = "incoming";
+pub(super) const INCOMING: &str = "incoming";
 
 /// Where in an image the files in use are. A copy never touches one that is there: by then it may
 /// be the only one.
-const FILES: &str = "files";
+pub(super) const FILES: &str = "files";
 
 /// The folders on this Mac a project's files are in.
 pub struct Roots<'a> {
@@ -159,6 +159,8 @@ pub enum Step {
 pub struct Copied {
     pub files: usize,
     pub bytes: u64,
+    /// What was compared, by its path in the image.
+    pub(super) all: Listing,
     _held: Held,
 }
 
@@ -231,10 +233,12 @@ pub(super) fn copy_until(
 
     open(place, keys, disk)?;
     stop(Step::Reopened)?;
-    let sizes = compare(&incoming, sources)?;
+    let all = compare(&incoming, sources)?;
+    let sizes = || all.values().flatten().map(|(size, _)| *size);
     Ok(Copied {
-        files: sizes.len(),
-        bytes: sizes.iter().sum(),
+        files: sizes().count(),
+        bytes: sizes().sum(),
+        all,
         _held,
     })
 }
@@ -254,7 +258,7 @@ fn unmoved(sources: &[Source]) -> Result<(), String> {
 
 /// Closes the image without cutting anyone off. macOS itself can look at new files for a moment, so
 /// one in use is tried again for a second.
-fn close_unforced(place: &Place, disk: &dyn Disk) -> Result<(), String> {
+pub(super) fn close_unforced(place: &Place, disk: &dyn Disk) -> Result<(), String> {
     let mut tries = 5;
     loop {
         match close(place, disk, false) {
@@ -324,7 +328,7 @@ fn unlock(_: &Path) -> std::io::Result<()> {
 }
 
 /// Every file and folder in `path`, by its path from `base`: a file's size and SHA-256, none for a folder.
-type Listing = BTreeMap<PathBuf, Option<(u64, String)>>;
+pub(super) type Listing = BTreeMap<PathBuf, Option<(u64, String)>>;
 
 fn list(path: &Path, base: &Path, all: &mut Listing) -> Result<(), String> {
     let failed = |e| format!("couldn't read {}: {e}", path.display());
@@ -346,8 +350,8 @@ fn list(path: &Path, base: &Path, all: &mut Listing) -> Result<(), String> {
     Ok(())
 }
 
-/// The size of each file in `incoming`, when it holds what `sources` hold now, no more and no less.
-fn compare(incoming: &Path, sources: &[Source]) -> Result<Vec<u64>, String> {
+/// What is in `incoming`, when it holds what `sources` hold now, no more and no less.
+fn compare(incoming: &Path, sources: &[Source]) -> Result<Listing, String> {
     let (mut theirs, mut ours) = (Listing::new(), Listing::new());
     for s in sources {
         list(&s.from, &s.to, &mut theirs)?;
@@ -355,12 +359,16 @@ fn compare(incoming: &Path, sources: &[Source]) -> Result<Vec<u64>, String> {
     }
     // After reading them: a disk that went meanwhile would leave both sides without its files.
     unmoved(sources)?;
-    let differs = (theirs.keys().chain(ours.keys())).find(|p| theirs.get(*p) != ours.get(*p));
-    match differs {
+    match differs(&theirs, &ours) {
         Some(path) => Err(format!(
             "{} in the image isn't the same as its original",
             path.display()
         )),
-        None => Ok(ours.values().flatten().map(|(size, _)| *size).collect()),
+        None => Ok(ours),
     }
+}
+
+/// The first path the two don't agree on.
+pub(super) fn differs<'a>(one: &'a Listing, other: &'a Listing) -> Option<&'a PathBuf> {
+    (one.keys().chain(other.keys())).find(|p| one.get(*p) != other.get(*p))
 }
