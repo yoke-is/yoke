@@ -19,6 +19,7 @@ import { createPushRegistration } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
+import { phoneVoice } from "./voice";
 import "./mobile.css";
 
 /** A pairing step is under way: a second tap waits for it. */
@@ -60,6 +61,7 @@ function render() {
     }
     return;
   }
+  if (root.firstElementChild === chat.el) chat.left();
   root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
 }
 
@@ -69,6 +71,7 @@ const chat = createChat({
   send: (project, text) => invoke<string>("send_message", { project, text }),
   withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
   read: (id) => invoke<CommandState | null>("command_state", { id }),
+  voice: phoneVoice,
   back: () => {
     openProject = null;
     render();
@@ -252,7 +255,7 @@ followControl({
 }).catch(() => {});
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible") return chat.left();
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();

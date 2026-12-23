@@ -1,5 +1,5 @@
 // The iPhone app's real page (mobile.html) with a stand-in for its Rust core: open a project, read
-// its chat, send a message, and keep typing while messages come in.
+// its chat, send a message, keep typing while messages come in, and talk.
 // python3 scripts/check-ui.py -- node dev/phoneChat.check.mjs [OUT_DIR]
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
@@ -36,6 +36,12 @@ function core() {
     control_state: () => structuredClone(mirror),
     send_message: () => `c${window.core.calls.length}`,
     command_state: () => ({ state: 'queued' }),
+    'plugin:yoke-voice|start': ({ onHeard }) => {
+      window.core.hear = (text) => { window.core.heard = text; onHeard.onmessage({ kind: 'words', text }); };
+      window.core.heard = '';
+    },
+    'plugin:yoke-voice|stop': () => ({ text: window.core.heard }),
+    'plugin:yoke-voice|speak': () => new Promise((r) => { window.core.readDone = r; }),
     'plugin:app|version': () => '0.1.0',
     'plugin:event|listen': ({ event, handler }) => ((on[event] ??= []).push(handler), handler),
   };
@@ -130,10 +136,45 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await page.getByText('One more thing.').waitFor({ state: 'attached' });
   assert.equal(await list.evaluate((el) => el.scrollTop), 0, 'someone reading back is left there');
 
+  await box.fill('');
+  const voiced = () => page.evaluate(() => window.core.calls.map(([c]) => c).filter((c) => c.startsWith('plugin:yoke-voice|')).map((c) => c.split('|')[1]));
+  const texts = () => page.evaluate(() => window.core.calls.filter(([c]) => c === 'send_message').map(([, a]) => a.text));
+  const talk = page.getByRole('button', { name: 'Push to Talk' });
+  const at = await talk.boundingBox();
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+  await page.mouse.down();
+  await page.getByText('Let go to send').waitFor();
+  await page.waitForTimeout(350);
+  await page.evaluate(() => window.core.hear('Water the north bed'));
+  await page.locator('.chat-heard', { hasText: 'Water the north bed' }).waitFor();
+  await fits('talking');
+  await shot('talking');
+  // The finger slides off the button: letting go there still sends.
+  await page.mouse.move(20, 300);
+  await page.mouse.up();
+  await page.locator('.line.mine', { hasText: 'Water the north bed' }).waitFor();
+  assert.equal((await texts()).at(-1), 'Water the north bed');
+  assert.deepEqual(await voiced(), ['start', 'stop']);
+
+  await page.getByRole('button', { name: 'Speak' }).tap();
+  await page.getByText('Pause to send').waitFor();
+  await page.evaluate(() => window.core.hear('And the south one'));
+  await page.locator('.line.mine', { hasText: 'And the south one' }).waitFor({ timeout: 5000 });
+  await page.getByText('Pause to send').waitFor();
+  await page.evaluate(() => window.core.say({ type: 'posted', id: 'o4', at: Date.now(), file: 'd.md', text: 'Both are watered.' }));
+  await page.getByText('Reading the reply aloud').waitFor();
+  await shot('speak');
+  assert.deepEqual(await voiced(), ['start', 'stop', 'start', 'stop', 'start', 'cancel', 'speak'], 'the mic is closed before a reply is read');
+  await page.evaluate(() => window.core.readDone());
+  await page.getByText('Pause to send').waitFor();
+  const buttons = await page.locator('.chat-buttons button').evaluateAll((bs) => bs.map((b) => [b.textContent, b.scrollWidth <= b.clientWidth && b.offsetHeight >= 44]));
+  assert.deepEqual(buttons, [['Send', true], ['Push to Talk', true], ['Speak', true]], 'three buttons, in order, none cut off');
+
   await box.fill('one\ntwo\nthree\nfour\nfive\nsix\nseven\neight');
   const send = await page.getByRole('button', { name: 'Send', exact: true }).boundingBox();
   assert.ok(send.y + send.height <= 844 && send.height >= 44, 'Send stays on the page and is easy to tap');
   await page.getByRole('button', { name: 'Projects' }).tap();
+  assert.equal((await voiced()).at(-1), 'cancel', 'leaving the chat closes the mic');
   await page.getByRole('button', { name: 'A project whose name' }).tap();
   await page.getByText('No messages yet').waitFor();
   assert.equal(await box.inputValue(), '', "another project's draft stays with it");

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChat, type ChatState } from "./chat";
 import type { CommandState } from "./stopLogic";
+import type { Heard } from "./talk";
 import { phoneMarkdown } from "./phoneMarkdown";
 
 const flush = async () => {
@@ -15,8 +16,12 @@ const base = (over: Partial<ChatState> = {}): ChatState => ({
   ...over,
 });
 
+function fakeVoice() {
+  return { start: vi.fn(async (_on: (h: Heard) => void) => {}), stop: vi.fn(async () => ""), cancel: vi.fn(async () => {}), speak: vi.fn(async (_t: string) => {}), hush: vi.fn(async () => {}) };
+}
+
 function mount(send = vi.fn(async (_p: string, _t: string) => "c1")) {
-  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn() };
+  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn(), voice: fakeVoice() };
   deps.read.mockResolvedValueOnce({ state: "queued" }).mockResolvedValueOnce(null);
   const chat = createChat(deps);
   document.body.replaceChildren(chat.el);
@@ -100,6 +105,47 @@ describe("the phone's chat", () => {
     type("   ");
     tap("Send");
     expect(deps.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("talking in the phone's chat", () => {
+  it("offers Send, then Push to Talk, then Speak", () => {
+    const { chat } = mount();
+    expect([...chat.el.querySelectorAll(".chat-buttons button")].map((b) => b.textContent)).toEqual(["Send", "Push to Talk", "Speak"]);
+  });
+
+  it("with Speak on, reads only what agents say from then on, and puts what was said after what was typed", async () => {
+    const { chat, deps, tap, type } = mount();
+    const old = { type: "posted", id: "o1", at: 1, file: "a.md", text: "Old news" };
+    chat.update(base({ events: [old] }));
+    tap("Speak");
+    await flush();
+    const events = [
+      old,
+      { type: "sent", id: "m1", at: 2, text: "From the Mac", to: "p1", label: "yoke" },
+      { type: "posted", id: "o2", at: 3, file: "b.md", text: "See [the PR](https://example.com/1).\n\nDone." },
+    ];
+    chat.update(base({ events }));
+    await flush();
+    chat.update(base({ events }));
+    await flush();
+    expect(deps.voice.speak.mock.calls.map(([t]) => t)).toEqual(["See the PR.", "Done."]);
+    vi.useFakeTimers();
+    type("@eng1");
+    deps.voice.stop.mockResolvedValueOnce("ship it");
+    deps.voice.start.mock.lastCall![0]({ kind: "words", text: "ship it" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    vi.useRealTimers();
+    expect(deps.send).toHaveBeenCalledWith("p1", "@eng1 ship it");
+  });
+
+  it("leaving the chat turns it off", async () => {
+    const { chat, deps, tap } = mount();
+    tap("Speak");
+    await flush();
+    chat.left();
+    expect(deps.voice.cancel).toHaveBeenCalled();
+    expect(chat.el.querySelector('[aria-pressed="true"]')).toBeNull();
   });
 });
 

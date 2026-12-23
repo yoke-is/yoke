@@ -82,10 +82,19 @@ html.scanning, html.scanning body { background: transparent; }
 .md table { border-collapse: collapse; font-size: 14px; }
 .md th, .md td { padding: 4px 8px; border: 1px solid var(--rule); text-align: left; }
 .md-href, .md-image { color: var(--muted); }
-.chat-composer { display: flex; align-items: flex-end; gap: 8px; padding: 8px 12px calc(env(safe-area-inset-bottom) + 8px); border-top: 1px solid var(--rule); background: var(--white); }
-.chat-box { flex: 1; min-width: 0; max-height: 132px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: inherit; font: inherit; resize: none; }
-.chat-send { min-height: 44px; padding: 0 16px; border-radius: 6px; background: var(--ink); color: var(--white); font-weight: 600; }
+.chat-composer { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px calc(env(safe-area-inset-bottom) + 8px); border-top: 1px solid var(--rule); background: var(--white); }
+.chat-box { width: 100%; max-height: 132px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: inherit; font: inherit; resize: none; }
+.chat-buttons { display: flex; gap: 8px; }
+.chat-buttons button { flex: 1; min-height: 44px; padding: 0 8px; border-radius: 6px; font-weight: 600; white-space: nowrap; }
+.chat-send { background: var(--ink); color: var(--white); }
 .chat-send:disabled { background: var(--rule); color: var(--muted); }
+/* Held or on: the mic or the voice is in use. A press on Push to Talk must not select its label. */
+.chat-talk { border: 1px solid var(--rule); background: var(--white); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.chat-talk.on { border-color: var(--amber); background: var(--amber); }
+.chat-talk:disabled { color: var(--muted); background: var(--side); }
+.chat-heard { max-height: 96px; overflow-y: auto; font-size: 15px; }
+.chat-heard:empty { display: none; }
+.chat-heard.problem { color: var(--danger); }
 /* The keyboard covers the page rather than shrinking it: main.ts says how much is left to see. */
 .phone.chat { height: var(--seen, 100%); }
 html.keyboard .chat-composer { padding-bottom: 8px; }

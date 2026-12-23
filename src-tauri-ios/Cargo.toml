@@ -24,6 +24,8 @@ tauri-plugin-barcode-scanner = "2"
 # Sign-in: Clerk's page in iOS's sign-in sheet, PKCE, and Clerk's token endpoint.
 tauri-plugin-yoke-web-auth = { path = "plugins/web-auth" }
 tauri-plugin-yoke-push = { path = "plugins/push" }
+# Push to Talk and Speak: speech recognition and the voice, both on the phone.
+tauri-plugin-yoke-voice = { path = "plugins/voice" }
 sha2 = "0.10"
 getrandom = "0.2"
 ureq = { version = "2", features = ["json"] }
