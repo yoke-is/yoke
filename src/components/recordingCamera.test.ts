@@ -75,9 +75,11 @@ it("shows the bubble in the recorded area until the recording ends, then turns t
   expect(place()).toEqual(["56px", "254px"]);
   expect(box().checked).toBe(true);
   expect(allOff()).toBe(false);
+  expect(bar()!.classList.contains("live")).toBe(true);
   pressStop();
   await flush();
   expect(bar()!.textContent).toContain("Video saved: v.mp4");
+  expect(bar()!.classList.contains("live")).toBe(false);
   expect(bubble()).toBeNull();
   expect(allOff()).toBe(true);
 });

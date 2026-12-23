@@ -44,7 +44,7 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
   if (current?.live) return;
   current?.bar.remove();
   const top = rect.bottom > window.innerHeight - BAR_ROOM ? " at-top" : "";
-  const bar = h("div", { class: `screen-video-bar${top}`, role: "status" }, h("span", {}, "Starting the video…"));
+  const bar = h("div", { class: `screen-video-bar live${top}`, role: "status" }, h("span", {}, "Starting the video…"));
   document.body.append(bar);
   const mine = { bar, live: true };
   current = mine;
@@ -113,6 +113,7 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
       clearTimeout(off);
       camera.close();
       mine.live = false;
+      bar.classList.remove("live");
     }
   }
 }

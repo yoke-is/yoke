@@ -51,6 +51,7 @@ try {
   await page.mouse.move(5, 5);
   const corner = { left: area.left + 16, bottom: area.bottom - 16 };
   assert.deepEqual(await box(), { ...corner, size: 160 });
+  await page.screenshot({ path: `${out}/recording.png` });
   const covered = await bar.evaluate((el) => { const b = el.getBoundingClientRect(), c = document.querySelector(".camera-bubble").getBoundingClientRect(); return b.top < c.bottom && c.top < b.bottom && b.left < c.right && c.left < b.right; });
   assert.equal(covered, false, "the bar is off the bubble");
   await page.waitForTimeout(900);
