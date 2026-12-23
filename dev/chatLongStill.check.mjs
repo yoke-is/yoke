@@ -40,12 +40,13 @@ function inPage(ID, TURNS, WAITING_AFTER) {
     ...(i % 3 === 0 ? [`\`\`\`\n${Array.from({ length: 2 + (i % 5) }, (_, n) => `line ${n} of post ${i}`).join('\n')}\n\`\`\``] : []),
   ].join('\n\n');
   const BOTS = [100, 104, 108, 112, 128, 132];
+  // Each with its line in the thread's file, which stays its own when a picture is put among them.
   localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(Array.from({ length: TURNS }, (_, i) => [
     { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: reply(i) },
     ...(WAITING_AFTER.includes(i) ? [{ type: 'sent', id: `w${i}`, at: Date.now() - 3_600_000 + i, to: ID, label: 'Concierge', text: `Still waiting on ${i}` }] : []),
     // Exchanges with another chat's agent, which status notes join later.
     ...(BOTS.includes(i) ? [{ type: 'bot', id: `bot${i}`, at: 1_002 + i * 10, alias: 'helper', role: 'me', from: 'me', text: `@helper look at ${i}` }] : []),
-  ]).flat()));
+  ]).flat().map((e, line) => ({ ...e, line }))));
 
   // The 15 s poll that brings what agents and people send comes every 300 ms.
   const every = window.setInterval.bind(window);
@@ -74,6 +75,8 @@ function inPage(ID, TURNS, WAITING_AFTER) {
 
   const arrived = {};
   const answered = [], pictures = [];
+  /** Messages whose picture couldn't be shown in some frame: a line then says so, which grows them. */
+  const unshown = new Set();
   /** Of those, how many landed above the reader. */
   const above = {};
   const broke = [];
@@ -110,6 +113,7 @@ function inPage(ID, TURNS, WAITING_AFTER) {
     const t = thread();
     const at = places(t);
     const scrollTop = top.get.call(t);
+    for (const m of t.querySelectorAll('.message-image.missing')) unshown.add(m.closest('[data-msg]')?.dataset.msg);
     if (was) {
       frames++;
       const reader = appMoved - (scrollTop - was.scrollTop);
@@ -190,7 +194,7 @@ function inPage(ID, TURNS, WAITING_AFTER) {
           const key = `yoke-mock-thread-${ID}`;
           const history = JSON.parse(localStorage.getItem(key));
           const i = history.findIndex((e) => e.id === near);
-          localStorage.setItem(key, JSON.stringify(history.toSpliced(i + 1, 0, { type: 'posted', id: `picture${n}`, at: history[i].at, file: `picture${n}.md`, text: `![Picture](${picture(200)})` })));
+          localStorage.setItem(key, JSON.stringify(history.toSpliced(i + 1, 0, { type: 'posted', id: `picture${n}`, line: 1_000_000 + n, at: history[i].at, file: `picture${n}.md`, text: `![Picture](${picture(200)})` })));
           pictures.push({ id: `picture${n}#0`, next: history[i + 1].type === 'posted' ? `${history[i + 1].id}#0` : history[i + 1].id });
           void call('chat_history', { id: ID }).then((events) => {
             // Read whole again: the chat's own copy would put the picture after everything it has.
@@ -221,7 +225,7 @@ function inPage(ID, TURNS, WAITING_AFTER) {
     result: () => JSON.stringify({ frames, grewAbove, clamped, blind, strays, arrived, above, broke, missing: [...answered.filter((id) => !/1 reply/.test(thread().querySelector(`.thread-bar[data-thread="${id}"]`)?.textContent)), ...pictures.filter(({ id, next }) => {
       const all = [...thread().querySelectorAll('[data-msg]')].map((m) => m.dataset.msg);
       return all.slice(all.indexOf(id)).find((m) => !m.startsWith('picture')) !== next || !thread().querySelector(`[data-msg="${id}"] .message-image:not(.missing) img`);
-    }).map(({ id }) => id)] }),
+    }).map(({ id }) => id)], unshown: [...unshown] }),
   };
 }
 
@@ -280,6 +284,8 @@ try {
   console.log(`${r.frames} frames, ${GLIDES.length * ROUNDS} glides, the app made up for growth above in ${grew.join(' and ')} frames of its two rounds; arrived: ${Object.entries(r.arrived).map(([k, n]) => `${n} ${k}${r.above[k] ? ` (${r.above[k]} above)` : ''}`).join(', ')}; not drawn in place: ${r.missing.join(', ') || 'none'}; at an end in ${r.clamped} frames, no message followed in ${r.blind.length}; at most ${worst.toFixed(1)}px of rounding in a glide`);
   for (const line of off) console.log(`FAIL ${line}`);
   for (const s of r.strays.slice(0, process.env.TRACE ? 99 : 5)) console.log(`FAIL ${s.key} moved ${s.px}px by itself at ${s.at} ms (the reader ${s.reader}px, the app ${s.app}px) after ${s.after}`);
+  // First, since it is also why a message above the reader would grow.
+  assert.deepEqual(r.unshown, [], 'every picture could be shown');
   failed = off.length + r.strays.length;
   assert.equal(failed, 0, `the message being read moved by itself in ${r.strays.length} frames and after ${off.length} glides`);
   assert.deepEqual(r.broke, [], 'everything could be sent');

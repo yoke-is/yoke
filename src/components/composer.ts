@@ -51,6 +51,8 @@ import { guestShutOut, isGuestIn, onServer, ownProjects, roleIn } from "../role"
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
+import { signedInPerson } from "../signin";
+import { supportChoices, supportMentionAction, supportTeamNow, type SupportMember } from "../supportTeam";
 
 type Choice = MentionItem;
 
@@ -72,6 +74,8 @@ interface MenuData {
   chats: Channel[];
   library: LibraryItem[];
   memories: SavedMemory[];
+  /** Yoke's customer success group, offered in every project of the host's. */
+  support: SupportMember[];
 }
 const MENU_DATA_MS = 10_000;
 const menuData = new Map<string, MenuData>();
@@ -95,15 +99,19 @@ function menuDataFor(p: Project, then: () => void): MenuData {
         chats: readChannels(channels)?.channels ?? [],
         library: Array.isArray(library) ? library : [],
         memories: Array.isArray(memories) ? memories : [],
+        support: [],
       });
     }).finally(() => {
       menuReads.delete(p.id);
       then();
     });
   }
-  const data = had ?? { at: 0, chats: [], library: [], memories: [] };
+  const data = had ?? { at: 0, chats: [], library: [], memories: [], support: [] };
+  // The group is the signed-in person's to reach, whatever project they are in; read only while a
+  // pick would open something.
+  const support = !browserGuest && supportMentionAction() ? supportTeamNow(signedInPerson()?.user_id ?? null, then) : [];
   // An invited person's channels need no reading: the ones shared with them now.
-  return isGuestIn(p.id) ? { ...data, chats: channelsOf(p.id).channels } : data;
+  return isGuestIn(p.id) ? { ...data, support, chats: channelsOf(p.id).channels } : { ...data, support };
 }
 
 /** A memory's row name: its first words, on one line. */
@@ -159,7 +167,10 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   });
   // Anyone can mention the project's other people, anywhere in a message; it doesn't send to them.
   // A guest's message goes to one agent, so a guest is offered only the group of people.
-  const people = current ? [...personChoices(current, query), ...groupChoices(current, query, !guest)] : [];
+  // Yoke's customer success group: a pick opens a conversation with them beside the chat and writes
+  // nothing into the draft.
+  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: m.name, detail: "Yoke support", data: m }));
+  const people = current ? [...personChoices(current, query), ...groupChoices(current, query, !guest), ...support] : [];
   // Guests reach the room's own agents and tasks.
   if (guest) return { people, agents: cooks, chats, epics, tasks, library };
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
@@ -1168,6 +1179,15 @@ function build(): Built {
   function accept(c: Choice) {
     hide();
     if (c.insert === null) {
+      const open = supportMentionAction();
+      if (c.kind === "people" && open && current && c.data) {
+        // The @ and what was typed after it go: the conversation opens beside the chat instead.
+        const caret = text.selectionStart ?? text.value.length;
+        const at = mentionAt(text.value, caret);
+        if (at) setDraft(b, text.value.slice(0, at.start) + text.value.slice(caret));
+        open(current, c.data as SupportMember);
+        return;
+      }
       setMode({ kind: "settings" });
       return;
     }
