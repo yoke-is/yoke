@@ -248,8 +248,10 @@ class ProjectReader(Reader):
         sharing = [tree["path"] for tree in seen["worktrees"]]
         for folder in dict.fromkeys([str(self.root), *folders]):
             sharing.append(folder)
-            with contextlib.suppress(subprocess.CalledProcessError):  # not in a checkout, or gone
-                sharing += [tree["path"] for tree in worktrees(run(["git", "-C", folder, "worktree", "list", "--porcelain", "-z"], self.root))]
+            # An agent's folder can be gone, or in no checkout. A checkout git can't list stops the run.
+            near = next(place for place in (Path(folder), *Path(folder).parents) if place.is_dir())
+            if any(os.path.lexists(place / ".git") for place in (near, *near.parents)):
+                sharing += [tree["path"] for tree in worktrees(run(["git", "-C", str(near), "worktree", "list", "--porcelain", "-z"], self.root))]
         return {**seen, "agents": folders, "waiting": waiting, "sharing": list(dict.fromkeys(sharing))}
 
     def cited(self, snapshot, tree):

@@ -789,6 +789,14 @@ class ProjectTest(unittest.TestCase):
             link.symlink_to(path / "src-tauri" / "target")
             self.assertEqual(self.reasons()["done"], "another worktree uses it", user)
             link.unlink()
+        # Gone, it is looked for from the nearest folder that is there.
+        self.agents[-1]["agent"]["cwd"] = str(self.home / "second" / "wt" / "gone" / "src")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        # A checkout that can't be listed could hold such a link.
+        self.agents[-1]["agent"]["cwd"] = str(plain)
+        (plain / ".git").write_text("gitdir: /nowhere\n")
+        report = self.look()
+        self.assertEqual((report["items"], len(report["failed"])), ([], 2))
 
     def test_the_limit_is_for_all_repos_together(self):
         self.worktree("done", "app-a1b")
