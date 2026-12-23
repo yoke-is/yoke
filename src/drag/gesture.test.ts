@@ -88,6 +88,11 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   app.call.mockResolvedValueOnce("/tmp/drawing.png").mockResolvedValueOnce({ path: "/tmp/drawing.png", image: edited });
   expect(await prepare?.("Tell me about this.")).toContain(`![Yoke selection.png](${edited})`);
   expect(app.call).toHaveBeenCalledWith("drawing_save", { png: "ZWRpdGVk" });
+  // Video records the same area the selection was taken from.
+  app.call.mockResolvedValueOnce(180);
+  (actions as unknown as { video: () => void }).video();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("screen_video_start", { rect: { left: 205, top: 205, right: 280, bottom: 250 } }));
+  document.querySelector(".screen-video-bar")?.remove();
 });
 
 it("asks nothing about a box over a row only the host sees, or over its words drawn elsewhere", async () => {
@@ -119,6 +124,16 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   expect(await drag(200)).toEqual([false, refused]);
   expect(await drag(300)).toEqual([false, refused]);
   expect(await drag(400)).toEqual([true, null]);
+  // An open dialog doesn't take what is behind it out of the picture.
+  const dialog = document.createElement("dialog");
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.append(other);
+  expect(await drag(300)).toEqual([false, refused]);
+  expect(await drag(400)).toEqual([true, null]);
+  document.body.append(other);
+  dialog.close();
+  dialog.remove();
   // The same words in a chat row anyone there can read are that row's own.
   copy.className = "msg";
   copy.dataset.msg = "m1";
@@ -281,4 +296,26 @@ it("discards a pending screenshot when Escape ends the selection", async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(view).not.toHaveBeenCalled();
   expect(ask).not.toHaveBeenCalled();
+});
+
+it("over an open dialog, draws the box and shows the viewer inside it, and asks only about what the dialog shows", async () => {
+  await installed();
+  const at = (el: HTMLElement) => vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ left: 200, top: 200, right: 300, bottom: 260 } as DOMRect);
+  const behind = withContext(document.createElement("div"), { kind: "region", text: "behind the dialog" });
+  const dialog = document.createElement("dialog");
+  const inside = withContext(document.createElement("div"), { kind: "region", text: "in the dialog" });
+  dialog.append(inside);
+  document.body.append(behind, dialog);
+  for (const el of [behind, dialog, inside]) at(el);
+  dialog.showModal();
+  inside.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 205, clientY: 205 }));
+  inside.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 250 }));
+  expect(document.querySelector(".yk-box")?.parentElement).toBe(dialog);
+  inside.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
+  await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+  (view.mock.calls[0]?.[2] as { chat: (shown: string) => void }).chat(picture);
+  expect(document.querySelector(".yk-box")?.parentElement, "the spotlight behind the Ask window").toBe(dialog);
+  expect(ask.mock.calls[0]?.[2]).toContain("in the dialog");
+  expect(ask.mock.calls[0]?.[2]).not.toContain("behind the dialog");
+  dialog.close();
 });

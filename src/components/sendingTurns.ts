@@ -10,9 +10,9 @@ import { knownMentions, sentWords, showInChat, time } from "./chatView";
 
 /** The host's messages on their way to an agent, placed as the thread's own copy will be, so
  *  nothing moves when it takes over. */
-export function sendingTurns(p: Project): HTMLElement[] {
+export function sendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
   const channel = currentChannel(p.id);
-  return stillSending(p).filter((m) => m.channel === channel).flatMap((m) => {
+  return stillSending(p).filter((m) => m.channel === channel && here(m.context)).flatMap((m) => {
     const files = sentAttachments(m.text);
     // Naming one of the lines only the host sees makes it one too, once the thread has it.
     const said = `${m.text}\n${m.context ?? ""}`;
