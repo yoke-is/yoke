@@ -5081,7 +5081,14 @@ exit 5
             poll(missing, true).unwrap(),
             "Not posted, and shown to no one: there is no channel \"launch\" in this project.\n"
         );
-        for unreadable in ["<!-- yoke:channel -->", "<!-- yoke:channel: plans -->"] {
+        for unreadable in [
+            "<!-- yoke:channel -->",
+            "<!-- yoke:channel: plans -->",
+            "<!-- yoke:channel plans",
+            "<!-- yoke:channel plans ->",
+            "<!-- Yoke:Channel launch -->",
+            "<!-- a note -->\n<!--yoke:channel launch-->",
+        ] {
             let why = poll(&format!("{unreadable}\nThe secret."), true).unwrap();
             assert!(why.contains("there is no channel"), "{why}");
         }
@@ -5203,10 +5210,10 @@ exit 5
                 Some("birch"),
                 "<!-- yoke:needs-answer -->\nShip it?"
             ),
-            "<!-- yoke:channel product -->\n<!-- yoke:needs-answer -->\n**birch:** Ship it?"
+            "<!-- yoke:channel product -->\n<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?"
         );
         let said = channel_post::plain("product", Some("birch"), "Hi.");
-        assert_eq!(channel_post::split(&said).1, "**birch:** Hi.");
+        assert_eq!(channel_post::split(&said).1, "**birch:**\n\nHi.");
     }
 
     fn plow_rig() -> (crate::bridge::tests::Rig, Project, PathBuf, PathBuf) {

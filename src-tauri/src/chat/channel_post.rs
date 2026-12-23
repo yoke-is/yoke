@@ -3,38 +3,46 @@
 
 use crate::channels::{View, GENERAL};
 
-const OPEN: &str = "<!-- yoke:channel";
+const OPEN: &str = "<!--";
 const CLOSE: &str = "-->";
+const NAMES: &str = "yoke:channel";
 
-/// The `<!-- yoke:… -->` markers `text` starts with, and the rest.
-fn markers(text: &str) -> (&str, &str) {
+/// The comments `text` starts with, such as Yoke's own markers, and the rest.
+fn comments(text: &str) -> (&str, &str) {
     let mut end = 0;
-    while let Some(close) = text[end..]
-        .trim_start()
-        .starts_with("<!-- yoke:")
-        .then(|| text[end..].find(CLOSE))
-        .flatten()
-    {
+    while text[end..].trim_start().starts_with(OPEN) {
+        let Some(close) = text[end..].find(CLOSE) else {
+            break;
+        };
         end += close + CLOSE.len();
     }
     text.split_at(end)
 }
 
-/// The channel a post names, and the post without that marker. A marker that is there but names
-/// no channel gives an empty name, which no channel has, so its post isn't taken for one without.
+/// What a `yoke:channel` comment, or one left open, says after those words.
+fn named(comment: &str) -> Option<&str> {
+    let said = comment.trim_start().strip_prefix(OPEN)?.trim_start();
+    let is = said.get(..NAMES.len())?.eq_ignore_ascii_case(NAMES);
+    is.then(|| said[NAMES.len()..].trim_end_matches(CLOSE).trim())
+}
+
+/// The channel a post names, and the post without that marker. A marker Yoke can't read gives a
+/// name no channel has, so its post is never taken for one that names none and shown in General.
 pub(super) fn split(text: &str) -> (Option<String>, String) {
-    let (mut head, body) = markers(text);
+    let (mut head, body) = comments(text);
     let mut name = None;
     let mut kept = String::new();
     while let Some(close) = head.find(CLOSE) {
-        let (marker, after) = head.split_at(close + CLOSE.len());
-        match marker.trim_start().strip_prefix(OPEN) {
-            Some(named) => {
-                name = name.or_else(|| Some(named.trim_end_matches(CLOSE).trim().to_string()))
-            }
-            None => kept.push_str(marker),
+        let (comment, after) = head.split_at(close + CLOSE.len());
+        match named(comment) {
+            Some(channel) => name = name.or_else(|| Some(channel.to_string())),
+            None => kept.push_str(comment),
         }
         head = after;
+    }
+    // Left open, it has no end to read a name up to.
+    if named(body).is_some() {
+        name = Some(String::new());
     }
     match name {
         Some(name) => (Some(name), (kept + body).trim_start().to_string()),
@@ -43,15 +51,14 @@ pub(super) fn split(text: &str) -> (Option<String>, String) {
 }
 
 /// An agent-chat request to `channel` as the plain post it is. The chat shows a post as the
-/// Concierge's, so one from another agent says whose it is.
+/// Concierge's, so one from another agent says whose it is, on a line of its own so that a list
+/// or code block it starts with still draws.
 pub(super) fn plain(channel: &str, from: Option<&str>, text: &str) -> String {
     let channel = channel.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (head, body) = markers(text);
-    let by = from.map_or(String::new(), |from| format!("**{from}:** "));
-    format!(
-        "{OPEN} {channel} {CLOSE}\n{head}\n{by}{}",
-        body.trim_start()
-    )
+    let (head, body) = comments(text);
+    let by = from.map_or(String::new(), |from| format!("**{from}:**\n\n"));
+    let body = body.trim_start();
+    format!("{OPEN} {NAMES} {channel} {CLOSE}\n{head}\n{by}{body}")
 }
 
 /// The id of the channel a post by `cook` (the project's lead when None) that names `name` goes

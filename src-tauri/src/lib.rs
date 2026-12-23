@@ -3698,10 +3698,21 @@ async fn agent_thread_post(
     .await
 }
 
+/// Have the window read the channels again when `polled` brings a post that is in one: it read
+/// them before the post was placed, and would show it in General.
+fn show_placed(app: &tauri::AppHandle, b: &KitchenBridge, id: &str, polled: &Polled) {
+    use tauri::Emitter as _;
+    let view = channels::view(b.store().dir(), id);
+    if view.is_ok_and(|view| chat::any_placed(&view, &polled.events)) {
+        drop(app.emit("channels-changed", id));
+    }
+}
+
 /// Collect replies to the thread's open messages; returns what was recorded after cursor
 /// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
 async fn chat_poll(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
@@ -3715,8 +3726,11 @@ async fn chat_poll(
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        Ok(t.poll_with_activity(b, &id, since, &|| stop.is_stopped())?
-            .refer_images(&id))
+        let polled = t
+            .poll_with_activity(b, &id, since, &|| stop.is_stopped())?
+            .refer_images(&id);
+        show_placed(&app, b, &id, &polled);
+        Ok(polled)
     })
     .await
 }
@@ -3765,13 +3779,7 @@ async fn chat_outbox(
             .outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
             .refer_images(&id);
         polled.errors.extend(t.activity_error(&id));
-        // The window read the channels before this post was placed in one.
-        let placed = channels::view(b.store().dir(), &id)
-            .is_ok_and(|view| chat::any_placed(&view, &polled.events));
-        if placed {
-            use tauri::Emitter as _;
-            drop(app.emit("channels-changed", &id));
-        }
+        show_placed(&app, b, &id, &polled);
         Ok(polled)
     })
     .await;
