@@ -4,7 +4,7 @@
 import type { AgentChat } from "./agentChatLogic";
 import { beadLabel, type Comment } from "./boardLogic";
 import { afterPrefix } from "./markdown";
-import { authorName, beadMentions, leadingMention, namesBead, stripMarkers, type Turn } from "./thread";
+import { authorName, beadMentions, leadingMention, namesBead, stripMarkers, type Author, type Turn } from "./thread";
 
 export interface DiscussionLine {
   /** The turn's id for the message sent, `turn#n` for its nth reply: what a msg pill opens. */
@@ -19,6 +19,8 @@ export interface DiscussionLine {
   agent?: true;
   /** A comment on the card in bd: no chat message to open. */
   comment?: true;
+  /** Pressed Send, and not in the thread yet: no chat message to open. */
+  sending?: true;
 }
 
 /** What an agent line's key starts with: what its pill opens is the agent-to-agent chat log. */
@@ -54,6 +56,12 @@ export function discussionOf(turns: Turn[], id: string, agentLines: readonly Age
   return out.concat(agents.slice(next));
 }
 
+/** The messages on their way that name card `id`, as its discussion shows each until the thread has it. */
+export function sendingLines(messages: readonly { id: string; at: number; text: string }[], id: string, author: Author): DiscussionLine[] {
+  const turns = messages.map((m): Turn => ({ ...m, to: "", label: "", replies: [], answered: false, author }));
+  return discussionOf(turns, id).map((l) => ({ ...l, sending: true }));
+}
+
 /**
  * `lines` with the card's comments placed among them by time, each before the first whole turn or
  * agent line written after it, so a reply stays under its message. A comment whose time is unknown
@@ -73,9 +81,9 @@ export function withComments(lines: readonly DiscussionLine[], comments: readonl
   return out.concat(timed.slice(next));
 }
 
-/** What a redraw compares: a line added, or one whose words changed. */
+/** What a redraw compares: a line added, one whose words changed, or one that has gone. */
 export function discussionSignature(lines: DiscussionLine[]): string {
-  return JSON.stringify(lines.map((l) => [l.key, l.text]));
+  return JSON.stringify(lines.map((l) => [l.key, l.text, l.sending]));
 }
 
 /**
