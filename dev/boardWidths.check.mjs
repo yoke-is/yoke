@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 const out = process.env.BOARD_SHOTS ?? mkdtempSync(join(tmpdir(), 'board-widths-'));
 mkdirSync(out, { recursive: true });
 console.log({ screenshots: out });
@@ -29,3 +29,40 @@ try {
     await page.close();
   }
 } finally { await browser.close(); }
+
+// A word longer than its column wraps where it is read, and no column scrolls sideways.
+for (const engine of [chromium, webkit]) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    for (const width of [1280, 900, 700]) {
+      const page = await browser.newPage({ viewport: { width, height: 800 } });
+      await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none`);
+      await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+      await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+      await page.locator('.board-view .epic-card').first().waitFor();
+      // Written and measured in one step: a redraw puts the mock's own words back.
+      const columns = await page.evaluate(() => {
+        const long = 'a_slow_sign_in_check_doesnt_hold_the_concierges_connection'.repeat(3);
+        for (const words of document.querySelectorAll('.lane-cards .card :is(.t, .why, .line)')) words.append(` ${long}`);
+        return [...document.querySelectorAll('.lane-cards')].map((column) => {
+          column.scrollLeft = 50;
+          const right = column.getBoundingClientRect().right;
+          const words = [...column.querySelectorAll('.card :is(.t, .why, .line)')];
+          return {
+            column: column.parentElement.dataset.column, words: words.length,
+            inside: column.scrollWidth, outside: column.clientWidth, moved: column.scrollLeft,
+            cut: words.filter((w) => w.scrollWidth > w.clientWidth + 1 || w.getBoundingClientRect().right > right + 1).length,
+          };
+        });
+      });
+      console.log({ engine: engine.name(), width, columns });
+      assert.equal(columns.length, 4);
+      for (const c of columns) {
+        assert(c.words > 0, `${c.column} has no card to test`);
+        assert(c.inside <= c.outside && c.moved === 0, `${c.column} scrolls sideways at ${width}px in ${engine.name()}`);
+        assert.equal(c.cut, 0, `${c.column} cuts off a long word at ${width}px in ${engine.name()}`);
+      }
+      await page.close();
+    }
+  } finally { await browser.close(); }
+}
