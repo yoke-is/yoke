@@ -11683,7 +11683,7 @@ pub(crate) mod tests {
             photo: None,
             domain: "ibm.com".into(),
         };
-        assert_eq!(h.room.left_domain, [ada.clone()]);
+        assert_eq!(h.room.left_domain, std::slice::from_ref(&ada));
         let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
         assert_eq!(saved.room.left_domain, [ada]);
         assert!(h.room.members.is_empty() && h.room.revoked.is_empty());
