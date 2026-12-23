@@ -504,23 +504,35 @@ class ReaderTest(unittest.TestCase):
 class ProjectTest(unittest.TestCase):
     """A project's worktrees, mapped to tasks by what their commits cite, over real git."""
 
+    @classmethod
+    def setUpClass(cls):
+        # Made once and copied for each test: most of a test's time went into starting git for it.
+        made = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(made.cleanup)
+        cls.start = Path(made.name).resolve() / "code"
+        cls.start.mkdir()
+        with patch.dict(os.environ, cls.git_env(cls.start.parent)):
+            (cls.start / ".gitignore").write_text("node_modules\ntarget\n")
+            for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-q", "-m", "start"],
+                         ["remote", "add", "origin", "https://user:secret@github.com/acme/app.git"],
+                         ["update-ref", "refs/remotes/origin/main", "main"]):
+                subprocess.run(["git", "-C", str(cls.start), *args], check=True, capture_output=True)
+
+    @staticmethod
+    def git_env(home):
+        return {"HOME": str(home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name).resolve()
         self.folder = self.home / "agents" / "app"
         self.repo = self.home / "code"
-        for path in (self.folder, self.repo, self.folder / ".beads"):
-            path.mkdir(parents=True)
-        self.env = patch.dict(os.environ, {"HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
-                                           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
-                                           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+        (self.folder / ".beads").mkdir(parents=True)
+        shutil.copytree(self.start, self.repo)
+        self.env = patch.dict(os.environ, self.git_env(self.home))
         self.env.start()
-        self.git("init", "-q", "-b", "main")
-        (self.repo / ".gitignore").write_text("node_modules\ntarget\n")
-        self.git("add", ".")
-        self.git("commit", "-q", "-m", "start")
-        self.git("remote", "add", "origin", "https://user:secret@github.com/acme/app.git")
-        self.git("update-ref", "refs/remotes/origin/main", "main")
         self.trackers = {str(self.folder): [{"id": "app-a1b", "status": "closed", "issue_type": "task"},
                                             {"id": "app-a1b.2", "status": "closed", "issue_type": "task"},
                                             {"id": "app-open", "status": "in_progress", "issue_type": "task"},
@@ -769,13 +781,8 @@ class ProjectTest(unittest.TestCase):
 
     def second_repo(self):
         first, self.repo = self.repo, self.home / "second"
-        self.repo.mkdir()
-        self.git("init", "-q", "-b", "main")
-        (self.repo / ".gitignore").write_text("target\n")
-        self.git("add", ".")
-        self.git("commit", "-q", "-m", "start")
-        self.git("remote", "add", "origin", "git@github.com:acme/second.git")
-        self.git("update-ref", "refs/remotes/origin/main", "main")
+        shutil.copytree(self.start, self.repo)
+        self.git("remote", "set-url", "origin", "git@github.com:acme/second.git")
         self.agents.append({"agent": {"name": "b", "cwd": str(self.repo)}})
         self.worktree("later", "app-a1b")
         self.repo = first
