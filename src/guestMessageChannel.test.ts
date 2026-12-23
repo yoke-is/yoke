@@ -34,10 +34,10 @@ beforeEach(async () => {
   vi.resetModules(); vi.useFakeTimers(); events.listen.mockClear();
   thread = [said("old")]; placed = {}; drawn = [];
   app.call.mockReset();
-  app.call.mockImplementation(async (cmd: string, a?: { since?: number }) => {
+  app.call.mockImplementation(async (cmd: string, a?: { since?: number; cursor?: boolean }) => {
     if (cmd === "channels_list") return structuredClone({ channels, placed });
-    if (cmd === "chat_history") return structuredClone(thread);
-    if (cmd === "chat_poll" || cmd === "chat_outbox") return { events: structuredClone(thread.slice(a?.since ?? 0)), errors: [], agent_requests: [], cursor: thread.length, full: a?.since === undefined };
+    if (cmd === "chat_history" && !a?.cursor) return structuredClone(thread);
+    if (cmd === "chat_history" || cmd === "chat_poll" || cmd === "chat_outbox") return { events: structuredClone(thread.slice(a?.since ?? 0)), errors: [], agent_requests: [], cursor: thread.length, full: a?.since === undefined };
     return null;
   });
   chat = await import("./chat");
@@ -77,6 +77,16 @@ it("a message a poll brings first shows only in its channel", async () => {
   await vi.advanceTimersByTimeAsync(4000);
   arrives("new", "c-launch");
   await vi.advanceTimersByTimeAsync(4000);
+  expect(drawn.at(-1)).toEqual({ general: ["old"], launch: ["new"] });
+  expect(drawn.filter((d) => d.general.includes("new"))).toEqual([]);
+});
+
+it("a message shown as soon as it is saved shows only in its channel", async () => {
+  chat.watchThreads();
+  const saved = events.listen.mock.calls.find(([name]) => name === "thread-changed")![1] as (e: { payload: string }) => void;
+  arrives("new", "c-launch");
+  saved({ payload: "p" });
+  await vi.advanceTimersByTimeAsync(0);
   expect(drawn.at(-1)).toEqual({ general: ["old"], launch: ["new"] });
   expect(drawn.filter((d) => d.general.includes("new"))).toEqual([]);
 });

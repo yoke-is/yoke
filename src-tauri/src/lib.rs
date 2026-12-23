@@ -608,6 +608,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_move_paused",
     "set_replacements",
     "set_switch_at",
+    "set_title",
     "update_check",
     "update_restart",
     "update_schedule",
@@ -1145,17 +1146,21 @@ fn auth_cancel_sign_in() {
 }
 
 #[tauri::command]
-async fn auth_sign_out() -> R<()> {
-    on_auth(auth::sign_out).await
+async fn auth_sign_out(r: RoomsState<'_>) -> R<()> {
+    let r = Arc::clone(r.inner());
+    on_auth(move || r.signing_out(auth::sign_out)).await
 }
 
 /// Remove this Mac from `expected_user`'s account: their Memory cache here goes, and they are
 /// signed out here. Refused when someone else signed in after the confirmation opened.
 #[tauri::command]
-async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+async fn auth_remove_mac(b: State<'_, Bridge>, r: RoomsState<'_>, expected_user: String) -> R<()> {
     let store = b.store().dir().to_path_buf();
-    on_auth(move || auth::remove_mac(&expected_user, |user| memory_store::clear(&store, user)))
-        .await
+    let r = Arc::clone(r.inner());
+    on_auth(move || {
+        r.signing_out(|| auth::remove_mac(&expected_user, |user| memory_store::clear(&store, user)))
+    })
+    .await
 }
 
 /// Delete `expected_user`'s Yoke account for good, through the relay, then clear their Memory
@@ -1163,16 +1168,20 @@ async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
 #[tauri::command]
 async fn auth_delete_account(
     b: State<'_, Bridge>,
+    r: RoomsState<'_>,
     expected_user: String,
     erases: Vec<String>,
 ) -> R<()> {
     let store = b.store().dir().to_path_buf();
+    let r = Arc::clone(r.inner());
     on_auth(move || {
-        auth::delete_account(
-            &expected_user,
-            |token| yoke_account::delete(&relay::base(), token, &erases),
-            |user| memory_store::clear_deleted(&store, user),
-        )
+        r.signing_out(|| {
+            auth::delete_account(
+                &expected_user,
+                |token| yoke_account::delete(&relay::base(), token, &erases),
+                |user| memory_store::clear_deleted(&store, user),
+            )
+        })
     })
     .await
 }
@@ -3042,7 +3051,7 @@ async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
 }
 
 /// `chat_history`'s answer: the events alone, or with `cursor` asked for, with the cursor the
-/// first poll reads on from (a joined room's thread has none, and comes as the events alone).
+/// next read goes on from (a joined room's thread has none, and comes as the events alone).
 #[derive(Serialize)]
 #[serde(untagged)]
 enum History {
@@ -3050,7 +3059,8 @@ enum History {
     From(Polled),
 }
 
-/// The project's thread as recorded, without polling.
+/// The project's thread as recorded, without polling; with `cursor` and `since`, only what was
+/// recorded after cursor `since`.
 #[tauri::command]
 async fn chat_history(
     b: State<'_, Bridge>,
@@ -3058,13 +3068,14 @@ async fn chat_history(
     g: GuestState<'_>,
     id: String,
     cursor: Option<bool>,
+    since: Option<u64>,
 ) -> R<History> {
     if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.thread())).map(History::Events);
     }
     let t = Arc::clone(t.inner());
     if cursor == Some(true) {
-        return blocking(&b, move |_| Ok(t.history_from(&id)?))
+        return blocking(&b, move |_| Ok(t.history_from(&id, since)?))
             .await
             .map(History::From);
     }
@@ -9500,6 +9511,9 @@ pub fn run() {
             let told = app.clone();
             stop.watch(move || drop(told.emit("stop-changed", "")));
             let told = app.clone();
+            app.state::<Arc<Threads>>()
+                .on_change(move |thread| drop(told.emit("thread-changed", thread)));
+            let told = app.clone();
             readings::start(
                 Arc::clone(app.state::<Bridge>().inner()),
                 Arc::clone(app.state::<Arc<Threads>>().inner()),
@@ -9599,6 +9613,7 @@ pub fn run() {
             person_photo,
             auth_cancel_sign_in,
             attention::set_badge,
+            attention::set_title,
             attention::notify,
             list_projects,
             add_project,
@@ -12176,6 +12191,21 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    #[test]
+    fn every_command_that_signs_this_mac_out_drops_the_rooms_kept_connections() {
+        let mut found = Vec::new();
+        for cmd in include_str!("lib.rs").split("#[tauri::command]\n").skip(1) {
+            let body = cmd.split("\n}\n").next().unwrap();
+            for leave in ["sign_out", "remove_mac", "delete_account"] {
+                if body.contains(&format!("auth::{leave}")) {
+                    assert!(body.contains("r.signing_out("), "{leave} skips it");
+                    found.push(leave);
+                }
+            }
+        }
+        assert_eq!(found, ["sign_out", "remove_mac", "delete_account"]);
     }
 
     #[test]
