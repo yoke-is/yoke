@@ -1078,9 +1078,11 @@ function build(): Built {
       const kind = (e as InputEvent).inputType ?? "";
       const back = kind.startsWith("history") ? wroteAs.get(now) : undefined;
       const kept = keptOf(before, now);
+      // An emoji for its name, or a tool's rewrite: made from what was there, whatever letters stay.
+      const rewritten = kind === "insertReplacementText" && !!before.trim() && !!now.trim();
       wroteAs.set(before, channelsWritten(p.id));
       // Nothing of what was there is left.
-      if ((back || !kept) && !carries(p.id)) boxEmptied(p.id);
+      if ((back || !(kept || rewritten)) && !carries(p.id)) boxEmptied(p.id);
       if (back) back.forEach((channel) => wroteIn(p.id, channel));
       // Taking words out writes nothing.
       else if (now.trim() && (kept < now.length || !isWritten(p.id))) wroteIn(p.id);
