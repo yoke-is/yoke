@@ -52,13 +52,16 @@ pub enum Ask {
         #[serde(default)]
         url: Option<String>,
     },
-    /// Rename an item, and with `words` replace a text item's words with the bytes that follow.
+    /// Rename an item, set its labels, and with `words` replace a text item's words with the bytes that follow.
     Edit {
         item: String,
         #[serde(default)]
         title: Option<String>,
         #[serde(default)]
         words: bool,
+        /// Left out when unused: an older host refuses a field it doesn't know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        labels: Option<Vec<String>>,
         #[serde(default)]
         expected: crate::library::EditVersion,
     },
@@ -251,13 +254,16 @@ pub fn memory_for_guest(
 /// can't read the ask at all, which its parser's own words would only confuse.
 pub fn memory_refusal(error: String) -> String {
     // Hosts from before Memory was shared answer with this same literal.
-    if error
-        .get(..NOT_AN_ASK.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK))
-    {
+    if unread_ask(&error) {
         return MEMORY_HOST_UPDATE.into();
     }
     error
+}
+
+fn unread_ask(error: &str) -> bool {
+    error
+        .get(..NOT_AN_ASK.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK))
 }
 
 /// How the host's app starts its answer to a header it can't read as an [`Ask`].
@@ -266,6 +272,18 @@ pub const NOT_AN_ASK: &str = "not a Library ask";
 /// What an Owner's window says when the host's Yoke predates sharing Memory.
 pub const MEMORY_HOST_UPDATE: &str =
     "The host's Yoke needs an update before it can share the project's Memory.";
+
+/// What an Owner's or Team lead's window says when the host's Yoke predates labels.
+pub const LABELS_HOST_UPDATE: &str =
+    "The host's Yoke needs an update before an item's labels can change.";
+
+/// The host's refusal of an edit that sets labels, in words that say what to do.
+pub fn labels_refusal(error: String) -> String {
+    if unread_ask(&error) {
+        return LABELS_HOST_UPDATE.into();
+    }
+    error
+}
 
 /// A fresh request id.
 pub fn new_req() -> String {
@@ -777,6 +795,8 @@ mod tests {
             room_adder: None,
             lead_edit: false,
             card: None,
+            labels: vec![],
+            sketch: false,
         };
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());

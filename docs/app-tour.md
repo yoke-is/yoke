@@ -16,6 +16,8 @@ Follow tasks, owners and progress together.
 
 ## Library
 
+Every item shows its labels. Yoke labels sketches, images and HTML files by itself. Choose the tag on an item to give it labels of your own, separated by commas. Choose a label, or **Labels** beside the views, to show only the items that have it. With several chosen, an item must have them all. The host, and an invited Owner, can also rename a label there or take it off every item, and Undo puts it back.
+
 Normal and Expanded Library cards show images and the first page of PDFs. Yoke draws the thumbnails on the Mac where the files are kept. For a file added through a shared room or with no recorded origin, choose **Preview** on that Mac to show it.
 
 ## Memory

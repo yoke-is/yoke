@@ -5458,7 +5458,13 @@ async fn library_change_in_room(
 ) -> R<library::Shown> {
     let g = Arc::clone(g.inner());
     blocking(b, move |_| {
-        from_room(g.library(&id, &ask, &payload).and_then(|r| match r {
+        let answer = g.library(&id, &ask, &payload).map_err(|e| match &ask {
+            library_room::Ask::Edit {
+                labels: Some(_), ..
+            } => library_room::labels_refusal(e),
+            _ => e,
+        });
+        from_room(answer.and_then(|r| match r {
             (library_room::Reply::Changed { item }, _) => Ok(item.shown(false)),
             _ => Err(library_room::OTHER_REPLY.into()),
         }))
@@ -5481,7 +5487,7 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
     .await
 }
 
-/// Rename an item, and for a text item replace its words. A guest's goes to the host's app.
+/// Rename an item, set its labels, and for a text item replace its words. A guest's goes to the host's app.
 #[tauri::command]
 async fn library_edit(
     b: State<'_, Bridge>,
@@ -5497,6 +5503,7 @@ async fn library_edit(
             item,
             title: change.title,
             words,
+            labels: change.labels,
             expected: change.expected,
         };
         return library_change_in_room(&b, &g, id, ask, payload).await;

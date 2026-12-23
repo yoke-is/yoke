@@ -275,7 +275,7 @@ it("adds a snapshot of the sketch to the Library under its name, attaching nothi
   fail=false;draw();await press();
   const added=call.mock.calls.filter(([cmd])=>cmd==="library_add");
   expect(added).toHaveLength(2);
-  expect(added[1][1]).toEqual({id:"p",item:{kind:"file",title:"Move example.com.png",mime:"image/png",data:"cGljdHVyZQ=="}});
+  expect(added[1][1]).toEqual({id:"p",item:{kind:"file",title:"Move example.com.png",mime:"image/png; yoke=sketch",data:"cGljdHVyZQ=="}});
   expect(document.querySelector(".inline-sketch")).not.toBeNull();
   expect(call.mock.calls.some(([cmd])=>cmd==="chat_attach"||cmd==="drawing_save")).toBe(false);
  }finally{at.resetAttachments();}

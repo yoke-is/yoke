@@ -24,11 +24,15 @@ export interface LibraryItem {
   lead_edit?: boolean;
   /** The task or epic it was added on, by its tracker id. */
   card?: string;
+  /** The labels people gave it; those Yoke gives by itself come from `autoLabels`. */
+  labels?: string[];
+  /** A picture of a sketch drawn in Yoke. Older items may omit it. */
+  sketch?: boolean;
   added_by: string;
   added_at: number;
 }
 
-export type EditVersion = Pick<Partial<LibraryItem>, "title" | "file">;
+export type EditVersion = Pick<Partial<LibraryItem>, "title" | "file" | "labels">;
 export type UndoEdit = { before: EditVersion; expected: EditVersion };
 
 export type Density = "compact" | "normal" | "expanded";
@@ -72,14 +76,83 @@ export function readDensity(saved: string | null): Density {
   return DENSITIES.some((d) => d.key === saved) ? (saved as Density) : "normal";
 }
 
-/** Items whose title, text, address or card contains every word of `query`, case ignored. A card
+const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** The labels Yoke gives an item by itself, from what it is. A sketch is a picture too. */
+export function autoLabels(i: LibraryItem): string[] {
+  const image = i.kind === "file" && (i.mime.startsWith("image/") || localThumbnailKind(i) === "image");
+  // Before sketches were marked, a sent one was kept under this title.
+  const sketch = i.sketch || (image && i.title === "Sketch");
+  const html = i.kind === "file" && (i.mime === "text/html" || /\.html?$/i.test(i.file ?? ""));
+  return [sketch ? "Sketch" : null, image ? "Image" : null, html ? "HTML" : null].filter((l) => l !== null);
+}
+
+/** All of an item's labels, Yoke's first. One a person gave that Yoke gives too shows once. */
+export function labelsOf(i: LibraryItem): string[] {
+  const auto = autoLabels(i);
+  return [...auto, ...(i.labels ?? []).filter((l) => !auto.some((a) => sameLabel(a, l)))];
+}
+
+export interface LabelCount {
+  name: string;
+  count: number;
+  /** The items a person gave it to: what a rename or a removal changes. */
+  given: LibraryItem[];
+}
+
+/** Every label in use, Yoke's own first, then by name. */
+export function labelCounts(items: readonly LibraryItem[]): LabelCount[] {
+  const all = new Map<string, LabelCount & { auto: boolean }>();
+  for (const i of items) {
+    const auto = autoLabels(i);
+    for (const name of labelsOf(i)) {
+      const key = name.toLowerCase();
+      const at = all.get(key) ?? { name, count: 0, given: [], auto: false };
+      at.count++;
+      if (auto.includes(name)) Object.assign(at, { name, auto: true });
+      if (i.labels?.some((l) => sameLabel(l, name))) at.given.push(i);
+      all.set(key, at);
+    }
+  }
+  return [...all.values()].sort((a, b) => Number(b.auto) - Number(a.auto) || a.name.localeCompare(b.name)).map(({ auto: _, ...l }) => l);
+}
+
+/** The items that have every label in `chosen`. */
+export function withLabels(items: LibraryItem[], chosen: readonly string[]): LibraryItem[] {
+  return items.filter((i) => {
+    const has = labelsOf(i);
+    return chosen.every((c) => has.some((l) => sameLabel(l, c)));
+  });
+}
+
+/** `chosen` with `label` added, or taken out if it was there. */
+export function toggled(chosen: readonly string[], label: string): string[] {
+  const rest = chosen.filter((l) => !sameLabel(l, label));
+  return rest.length < chosen.length ? rest : [...chosen, label];
+}
+
+/** The labels in what someone typed, separated by commas: one of each, spelled as in `known`. */
+export function typedLabels(text: string, known: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const l of text.split(",").map((t) => t.trim()).filter(Boolean)) {
+    if (!out.some((o) => sameLabel(o, l))) out.push(known.find((k) => sameLabel(k, l)) ?? l);
+  }
+  return out;
+}
+
+/** An item's labels with `from` renamed to `to`, or taken off. */
+export function relabelled(labels: readonly string[], from: string, to: string | null): string[] {
+  return typedLabels(labels.map((l) => (sameLabel(l, from) ? to ?? "" : l)).join(","), []);
+}
+
+/** Items whose title, text, address, labels or card contains every word of `query`, case ignored. A card
  *  is found by its id and by `cardName`, the name its pill shows (task-… or epic-…). */
 export function matching(items: LibraryItem[], query: string, cardName: (id: string) => string): LibraryItem[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return items;
   return items.filter((i) => {
     const card = i.card ? `${i.card}\n${cardName(i.card)}` : "";
-    const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}\n${card}`.toLowerCase();
+    const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}\n${labelsOf(i).join("\n")}\n${card}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });
 }

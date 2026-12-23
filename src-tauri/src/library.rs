@@ -28,6 +28,12 @@ pub const REF_TEXT_MAX: usize = 16 * 1024;
 /// as paths, so naming many items can't outgrow a command line.
 pub const REF_TEXT_TOTAL: usize = 48 * 1024;
 const TITLE: usize = 200;
+/// The most labels one item takes, and the longest, in characters.
+const LABELS: usize = 20;
+const LABEL: usize = 40;
+/// What the window adds to a PNG's media type when it is a sketch. A parameter, so a host whose
+/// Yoke doesn't know it still takes the picture.
+const SKETCH_PARAM: &str = "yoke=sketch";
 /// The most items [`Library::agents_brief`] lists, and the most bytes its lines take: it rides
 /// on every message to the project's agents.
 pub const BRIEF_MAX: usize = 50;
@@ -88,6 +94,12 @@ pub struct Item {
     /// labels it with that card. None for an item added in the Library or the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
+    /// The labels people gave it. What Yoke labels by itself (Image, HTML) is read from the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// A picture of a sketch drawn in Yoke. Older entries have no record of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sketch: bool,
 }
 
 /// The member who added a Library item over a room.
@@ -117,6 +129,8 @@ impl Item {
             room_adder: None,
             lead_edit: false,
             card: None,
+            labels: Vec::new(),
+            sketch: false,
         }
     }
 
@@ -146,6 +160,9 @@ impl Item {
     }
 }
 
+/// The [`Artifact::Picture`] source of a sketch sent with a message.
+pub(crate) const SKETCHES: &str = "sketch";
+
 /// An artifact from a successful action on this Mac.
 pub(crate) enum Artifact<'a> {
     Preview {
@@ -154,6 +171,7 @@ pub(crate) enum Artifact<'a> {
     },
     Picture {
         path: &'a Path,
+        /// [`SKETCHES`], or what the picture was taken of.
         source: &'a str,
         title: &'a str,
         limit: u64,
@@ -180,7 +198,7 @@ pub struct NewItem {
     pub card: Option<String>,
 }
 
-/// A change to an item: a new title, and for a text item new words.
+/// A change to an item: a new title, its labels, and for a text item new words.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
@@ -188,6 +206,9 @@ pub struct Edit {
     pub title: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+    /// All the labels people gave it, as they should now be.
+    #[serde(default)]
+    pub labels: Option<Vec<String>>,
     #[serde(default)]
     pub expected: EditVersion,
 }
@@ -198,6 +219,9 @@ pub struct Edit {
 pub struct EditVersion {
     pub title: Option<String>,
     pub file: Option<String>,
+    /// Left out when unused: an older host refuses a field it doesn't know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -535,6 +559,13 @@ impl Library {
                     ));
                 }
                 item.mime = clean_mime(&new.mime);
+                item.sketch = kind == Kind::File
+                    && item.mime == "image/png"
+                    && new
+                        .mime
+                        .split(';')
+                        .skip(1)
+                        .any(|p| p.trim() == SKETCH_PARAM);
                 if item.title.is_empty() {
                     item.title = if kind == Kind::Audio {
                         "Voice recording".into()
@@ -634,6 +665,7 @@ impl Library {
                 }
                 let mut item = Item::new(Kind::File, title, by, now, false);
                 item.mime = "image/png".into();
+                item.sketch = source == SKETCHES;
                 (item, bytes)
             }
         };
@@ -981,10 +1013,18 @@ impl Library {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let sketch = title
+            .strip_prefix("Sketch-")
+            .and_then(|t| t.strip_suffix(".png"))
+            .is_some_and(|id| ulid::Ulid::from_string(id).is_ok());
         self.add(
             NewItem {
                 kind: Some(Kind::File),
-                mime: mime_of(&title).into(),
+                mime: if sketch {
+                    format!("image/png; {SKETCH_PARAM}")
+                } else {
+                    mime_of(&title).into()
+                },
                 title,
                 data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
                 ..Default::default()
@@ -994,7 +1034,8 @@ impl Library {
         )
     }
 
-    /// Renames an item, and for a text item replaces its words; either can be left as it is.
+    /// Renames an item, sets its labels, and for a text item replaces its words; each can be left
+    /// as it is.
     /// The replaced words stay on disk for [`KEEP_REMOVED_MS`] so Undo can point back to them.
     pub fn edit(&self, item: &str, change: Edit, by: &str, now: u64) -> io::Result<Item> {
         self.edit_item(item, change, by, now, false, None)
@@ -1033,7 +1074,8 @@ impl Library {
         let (change, restore_file, op) = if let Some(UndoEdit { before, expected }) = undo {
             if before.title.is_some() != expected.title.is_some()
                 || before.file.is_some() != expected.file.is_some()
-                || (before.title.is_none() && before.file.is_none())
+                || before.labels.is_some() != expected.labels.is_some()
+                || (before.title.is_none() && before.file.is_none() && before.labels.is_none())
             {
                 return Err(invalid("That edit can't be undone."));
             }
@@ -1041,6 +1083,7 @@ impl Library {
                 Edit {
                     title: before.title,
                     text: None,
+                    labels: before.labels,
                     expected,
                 },
                 before.file,
@@ -1054,6 +1097,7 @@ impl Library {
             Some(t) => Some(clip(t.trim(), TITLE)),
             None => None,
         };
+        let labels = change.labels.map(clean_labels).transpose()?;
         if let Some(text) = &change.text {
             if text.trim().is_empty() {
                 return Err(invalid("A text item needs some words; remove it instead."));
@@ -1077,6 +1121,7 @@ impl Library {
             || expected
                 .file
                 .is_some_and(|f| before.file.as_ref() != Some(&f))
+            || expected.labels.is_some_and(|l| l != before.labels)
         {
             return Err(invalid(
                 "This item has changed. Open it again to see the latest version.",
@@ -1110,6 +1155,11 @@ impl Library {
             None
         };
         let mut next = before.clone();
+        // Agents never read the labels, so they don't change whose words the item holds.
+        next.host_added &= !from_room || (title.is_none() && words.is_none());
+        if let Some(labels) = labels {
+            next.labels = labels;
+        }
         if let Some((file, text)) = words {
             if let Some(file) = next.file.replace(file) {
                 index.replaced.push(Replaced {
@@ -1129,7 +1179,6 @@ impl Library {
             // only a typed title stays typed.
             next.titled &= op == "edit";
         }
-        next.host_added &= !from_room;
         index.items[at] = next.clone();
         if let Err(e) = self.write_change(index, now, by, op, &before) {
             if wrote_file {
@@ -1187,6 +1236,9 @@ impl Library {
         let mut line = serde_json::json!({ "at": at, "by": by, "op": op, "item": before.id, "title": before.title });
         if let Some(f) = &before.file {
             line["file"] = f.as_str().into();
+        }
+        if !before.labels.is_empty() {
+            line["labels"] = before.labels.clone().into();
         }
         let mut log = fs::OpenOptions::new()
             .create(true)
@@ -1381,6 +1433,32 @@ fn first_line(s: &str) -> &str {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("")
+}
+
+/// Labels as they are kept: trimmed, and one of each name, case ignored.
+fn clean_labels(labels: Vec<String>) -> io::Result<Vec<String>> {
+    let mut kept: Vec<String> = Vec::new();
+    for label in &labels {
+        let label = label.trim();
+        if label.is_empty() || label.contains(',') || label.chars().any(char::is_control) {
+            return Err(invalid("A label needs a name, without a comma."));
+        }
+        if label.chars().count() > LABEL {
+            return Err(invalid(format!(
+                "A label takes {LABEL} characters at most."
+            )));
+        }
+        if !kept
+            .iter()
+            .any(|k| k.to_lowercase() == label.to_lowercase())
+        {
+            kept.push(label.into());
+        }
+    }
+    if kept.len() > LABELS {
+        return Err(invalid(format!("An item takes {LABELS} labels at most.")));
+    }
+    Ok(kept)
 }
 
 /// A tracker id as a card names it (`yoke-qgycs.2`): short, and only letters, digits, `-`, `.`
@@ -2702,12 +2780,12 @@ mod tests {
         .unwrap();
         let undo = UndoEdit {
             before: EditVersion {
-                title: None,
                 file: note.file.clone(),
+                ..Default::default()
             },
             expected: EditVersion {
-                title: None,
                 file: edited.file,
+                ..Default::default()
             },
         };
         let back = l.undo_edit(&note.id, undo.clone(), "Ana", 4, true).unwrap();
@@ -2721,7 +2799,7 @@ mod tests {
             title: Some("Old draft".into()),
             expected: EditVersion {
                 title: Some("Meeting".into()),
-                file: None,
+                ..EditVersion::default()
             },
             ..Edit::default()
         };
@@ -3157,7 +3235,7 @@ mod tests {
                     text: Some("different text".into()),
                     expected: EditVersion {
                         file: pasted.file.clone(),
-                        title: None,
+                        ..EditVersion::default()
                     },
                     ..Edit::default()
                 },
@@ -3361,5 +3439,115 @@ mod tests {
         assert!(!lib("01EMPTY").exists());
         assert!(lib("01OTHER").join("notes.md").exists());
         assert!(held(store, "../library").is_err());
+    }
+
+    fn label(labels: &[&str], expected: &[&str]) -> Edit {
+        let list = |l: &[&str]| Some(l.iter().map(|l| l.to_string()).collect());
+        Edit {
+            labels: list(labels),
+            expected: EditVersion {
+                labels: list(expected),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn labels_are_kept_once_each_and_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = Library::of(dir.path(), "p").unwrap();
+        let note = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    text: Some("notes".into()),
+                    ..Default::default()
+                },
+                "AD",
+                1,
+            )
+            .unwrap();
+        assert!(note.labels.is_empty());
+        let on = l
+            .edit(&note.id, label(&[" Launch ", "launch", "Q1"], &[]), "AD", 2)
+            .unwrap();
+        assert_eq!(on.labels, ["Launch", "Q1"]);
+        assert_eq!(
+            (&on.title, on.file.as_ref()),
+            (&note.title, note.file.as_ref())
+        );
+        // Someone who hasn't seen those labels can't write over them.
+        let stale = l
+            .edit(&note.id, label(&["Mine"], &[]), "AD", 3)
+            .unwrap_err();
+        assert!(stale.to_string().contains("has changed"), "{stale}");
+        let long = "x".repeat(LABEL + 1);
+        for bad in ["", " ", "a, b", "a\nb", long.as_str()] {
+            let e = l.edit(&note.id, label(&[bad], &["Launch", "Q1"]), "AD", 3);
+            assert!(e.is_err(), "{bad:?}");
+        }
+        let many: Vec<String> = (0..=LABELS).map(|n| n.to_string()).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(l
+            .edit(&note.id, label(&many, &["Launch", "Q1"]), "AD", 3)
+            .is_err());
+        let undo = UndoEdit {
+            before: label(&[], &[]).expected,
+            expected: label(&[], &["Launch", "Q1"]).expected,
+        };
+        let back = l.undo_edit(&note.id, undo, "AD", 4, false).unwrap();
+        assert_eq!(back, note);
+        let log = fs::read_to_string(l.dir.join("changes.jsonl")).unwrap();
+        assert!(log
+            .lines()
+            .last()
+            .unwrap()
+            .contains(r#""labels":["Launch","Q1"]"#));
+    }
+
+    #[test]
+    fn an_older_host_gets_no_field_it_would_refuse() {
+        let ask = crate::library_room::Ask::Edit {
+            item: "x".into(),
+            title: Some("T".into()),
+            words: false,
+            labels: None,
+            expected: EditVersion::default(),
+        };
+        let sent = serde_json::to_string(&ask).unwrap();
+        assert!(!sent.contains("labels"), "{sent}");
+    }
+
+    #[test]
+    fn a_sketch_is_marked_however_it_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = Library::of(dir.path(), "p").unwrap();
+        let add = |mime: &str| {
+            let new = NewItem {
+                kind: Some(Kind::File),
+                title: "Feedback.png".into(),
+                mime: mime.into(),
+                data: Some("aGk=".into()),
+                ..Default::default()
+            };
+            l.add(new, "AD", 1).unwrap()
+        };
+        let sketch = add("image/png; yoke=sketch");
+        assert_eq!((sketch.sketch, sketch.mime.as_str()), (true, "image/png"));
+        assert!(!add("image/png").sketch);
+        assert!(!add("text/html; yoke=sketch").sketch);
+
+        // One kept from the message it was attached to, by the name Yoke gave it there.
+        let name = format!("Sketch-{}.png", crate::store::new_id());
+        for (name, sketch) in [(name.as_str(), true), ("Sketch-of-mine.png", false)] {
+            let path = dir.path().join(name);
+            fs::write(&path, b"png").unwrap();
+            let path = path.to_str().unwrap();
+            let body = format!("look\n\nAttached:\n- {path}");
+            let events = [sent("m1", &body, crate::chat::Role::Host)];
+            let item = l.add_attachment(&events, "m1", path, "AD", 2).unwrap();
+            assert_eq!((item.sketch, item.mime.as_str()), (sketch, "image/png"));
+        }
     }
 }

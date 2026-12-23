@@ -22,7 +22,8 @@ const demoId = (n: number) => `01JFDEMQ${String(n).padStart(18, "0")}`;
 const b64 = (text: string) => btoa(unescape(encodeURIComponent(text)));
 
 function checkVersion(item: LibraryItem, version: EditVersion) {
-  if ((version.title !== undefined && item.title !== version.title) || (version.file !== undefined && item.file !== version.file)) {
+  if ((version.title !== undefined && item.title !== version.title) || (version.file !== undefined && item.file !== version.file)
+    || (version.labels !== undefined && version.labels.join() !== (item.labels ?? []).join())) {
     throw { kind: "invalid", message: "This item has changed. Open it again to see the latest version." };
   }
 }
@@ -138,7 +139,7 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
       } else {
         const size = Math.floor(((n.data ?? "").length * 3) / 4);
         const extension = /\.[a-z0-9]{1,8}$/i.exec(n.title ?? "")?.[0].toLowerCase() ?? "";
-        s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: `${itemId}${extension}` }, data: n.data };
+        s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: `${itemId}${extension}`, ...(/;\s*yoke=sketch$/.test(n.mime ?? "") ? { sketch: true } : {}) }, data: n.data };
       }
       shelf.push(s);
       if (g) adders.set(itemId, g.access === "owner" ? "owner" : "member");
@@ -178,8 +179,9 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     case "library_edit": {
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s) throw { kind: "invalid", message: "no Library item" };
-      const change = a.change as { title?: string; text?: string; expected: EditVersion };
+      const change = a.change as { title?: string; text?: string; labels?: string[]; expected: EditVersion };
       checkVersion(s.item, change.expected);
+      if (change.labels) s.item = { ...s.item, labels: change.labels };
       if (change.title !== undefined) {
         if (!change.title.trim()) throw { kind: "invalid", message: "Give it a title." };
         s.item = { ...s.item, title: change.title.trim().slice(0, 200) };
@@ -214,6 +216,7 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
           s.item = { ...s.item, file: before.file, excerpt: old.item.excerpt, size: old.item.size };
           s.data = old.data;
         }
+        if (before.labels) s.item = { ...s.item, labels: before.labels };
         if (before.title !== undefined) s.item = { ...s.item, title: before.title };
         return s.item;
       }

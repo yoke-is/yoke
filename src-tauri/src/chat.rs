@@ -1669,10 +1669,10 @@ impl Threads {
         if confirmed && author.role == Role::Host {
             let store = bridge.store();
             for path in crate::sketch::sent_pictures(store.dir(), sketches) {
-                use crate::library::{Artifact, Library};
+                use crate::library::{Artifact, Library, SKETCHES};
                 let picture = Artifact::Picture {
                     path: &path,
-                    source: "sketch",
+                    source: SKETCHES,
                     title: "Sketch",
                     limit: crate::capture::MAX_DRAWING as u64,
                 };
@@ -3485,6 +3485,7 @@ mod tests {
         let items = library.list().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].added_by, host.name);
+        assert!(items[0].sketch);
         assert_eq!(
             library.bytes(&items[0].id).unwrap(),
             ("image/png".into(), png.to_vec())
