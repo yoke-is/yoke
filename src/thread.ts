@@ -94,7 +94,7 @@ export type ChatEvent =
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
-  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; author?: Author };
+  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -132,6 +132,8 @@ export interface Turn {
   answered: boolean;
   /** A front desk handoff has an outcome. The desk is no longer working this turn. */
   handedOff?: boolean;
+  /** When a researcher's findings came for a message the lead handed it: the lead answers from then. */
+  foundAt?: number;
   /** Set for a message to a bot (its alias); `to` is then empty. */
   bot?: string;
   /** Set for a message to one of `to`'s cooks (its kitchen name); `label` is how it's shown. */
@@ -149,8 +151,9 @@ export interface Turn {
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
   interrupted?: boolean;
-  /** The latest time someone asked again for an answer, and whether the words went again. */
-  askedAgain?: { at: number; resent: boolean };
+  /** The latest time someone asked again for an answer, and whether the words went again.
+   *  `retry`: Yoke asked on its own, and this was its retry number, from 1. */
+  askedAgain?: { at: number; resent: boolean; retry?: number };
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -175,7 +178,7 @@ export function authorPlace(a: Author): string {
 /**
  * The message `mine` waits behind, only when the thread shows it is ahead in the same agent's
  * line (an agent takes its tickets in order): the earliest one someone else sent that agent
- * before it that is still open. Not one handed off, one past the 10 minutes the thread calls
+ * before it that is still open. Not one handed off, or handed back since, one past the 10 minutes the thread calls
  * slow, one that needs no answer (`answerless`, such as a reaction), or one the agent moved past
  * by answering a later message. A message whose agent isn't known yet (`to` unset, as one still
  * in the outbox) waits behind nobody Yoke can name.
@@ -185,7 +188,7 @@ export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: 
   const sameAgent = (t: Turn) => !t.bot && !t.posted && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
   const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
   return before.find((t, i) =>
-    !t.answered && !t.cancelled && !t.handedOff && !isMine(t, viewer) && now - t.at < SLOW_MS
+    !t.answered && !t.cancelled && !t.handedOff && (t.foundAt ?? 0) <= mine.at && !isMine(t, viewer) && now - Math.max(t.at, t.foundAt ?? 0) < SLOW_MS
     && !before.slice(i + 1).some((later) => later.answered && !later.steered && !later.interrupted),
   ) ?? null;
 }
@@ -250,7 +253,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
     if (e.type === "asked_again") {
       const asked = byId.get(e.id);
-      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent };
+      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
       continue;
     }
     if (e.type === "cancelled") {
@@ -271,6 +274,8 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     } else {
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}) }));
       t.answered ||= e.is_final;
+      // A researcher's findings on what the lead handed it: the message waits for the lead again.
+      if (e.from && !e.is_final) [t.handedOff, t.foundAt] = [false, e.at];
     }
   }
   // Progress notes in order, the answer last.
@@ -308,15 +313,19 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
+/** How many times Yoke asks again on its own for an unanswered message (`RETRY_MINUTES` in
+ *  src-tauri/src/chat/ask_again.rs). */
+export const AUTO_RETRIES = 6;
+
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
   return now - waitingSince(t) >= SLOW_MS ? "slow" : "working";
 }
 
-/** When the turn's current wait began: when it was sent, or last asked again. */
+/** When the turn's current wait began: when it was sent, last asked again, or handed back with findings. */
 export function waitingSince(t: Turn): number {
-  return Math.max(t.at, t.askedAgain?.at ?? 0);
+  return Math.max(t.at, t.askedAgain?.at ?? 0, t.foundAt ?? 0);
 }
 
 /** Past this, an unanswered message no longer counts as waiting: Yoke stops polling for its reply long before. */
@@ -554,13 +563,16 @@ function mentionSource(text: string): string {
 /** The recipient handles written outside code and quoted lines, as `mentionKey`s. Where a
  *  mention could mean more than one handle, `knows` picks the longest it knows. */
 export function authoredMentions(text: string, knows?: (key: string) => boolean): string[] {
+  // Most messages of a long thread mention no one, and masking their code and quotes is the slow part.
+  if (!text.includes("@")) return [];
   return mentionsIn(mentionSource(text), knows).map((m) => mentionKey(m.handle));
 }
 
 /** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat.
  *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
  *  one a person answers to is theirs. With no @-mention, a message that speaks to one of `here`'s
- *  agents by plain name (`addressedCook`), or answers `answering` (`answeredCook`), goes to that agent. */
+ *  agents by plain name (`addressedCook`), a researcher aside, or answers `answering`
+ *  (`answeredCook`), goes to that agent. */
 export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Routes {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
   const lead = mentionKey(leadingMention(text)?.[1] ?? "");
@@ -586,7 +598,7 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
   }
   if (targets.length) return targets;
   const local = cooksFor?.(here) ?? [];
-  const named = addressedCook(text, local) ?? local.find((c) => mentionKey(c.name) === mentionKey(answering ?? ""));
+  const named = addressedCook(text, local.filter((c) => !c.researcher)) ?? local.find((c) => mentionKey(c.name) === mentionKey(answering ?? ""));
   return named
     ? [{ kind: "cook", project: here.id, cook: named.name, label: named.label, body: text }]
     : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
@@ -653,6 +665,8 @@ export function saysSomething(body: string): boolean {
 export interface Cook {
   name: string;
   label: string;
+  /** It looks into things for the lead, and gets the person's message only when @-mentioned. */
+  researcher?: boolean;
 }
 
 /** `cooks` as @-mention handles in `project`, for autocomplete and highlighting. */
@@ -1276,7 +1290,8 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
     if (n > 0) have.set(eventKey(e), n - 1);
     return n === 0;
   });
-  const thread = [...polled, ...extra];
+  // The same array when nothing is added: what was worked out of it (`kept`) then serves the inbox too.
+  const thread = extra.length ? [...polled, ...extra] : polled;
   return { thread, grew: thread.length !== shown.length };
 }
 

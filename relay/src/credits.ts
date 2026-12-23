@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { SparkleBudget, MEMORY_UNITS_PER_SECOND, MEMORY_LEASE_MS, type Lease } from "./sparkleBudget";
 import type { SparkleEnv } from "./sparkle";
+import { catalogId, setUpMoments, type Setup } from "./sparkleMoments";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS } from "./deploy";
 import { creditAccount } from "./creditAccount";
@@ -31,6 +32,9 @@ type SpeechLease = {
   operation: string; reservation: string; day: string; input_chars: number; billable_chars: number;
   units_per_char: number; delivered_chars: number; expires: number;
 };
+/** The catalog last put in `organization`; with `retry`, it isn't all there and is tried again then. */
+type MomentSetup = { catalog: string; organization: string; retry?: number };
+const MOMENTS_RETRY_MS = 10 * 60_000;
 const SPEECH_DAILY_CHARS = 20_000;
 const SPEECH_LEASE_MS = 60_000;
 
@@ -45,6 +49,7 @@ function measuredCost(meter: MeterState, used: number) {
  * Only trusted Worker code calls debit over RPC; there is no client-facing write endpoint. */
 export class CreditAccount extends DurableObject {
   private budgetEnv: Cloudflare.Env & SparkleEnv;
+  private momentSetup: Promise<void> | undefined;
   constructor(ctx: DurableObjectState, env: Cloudflare.Env & SparkleEnv) {
     super(ctx, env);
     this.budgetEnv = env;
@@ -157,6 +162,35 @@ export class CreditAccount extends DurableObject {
         return { error: "memory_unavailable" };
       }
     });
+  }
+
+  /** Puts Yoke's moments in this person's Sparkle organization, once per catalog. It never fails the
+   * read it runs ahead of. Past `deadline` it only revokes the key it made. Outside `exclusive`, whose 30 s
+   * gate is too short for a first run's two dozen requests. */
+  async setUpMoments(user: string, deadline: number): Promise<void> {
+    await (this.momentSetup ??= this.runMomentSetup(user, deadline).finally(() => { this.momentSetup = undefined; }));
+  }
+
+  private async runMomentSetup(user: string, deadline: number) {
+    const current = async () => (await this.ctx.storage.get<MeterState>("memory_meter"))?.organization;
+    const organization = await current();
+    const catalog = await catalogId();
+    const last = await this.ctx.storage.get<MomentSetup>("memory_moments");
+    if (!organization || Date.now() >= deadline
+      || (last?.catalog === catalog && last.organization === organization && !(last.retry && last.retry <= Date.now()))) return;
+    const dryRun = this.budgetEnv.SPARKLE_MOMENTS === "dry-run";
+    let setup: Setup | { stopped: string };
+    try {
+      const upstream = new SparkleBudget(this.budgetEnv, user);
+      const key = await upstream.momentsKey(!dryRun);
+      try { setup = await setUpMoments(upstream.base, key.raw_key, deadline, dryRun); }
+      finally { await upstream.revokeKey(key.key_id).catch(() => {}); }
+    } catch (e) { setup = { stopped: (e as Error).message }; }
+    console.log("memory moments", JSON.stringify({ ...(dryRun ? { dry_run: true } : {}), ...setup }));
+    // Deleting the organization meanwhile deletes this record too, so don't write it back.
+    if (dryRun || await current() !== organization) return;
+    await this.ctx.storage.put<MomentSetup>("memory_moments", { catalog, organization,
+      ...(setup.stopped ? { retry: Date.now() + MOMENTS_RETRY_MS } : {}) });
   }
 
   private async closeMemoryLease(lease: Lease) {
@@ -308,7 +342,7 @@ export class CreditAccount extends DurableObject {
     // A fresh organization starts a new usage epoch. Keep the historical credit receipts;
     // deleting transcripts/member must never turn historical consumption into a refund.
     await this.ctx.storage.transaction(async (tx) => {
-      await tx.delete(["memory_meter", "memory_lease", "memory_purging"]);
+      await tx.delete(["memory_meter", "memory_lease", "memory_purging", "memory_moments"]);
       await tx.deleteAlarm();
     });
   }

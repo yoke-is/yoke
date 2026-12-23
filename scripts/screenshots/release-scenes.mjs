@@ -1408,16 +1408,16 @@ export const SCENES = {
     },
   },
   'project-menu': {
-    alt: 'The sidebar’s project menu, open, with every project and New project',
+    alt: 'The sidebar’s project menu, open, with Add project at the top and every project',
     steps: [
       { text: 'Click the project’s name to switch to another.', at: 'nav.side button.project-switch' },
-      { text: 'Make a new project here.', at: 'nav.side .project-menu button.new-project' },
+      { text: 'Add a project here.', at: 'nav.side .project-menu .add-proj' },
       { text: 'Search is up here now, or press ⌘K.', at: 'nav.side button[aria-label="Search"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       await page.locator('nav.side button.project-switch').click();
-      await page.locator('nav.side .project-menu button.new-project').waitFor();
+      await page.locator('nav.side .project-menu .add-proj').waitFor();
       return { selector: '.window', pad: 0 };
     },
   },
@@ -1506,23 +1506,6 @@ export const SCENES = {
       await page.locator('.board-filter-menu .filter-item[data-value="high"]').click();
       await page.locator('.filter-menu-wrap[data-filter="risk"] .facet-clear').waitFor();
       return { selector: '.window', pad: 0 };
-    },
-  },
-  'connect-linear': {
-    alt: 'Connecting a project’s Board to Linear, with the project or team to show',
-    steps: [
-      { text: 'Paste a Linear personal API key. It’s kept in this Mac’s Keychain.', at: '.linear-form input[type="password"]' },
-      { text: 'Choose one project, or a whole team.', at: '.linear-form select' },
-      { text: 'Your Beads tasks stay, and you can switch back.', at: '.linear-form .help' },
-    ],
-    run: async ({ page }) => {
-      await view(page, 'board');
-      await page.locator('.board-tracker').getByRole('button', { name: 'Connect Linear' }).click();
-      const form = page.locator('.linear-form');
-      await form.locator('input[type="password"]').fill('demo');
-      await form.getByRole('button', { name: 'Load teams and projects' }).click();
-      await form.locator('select').waitFor();
-      return { selector: '.dialog:has(.linear-form)', pad: 24 };
     },
   },
   'local-web': {
