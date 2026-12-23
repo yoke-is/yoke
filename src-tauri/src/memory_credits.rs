@@ -5,6 +5,7 @@ use serde::Deserialize;
 use std::time::{Duration, Instant};
 
 const UNAVAILABLE: &str = "Memory is paused. Check your credits and try again shortly.";
+const NO_CREDITS: &str = "Memory is paused: you're out of Yoke credits. What it found stays here, and it starts again when you have credits.";
 
 #[derive(Deserialize)]
 struct Allowance {
@@ -63,12 +64,27 @@ fn request(
         .post(&url)
         .set("Authorization", &format!("Bearer {token}"))
         .send_json(serde_json::json!({ "operation": operation, "seconds": seconds }))
-        .map_err(|_| UNAVAILABLE.to_string())?;
+        .map_err(|e| refusal(e).to_string())?;
     if response.status() != 200 {
         return Err(UNAVAILABLE.into());
     }
     serde_json::from_reader(std::io::Read::take(response.into_reader(), 128 * 1024))
         .map_err(|_| UNAVAILABLE.to_string())
+}
+
+/// Why the relay gave no allowance, as the person can act on it.
+fn refusal(e: ureq::Error) -> &'static str {
+    #[derive(Deserialize)]
+    struct Body {
+        error: String,
+    }
+    let ureq::Error::Status(409, response) = e else {
+        return UNAVAILABLE;
+    };
+    match serde_json::from_reader(std::io::Read::take(response.into_reader(), 4096)) {
+        Ok(Body { error }) if error == "insufficient_credits" => NO_CREDITS,
+        _ => UNAVAILABLE,
+    }
 }
 
 pub struct Funded<'a> {
@@ -377,24 +393,36 @@ mod tests {
 
     #[test]
     fn a_relay_that_issues_no_funded_key_pauses_memory_after_one_ask() {
-        for (status, body) in [
+        for (status, body, says) in [
             (
                 "503 Service Unavailable",
                 r#"{"error":"memory_not_configured"}"#,
+                UNAVAILABLE,
             ),
-            ("404 Not Found", r#"{"error":"not_found"}"#),
+            ("404 Not Found", r#"{"error":"not_found"}"#, UNAVAILABLE),
+            (
+                "409 Conflict",
+                r#"{"error":"insufficient_credits"}"#,
+                "Memory is paused: you're out of Yoke credits. What it found stays here, and it starts again when you have credits.",
+            ),
+            (
+                "409 Conflict",
+                r#"{"error":"operation_closed"}"#,
+                UNAVAILABLE,
+            ),
             // An older relay's answer.
             (
                 "200 OK",
                 r#"{"key":"spk_live_member","organization_id":"org_1"}"#,
+                UNAVAILABLE,
             ),
         ] {
             let on = || true;
             let (base, authorize_hits) = relay_answering(status, body);
             let funded = Funded::authorize_at(base, signed_in(), 10, &on);
             assert!(
-                matches!(funded, Err(message) if message == UNAVAILABLE),
-                "{status}"
+                matches!(funded, Err(message) if message == says),
+                "{status} {body}"
             );
             assert_eq!(authorize_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         }
