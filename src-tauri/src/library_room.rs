@@ -140,7 +140,8 @@ impl Reply {
             }
             Reply::Memory { moments } => {
                 for moment in moments {
-                    moment.library_item = None;
+                    (moment.library_item, moment.library_file) = (None, None);
+                    moment.source = None;
                 }
             }
             _ => {}
@@ -226,7 +227,8 @@ pub struct MemorySources {
     /// When this sharing began (`Room::shared_from`): what was said before stays with Owners.
     /// None when that isn't known.
     pub since: Option<usize>,
-    /// The Library's items, by id, which everyone let in can read.
+    /// The files of the Library's items, which everyone let in can read. An item's earlier words
+    /// were in another file.
     pub library: std::collections::BTreeSet<String>,
     /// Whether they are an Owner, who also reads what was found before this sharing began, and
     /// what has no known source.
@@ -244,7 +246,10 @@ impl MemorySources {
                     || (self.since.is_some_and(|since| source.since >= since)
                         && (*private || !source.private))
             }
-            (None, Some(item)) => self.unknown || self.library.contains(item),
+            (None, Some(_)) => {
+                self.unknown
+                    || (m.library_file.as_ref()).is_some_and(|file| self.library.contains(file))
+            }
             (None, None) => self.unknown,
         }
     }
@@ -274,7 +279,7 @@ pub fn memory_for_guest(
         .filter(|m| !hidden.iter().any(|h| m.is_from(h)))
         .filter(|m| sources.has(m))
         .map(|mut m| {
-            m.library_item = None;
+            (m.library_item, m.library_file) = (None, None);
             m.source = None;
             m
         })

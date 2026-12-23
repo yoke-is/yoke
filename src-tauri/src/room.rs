@@ -3628,7 +3628,7 @@ impl HostRoom {
                 let sources = crate::library_room::MemorySources {
                     channels: open.map(|c| (c.id.clone(), c.people.is_some())).collect(),
                     since: self.room.shared_from,
-                    library: items.into_iter().map(|i| i.id).collect(),
+                    library: items.into_iter().filter_map(|i| i.file).collect(),
                     unknown: owner,
                 };
                 let moments =
@@ -10190,6 +10190,7 @@ pub(crate) mod tests {
                 for m in &moments {
                     // Neither a channel's id nor a Library item's leaves the host's Mac.
                     assert_eq!((&m.source, &m.library_item), (&None, &None), "{}", m.id);
+                    assert_eq!(m.library_file, None, "{}", m.id);
                 }
                 moments.into_iter().map(|m| m.id).collect()
             }
@@ -10332,9 +10333,10 @@ pub(crate) mod tests {
     fn a_find_with_no_known_source_goes_to_an_owner_alone() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = host_with_memory(dir.path());
-        let from_library = |id: &str, item: &str| {
+        let from_library = |id: &str, item: &str, file: Option<&str>| {
             let mut m = find_from(id, None, None);
             m["library_item"] = item.into();
+            m["library_file"] = file.into();
             m
         };
         let note = crate::library::NewItem {
@@ -10352,13 +10354,28 @@ pub(crate) mod tests {
             find_from("before", Some("s1"), None),
             find_from("untraced", None, None),
             find_from("an-agents-session", Some("session-1"), None),
-            from_library("library", &item.id),
-            from_library("library-item-gone", "lib-gone"),
+            from_library("library", &item.id, item.file.as_deref()),
+            // From before the file was kept: whether the item still says it isn't known.
+            from_library("library-before", &item.id, None),
+            from_library("library-item-gone", "lib-gone", Some("lib-gone.txt")),
         ];
         write_finds(&h, dir.path(), &finds);
         assert_eq!(finds_for(&mut h, RoomRole::Owner).len(), finds.len());
         for role in NOT_OWNERS {
             assert_eq!(finds_for(&mut h, role), ["library"], "{role:?}");
+        }
+        // Once its words are changed, what was found in the earlier ones isn't theirs to read.
+        let change = crate::library::Edit {
+            text: Some("The sensitive part is gone".into()),
+            ..Default::default()
+        };
+        crate::library::Library::of(dir.path(), &h.room.project)
+            .unwrap()
+            .edit(&item.id, change, "Dan", 2)
+            .unwrap();
+        assert_eq!(finds_for(&mut h, RoomRole::Owner).len(), finds.len());
+        for role in NOT_OWNERS {
+            assert_eq!(finds_for(&mut h, role), Vec::<String>::new(), "{role:?}");
         }
     }
 
@@ -10448,7 +10465,7 @@ pub(crate) mod tests {
 
     /// Opening a private channel to everyone never hands out what was said while it was private.
     #[test]
-    fn what_was_said_while_a_channel_was_private_stays_its_peoples_once_it_is_opened() {
+    fn what_was_said_while_a_channel_was_private_reaches_no_member_once_it_is_opened() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = host_with_memory(dir.path());
         h.me = Some("host".into());
@@ -10467,23 +10484,36 @@ pub(crate) mod tests {
                 .unwrap()
             })
             .collect();
+        let open = || {
+            crate::channels::set_people(dir.path(), &project, &channel, None, "Dan").unwrap();
+        };
+        let close_to = |member: &str| {
+            let people = Some(vec![member.to_string()]);
+            crate::channels::set_people(dir.path(), &project, &channel, people, "Dan").unwrap();
+        };
+        // Memory reads the private line while it is private, before the room has sent it.
+        write_finds(&h, dir.path(), &[]);
+        crate::sparkle::read_echo_for_test(dir.path(), &project, &lines[..1]);
         h.broadcast(&events[..1]);
-        crate::channels::set_people(dir.path(), &project, &channel, None, "Dan").unwrap();
+        open();
+        for role in NOT_OWNERS {
+            assert_eq!(finds_for(&mut h, role), Vec::<String>::new(), "{role:?}");
+        }
+        assert_eq!(finds_for(&mut h, RoomRole::Owner).len(), 1);
         h.broadcast(&events);
         let seen = |h: &mut HostRoom, role| {
             let relay = sam_as(h, role);
             let answer = serde_json::to_string(&memory_answer(h, &relay)).unwrap();
             lines.map(|(_, words)| answer.contains(words))
         };
-        // Whether Memory reads the private line only now, or read it while it was private.
+        // Or only once it is open.
         write_finds(&h, dir.path(), &[]);
         crate::sparkle::read_echo_for_test(dir.path(), &project, &lines);
         for role in NOT_OWNERS {
             assert_eq!(seen(&mut h, role), [false, true], "{role:?}");
         }
         // Someone added once it is private again reads both, as in the chat.
-        let people = Some(vec!["m1".to_string()]);
-        crate::channels::set_people(dir.path(), &project, &channel, people, "Dan").unwrap();
+        close_to("m1");
         for role in NOT_OWNERS {
             assert_eq!(seen(&mut h, role), [true, true], "{role:?}");
         }

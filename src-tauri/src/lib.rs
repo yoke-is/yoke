@@ -5624,7 +5624,8 @@ async fn library_make_memories(
         check().map_err(BridgeError::Invalid)?;
         let text = text?;
         let input = sparkle::LibraryInput::new(&item, &text, chat::now_ms(), &b.host_author().name)
-            .map_err(BridgeError::Invalid)?;
+            .map_err(BridgeError::Invalid)?
+            .of_file(expected_file);
         let seconds =
             match sparkle::library_progress(&dir, &id, &input).map_err(BridgeError::Invalid)? {
                 sparkle::LibraryProgress::Upload => input.seconds(),

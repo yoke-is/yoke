@@ -200,6 +200,10 @@ pub struct Moment {
     /// The host's Library item that supplied this memory, kept only on this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_item: Option<String>,
+    /// The file that item's words were in when they were read. An edit gives it another, so this
+    /// says whether they are still what the item holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_file: Option<String>,
     /// Where everything it came from was said: Sparkle was sent those lines alone. None when
     /// that isn't known, or not everyone in the project's room could have read it (`lane`), so it
     /// is shown only to those who may read all of Memory.
@@ -617,6 +621,7 @@ pub fn place(raw: Vec<RawMoment>, origins: &HashMap<String, Origin>) -> Vec<Mome
                 human: first.and_then(|o| o.human.clone()),
                 message: first.map(|o| o.message.clone()),
                 library_item: None,
+                library_file: None,
                 source: None,
             }
         })
@@ -681,6 +686,7 @@ const LIBRARY_SPEAKER: &str = "Library";
 /// Prepared text and local provenance for one explicitly selected Library item.
 pub struct LibraryInput {
     item: String,
+    file: Option<String>,
     key: String,
     text: String,
     at: u64,
@@ -699,11 +705,18 @@ impl LibraryInput {
         }
         Ok(Self {
             item: item.into(),
+            file: None,
             key: format!("{item}:{:x}", Sha256::digest(text.as_bytes())),
             text: text.into(),
             at,
             human: human.into(),
         })
+    }
+
+    /// Read from `file`, the item's own when its words were taken.
+    pub fn of_file(mut self, file: String) -> Self {
+        self.file = Some(file);
+        self
     }
 
     pub fn seconds(&self) -> u64 {
@@ -891,6 +904,7 @@ pub fn classify_library_held(
             human: Some(job.human.clone()),
             message: None,
             library_item: Some(input.item.clone()),
+            library_file: input.file.clone(),
             source: None,
         };
         if let Some(previous) = job
@@ -940,8 +954,8 @@ pub struct Source {
     /// How long the thread was when that sharing began (`room::Room::shared_from`), so what was
     /// said while an earlier room was open isn't taken as said in this one.
     pub since: usize,
-    /// Whether it was for the channel's people alone. It stays theirs if the channel is opened to
-    /// everyone later, as in the chat.
+    /// Whether it was for the channel's people alone. Once the channel is opened to everyone, only
+    /// an Owner is given it, since those who come to read the channel then never got its words.
     pub private: bool,
 }
 
@@ -952,11 +966,12 @@ pub type Sources = HashMap<String, Source>;
 /// once the thread is read, as the room does: a message is recorded in its channel before it is
 /// written there.
 pub fn sources(app_dir: &Path, project: &str, thread: &[Event]) -> std::io::Result<Sources> {
+    // The channels before the room: a channel opened to everyone in between still reads as private.
+    let view = crate::channels::view(app_dir, project)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
     let Some(sharing) = crate::room::sharing(app_dir, project)? else {
         return Ok(Sources::new());
     };
-    let view = crate::channels::view(app_dir, project)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(sources_in(thread, &sharing, &view))
 }
 
@@ -1867,7 +1882,9 @@ mod tests {
         let text = library
             .memory_text(&item.id, item.file.as_deref().unwrap(), &|| false)
             .unwrap();
-        let input = LibraryInput::new(&item.id, &text, 1, "Local Person").unwrap();
+        let input = LibraryInput::new(&item.id, &text, 1, "Local Person")
+            .unwrap()
+            .of_file(item.file.clone().unwrap());
         let api = LibraryFake::default();
         api.seconds.set(input.seconds() - 1);
         assert!(find_library(&api, dir.path(), &input)
@@ -1887,6 +1904,7 @@ mod tests {
             panic!("the PDF result is available to Memory");
         };
         assert_eq!(moments[0].library_item.as_deref(), Some(item.id.as_str()));
+        assert_eq!(moments[0].library_file, item.file);
     }
 
     #[test]
