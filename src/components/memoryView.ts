@@ -473,6 +473,7 @@ function emptyNote(m: MemoryState | "loading", guest: boolean): string {
   if (m === "loading") return "Reading the chat…";
   // Finds can be kept back from any invited person, an Owner included, so never say there are none.
   if (guest && m.state === "ready") return kindFilter === null && filter === "all" ? "There's nothing here you can read yet." : "Nothing you can read matches this filter yet.";
+  if (guest) return "Memory can't be shown right now.";
   if (m.state === "ready" && kindFilter !== null) return `No ${kindLabel(kindFilter).toLowerCase()} moments${filter === "people" ? " from people" : filter === "agents" ? " from agents unasked" : ""} yet.`;
   if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";

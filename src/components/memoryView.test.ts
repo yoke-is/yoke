@@ -116,6 +116,8 @@ describe("the Memory view", () => {
         const note = el.querySelector(".mem-notice")?.textContent ?? "";
         expect(note, shown.state).not.toContain("Settings");
         expect([...el.querySelectorAll("button")].map((b) => b.textContent), shown.state).not.toContain("Open Settings");
+        expect(el.textContent, shown.state).not.toContain("Nothing decided, remembered or assigned yet.");
+        if (shown.state === "error") expect(el.textContent).toContain("Memory can't be shown right now.");
         if (shown.state === "error") expect(note).toBe("The host hasn't turned on Memory for this project.Try again");
         else expect(note).toBe("");
       }
@@ -123,7 +125,7 @@ describe("the Memory view", () => {
       (state as { role: string }).role = "host";
     }
   });
-  it("tells an invited person who isn't an Owner that some finds aren't shown, and an Owner what their Memory holds", async () => {
+  it("tells an invited person who isn't an Owner that some finds aren't shown, and never tells one, an Owner included, that there are none", async () => {
     const { state } = await import("../app");
     const s = state as { role: string; joined?: unknown };
     s.role = "guest";
