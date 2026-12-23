@@ -48,8 +48,8 @@ GitHub App ──▶ review Worker ──▶ one instance per person or team ─
 - **One sandbox per review**: a Cloudflare Container with a new random name, no snapshot, and one hour
   at most. The clone, prompts and working files exist only there, and it is destroyed when the review
   ends, whatever the result. The instance keeps the sandbox's name and an alarm from before it starts,
-  so after a crash it marks the review "didn't finish", settles it by the rule under Metering, and
-  keeps trying until the sandbox is confirmed gone.
+  so after a crash it refuses the review's further model calls, marks it "didn't finish", settles it once
+  the calls in flight are counted, and keeps trying until the sandbox is confirmed gone.
 
 ### Keeping a review's code harmless
 A pull request's code and text are untrusted, a teammate's included. KnightWatch runs Codex with its own
@@ -163,9 +163,9 @@ the rest (`relay/src/credits.ts`). A review does the same:
    arrives, the reservation stands. The sandbox never reports its own usage.
 3. **Settle once**, under the review's own id, so a retry can't charge twice. Then release the rest.
 
-**Who pays when there is no verdict:** the payer pays for what was used, whatever happened in the sandbox,
-because a hostile pull request could cause it again and again. Yoke pays, and the payer nothing, only for
-a failure outside the sandbox: a fault in our Worker or instance, or a server error from the provider.
+**When there is no verdict**, the payer is charged for what was used, whatever the cause, because a hostile
+pull request could cause it again and again. Where the fault was ours, a person at Yoke gives the credits
+back. Step 1 shows how often that happens, and so whether it needs a rule.
 
 **The payer's own limits.** When turning it on, the payer approves a maximum for one review, a limit for
 the month, and who may ask. A request in Yoke shows the maximum again first. One made by a comment, or
