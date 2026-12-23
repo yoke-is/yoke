@@ -747,6 +747,8 @@ fn page_references(text: &str) -> String {
     output
 }
 
+type Changed = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct Threads {
     dir: PathBuf,
     write: Mutex<()>,
@@ -786,6 +788,8 @@ pub struct Threads {
     /// Whether this process asks again on its own for unanswered messages. Only the app does: a
     /// second process polling the same thread (yoke-chat) could otherwise send the same retry.
     retrying: std::sync::atomic::AtomicBool,
+    /// Told a thread's name each time lines are saved to it (see `on_change`).
+    changed: std::sync::OnceLock<Changed>,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -813,6 +817,7 @@ impl Threads {
             sending: Mutex::new(HashSet::new()),
             retry_held: Mutex::new(HashMap::new()),
             retrying: Default::default(),
+            changed: Default::default(),
             #[cfg(test)]
             read: Default::default(),
         }
@@ -985,17 +990,17 @@ impl Threads {
             .collect())
     }
 
-    /// `history`, with the cursor a poll picks up from, so the window's first poll after it
-    /// reads only what was recorded since instead of the whole thread again.
-    pub fn history_from(&self, thread: &str) -> io::Result<Polled> {
-        let (lines, cursor, _) = self.read_lines(thread, None)?;
+    /// `history`, or only what was recorded after cursor `since`, with the cursor the next read
+    /// picks up from, so that one needn't read the whole thread again.
+    pub fn history_from(&self, thread: &str, since: Option<u64>) -> io::Result<Polled> {
+        let (lines, cursor, full) = self.read_lines(thread, since)?;
         let (lines, events) = lines.into_iter().unzip();
         Ok(Polled {
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
             cursor: Some(cursor),
-            full: true,
+            full,
             lines,
         }
         .refer_images(thread))
@@ -1068,6 +1073,13 @@ impl Threads {
         })
     }
 
+    /// Call `f` with a thread's name each time this process saves lines to it, once they can be
+    /// read. It runs while the thread is locked for writing, so it must only pass the word on. Set
+    /// once; a later call changes nothing.
+    pub fn on_change(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.changed.set(Box::new(f));
+    }
+
     fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
         check_name(thread)?;
         if events.is_empty() {
@@ -1095,6 +1107,9 @@ impl Threads {
             }
         }
         f.write_all(buf.as_bytes())?;
+        if let Some(changed) = self.changed.get() {
+            changed(thread);
+        }
         self.audit(thread, events);
         Ok(())
     }
@@ -5193,7 +5208,7 @@ exit 5
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
         thread_with_images(&t);
-        let from = t.history_from("T").unwrap();
+        let from = t.history_from("T", None).unwrap();
         // The same events the window's history gets, images by reference, and the whole thread.
         assert_eq!(
             serde_json::to_value(&from.events).unwrap(),
@@ -5222,8 +5237,63 @@ exit 5
         let (events, _, full) = t.read_since("T", Some(cursor)).unwrap();
         assert_eq!((events.len(), full), (1, false));
         // A thread with no file yet: no events, and a cursor at its start.
-        let none = t.history_from("U").unwrap();
+        let none = t.history_from("U", None).unwrap();
         assert_eq!((none.events.len(), none.cursor), (0, Some(0)));
+    }
+
+    #[test]
+    fn a_saved_line_is_announced_and_read_within_a_tenth_of_a_second() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let (tell, told) = std::sync::mpsc::channel();
+        t.on_change(move |thread| tell.send(thread.to_string()).unwrap());
+        t.append("T", &[]).unwrap();
+        assert!(told.try_recv().is_err(), "nothing was saved");
+        // A long thread, as the window holds one: only the new line is read.
+        let (png, _) = thread_with_images(&t);
+        for _ in 0..200 {
+            t.append(
+                "T",
+                &[Event::Posted {
+                    id: ulid::Ulid::new().to_string(),
+                    at: 1,
+                    file: "a.md".into(),
+                    text: png.clone(),
+                    by_concierge: false,
+                }],
+            )
+            .unwrap();
+        }
+        assert!(told.try_iter().all(|thread| thread == "T"));
+        let mut cursor = t.history_from("T", None).unwrap().cursor;
+        // The quickest of a few: one can lose its turn on a busy Mac.
+        let quickest = (0..5)
+            .map(|n| {
+                let id = format!("reply{n}");
+                let saved = std::time::Instant::now();
+                t.append(
+                    "T",
+                    &[Event::Cancelled {
+                        id: id.clone(),
+                        at: 9,
+                        deleted: false,
+                    }],
+                )
+                .unwrap();
+                assert_eq!(told.try_recv().as_deref(), Ok("T"));
+                let new = t.history_from("T", cursor).unwrap();
+                let took = saved.elapsed();
+                assert_eq!((new.events.len(), new.full), (1, false));
+                assert!(matches!(&new.events[0], Event::Cancelled { id: got, .. } if *got == id));
+                cursor = new.cursor;
+                took
+            })
+            .min()
+            .unwrap();
+        assert!(
+            quickest < std::time::Duration::from_millis(100),
+            "{quickest:?}"
+        );
     }
 
     #[test]
