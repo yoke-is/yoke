@@ -148,17 +148,18 @@ export const SCENES = {
     },
   },
   reply: {
-    alt: 'Replying to one message: its thread opens beside the chat',
+    alt: 'A message and its reply in a thread, open beside the chat',
     steps: [
-      { text: 'The message opens here with its replies, and a message box for yours.', at: '.thread-panel .thread-list .msg' },
+      { text: 'The message opens here with its replies.', at: '.thread-panel .thread-list .msg' },
+      { text: 'Write here to answer in the thread.', at: '.thread-panel .vc-text' },
       { text: 'Close it, or press Escape, to go back to the channel.', at: '.thread-panel .side-panel-head button' },
     ],
     run: async ({ page }) => {
+      // The picture's own shape, so the thread's message box is in it.
+      await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'chat');
-      const message = page.locator('main.chat .msg:not(.them):not(:has(.message-media)):has(.msg-menu)').last();
-      await message.hover();
-      await message.locator('.msg-menu .more').click();
-      await message.locator('.message-reply').click();
+      await page.locator('main.chat .thread-bar').last().click();
+      await page.locator('.thread-panel .thread-list .msg').nth(1).waitFor();
       await page.locator('.thread-panel .vc-send').waitFor();
       return { selector: '.window', pad: 0 };
     },
