@@ -471,7 +471,7 @@ const guestNote = (p: Project) => admittedOwner(p.id)
 /** What the empty timeline says: what is happening, or what would fill it. */
 function emptyNote(m: MemoryState | "loading", guest: Project | null): string {
   if (m === "loading") return "Reading the chat…";
-  if (guest && m.state === "ready" && kindFilter === null && filter === "all") return admittedOwner(guest.id) ? "The host's Memory hasn't found anything in this chat yet." : "Memory hasn't found anything yet in the channels you can read.";
+  if (guest && m.state === "ready" && kindFilter === null && filter === "all") return admittedOwner(guest.id) ? "The host's Memory hasn't found anything in this chat yet." : "There's nothing here you can read yet.";
   if (m.state === "ready" && kindFilter !== null) return `No ${kindLabel(kindFilter).toLowerCase()} moments${filter === "people" ? " from people" : filter === "agents" ? " from agents unasked" : ""} yet.`;
   if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";

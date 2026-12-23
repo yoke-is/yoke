@@ -10454,7 +10454,7 @@ pub(crate) mod tests {
             pending && read.len() == 251,
             "agents' lines wait for the host"
         );
-        crate::sparkle::read_echo_of_for_test(dir.path(), &project, &thread, &read);
+        crate::sparkle::read_echo_of_for_test(dir.path(), &project, &thread, &config);
         for role in NOT_OWNERS {
             let relay = sam_as(&mut h, role);
             let answer = serde_json::to_string(&memory_answer(&mut h, &relay)).unwrap();

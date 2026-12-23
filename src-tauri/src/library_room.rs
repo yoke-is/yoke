@@ -230,8 +230,9 @@ pub struct MemorySources {
     /// The files of the Library's items, which everyone let in can read. An item's earlier words
     /// were in another file.
     pub library: std::collections::BTreeSet<String>,
-    /// Whether they are an Owner, who also reads what was found before this sharing began, and
-    /// what has no known source.
+    /// Whether they are an Owner, who also reads what was found before this sharing began, while
+    /// a channel since opened to everyone was private, in an item's earlier words, and with no
+    /// known source.
     pub unknown: bool,
 }
 

@@ -5623,9 +5623,9 @@ async fn library_make_memories(
         let text = lib.memory_text(&item, &expected_file, &|| check().is_err());
         check().map_err(BridgeError::Invalid)?;
         let text = text?;
-        let input = sparkle::LibraryInput::new(&item, &text, chat::now_ms(), &b.host_author().name)
-            .map_err(BridgeError::Invalid)?
-            .of_file(expected_file);
+        let by = b.host_author().name;
+        let input = sparkle::LibraryInput::new(&item, &expected_file, &text, chat::now_ms(), &by)
+            .map_err(BridgeError::Invalid)?;
         let seconds =
             match sparkle::library_progress(&dir, &id, &input).map_err(BridgeError::Invalid)? {
                 sparkle::LibraryProgress::Upload => input.seconds(),
@@ -5899,8 +5899,8 @@ async fn memory_read(
             return Ok(state);
         }
         let p = b.store().get_project(&id)?;
-        let thread = t.load(&id)?;
-        let (events, ask_agents) = config.sparkle_events(&id, thread.clone());
+        let (events, ask_agents, sources) =
+            sparkle::read_of(&config, b.store().dir(), &id, t.load(&id)?);
         // A sign-out or account change mid-read must not write into, or delete from, the
         // folder it left; the identity is held steady while each change is made.
         let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
@@ -5943,7 +5943,7 @@ async fn memory_read(
         };
         let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
         // Without them the read goes on, and what it finds is kept with no source.
-        let sources = sparkle::sources(b.store().dir(), &id, &thread).unwrap_or_else(|e| {
+        let sources = sources.unwrap_or_else(|e| {
             applog::write(&format!(
                 "Memory: what {id}'s room was sent can't be read: {e}"
             ));

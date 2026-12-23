@@ -686,7 +686,7 @@ const LIBRARY_SPEAKER: &str = "Library";
 /// Prepared text and local provenance for one explicitly selected Library item.
 pub struct LibraryInput {
     item: String,
-    file: Option<String>,
+    file: String,
     key: String,
     text: String,
     at: u64,
@@ -694,7 +694,8 @@ pub struct LibraryInput {
 }
 
 impl LibraryInput {
-    pub fn new(item: &str, text: &str, at: u64, human: &str) -> Result<Self, String> {
+    /// `text` is what `item` held in `file`, its own when the words were taken.
+    pub fn new(item: &str, file: &str, text: &str, at: u64, human: &str) -> Result<Self, String> {
         let text = crate::secrets::redact(&crate::chat::text_only(text));
         let text = text.trim();
         if text.is_empty() {
@@ -705,18 +706,12 @@ impl LibraryInput {
         }
         Ok(Self {
             item: item.into(),
-            file: None,
+            file: file.into(),
             key: format!("{item}:{:x}", Sha256::digest(text.as_bytes())),
             text: text.into(),
             at,
             human: human.into(),
         })
-    }
-
-    /// Read from `file`, the item's own when its words were taken.
-    pub fn of_file(mut self, file: String) -> Self {
-        self.file = Some(file);
-        self
     }
 
     pub fn seconds(&self) -> u64 {
@@ -904,7 +899,7 @@ pub fn classify_library_held(
             human: Some(job.human.clone()),
             message: None,
             library_item: Some(input.item.clone()),
-            library_file: input.file.clone(),
+            library_file: Some(input.file.clone()),
             source: None,
         };
         if let Some(previous) = job
@@ -962,10 +957,24 @@ pub struct Source {
 /// Each turn a shared project's room is sent, by id, and where it was said.
 pub type Sources = HashMap<String, Source>;
 
+/// What a Memory read takes from `project`'s whole `thread`: the events its host lets Sparkle be
+/// sent, whether the host is still to be asked about agents' conversations, and where each line
+/// was said.
+pub fn read_of(
+    config: &crate::store::Config,
+    app_dir: &Path,
+    project: &str,
+    thread: Vec<Event>,
+) -> (Vec<Event>, bool, std::io::Result<Sources>) {
+    let sources = sources(app_dir, project, &thread);
+    let (events, ask_agents) = config.sparkle_events(project, thread);
+    (events, ask_agents, sources)
+}
+
 /// The `Sources` of `project`, whose whole thread is `thread`; empty when it isn't shared. Called
 /// once the thread is read, as the room does: a message is recorded in its channel before it is
 /// written there.
-pub fn sources(app_dir: &Path, project: &str, thread: &[Event]) -> std::io::Result<Sources> {
+fn sources(app_dir: &Path, project: &str, thread: &[Event]) -> std::io::Result<Sources> {
     // The channels before the room: a channel opened to everyone in between still reads as private.
     let view = crate::channels::view(app_dir, project)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -1706,10 +1715,15 @@ impl Api for Http {
     }
 }
 
-/// Read `read`, of `thread`, as Memory does, with the project's channels and room in `dir`, from a
+/// Read `thread` as Memory does under `config`, with the project's channels and room in `dir`, from a
 /// stand-in for Sparkle that repeats all a conversation was sent in each thing it finds there.
 #[cfg(test)]
-pub(crate) fn read_echo_of_for_test(dir: &Path, project: &str, thread: &[Event], read: &[Event]) {
+pub(crate) fn read_echo_of_for_test(
+    dir: &Path,
+    project: &str,
+    thread: &[Event],
+    config: &crate::store::Config,
+) {
     use std::cell::RefCell;
     #[derive(Default)]
     struct Echo(RefCell<HashMap<String, Vec<Turn>>>);
@@ -1742,13 +1756,14 @@ pub(crate) fn read_echo_of_for_test(dir: &Path, project: &str, thread: &[Event],
             })
         }
     }
-    let sources = sources(dir, project, thread).unwrap();
+    let (read, _, sources) = read_of(config, dir, project, thread.to_vec());
+    let sources = sources.unwrap();
     read_held(
         &Echo::default(),
         dir,
         project,
         "P",
-        read,
+        &read,
         "Dan",
         &sources,
         WAIT,
@@ -1769,7 +1784,10 @@ pub(crate) fn read_echo_for_test(dir: &Path, project: &str, lines: &[(&str, &str
             .unwrap()
         })
         .collect();
-    read_echo_of_for_test(dir, project, &events, &events);
+    let config =
+        serde_json::json!({"sparkle_projects": [project], "sparkle_agent_projects": [project]});
+    let config = serde_json::from_value(config).unwrap();
+    read_echo_of_for_test(dir, project, &events, &config);
 }
 
 #[cfg(test)]
@@ -1882,9 +1900,14 @@ mod tests {
         let text = library
             .memory_text(&item.id, item.file.as_deref().unwrap(), &|| false)
             .unwrap();
-        let input = LibraryInput::new(&item.id, &text, 1, "Local Person")
-            .unwrap()
-            .of_file(item.file.clone().unwrap());
+        let input = LibraryInput::new(
+            &item.id,
+            item.file.as_deref().unwrap(),
+            &text,
+            1,
+            "Local Person",
+        )
+        .unwrap();
         let api = LibraryFake::default();
         api.seconds.set(input.seconds() - 1);
         assert!(find_library(&api, dir.path(), &input)
@@ -1913,6 +1936,7 @@ mod tests {
         let api = LibraryFake::default();
         let input = LibraryInput::new(
             "private-item-id",
+            "item.txt",
             "Keep the captions in sync. ![A](data:image/png;base64,aGVsbG8=) spk_test_exampleKey",
             5,
             "Local Person",
@@ -1981,7 +2005,8 @@ mod tests {
     fn library_retries_the_same_prepared_text_and_accepts_a_revised_item() {
         let dir = tempfile::tempdir().unwrap();
         let api = LibraryFake::default();
-        let input = LibraryInput::new("item", "Keep the original words", 5, "Person").unwrap();
+        let input =
+            LibraryInput::new("item", "item.txt", "Keep the original words", 5, "Person").unwrap();
         api.seconds.set(input.seconds() - 1);
         assert!(find_library(&api, dir.path(), &input)
             .unwrap_err()
@@ -1997,7 +2022,8 @@ mod tests {
             library_progress(dir.path(), "project", &input),
             Ok(LibraryProgress::Upload)
         );
-        let changed = LibraryInput::new("item", "Keep the revised words", 6, "Editor").unwrap();
+        let changed =
+            LibraryInput::new("item", "item.txt", "Keep the revised words", 6, "Editor").unwrap();
         api.replies.borrow_mut().extend([
             library_finished(vec![found_in_library("revised", "memory")]),
             library_finished(vec![]),
@@ -2005,9 +2031,11 @@ mod tests {
         ]);
         assert_eq!(find_library(&api, dir.path(), &changed), Ok(1));
         assert_eq!(find_library(&api, dir.path(), &input), Ok(0));
-        let newest = LibraryInput::new("item", "Keep the newest note", 7, "Writer").unwrap();
+        let newest =
+            LibraryInput::new("item", "item.txt", "Keep the newest note", 7, "Writer").unwrap();
         assert_eq!(find_library(&api, dir.path(), &newest), Ok(1));
-        let same = LibraryInput::new("item", " Keep the newest note \n", 8, "Other").unwrap();
+        let same =
+            LibraryInput::new("item", "item.txt", " Keep the newest note \n", 8, "Other").unwrap();
         assert_eq!(find_library(&api, dir.path(), &same), Ok(1));
         assert_eq!(api.opened.get(), 3);
         let sent = api.sent.borrow();
@@ -2031,7 +2059,7 @@ mod tests {
         for error in [GONE, "Sparkle closed this conversation."] {
             let dir = tempfile::tempdir().unwrap();
             let api = LibraryFake::default();
-            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+            let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
             api.seconds.set(input.seconds());
             api.send_error.set(Some(error));
 
@@ -2052,7 +2080,7 @@ mod tests {
     fn library_replays_from_the_start_when_sparkle_resets_a_stale_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let api = LibraryFake::default();
-        let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+        let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
         api.seconds.set(input.seconds());
         api.replies.borrow_mut().extend([
             Followed {
@@ -2086,7 +2114,7 @@ mod tests {
         for reason in ["failed", "plan_limit"] {
             let dir = tempfile::tempdir().unwrap();
             let api = LibraryFake::default();
-            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+            let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
             api.seconds.set(input.seconds());
             api.replies.borrow_mut().push_back(Followed {
                 ended: true,
@@ -2112,7 +2140,7 @@ mod tests {
         for reason in [Some("idle"), None, Some("another_reason")] {
             let dir = tempfile::tempdir().unwrap();
             let api = LibraryFake::default();
-            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+            let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
             api.seconds.set(input.seconds());
             api.replies.borrow_mut().push_back(Followed {
                 moments: vec![found_in_library("memory-1", "memory")],
@@ -2140,7 +2168,7 @@ mod tests {
         for result in ends.into_iter().chain([reset]) {
             let dir = tempfile::tempdir().unwrap();
             let api = LibraryFake::default();
-            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+            let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
             api.seconds.set(input.seconds());
             api.replies.borrow_mut().push_back(result);
             assert!(find_library(&api, dir.path(), &input).is_err());
@@ -2156,7 +2184,7 @@ mod tests {
     fn library_will_not_start_a_request_when_processing_is_no_longer_allowed() {
         let dir = tempfile::tempdir().unwrap();
         let api = LibraryFake::default();
-        let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+        let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
         api.seconds.set(input.seconds());
         assert_eq!(
             classify_library_held(
