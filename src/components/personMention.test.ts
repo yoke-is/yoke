@@ -177,7 +177,7 @@ describe("@-mentioning the project's people", () => {
       ["MS@mark", true, false],
       ["@marble", false, true],
     ]);
-    expect(pills[1].getAttribute("aria-description")).toBe("Mark Smith");
+    expect(pills[1].getAttribute("title")).toBe("Mark Smith");
     // Each person's pill opens their side panel: a room member by their id, the host as themself.
     const { personPanelOpen } = await import("./personPanel");
     (pills[1] as HTMLElement).click();
@@ -266,7 +266,7 @@ describe("@-mentioning the project's people", () => {
         draw();
         await settle();
       }
-      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("aria-description"))).toEqual(["Łukasz Nowak", "Zoë"]);
+      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("title"))).toEqual(["Łukasz Nowak", "Zoë"]);
     } finally {
       members.splice(3);
     }
