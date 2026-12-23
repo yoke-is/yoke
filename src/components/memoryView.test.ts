@@ -651,13 +651,13 @@ describe("the Memory view", () => {
     });
 
     it("leaves alone a filter picked while it was being kept", async () => {
-      others(moment("mom_B", "request.do", "Book the room", "person:Pat", 2_000, "Pat"));
+      others(moment("mom_B", "gotcha", "Book the room", "person:Pat", 2_000, "Pat"));
       await drawn();
       keep()!.click();
-      choose(".mem-kind-filter", "request.do");
+      choose(".mem-kind-filter", "gotcha");
       land();
       await flush();
-      expect(memoryView(p).querySelector<HTMLSelectElement>(".mem-kind-filter")!.value).toBe("request.do");
+      expect(memoryView(p).querySelector<HTMLSelectElement>(".mem-kind-filter")!.value).toBe("gotcha");
       choose(".mem-kind-filter", "");
     });
 
