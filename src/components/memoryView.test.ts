@@ -604,6 +604,27 @@ describe("the Memory view", () => {
       } finally { answer(); holdList = null; }
     });
 
+    it("stays on screen when a list read from before it lands ahead of the reload, which then fails", async () => {
+      await drawn();
+      const { leaveMemory } = await import("./memoryView");
+      leaveMemory();
+      heldLists = [];
+      try {
+        memoryView(p);
+        await flush();
+        keep()!.click();
+        land();
+        await flush();
+        expect(heldLists).toHaveLength(2);
+        heldLists[0]();
+        await flush();
+        expect(savedRow()).not.toBeNull();
+        heldLists[1](true);
+        await flush();
+        expect(savedRow()).not.toBeNull();
+      } finally { heldLists = null; }
+    });
+
     it("moves the keyboard and the open detail to the saved memory", async () => {
       const { render } = await import("../app");
       const { keepingFocus } = await import("../dom");
