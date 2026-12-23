@@ -63,6 +63,7 @@ try {
   await sharing.getByRole('button', { name: 'Close', exact: true }).click();
   // An admitted Owner adds agents through the host's app; the command scan below covers what it asks for.
   await page.getByRole('button', { name: 'Add agents', exact: true }).click();
+  await page.getByText('Add one on the Mac that runs Launch instead', { exact: true }).click();
   const hire = page.getByRole('form', { name: 'New agent' });
   await hire.getByRole('button', { name: 'Add', exact: true }).click();
   await hire.getByText(/^Added .* on the host.s Mac/).waitFor();
