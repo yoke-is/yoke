@@ -133,6 +133,7 @@ async function check(name, browser, viewport) {
     assert.equal(seen.authorize, 1, 'a reload keeps the sign-in');
 
     // Signing out stays signed out, here and in a new tab.
+    await settled(page);
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await signedOut(page);
     const later = await open();
