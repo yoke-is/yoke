@@ -90,7 +90,7 @@ describe("startPolling", () => {
 });
 
 describe("still asking", () => {
-  it("keeps what each reply poll names, draws a change, and forgets it when a poll fails", async () => {
+  it("keeps what each reply poll names, draws a change, and counts nothing as asked about when a poll fails", async () => {
     vi.resetModules();
     vi.useFakeTimers();
     try {
@@ -101,10 +101,11 @@ describe("still asking", () => {
       chat.threads.set("sa", events);
       let asking: string[] | null = ["m1"];
       vi.mocked(app.call).mockImplementation(((cmd: string) =>
-        cmd !== "chat_poll" ? new Promise(() => {}) : asking ? Promise.resolve({ events, errors: [], cursor: null, full: true, still_asking: asking }) : Promise.reject(new Error("no"))) as never);
+        cmd !== "chat_poll" ? new Promise(() => {}) : asking ? Promise.resolve({ events, errors: [], cursor: null, full: true, still_asking: asking, at_prompt: asking }) : Promise.reject(new Error("no"))) as never);
       startPolling();
       await vi.advanceTimersByTimeAsync(4_000);
       expect([...chat.stillAsking.get("sa")!]).toEqual(["m1"]);
+      expect([...chat.atPrompt.get("sa")!]).toEqual(["m1"]);
       vi.mocked(app.render).mockClear();
       await vi.advanceTimersByTimeAsync(4_000);
       expect(app.render).not.toHaveBeenCalled();
@@ -116,7 +117,8 @@ describe("still asking", () => {
       await vi.advanceTimersByTimeAsync(4_000);
       asking = null;
       await vi.advanceTimersByTimeAsync(4_000);
-      expect(chat.stillAsking.has("sa")).toBe(false);
+      expect(chat.stillAsking.get("sa")!.size).toBe(0);
+      expect(chat.atPrompt.has("sa")).toBe(false);
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();

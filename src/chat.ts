@@ -42,8 +42,11 @@ export const chat = {
   agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a thread or message couldn't be checked on the last poll, by project or message id. */
   pollError: new Map<string, string>(),
-  /** The host's unanswered messages Yoke still asks about on its own, by project id. */
+  /** The host's unanswered messages Yoke still asks about on its own, by project id; no entry until
+   *  the project's first reply poll says. */
   stillAsking: new Map<string, ReadonlySet<string>>(),
+  /** Those of `stillAsking` that wait for their agent's prompt to be answered. */
+  atPrompt: new Map<string, ReadonlySet<string>>(),
   /** Why a project's agent activity couldn't be read, until a read works, by project id. */
   activityError: new Map<string, string>(),
   sendError: new Map<string, string>(),
@@ -712,7 +715,7 @@ export async function deleteMessage(p: Project, group: readonly Turn[]) {
   render();
 }
 
-interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[] }
+interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[]; at_prompt?: string[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);
 
@@ -1044,9 +1047,10 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       const replyErrors = errors.filter(([, why]) => !why.startsWith(REVIEW_PREFIX));
       for (const [m, why] of replyErrors) chat.pollError.set(m, why);
       errorsChanged ||= before !== JSON.stringify(replyErrors);
-      const asking = polled.still_asking ?? [];
-      errorsChanged ||= JSON.stringify([...(chat.stillAsking.get(id) ?? [])]) !== JSON.stringify(asking);
-      chat.stillAsking.set(id, new Set(asking));
+      for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []]] as const) {
+        errorsChanged ||= JSON.stringify([...(kept.get(id) ?? [])]) !== JSON.stringify(now) || kept === chat.stillAsking && !kept.has(id);
+        kept.set(id, new Set(now));
+      }
     }
     // Nothing recorded since the last poll: the thread as shown stands.
     if (!events) {
@@ -1065,8 +1069,9 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     if (changed) drawNews();
   } catch (e) {
     if (cmd !== "chat_poll") return;
-    // What Yoke still asks about isn't known now.
-    chat.stillAsking.delete(id);
+    // What Yoke still asks about can't be read: the person is told, as when it asks about nothing.
+    chat.stillAsking.set(id, new Set());
+    chat.atPrompt.delete(id);
     for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
     render(new Arrival(id));
   } finally {

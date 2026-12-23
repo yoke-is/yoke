@@ -64,7 +64,12 @@ try {
   assert.match(title ?? '', /^Yoke asked again on its own: /);
   assert.equal(await thread.locator('[data-msg]').count(), 3, 'Retries add no second copy of a message');
   await thread.screenshot({ path: join(output, `auto-retry-${tag}.png`), animations: 'disabled' });
-  await page.evaluate(() => localStorage.setItem('yoke-mock-still-asking', '[]'));
+  await page.evaluate(() => localStorage.setItem('yoke-mock-at-prompt', JSON.stringify(['01BUSY'])));
+  await page.waitForFunction(() => document.body.innerText.includes('who is stopped at a prompt'));
+  console.log(`At a prompt: ${JSON.stringify(await linesUnder('01BUSY'))}`);
+  assert.equal(await ask.count(), 0, 'Nothing to press that could decline the prompt');
+  await thread.screenshot({ path: join(output, `auto-retry-prompt-${tag}.png`), animations: 'disabled' });
+  await page.evaluate(() => { localStorage.setItem('yoke-mock-still-asking', '[]'); localStorage.setItem('yoke-mock-at-prompt', '[]'); });
   await page.waitForFunction(() => document.querySelectorAll('.working.slow').length === 2);
   const told = await thread.locator('.working.slow').allInnerTexts();
   console.log(`Once Yoke can't go on: ${JSON.stringify(told)}`);

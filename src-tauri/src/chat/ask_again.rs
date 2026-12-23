@@ -54,8 +54,10 @@ pub(super) struct Held {
     /// A send of its words that nothing confirms may have arrived. No later send can rule that out.
     maybe_sent: bool,
     /// Yoke can't go on by itself: it doesn't know that the agent has the message or that its
-    /// delivery failed, a helper has it, or its agent is at a prompt. As of `looked`.
+    /// delivery failed, a helper has it, or its agent's screen can't be read. As of `looked`.
     stuck: bool,
+    /// Its agent is stopped at a prompt; Yoke goes on once that is answered. As of `looked`.
+    prompt: bool,
     looked: u64,
 }
 
@@ -139,7 +141,7 @@ impl Threads {
     fn asked_now(&self, thread: &str, message: &str) {
         let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(held) = all.get_mut(&format!("{thread}/{message}")) {
-            (held.until, held.failed, held.stuck) = (0, 0, false);
+            (held.until, held.failed, held.stuck, held.prompt) = (0, 0, false, false);
         }
     }
 
@@ -155,38 +157,47 @@ impl Threads {
     fn set_stuck(&self, thread: &str, message: &str, stuck: bool, now: u64) {
         let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
         let held = all.entry(format!("{thread}/{message}")).or_default();
-        (held.stuck, held.looked) = (stuck, now);
+        (held.stuck, held.prompt, held.looked) = (stuck, false, now);
+    }
+
+    /// Keeps that `message` waits for its agent's prompt to be answered, as seen at `now`.
+    fn set_at_prompt(&self, thread: &str, message: &str, now: u64) {
+        let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+        let held = all.entry(format!("{thread}/{message}")).or_default();
+        (held.stuck, held.prompt, held.looked) = (false, true, now);
     }
 
     /// The host's messages in `thread` that Yoke goes on asking about by itself, one whose retry
-    /// waits for an earlier reminder or for a Mac to answer included. None while everything is
-    /// stopped, or in a process that sends no retries.
+    /// waits for an earlier reminder, a prompt or a Mac to answer included; then those of them that
+    /// wait for a prompt. None while everything is stopped, or in a process that sends no retries.
     pub(super) fn still_asking(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         now: u64,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, Vec<String>) {
         if !self.retrying.load(std::sync::atomic::Ordering::Relaxed)
             || crate::remote_recovery::running(bridge).is_err()
         {
-            return Vec::new();
+            return Default::default();
         }
         let left = self.open_index(thread, |index| {
             (index.retries_left(now).map(|m| m.id.clone())).collect::<Vec<_>>()
         });
         let all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
-        let given_up = |id: &String| {
-            all.get(&format!("{thread}/{id}"))
-                .is_some_and(|held| held.stuck || held.failed >= FAILS_TO_TELL)
-        };
-        (left.unwrap_or_default().into_iter())
-            .filter(|id| !given_up(id))
-            .collect()
+        let held = |id: &String| all.get(&format!("{thread}/{id}"));
+        let asking: Vec<String> = (left.unwrap_or_default().into_iter())
+            .filter(|id| !held(id).is_some_and(|h| h.stuck || h.failed >= FAILS_TO_TELL))
+            .collect();
+        let at_prompt = (asking.iter())
+            .filter(|id| held(id).is_some_and(|h| h.prompt))
+            .cloned()
+            .collect();
+        (asking, at_prompt)
     }
 
     /// Looks whether Yoke can still go on asking about each message that has waited [`LOOK_MS`]
-    /// since it was last asked for or looked at. Sends nothing.
+    /// since it was last asked for or looked at, or [`HELD_MS`] at a prompt. Sends nothing.
     fn look_at_waiting(
         &self,
         bridge: &KitchenBridge,
@@ -206,7 +217,8 @@ impl Threads {
             let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
             let key = |id: &str| format!("{thread}/{id}");
             left.retain(|(id, ..)| {
-                (all.get(&key(id))).is_none_or(|h| now.saturating_sub(h.looked) >= LOOK_MS)
+                let gap = |h: &Held| if h.prompt { HELD_MS } else { LOOK_MS };
+                (all.get(&key(id))).is_none_or(|h| now.saturating_sub(h.looked) >= gap(h))
             });
             left.truncate(LOOKS_A_POLL);
             // Also when the look fails, so it doesn't take another message's turn every poll.
@@ -414,17 +426,27 @@ impl Threads {
         if retry.is_some() {
             self.set_stuck(thread, message, holding == pickup::Holding::Unknown, now);
         }
-        if retry.is_some()
-            && (holding == pickup::Holding::Unknown
-                || has && reminder_waits(bridge, &project, events, message))
-        {
+        if retry.is_some() && holding == pickup::Holding::Unknown {
             return Ok(None);
         }
         // Sending to an agent on another Mac may decline a permission prompt it is at, or tell the
-        // person it couldn't. That is for a message a person just sent: Yoke's own waits instead.
-        if retry.is_some() && !crate::remote_recovery::at_no_prompt(bridge, &project, &agent) {
-            self.set_stuck(thread, message, true, now);
-            return Ok(None);
+        // person it couldn't. That is for a message a person just sent: Yoke's own waits instead,
+        // and goes on once the prompt is answered.
+        if retry.is_some() {
+            match crate::remote_recovery::at_prompt(bridge, &project, &agent) {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.set_at_prompt(thread, message, now);
+                    return Ok(None);
+                }
+                Err(_) => {
+                    self.set_stuck(thread, message, true, now);
+                    return Ok(None);
+                }
+            }
+            if has && reminder_waits(bridge, &project, events, message) {
+                return Ok(None);
+            }
         }
         if look {
             return Ok(None);
@@ -868,7 +890,13 @@ mod tests {
     /// The messages the window is told Yoke still asks about, `second` seconds after `m1` was sent.
     fn asking(s: &Swarm, second: u64) -> Vec<String> {
         let now = s.sent + second * 1000;
-        s.threads.still_asking(&s.rig.bridge, &s.project.id, now)
+        s.threads.still_asking(&s.rig.bridge, &s.project.id, now).0
+    }
+
+    /// Those of them the window is told wait for their agent's prompt.
+    fn at_prompt(s: &Swarm, second: u64) -> Vec<String> {
+        let now = s.sent + second * 1000;
+        s.threads.still_asking(&s.rig.bridge, &s.project.id, now).1
     }
 
     #[test]
@@ -1399,10 +1427,33 @@ mod tests {
         assert_eq!(retries(&s, 0, 300), Vec::<u64>::new());
         assert!(!s.rig.calls().iter().any(|c| c[0] == "press"));
         assert_eq!(s.threads.load(&s.project.id).unwrap(), before);
-        assert!(asking(&s, 300).is_empty());
+        // Yoke goes on by itself once the prompt is answered: until then the window says what it waits for.
+        assert_eq!(asking(&s, 300), ["m1"]);
+        assert_eq!(at_prompt(&s, 300), ["m1"]);
         screen(&["Ready"]);
         assert_eq!(retries(&s, 330, 330), vec![330]);
         assert_eq!(asking(&s, 330), ["m1"]);
+        assert!(at_prompt(&s, 330).is_empty());
+        // Behind a reminder it hasn't read, a prompt is still named, and gone within 30 s of its answer.
+        s.says(
+            &[("sous", idle())],
+            &[("t0", "sous", "delivered"), ("t1", "sous", "queued")],
+        );
+        screen(&[
+            "Do you want to proceed?",
+            "❯ 1. Yes",
+            "  2. No, and tell Claude what to do differently (esc)",
+        ]);
+        assert_eq!(retries(&s, 700, 700), Vec::<u64>::new());
+        assert_eq!(at_prompt(&s, 700), ["m1"]);
+        screen(&["Ready"]);
+        assert_eq!(retries(&s, 730, 730), Vec::<u64>::new());
+        assert_eq!(asking(&s, 730), ["m1"]);
+        assert!(at_prompt(&s, 730).is_empty());
+        // A screen that can't be read says nothing of when Yoke could go on: the person is told.
+        fs::write(s.rig.dir.path().join("peek.json"), "not json").unwrap();
+        assert_eq!(retries(&s, 1100, 1100), Vec::<u64>::new());
+        assert!(asking(&s, 1100).is_empty());
     }
 
     #[test]

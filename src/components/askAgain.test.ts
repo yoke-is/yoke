@@ -30,6 +30,7 @@ const MINUTE = 60_000;
 
 async function load() {
   const chat = await import("../chat");
+  chat.chat.stillAsking.set("p", new Set());
   const view = await import("./chatView");
   return { ...chat, draw: () => view.chatView(p as never) };
 }
@@ -238,6 +239,37 @@ describe("Ask again", () => {
       vi.setSystemTime(Date.now() + 24 * 60 * MINUTE);
       expect(lines(m.draw(), "m1").at(-1)).toMatch(/Ask again$/);
     }
+    vi.useRealTimers();
+  });
+
+  it("doesn't say that no answer came before Yoke has said whether it goes on asking", async () => {
+    for (const [n, after, want] of [
+      [5, 1000, ["Retry 5 of 13 at 2:07 PM", "Waiting for Dragon, who is busy, 1 s"]],
+      [0, 120 * MINUTE, ["Waiting for Dragon, who is busy, 2 h 0 min"]],
+    ] as const) {
+      const m = await retried(n, after);
+      if (!n) m.chat.threads.set("p", m.chat.threads.get("p")!.slice(0, 1));
+      m.chat.stillAsking.delete("p");
+      expect(lines(m.draw(), "m1")).toEqual(want);
+      m.chat.stillAsking.set("p", new Set());
+      expect(lines(m.draw(), "m1").some((l) => l.endsWith("Ask again"))).toBe(true);
+    }
+    // After the last try, or its day, nothing Yoke says could change that.
+    for (const [n, after] of [[13, 1000], [5, 25 * 60 * MINUTE]] as const) {
+      const m = await retried(n, after);
+      m.chat.stillAsking.delete("p");
+      expect(lines(m.draw(), "m1")[0]).toMatch(/Ask again$/);
+    }
+    vi.useRealTimers();
+  });
+
+  it("names the prompt its agent is stopped at, with nothing to press that could decline it", async () => {
+    const m = await retried(5, 20 * MINUTE);
+    m.chat.stillAsking.set("p", new Set(["m1"]));
+    m.chat.atPrompt.set("p", new Set(["m1"]));
+    expect(lines(m.draw(), "m1")).toEqual(["Still trying: retry 5 of 13 at 2:07 PM", "Waiting for Dragon, who is stopped at a prompt, 20 min 0 s"]);
+    m.chat.atPrompt.set("p", new Set());
+    expect(lines(m.draw(), "m1")[1]).toBe("Waiting for Dragon, who is busy, 20 min 0 s");
     vi.useRealTimers();
   });
 

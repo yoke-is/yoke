@@ -351,6 +351,8 @@ pub struct Polled {
     /// The host's unanswered messages Yoke is still asking about on its own. Only a reply poll in
     /// the process that sends the retries fills it.
     pub still_asking: Vec<String>,
+    /// Those of `still_asking` that wait for their agent's prompt to be answered.
+    pub at_prompt: Vec<String>,
     /// Where the next poll picks up: a byte offset into the thread's file, just past its last
     /// whole line. None when there is no file to point into (a guest's room).
     pub cursor: Option<u64>,
@@ -370,6 +372,7 @@ impl Polled {
             errors: Vec::new(),
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
+            at_prompt: Vec::new(),
             cursor: None,
             full: true,
             lines: Vec::new(),
@@ -999,6 +1002,7 @@ impl Threads {
             errors: Vec::new(),
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
+            at_prompt: Vec::new(),
             cursor: Some(cursor),
             full: true,
             lines,
@@ -1068,6 +1072,7 @@ impl Threads {
             errors,
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
+            at_prompt: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
@@ -1983,7 +1988,7 @@ impl Threads {
             .insert(thread.to_string())
         {
             let mut polled = self.snapshot(thread, since, Vec::new())?;
-            polled.still_asking = self.still_asking(bridge, thread, now_ms());
+            (polled.still_asking, polled.at_prompt) = self.still_asking(bridge, thread, now_ms());
             return Ok(polled);
         }
         struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
@@ -2028,7 +2033,7 @@ impl Threads {
             }
         }
         let mut polled = self.snapshot(thread, since, errors)?;
-        polled.still_asking = self.still_asking(bridge, thread, now_ms());
+        (polled.still_asking, polled.at_prompt) = self.still_asking(bridge, thread, now_ms());
         Ok(polled)
     }
 
