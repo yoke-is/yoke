@@ -653,7 +653,7 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     if late || cancelled {
         let (ended, left) = stop_agent(shared, id);
         if ended == State::Failed {
-            stop_again(shared, agent, sp);
+            stop_again(shared, id.to_string(), sp);
             return (State::Failed, left);
         }
         // No thread waits for this one: reaped here, so it isn't left a zombie.
@@ -703,39 +703,38 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     // one-shot: serves one agent's connection until the agent closes it.
     std::thread::spawn(move || agents::serve_agent(conn, served));
     let sh = shared.clone();
+    let id2 = id.to_string();
     // one-shot: waits for one agent's exit.
-    std::thread::spawn(move || record_exit(&sh, &agent, &mut sp.child));
+    std::thread::spawn(move || {
+        let code = sp.child.wait().ok().and_then(|st| st.code());
+        let mut s = sh.lock();
+        let _ = s.agents.set(&id2, Life::Exited, None, code);
+        let _ = s.record(json!({"kind": "agent.exited", "agent": id2, "name": agent.name, "project": agent.project, "code": code}));
+    });
     (State::Done, id.to_string())
-}
-
-/// Wait for `a`'s own process, `child`, to exit, and record that it did.
-fn record_exit(shared: &Shared, a: &Agent, child: &mut std::process::Child) {
-    let code = child.wait().ok().and_then(|st| st.code());
-    let mut s = shared.lock();
-    let _ = s.agents.set(&a.id, Life::Exited, None, code);
-    let _ = s.record(json!({"kind": "agent.exited", "agent": a.id, "name": a.name, "project": a.project, "code": code}));
 }
 
 /// How long [`stop_again`] waits between Stops.
 const STOP_AGAIN: Duration = Duration::from_secs(1);
 
-/// Go on stopping `a`, which was stopped while it started, after a Stop that failed. Its own process
-/// may be all that leads to something else it started, so it isn't killed alone. It was sent nothing
-/// to do, and `sp` keeps its pipes open, so it doesn't end by itself and leave that behind. This
-/// ends once its own process has.
-fn stop_again(shared: &Arc<Shared>, a: Agent, sp: agents::Spawned) {
+/// Go on stopping agent `id`, which was stopped while it started, after a Stop that failed, until
+/// one ends all of it. Its own process may be all that leads to something else it started, so it
+/// isn't killed alone. It was sent nothing to do, and `sp` keeps its pipes open, so it doesn't end by
+/// itself for want of them and leave that behind.
+fn stop_again(shared: &Arc<Shared>, id: String, sp: agents::Spawned) {
     let shared = shared.clone();
     // one-shot: ends one agent, and with it.
     std::thread::spawn(move || {
         // All of it: a closure takes only the fields it names, and the pipes would close.
         let mut sp = sp;
-        while matches!(sp.child.try_wait(), Ok(None)) {
+        loop {
             std::thread::sleep(STOP_AGAIN);
-            if stop_agent(&shared, &a.id).0 == State::Done {
+            if stop_agent(&shared, &id).0 != State::Failed {
                 break;
             }
         }
-        record_exit(&shared, &a, &mut sp.child);
+        // Reaped only now: until then no other process can be given its pid.
+        let _ = sp.child.wait();
     });
 }
 

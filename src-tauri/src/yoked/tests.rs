@@ -5362,37 +5362,47 @@ fn an_agent_stopped_while_it_starts_is_ended_once_spawned() {
     assert_eq!(body(&list)["agents"][0]["life"], "stopped");
 }
 
+/// Start `a1` in `work` and stop it while it starts, when this Mac's processes can't be listed: its
+/// own process, once everything FAKE_CLAUDE starts first has started.
+fn stopped_unlisted_while_starting(n: &Node, work: &Path) -> i32 {
+    fs::create_dir_all(work).unwrap();
+    // Its start writes its settings here before spawning it: a pipe holds it there until read.
+    let held = n.dir.join("agents/a1");
+    fs::create_dir_all(&held).unwrap();
+    let fifo = std::ffi::CString::new(held.join("settings.json").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let mut starter = Client::connected(n);
+    let w = work.to_path_buf();
+    // one-shot: a test's start, joined below.
+    let started = std::thread::spawn(move || start(&mut starter, "a1", &w));
+    wait_for("the start", &|| life_saved(n) == Some(Life::Starting));
+    let r = Client::connected(n).ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
+    n.shared.lock().agents.set_listing(unlisted);
+    drop(fs::read(held.join("settings.json")).unwrap());
+    let r = started.join().unwrap();
+    assert_eq!(body(&r)["error"], super::agents::UNLISTED, "{r:?}");
+    let root = (n.shared.lock().agents.get("a1").and_then(|a| a.pid)).unwrap();
+    assert!(
+        super::tree::running(root),
+        "its own process ended, and Stop lost what it started"
+    );
+    pid_in(&work.join("orphan.pid"));
+    root
+}
+
+/// The life agent `a1` is saved with.
+fn life_saved(n: &Node) -> Option<Life> {
+    n.shared.lock().agents.get("a1").map(|a| a.life.clone())
+}
+
 #[test]
 fn an_agent_stopped_while_it_starts_is_ended_whole_once_processes_can_be_listed() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
     let _end = EndAgents(n.shared.clone());
     let work = home.path().join("work");
-    fs::create_dir_all(&work).unwrap();
-    // Its start writes its settings here before spawning it: a pipe holds it there until read.
-    let held = n.dir.join("agents/a1");
-    fs::create_dir_all(&held).unwrap();
-    let fifo = std::ffi::CString::new(held.join("settings.json").to_str().unwrap()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    let mut starter = Client::connected(&n);
-    let w = work.clone();
-    // one-shot: a test's start, joined below.
-    let started = std::thread::spawn(move || start(&mut starter, "a1", &w));
-    let saved = || n.shared.lock().agents.get("a1").cloned();
-    let life = || saved().map(|a| a.life);
-    wait_for("the start", &|| life() == Some(Life::Starting));
-    let mut c = Client::connected(&n);
-    let r = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
-    assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
-    n.shared.lock().agents.set_listing(unlisted);
-    drop(fs::read(held.join("settings.json")).unwrap());
-    let r = started.join().unwrap();
-    assert_eq!(body(&r)["error"], super::agents::UNLISTED, "{r:?}");
-    let root = saved().and_then(|a| a.pid).unwrap();
-    assert!(
-        super::tree::running(root),
-        "its own process ended, and Stop lost what it started"
-    );
+    let root = stopped_unlisted_while_starting(&n, &work);
     // Apple's perl in a session of its own: only its parent leads to it.
     let child = pid_in(&work.join("setsid.pid"));
     let _end_child = Kill(child);
@@ -5402,9 +5412,32 @@ fn an_agent_stopped_while_it_starts_is_ended_whole_once_processes_can_be_listed(
     });
     n.shared.lock().agents.set_listing(super::tree::listed);
     // Nobody presses Stop again.
-    wait_for("the agent to end", &|| !super::tree::running(root));
-    wait_for("its stop to be saved", &|| life() == Some(Life::Stopped));
+    wait_for("its stop", &|| life_saved(&n) == Some(Life::Stopped));
     assert!(!super::tree::running(child), "its child outlived the Stop");
+    // Reaped just after its stop is saved, so asking once whether it runs could catch it midway.
+    // SAFETY: signal 0 only checks that the process exists.
+    wait_for("it to be reaped", &|| unsafe { libc::kill(root, 0) } != 0);
+}
+
+#[test]
+fn what_an_agent_stopped_while_it_starts_left_is_ended_though_its_own_process_ended_first() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    let root = stopped_unlisted_while_starting(&n, &work);
+    let _end_child = Kill(pid_in(&work.join("setsid.pid")));
+    // In the agent's own session.
+    let left = pid_in(&work.join("bg.pid"));
+    let _end_left = Kill(left);
+    drop(Kill(root));
+    // Longer than the node waits between Stops.
+    std::thread::sleep(super::STOP_AGAIN * 2);
+    assert!(super::tree::running(left));
+    assert_eq!(life_saved(&n), Some(Life::Running), "its row lost its Stop");
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    wait_for("what it left to end", &|| !super::tree::running(left));
+    wait_for("its stop", &|| life_saved(&n) == Some(Life::Stopped));
 }
 
 /// A stand-in `claude` whose sign-in check says it began, then waits for `go` beside it. Started as
