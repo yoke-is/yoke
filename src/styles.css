@@ -448,9 +448,10 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .compact-guest > main.chat { --chat-inset: 28px; }
 .window > main.chat:is(.narrow, .compact-guest > *):has(> .thread-box > .channels) { --chat-inset: 12px; --rail-w: 0px; }
 /* Beside the Agents panel, the prompt rail's line is the one line between chat and panel; it is
-   gone by the top of the rail's lowest mark (`--rail-end`, set by the rail), or with no mark, a little
-   way down beside the message box. Below it, after a gap, the panel's bottom shade reaches left under
-   the line, so the line fades down into the same column the shade fades up from, and the two never meet.
+   gone by the top of the rail's lowest mark when that is near the end of the chat (`--rail-end`, set by
+   the rail), or else a little way down beside the message box. Below it, after a gap, the panel's bottom
+   shade reaches left under the line, so the line fades down into the same column the shade fades up
+   from, and the two never meet.
    An invited person's narrow window shows the panel over the chat, so there the line stays where it is. */
 /* The rail keeps 34px from the panel's edge so a press on a mark never lands on the resize handle there. */
 .window:not(.compact-guest):has(> aside.panel) { --rail-gap: 34px; }
