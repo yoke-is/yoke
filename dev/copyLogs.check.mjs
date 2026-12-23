@@ -61,6 +61,22 @@ try {
     await row.locator('button.copy-logs-link-delete').click();
     await row.waitFor({ state: 'detached' });
 
+    await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&logUploadLost`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.keyboard.press('Meta+k');
+    await page.getByRole('combobox', { name: 'Search commands' }).fill('copy logs');
+    await page.getByRole('option', { name: /Copy logs/ }).waitFor();
+    await page.keyboard.press('Enter');
+    const uncertain = page.getByRole('dialog', { name: 'Copy logs' });
+    const pendingRow = uncertain.locator('li.copy-logs-link');
+    await pendingRow.waitFor();
+    assert.match(await pendingRow.textContent(), /Upload not confirmed. Delete any stored copy./);
+    assert.equal(await pendingRow.locator('button.copy-logs-link-copy').count(), 0);
+    assert.equal(await pendingRow.locator('code').count(), 0);
+    await uncertain.screenshot({ path: `${out}/copy-logs-${name}-4-unconfirmed.png` });
+    await pendingRow.locator('button.copy-logs-link-delete').click();
+    await pendingRow.waitFor({ state: 'detached' });
+
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);

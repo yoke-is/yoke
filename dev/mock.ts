@@ -357,7 +357,10 @@ let shots = 0;
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
 // Log links made from Copy logs in this page, newest first (log_link.rs keeps them in log-links.json).
-let mockLogLinks: { url: string; expires_at: string }[] = [];
+// ?logUploadLost seeds the upload whose response never reached the Mac, with only Delete available.
+let mockLogLinks: { url: string; expires_at: string; pending?: boolean }[] = params.has("logUploadLost")
+  ? [{ url: `https://yoke.is/api/log-uploads?pending=${"a".repeat(64)}`, expires_at: "", pending: true }]
+  : [];
 let mockKwInstalled = false;
 const mockReviews = new Map<number, number>();
 const mockOpenPulls = [

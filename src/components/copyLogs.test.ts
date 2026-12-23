@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 type Held = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
 // Each command but the list waits on its own deferred answer, so a test can act while one is on its way.
 const pending: Record<string, Held[]> = {};
-let saved: { url: string; expires_at: string }[] = [];
+let saved: { url: string; expires_at: string; pending?: boolean }[] = [];
 const call = vi.fn((cmd: string, _args?: unknown) => {
   if (cmd === "log_links") return Promise.resolve(saved);
   return new Promise((resolve, reject) => (pending[cmd] ??= []).push({ resolve, reject }));
@@ -197,6 +197,24 @@ describe("copy logs", () => {
     mod.openCopyLogs();
     await vi.waitFor(() => expect(text(mod)).toContain(LINK.url));
     expect(find(mod, "button.copy-logs-make-link")).toBeNull();
+  });
+
+  it("an upload whose answer was lost offers Delete, never a link to copy, also after reopening", async () => {
+    const mod = await copied();
+    find(mod, "button.copy-logs-make-link")!.click();
+    const upload = { url: "https://yoke.is/api/log-uploads?pending=receipt", expires_at: "", pending: true };
+    saved = [upload];
+    pending.log_link_make[0].reject("Couldn't confirm whether yoke.is made the link.");
+    await vi.waitFor(() => expect(text(mod)).toContain("Upload not confirmed. Delete any stored copy."));
+    expect(find(mod, "button.copy-logs-link-copy")).toBeNull();
+    expect(text(mod)).not.toContain(upload.url);
+    mod.escapeCopyLogs();
+    mod.openCopyLogs();
+    await vi.waitFor(() => expect(find(mod, "button.copy-logs-link-delete")).not.toBeNull());
+    find(mod, "button.copy-logs-link-delete")!.click();
+    expect(call).toHaveBeenCalledWith("log_link_delete", { url: upload.url });
+    pending.log_link_delete[0].resolve("deleted");
+    await vi.waitFor(() => expect(text(mod)).not.toContain("Upload not confirmed."));
   });
 
   it("a delete on its way takes no second press; done, the link goes; refused, it stays and says why", async () => {
