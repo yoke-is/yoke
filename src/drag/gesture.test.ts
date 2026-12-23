@@ -10,6 +10,8 @@ const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"),
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
 const view = vi.fn((..._args: unknown[]) => document.createElement("div"));
 vi.mock("../components/attachmentViewer", () => ({ openViewer: (...args: unknown[]) => view(...args) }));
+const quote = vi.fn((..._args: unknown[]) => {});
+vi.mock("../components/composer", () => ({ replyQuoting: (...args: unknown[]) => quote(...args) }));
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
 
 const picture = "data:image/png;base64,cGljdHVyZQ==";
@@ -195,4 +197,27 @@ it("over an open dialog, draws the box and shows the viewer inside it, and asks 
   expect(ask.mock.calls[0]?.[2]).toContain("in the dialog");
   expect(ask.mock.calls[0]?.[2]).not.toContain("behind the dialog");
   dialog.close();
+});
+
+it("Reply quoting this says which of the thread's messages the words are from", async () => {
+  await installed();
+  const message = document.createElement("div");
+  message.className = "msg";
+  message.dataset.msg = "m1#2";
+  const words = document.createElement("p");
+  words.className = "plain";
+  words.textContent = "I decided to ship Friday";
+  message.append(words);
+  document.body.append(message);
+  const rect = { left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 } as DOMRect;
+  vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([rect] as unknown as DOMRectList);
+  for (const type of ["pointerdown", "mousedown"]) words.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+  const range = document.createRange();
+  range.selectNodeContents(words);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  for (const type of ["pointerup", "mouseup"]) words.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+  document.querySelector<HTMLButtonElement>(".yk-quote-reply")!.click();
+  await vi.waitFor(() => expect(quote).toHaveBeenCalledExactlyOnceWith(project, "I decided to ship Friday", "m1#2"));
 });

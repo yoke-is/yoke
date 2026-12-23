@@ -29,7 +29,7 @@ import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import type { DraftAttachment } from "../attachLogic";
-import { sourceAnchor, sourceImage } from "../replySources";
+import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
@@ -711,16 +711,22 @@ export function quoteLines(text: string): string {
   return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
 }
 
-/** Quote `selected`, from message `id`, at the end of what is drafted for it, then an empty line with
- *  the caret on it. */
-export function replyQuoting(p: Project, selected: string, id = "") {
-  draftFor(p, id, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
+/** Quote `selected`, from the message shown as `key`, at the end of what is drafted for it, then an
+ *  empty line with the caret on it. */
+export function replyQuoting(p: Project, selected: string, key = "") {
+  draftFor(p, key, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
 }
 
-/** Rewrite what is drafted in message `id`'s thread, or in the channel for one with no thread, and
- *  go there. */
-function draftFor(p: Project, id: string, edit: (draft: string) => string) {
+/** Rewrite what is drafted in the thread of the message shown as `key`, or in the channel for one with
+ *  no thread, and go there. In a thread, a draft about an agent's own words answers that agent. */
+function draftFor(p: Project, key: string, edit: (draft: string) => string) {
+  const id = key.split("#")[0];
   const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
+  const about = root ? sourceAt(chat.threads.get(p.id) ?? [], key) : null;
+  if (about && !about.source.startsWith("message|")) {
+    chooseReply(heldAt(p.id, root), about);
+    if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
+  }
   if (root && placeOf(p.id) !== root) {
     // The box takes these words up as it moves there.
     drafts.set(parked(p.id, root), edit(drafts.get(parked(p.id, root)) ?? ""));
@@ -737,7 +743,7 @@ function draftFor(p: Project, id: string, edit: (draft: string) => string) {
 
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
-  draftFor(p, key.split("#")[0], (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
+  draftFor(p, key, (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
 }
 
 function applyDraft(p: Project, text: string, at = 0) {

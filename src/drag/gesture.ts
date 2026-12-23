@@ -138,7 +138,7 @@ export function installDragToChat(): void {
     // Loaded when used: the composer brings the whole chat with it.
     return () => {
       void import("../components/composer").then(({ replyQuoting }) => {
-        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text, message.split("#")[0]);
+        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text, message);
       }, (e) => console.warn("quote reply: the composer didn't load", e));
     };
   });

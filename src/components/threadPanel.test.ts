@@ -288,6 +288,38 @@ describe("the thread panel", () => {
     expect(decodeReply(sends()[0].context)).toMatchObject({ source: "posted|o", thread: true });
   });
 
+  it("takes a changed decision, and words quoted from an agent's message, as answering that agent", async () => {
+    const { chat, draw, to } = await start();
+    const { writeDecisionChange, replyQuoting } = await import("./composer");
+    chat.threads.set("p", [...events, { type: "posted", id: "o", at: 6, file: "o.md", text: "I decided to ship Friday" }] as never);
+    draw();
+    const press = async (staged: () => void, words: string) => {
+      const before = sends().length;
+      staged();
+      app.render();
+      await vi.waitFor(() => expect(box().value).toMatch(/My choice: $|^> .*\n\n$/));
+      write(`${box().value}${words}`);
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(sends()).toHaveLength(before + 1));
+      await flush();
+      return decodeReply(sends().at(-1)!.context);
+    };
+    const wait = "wait until @Lee has tested it";
+    for (const open of [false, true]) {
+      await to(open ? "o" : null);
+      const decision = await press(() => writeDecisionChange(p as never, "o#0", "Ship Friday"), wait);
+      expect(decision).toMatchObject({ id: "o", source: "posted|o" });
+      expect(decision).not.toHaveProperty("thread");
+      await to(open ? "a" : null);
+      const quoted = await press(() => replyQuoting(p as never, "This one.", "a#0"), wait);
+      expect(quoted).toMatchObject({ id: "a", source: "reply|a|a.md" });
+      expect(quoted).not.toHaveProperty("thread");
+    }
+    // A person's own words quoted are no answer to an agent.
+    await to(null);
+    expect(await press(() => replyQuoting(p as never, "Nice", "b"), "@Lee look")).toMatchObject({ thread: true });
+  });
+
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {
     const { draw, to } = await start();
     const pick = async (key: string) => {
