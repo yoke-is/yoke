@@ -19,6 +19,7 @@ import { unreadDms, type DmInboxItem } from "../dmLogic";
 import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { needsYouTasks } from "./needsYouTasks";
+import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
@@ -228,7 +229,7 @@ const nameKnown = () => !!myName;
 
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount();
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount() + projectsNeedingYou().length;
 }
 
 /** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
@@ -320,6 +321,37 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
   return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + requests().length;
+}
+
+/** The projects with something that needs the person and no row of its own here, and what it is. A
+ *  joined project's tasks and questions have none, so its whole light counts. */
+function projectsNeedingYou(): { project: string; name: string; why: string }[] {
+  return state.projects.filter((p) => !isRemoteAgent(p)).flatMap((p) => {
+    const light = isGuestIn(p.id) ? lightOf(p) : lightBesidesInbox(p);
+    return light?.color === "red" ? [{ project: p.id, name: p.name, why: light.why }] : [];
+  });
+}
+
+function projectsSection(f: InboxFilter): HTMLElement | null {
+  // They have no priority, so only the project filter hides one.
+  const items = ordered(projectsNeedingYou(), { ...f, priorities: [] }, (i) => i.project, () => null);
+  if (!items.length) return null;
+  const title = "Projects that need you";
+  return h("section", { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
+    h("ul", { class: "inbox-items" }, ...items.map(({ item: i, p }) => {
+      const row = button([
+        inboxKindIcon("chat"),
+        priorityIcon(p),
+        h("span", { class: "inbox-project" }, i.name),
+        h("span", { class: "inbox-text" }, i.why),
+      ], () => {
+        select(i.project);
+        setMode({ kind: "view" });
+      }, "inbox-item");
+      row.setAttribute("title", `Open ${i.name}`);
+      return h("li", {}, row);
+    })));
 }
 
 /** Messages from people the host invited, waiting for Approve in the host's projects on this Mac. */
@@ -674,10 +706,12 @@ export function inboxView(): HTMLElement {
   const sections = [
     // A gone project's approval has no priority to filter by, and no project but "all" to show under.
     mergeSection(ordered(asks, f, (a) => a.project, (a) => taskPriority(a.project, a.id), (a) => a.news?.at ?? 0), f.project === null ? orphans : [], now, reviewMerge, (a) => markTaskHandled(a.project, a.id)),
+    // Someone is waiting on each of these, so they come before the tasks and questions, however many.
+    requestsSection(held, f),
     section(NEEDS_YOU_TITLE, inbox.answer, now, f, true),
     handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`)),
     needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
-    requestsSection(held, f),
+    projectsSection(f),
     dmSection(dms, now, f),
     section("Mentions", inbox.mentions, now, f),
     section("New in your threads", inbox.replies, now, f),
@@ -687,7 +721,7 @@ export function inboxView(): HTMLElement {
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
-  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + handsCount() + orphans.length > 0;
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
   const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",

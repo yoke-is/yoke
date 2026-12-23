@@ -1,4 +1,7 @@
+import { appleAppSiteAssociation, iphoneCallbackPage } from "./iphone";
+import type { PushEnv } from "./push";
 import { authLogo, signInPage, signedInPage, type SignInEnv } from "./sign-in";
+import { link } from "./link";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
@@ -30,7 +33,7 @@ interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv {
+export interface Env extends ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" | "APNS_TOPIC">, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv {
   ROOMS: DurableObjectNamespace<Room>;
   NODES: DurableObjectNamespace<NodeHub>;
   NODE_DATA: DurableObjectNamespace<NodeData>;
@@ -194,8 +197,10 @@ const handler = {
       if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal" && !await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY)) return json({ error: "not_found" }, 404);
       return previewAccess(request, env, preview[2], preview[1] === "grants");
     }
-    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search, home: SIGN_IN_HOME.get(origin) }) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search, home: SIGN_IN_HOME.get(origin), webHome: SIGN_IN_HOME.has(origin) }) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/signed-in/iphone") return request.method === "GET" ? iphoneCallbackPage() : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/.well-known/apple-app-site-association") return request.method === "GET" ? appleAppSiteAssociation(env) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
 
     // The app shows room controls only when this names a protocol it speaks. `commit` answers
@@ -228,6 +233,8 @@ const handler = {
     if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, env);
     if (pathname === "/api/account/projects") return accountProjects(request, env);
     if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
+
+    if (pathname === "/api/link") return link(request, env);
 
     if (pathname === "/api/nodes" || pathname.startsWith("/api/nodes/")) return nodes(request, env, pathname.slice("/api/nodes".length));
 
