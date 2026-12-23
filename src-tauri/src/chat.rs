@@ -461,6 +461,38 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
     found
 }
 
+/// A record-derived basis for whole-message quotes: picture labels and code bodies are visible,
+/// while image bytes and fence language tags are not part of the window's selected words.
+pub(crate) fn quote_basis(text: &str) -> String {
+    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
+    let mut open: Option<&str> = None;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(marker) = open {
+            if trimmed.starts_with(marker) {
+                open = None;
+                continue;
+            }
+        } else if let Some(c) = fence.captures(line) {
+            open = Some(c.get(1).unwrap().as_str());
+            continue;
+        } else if let Some((alt, data)) = image_line(trimmed) {
+            if data.len() <= 6 * 1024 * 1024 {
+                let alt = &trimmed[alt];
+                lines.push(format!(
+                    "[Image: {}]",
+                    if alt.is_empty() { "image" } else { alt }
+                ));
+                continue;
+            }
+        }
+        lines.push(line.to_string());
+    }
+    lines.join("\n")
+}
+
 /// The selected picture's label, using the same top-level image numbering as the window.
 pub(crate) fn image_alt(text: &str, number: usize) -> Option<&str> {
     let image = shown_images(text)

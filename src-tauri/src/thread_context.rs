@@ -78,6 +78,7 @@ impl TicketContext {
 }
 
 pub(crate) struct Selection {
+    pub preview_matched: bool,
     pub source: String,
     pub image: Option<usize>,
     pub quote: Option<String>,
@@ -344,21 +345,27 @@ pub(crate) fn select(
             }
         }
     };
-    let (_, row_index, record, _) = candidates.swap_remove(choice);
+    let (candidates_index, row_index, record, _) = candidates.swap_remove(choice);
     let alt = image
         .map(|n| crate::chat::image_alt(record.text, n).ok_or_else(unavailable))
         .transpose()?;
     let stored = screened(record.text);
-    let matched = verified_excerpt(&stored, &preview);
+    let matched = verified_excerpt(&stored, &preview)
+        .or_else(|| verified_excerpt(&screened(&crate::chat::quote_basis(record.text)), &preview))
+        .or_else(|| {
+            let projected = crate::room::fit_event(events[candidates_index].clone())?;
+            let row = source_row(&projected)?;
+            verified_excerpt(&screened(&crate::chat::quote_basis(row.text)), &preview)
+        });
     let preview_matched = if let (Some(n), Some(alt)) = (image, alt) {
         image_caption(n, alt) == preview
     } else {
         matched.is_some()
     };
     let quote = if let (Some(n), Some(alt)) = (image, alt) {
-        Some(image_caption(n, alt))
+        preview_matched.then(|| image_caption(n, alt))
     } else {
-        matched.or((!stored.is_empty()).then_some(stored))
+        matched
     }
     .map(|text| bounded_quote(&text));
     let source = rows[row_index]["source"]
@@ -377,6 +384,7 @@ pub(crate) fn select(
         row.as_object_mut().unwrap().remove("event_index");
     }
     Ok(Selection {
+        preview_matched,
         source,
         image,
         quote,
