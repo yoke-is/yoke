@@ -619,6 +619,46 @@ describe("content written in more than one channel, or after the chat moved", ()
     app.state.projects = [p];
   });
 
+  it("refused after switching project, with the redraw after it failing, holds up no later message", async () => {
+    const q = { ...p, id: "q", name: "Other" };
+    app.state.projects = [p, q];
+    app.state.role = "host";
+    app.state.joined = null;
+    panel.channelsOf("p");
+    await flush();
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("Our secret");
+    await enter();
+    document.body.replaceChildren(composer.composer(q as never));
+    await flush();
+    let thrown = false;
+    app.render.mockImplementation(() => {
+      const caller = new Error().stack!.split("\n").find((l) => l.includes("/src/") && !l.includes(".test.ts"));
+      if (!thrown && caller?.includes("/components/composer.ts")) {
+        thrown = true;
+        throw new Error("draw failed");
+      }
+    });
+    try {
+      refuse({ kind: "failed", message: "no" });
+      await flush();
+      await flush();
+      expect(thrown).toBe(true);
+      document.body.replaceChildren(composer.composer(p as never));
+      await flush();
+      expect(box().value).toBe("Our secret");
+      answer = async () => null;
+      const before = went().length;
+      await enter();
+      await flush();
+      expect(went().slice(before)).toEqual([["Our secret", "c1"]]);
+    } finally {
+      app.render.mockImplementation(() => {});
+      app.state.projects = [p];
+    }
+  });
+
   it("a paste turned into regular text is still for where it was pasted", async () => {
     paste(long);
     jump("m9");
@@ -850,8 +890,11 @@ describe("content written in more than one channel, or after the chat moved", ()
     settle();
     await flush();
     await flush();
-    if (how === "goes") expect(composer.hasComposerDrafts()).toBe(false);
-    else expect(box().value).toBe("First");
+    if (how !== "goes") {
+      expect(box().value).toBe("First");
+      type("");
+    }
+    expect(composer.hasComposerDrafts()).toBe(false);
   });
 
   it.each(["", "Kept"])("a redraw that fails while the box lets %j go neither loses them nor holds up updates for good", async (words) => {
@@ -864,6 +907,59 @@ describe("content written in more than one channel, or after the chat moved", ()
     await flush();
     expect(box().value).toBe(words);
     expect(composer.hasComposerDrafts()).toBe(!!words);
+  });
+
+  it("a message that comes back unsent, with the redraw after it failing, holds up no update and no later message", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("First");
+    await enter();
+    // The composer's own redraw fails once; the chat's, when the send is refused, draws.
+    let thrown = false;
+    app.render.mockImplementation(() => {
+      const caller = new Error().stack!.split("\n").find((l) => l.includes("/src/") && !l.includes(".test.ts"));
+      if (!thrown && caller?.includes("/components/composer.ts")) {
+        thrown = true;
+        throw new Error("draw failed");
+      }
+    });
+    try {
+      refuse({ kind: "failed", message: "no" });
+      await flush();
+      await flush();
+      expect(box().value).toBe("First");
+      answer = async () => null;
+      await enter();
+      await flush();
+      expect(thrown).toBe(true);
+      expect(went().at(-1)).toEqual(["First", "c1"]);
+      expect(composer.hasComposerDrafts()).toBe(false);
+    } finally {
+      app.render.mockImplementation(() => {});
+    }
+  });
+
+  it("a message refused after the box was lent out, which the box fails to take back, holds up no update and no later message", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("First");
+    await enter();
+    await lendOut();
+    // Taking the words back starts by dropping a press of Send that waits in the box.
+    const { VoiceController } = await import("../voice/controller");
+    const hold = vi.spyOn(VoiceController.prototype, "holdSend").mockImplementation(() => { throw new Error("no room"); });
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    await flush();
+    expect(hold).toHaveBeenCalledTimes(1);
+    hold.mockRestore();
+    type("");
+    expect(composer.hasComposerDrafts()).toBe(false);
+    answer = async () => null;
+    type("Second");
+    await enter();
+    await flush();
+    expect(went()).toEqual([["First", "c1"], ["Second", "c1"]]);
   });
 
   it("words in the box hold up an update while it lets them go", async () => {
