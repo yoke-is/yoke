@@ -15,6 +15,19 @@ it("provisions once while loading host projects, never during refresh",async()=>
  state.role="host";await loadProjects();await refreshProject("p");
  expect(invoke.mock.calls.filter(([cmd])=>cmd==="ensure_project_swarms")).toHaveLength(1);
 });
+it("a rename that goes through takes back the last one's failure, and no other notice",async()=>{
+ const {renameProject}=await import("./app");
+ let full=true;
+ invoke.mockImplementation(async(cmd:string)=>{
+  if(cmd==="rename_project"&&full) throw {kind:"invalid",message:"The disk is full."};
+  return cmd==="list_projects"||cmd==="ensure_project_swarms"?projects:{agents:[]};
+ });
+ state.role="host";
+ await renameProject("p","Q","");expect(state.notice).toBe("The disk is full.");
+ full=false;await renameProject("p","Q","");expect(state.notice).toBeNull();
+ full=true;await renameProject("p","R","");state.notice="Removed “B” from Yoke.";
+ full=false;await renameProject("p","R","");expect(state.notice).toBe("Removed “B” from Yoke.");
+});
 it("a guest never provisions swarms or gets a host-command notice",async()=>{
  state.role="guest";await loadProjects();await refreshProject("p");
  expect(invoke.mock.calls.some(([cmd])=>cmd==="ensure_project_swarms")).toBe(false);

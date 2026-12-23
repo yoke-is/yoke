@@ -369,11 +369,17 @@ export function select(id: string) {
   ensureBeadIds(id);
 }
 
+/** Why the last rename failed, until one goes through. */
+let renameFailed: string | null = null;
+
 export async function renameProject(id: string, name: string, subtitle: string, folder?: string) {
   try {
     await call("rename_project", { id, name, subtitle, ...(folder === undefined ? {} : { folder }) });
+    // Only its own words: a newer notice about something else stays.
+    if (renameFailed && state.notice === renameFailed) state.notice = null;
+    renameFailed = null;
   } catch (e) {
-    state.notice = (e as UiError).message;
+    state.notice = renameFailed = (e as UiError).message;
   }
   if (state.mode.kind === "rename") state.mode = { kind: "view" };
   loadProjects();
