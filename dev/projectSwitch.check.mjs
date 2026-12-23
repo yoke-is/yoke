@@ -47,7 +47,10 @@ async function launch(projects) {
   }, [`yoke-mock-thread-${ID}`, events, projects]);
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
+    // Kept here because waitForFunction takes an async predicate's promise as true, and never waits.
+    window.__app = (await import('/src/app.ts')).state;
+    window.__chat = (await import('/src/chat.ts')).chat;
     const inside = window.__TAURI_INTERNALS__;
     const invoke = inside.invoke;
     window.__held = [];
@@ -58,10 +61,10 @@ async function launch(projects) {
 }
 
 /** What the project on screen read has landed. */
-const statusRead = (page) => page.waitForFunction(async () => { const { state } = await import('/src/app.ts'); return typeof state.status.get(state.selected) === 'object'; });
+const statusRead = (page) => page.waitForFunction(() => typeof window.__app.status.get(window.__app.selected) === 'object');
 
 /** The large project's task list has been read: its replies name tasks by their pills. */
-const tasksRead = (page) => page.waitForFunction(async (id) => (await import('/src/chat.ts')).chat.beadIds.get(id)?.size === 600, ID);
+const tasksRead = (page) => page.waitForFunction((id) => window.__chat.beadIds.get(id)?.size === 600, ID);
 
 /** From Site, press ⌘`digit` for the large project, with every read held: how long until it shows. */
 async function timeSwitch(page, digit) {
@@ -109,7 +112,7 @@ const slow = [];
 function report(what, times) {
   const sorted = times.map((t) => t.ms).sort((a, b) => a - b);
   const median = sorted[runs >> 1];
-  console.log(`${process.env.SHOT_TAG ?? 'after'}: ${what}, 3,000 chat lines and 600 tasks: median ${median} ms, ${sorted[0]}–${sorted.at(-1)} ms; redraws before it showed: ${times.map((t) => t.draws).join(' ')}`);
+  console.log(`${process.env.SHOT_TAG ?? 'after'}: ${what}: median ${median} ms, ${sorted[0]}–${sorted.at(-1)} ms; redraws before it showed: ${times.map((t) => t.draws).join(' ')}`);
   if (limit && median > limit) slow.push(`${what} took ${median} ms, over ${limit} ms`);
 }
 
@@ -123,20 +126,21 @@ try {
     back.push(await timeSwitch(page, '1'));
     await statusRead(page);
   }
-  report('⌘1 back into the project', back);
+  report('⌘1 back into the project, 3,000 chat lines and 600 tasks', back);
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${process.env.SHOT_TAG ?? 'after'}.png` });
   await page.context().close();
 
   const first = [];
   for (let i = 0; i < runs; i++) {
     const page = await launch(SITE_FIRST);
-    // Every project's chat and tasks are read at launch, whichever one is on screen.
-    await page.waitForFunction(async ([id, n]) => (await import('/src/chat.ts')).chat.threads.get(id)?.length === n, [ID, events.length]);
-    await tasksRead(page);
+    // Every project's chat is read at launch, whichever one is on screen. Its tasks are read once
+    // it's first shown, so its messages come before their task pills here, as they do in the app.
+    await page.waitForFunction(([id, n]) => window.__chat.threads.get(id)?.length === n, [ID, events.length]);
+    assert.ok(!(await page.evaluate((id) => window.__chat.beadIds.has(id), ID)), 'the large project was not shown before');
     first.push(await timeSwitch(page, '2'));
     await page.context().close();
   }
-  report('The first switch after a launch', first);
+  report('The first switch after a launch, 3,000 chat lines, tasks not read yet', first);
   assert.deepEqual(errors, []);
   assert.deepEqual(slow, []);
 } finally {
