@@ -1847,10 +1847,9 @@ mockIPC(async (cmd, args) => {
       return { issues: 12, github: a.tracker === "beads" ? { pulled: 3, created: 2, updated: 1, pushed: 4, conflicts: 0 } : null };
     case "open_local_web": return null;
     case "change_task_tracker": {
-      const task_tracker = a.selection ? "linear" : "beads";
-      const storage = { ...mockRegistry(a.id).storage, tasks: task_tracker } as Project["storage"];
-      save(load().map(p => p.id === a.id ? { ...p, task_tracker, storage } : p));
-      return task_tracker;
+      const storage = { ...mockRegistry(a.id).storage, tasks: "beads" } as Project["storage"];
+      save(load().map(p => p.id === a.id ? { ...p, task_tracker: "beads", storage } : p));
+      return null;
     }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
@@ -3479,6 +3478,17 @@ mockIPC(async (cmd, args) => {
       // A check holds the recording open with `window.__clipHold`, a promise it settles itself.
       await (window as unknown as { __clipHold?: Promise<void> }).__clipHold;
       return `/tmp/yoke-clips/Yoke-short-${++shots}.mp4`;
+    // A screen video: recording starts at once and Stop answers the saved file; the global Stop
+    // refuses a start as the app's gate does, and a stop after it keeps nothing.
+    case "screen_video_start":
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
+      return { cap: 180, sound: true };
+    case "screen_video_stop":
+      return mockStop.stopped ? null : { path: `/tmp/yoke-videos/Yoke-video-${++shots}.mp4`, early: false };
+    case "screen_video_recording":
+      return !mockStop.stopped;
+    case "screen_video_reveal":
+      return null;
     case "page_preview_open": {
       const url = new URL(String(a.url));
       if (url.origin !== location.origin) throw {kind:"invalid",message:"The browser mock previews its local fixture only."};

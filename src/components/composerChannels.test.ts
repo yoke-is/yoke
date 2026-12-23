@@ -839,6 +839,33 @@ describe("content written in more than one channel, or after the chat moved", ()
     await flush();
   });
 
+  it.each(["goes", "comes back"])("a message on its way when the box is lent out holds up an update until it %s", async (how) => {
+    let settle!: () => void;
+    answer = () => new Promise((yes, no) => (settle = () => (how === "goes" ? yes(null) : no({ kind: "failed", message: "no" }))));
+    type("First");
+    await enter();
+    await lendOut();
+    expect(box().value).toBe("");
+    expect(composer.hasComposerDrafts()).toBe(true);
+    settle();
+    await flush();
+    await flush();
+    if (how === "goes") expect(composer.hasComposerDrafts()).toBe(false);
+    else expect(box().value).toBe("First");
+  });
+
+  it.each(["", "Kept"])("a redraw that fails while the box lets %j go neither loses them nor holds up updates for good", async (words) => {
+    type(words);
+    app.render.mockImplementationOnce(() => { throw new Error("draw failed"); });
+    const by = {};
+    await composer.parkComposer(by).catch(() => {});
+    await composer.unparkComposer(by, async () => {});
+    draw();
+    await flush();
+    expect(box().value).toBe(words);
+    expect(composer.hasComposerDrafts()).toBe(!!words);
+  });
+
   it("words in the box hold up an update while it lets them go", async () => {
     type("Kept");
     const by = {};

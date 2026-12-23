@@ -800,6 +800,10 @@ pub fn answer(
             &format!("A report is at most {} KiB.", REPORT_MAX / 1024),
         );
     }
+    if method == "report" && text("text").trim().is_empty() {
+        let why = "Nothing was reported. Send what to tell them as words in \"text\".";
+        return Message::error(id, why);
+    }
     match method {
         "whoami" => Message::ok(
             id,
