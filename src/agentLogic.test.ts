@@ -508,32 +508,39 @@ describe("rowTask", () => {
 
 describe("another Mac's agent's claim on the panel's board", () => {
   const imac = { host: "imac", name: "Pool House iMac" };
-  const mini = { host: "me@DROdio-Mac-Mini.local", name: "Pool House Mac Mini" };
+  const mini = { host: "me@DROdio-Mac-Mini.local", name: "Upstairs" };
   const claims = new Map([["imac-ph-61", "yoke-1"], ["mini-101", "yoke-2"], ["improver", "yoke-3"], ["mini-improver", "yoke-4"]]);
-  it("names an agent as its Mac's agents sign the shared board: bare, or after the Mac's host or last word", () => {
-    expect(claimNames("ph-61", imac)).toEqual(["ph-61", "imac-ph-61"]);
-    expect(claimNames("101", mini)).toEqual(["101", "DROdio-Mac-Mini-101", "mini-101"]);
-    // The Mac renamed in Yoke still answers to its host, and a host that says nothing to its name.
-    expect(claimNames("ph-61", { host: "imac", name: "Upstairs" })).toContain("imac-ph-61");
+  const none = { bead: null, unsure: false };
+  const unsure = { bead: null, unsure: true };
+  const sure = (bead: string) => ({ bead, unsure: false });
+  it("knows an agent by its Mac's name in front of its own: the host, or the last word of the host or the Mac's name", () => {
+    expect(claimNames("ph-61", imac)).toEqual(["imac-ph-61"]);
+    expect(claimNames("101", mini)).toEqual(["DROdio-Mac-Mini-101", "mini-101", "upstairs-101"]);
+    // A host that says nothing leaves the Mac's name in Yoke.
     expect(claimNames("ph-61", { host: "10.0.0.5", name: "Pool House iMac" })).toContain("imac-ph-61");
+    // An agent named after its Mac already says which Mac it is on.
+    expect(claimNames("mini-101", mini)).toContain("mini-101");
   });
   it("finds the claim under the Mac's name", () => {
-    expect(macClaim("ph-61", imac, claims, [])).toBe("yoke-1");
-    expect(macClaim("101", mini, claims, [])).toBe("yoke-2");
-    expect(macClaim("mini-101", mini, claims, [{ mac: imac, agents: ["ph-61"] }])).toBe("yoke-2");
-    expect(macClaim("ph-6", imac, claims, [])).toBeNull();
-    expect(macClaim("ph-61", imac, undefined, [])).toBeNull();
+    expect(macClaim("ph-61", imac, claims, [])).toEqual(sure("yoke-1"));
+    expect(macClaim("101", mini, claims, [])).toEqual(sure("yoke-2"));
+    expect(macClaim("mini-101", mini, claims, [{ mac: imac, agents: ["ph-61"] }])).toEqual(sure("yoke-2"));
+    expect(macClaim("ph-6", imac, claims, [])).toEqual(none);
+    expect(macClaim("ph-61", imac, undefined, [])).toEqual(none);
   });
-  it("takes no claim another agent could have made, or might have while its Mac can't be read", () => {
-    const here = { mac: null, agents: ["improver"] };
-    expect(macClaim("improver", imac, claims, [here])).toBeNull();
-    expect(macClaim("improver", imac, claims, [{ mac: null, agents: null }])).toBeNull();
-    expect(macClaim("improver", imac, claims, [{ mac: mini, agents: null }])).toBeNull();
-    // Its Mac's own prefix tells it apart.
-    expect(macClaim("improver", mini, claims, [here, { mac: imac, agents: ["improver"] }])).toBe("yoke-4");
-    expect(macClaim("ph-61", imac, claims, [{ mac: mini, agents: null }])).toBe("yoke-1");
-    // Two Macs with one name and one agent name can't be told apart.
-    expect(macClaim("ph-61", imac, claims, [{ mac: { host: "imac.office", name: "Office iMac" }, agents: ["ph-61"] }])).toBeNull();
+  it("is unsure of a claim under the agent's bare name, which an agent anywhere could have signed", () => {
+    expect(macClaim("improver", imac, claims, [])).toEqual(unsure);
+    expect(macClaim("improver", mini, claims, [{ mac: null, agents: ["improver"] }, { mac: imac, agents: ["improver"] }])).toEqual(sure("yoke-4"));
+  });
+  it("is unsure of a claim another agent could have signed, on this Mac, another or its own", () => {
+    expect(macClaim("ph-61", imac, claims, [{ mac: null, agents: ["imac-ph-61"] }])).toEqual(unsure);
+    expect(macClaim("ph-61", imac, claims, [{ mac: mini, agents: ["imac-ph-61"] }])).toEqual(unsure);
+    for (const [a, b] of [["101", "mini-101"], ["mini-101", "101"]]) expect(macClaim(a, mini, claims, [{ mac: mini, agents: [b] }])).toEqual(unsure);
+    // Two Macs that go by one name, the second read or not.
+    const office = { host: "imac.office", name: "Office iMac" };
+    expect(macClaim("ph-61", imac, claims, [{ mac: office, agents: ["ph-61"] }])).toEqual(unsure);
+    expect(macClaim("ph-61", imac, claims, [{ mac: office, agents: null }])).toEqual(unsure);
+    expect(macClaim("ph-61", imac, claims, [{ mac: office, agents: ["ph-2"] }, { mac: mini, agents: null }, { mac: null, agents: null }])).toEqual(sure("yoke-1"));
   });
   it("shows it when the ticket opens with no task the panel knows, and the ticket's task first", () => {
     const ids = new Set(["yoke-1", "yoke-2"]);
@@ -543,6 +550,7 @@ describe("another Mac's agent's claim on the panel's board", () => {
   });
   it("says why a row shows no task, or not its priority and size", () => {
     expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: true })).toBe("No task named");
+    expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: true, unsure: true })).toBe("Can't tell which task");
     expect(taskGap({ busy: true, task: false, listRead: false, ticketRead: true })).toBe("Task not read");
     expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: false })).toBe("Task not read");
     expect(taskGap({ busy: false, task: false, listRead: false, ticketRead: true })).toBeNull();

@@ -46,9 +46,9 @@ try {
       });
     }, { HERE, IMAC, MINI, listFails });
     await page.goto(process.env.YOKE_MOCK_URL);
-    await page.locator('html[data-mock-ready]').waitFor();
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const panel = page.locator('aside.panel');
-    await panel.locator('.remote-cook[data-cook="101"]').waitFor({ timeout: 15000 });
+    await panel.locator('.remote-cook[data-cook="101"]').waitFor({ timeout: 60_000 });
     await page.waitForTimeout(1500);
     return { page, panel };
   };

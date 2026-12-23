@@ -252,14 +252,18 @@ export function remoteAgentRow(r: Project, a: AgentState, panel: string | null =
 function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | null = null) {
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
-  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
   const board = remote && panel !== p.id ? panel : null;
-  const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), board && !own ? claimOn(board, p, a) : null);
-  return { tickets, first, task };
+  const claims = chat.beadClaims.get(p.id);
+  // Another Mac's project may list the panel's own board, where a bare name isn't only this agent's.
+  const shared = !!board && !!chat.beadIds.get(board)?.has(claims?.get(a.name) ?? "");
+  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), shared ? undefined : claims);
+  const claim = board && !own ? claimOn(board, p, a) : null;
+  const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claim?.bead);
+  return { tickets, first, task, unsure: !task && !!claim?.unsure };
 }
 
 /** The task `a`, on another Mac `r`, claimed on `panel`'s board. */
-function claimOn(panel: string, r: Project, a: AgentState): string | null {
+function claimOn(panel: string, r: Project, a: AgentState): ReturnType<typeof macClaim> | null {
   const here = state.projects.find((x) => x.id === panel);
   if (!here) return null;
   const names = (p: Project) => {
@@ -267,7 +271,7 @@ function claimOn(panel: string, r: Project, a: AgentState): string | null {
     return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
   };
   const macOf = (p: Project) => ({ host: p.kitchen.host, name: p.name });
-  const others = [{ mac: null, agents: names(here) }, ...otherMacs(here).filter((x) => x.id !== r.id).map((x) => ({ mac: macOf(x), agents: names(x) }))];
+  const others = [{ mac: null, agents: names(here) }, ...otherMacs(here).map((x) => ({ mac: macOf(x), agents: x.id === r.id ? names(x)?.filter((n) => n !== a.name) ?? [] : names(x) }))];
   return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), others);
 }
 
@@ -275,7 +279,7 @@ function claimOn(panel: string, r: Project, a: AgentState): string | null {
  *  and the counts over it both read it here, so they agree whichever rows a folded tree leaves out.
  *  A borrowed task's state comes from the panel's board, so another Mac's square can stay a calmer colour. */
 function agentMark(p: Project, a: AgentState, task: ReturnType<typeof rowTaskOf>["task"]): { color: LightColor; why: string } {
-  return markColor(p, a, task && task.project !== p.id ? task : undefined);
+  return markColor(p, a, task?.project === p.id ? undefined : task);
 }
 
 /** How many of `list`, agents of project `p`, are drawn in each colour, and how many gray ones are stopped. */
@@ -293,13 +297,13 @@ function macCounts(r: Project, panel: string): MarkCounts {
 /** What `a` in `p` works on: its task's bead and the project that holds it, the ticket's first
  *  line, and the words for it. `remote` and `panel` as for `row`. */
 export function agentWork(p: Project, a: AgentState, remote = false, panel: string | null = null) {
-  const { tickets, first, task } = rowTaskOf(p, a, remote, panel);
+  const { tickets, first, task, unsure } = rowTaskOf(p, a, remote, panel);
   const bead = task?.bead ?? null;
   const beadProject = task?.project ?? p.id;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
   const doing = isGuestIn(p.id) ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
-  return { task, bead, beadProject, first, named, doing };
+  return { task, bead, beadProject, first, named, doing, unsure };
 }
 
 /** `panel` is the project whose panel shows this row; a remote row's ticket may cite its tasks. */
@@ -310,7 +314,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
-  const { task, bead, beadProject, first, named, doing } = agentWork(p, a, remote, panel);
+  const { task, bead, beadProject, first, named, doing, unsure } = agentWork(p, a, remote, panel);
   // Closed, a row is its mark and the pill of its task in place of its name (the Concierge keeps its
   // name, as does an agent with no task); open, it shows its name and today's detail. A closed row's
   // screen isn't read.
@@ -356,7 +360,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     : null;
   // Another Mac's row says so, on a line of its own, when it can't show its task as this Mac's rows do.
   const gap = remote && !sous
-    ? taskGap({ busy: a.state === "busy", task: !!bead, listRead: chat.beadClaims.has(bead ? beadProject : panel ?? p.id), ticketRead: !a.active || first !== undefined })
+    ? taskGap({ busy: a.state === "busy", task: !!bead, listRead: chat.beadClaims.has(bead ? beadProject : panel ?? p.id), ticketRead: !a.active || first !== undefined, unsure })
     : null;
   // The Concierge answers people's messages a turn at a time: how long the oldest has waited.
   const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, Date.now()) : null;

@@ -180,7 +180,7 @@ export function taskBead(
 /** The task an agent row shows, and the project it belongs to: the agent's own project's task,
  *  else, for another Mac's agent, its ticket's leading id among the panel's project's tasks, since
  *  that Mac's project often has no task list while its agents work the panel's; failing that, the
- *  task it claimed there (`claim`, from `macClaim`), as this Mac's rows fall back to theirs. */
+ *  task it claimed there (`claim`, `macClaim`'s), as this Mac's rows fall back to theirs. */
 export function rowTask(
   own: string | null,
   ticket: string | undefined,
@@ -201,38 +201,41 @@ export interface MacNames {
   name: string;
 }
 
-/** The names `agent` on `mac` may claim tasks under on a board several Macs share: its own, or its
- *  own after the Mac's, as in "imac-ph-1": the host, or the last word of the host or the Mac's name. */
+/** The names that say a claim on a board several Macs share is `agent`'s on `mac`: its own after the
+ *  Mac's, as in "imac-ph-1" (the host, or the last word of the host or the Mac's name), and its own
+ *  alone when it already starts that way. */
 export function claimNames(agent: string, mac: MacNames): string[] {
   const host = mac.host.replace(/^.*@/, "").split(".")[0];
   const lastWord = (s: string) => s.split(/[^A-Za-z0-9]+/).filter(Boolean).at(-1)?.toLowerCase();
-  const prefixes = [host, lastWord(host), lastWord(mac.name)].filter((x): x is string => !!x);
-  return [...new Set([agent, ...prefixes.map((x) => `${x}-${agent}`)])];
+  const prefixes = [...new Set([host, lastWord(host), lastWord(mac.name)])].filter((x): x is string => !!x).map((x) => `${x}-`);
+  return [...prefixes.map((x) => x + agent), ...(prefixes.some((x) => agent.startsWith(x)) ? [agent] : [])];
 }
 
-/** The task another Mac's agent claimed on the panel's board, under a name only it can have used.
- *  `others` are the board's other agents by Mac (null for the panel's own, who sign their bare
- *  name); a Mac whose agents can't be read (null) may have one of any name. */
+/** The task another Mac's agent claimed on the panel's board, under a name only it can have signed;
+ *  `unsure` when its only claims are under names another agent may have signed too, its bare name
+ *  among them. `others` are the board's other agents by Mac, its own Mac's included (`mac` null for the
+ *  panel's own, who sign their bare name). A Mac whose agents can't be read (null) may have one of
+ *  the same name. */
 export function macClaim(
   agent: string,
   mac: MacNames,
   claims: ReadonlyMap<string, string> | undefined,
   others: readonly { mac: MacNames | null; agents: readonly string[] | null }[],
-): string | null {
-  if (!claims) return null;
+): { bead: string | null; unsure: boolean } {
+  const signed = claimNames(agent, mac).filter((n) => claims?.has(n));
   const shared = (name: string) =>
-    others.some((o) => (!o.agents || o.agents.includes(agent)) && (o.mac ? claimNames(agent, o.mac) : [agent]).includes(name));
-  // The Mac's own prefix says more than a bare name.
-  const name = claimNames(agent, mac).reverse().find((n) => claims.has(n) && !shared(n));
-  return name ? claims.get(name)! : null;
+    others.some((o) => (o.agents ?? [agent]).some((x) => x === name || (!!o.mac && claimNames(x, o.mac).includes(name))));
+  const name = signed.find((n) => !shared(n));
+  return { bead: name ? claims!.get(name)! : null, unsure: !name && (signed.length > 0 || !!claims?.has(agent)) };
 }
 
 /** Why another Mac's agent's row lacks its task, or its task's priority and size; null when it lacks
  *  nothing. `listRead`: the task list was read last time it was asked for; `ticketRead`: so was the
- *  agent's ticket, if it has one. */
-export function taskGap(f: { busy: boolean; task: boolean; listRead: boolean; ticketRead: boolean }): string | null {
+ *  agent's ticket, if it has one. `unsure`: from `macClaim`. */
+export function taskGap(f: { busy: boolean; task: boolean; listRead: boolean; ticketRead: boolean; unsure?: boolean }): string | null {
   if (f.task) return f.listRead ? null : "Priority and size not read";
   if (!f.busy) return null;
+  if (f.unsure) return "Can't tell which task";
   return f.listRead && f.ticketRead ? "No task named" : "Task not read";
 }
 

@@ -256,7 +256,7 @@ const mini = { id: "mini", name: "Pool House Mac Mini", folder: "/Users/me/Plow/
 const claimed = (id: string, assignee: string) => ({ ...beads[0], id, assignee, priority: 1, labels: ["size:S"] });
 const onBoard = [claimed("yoke-a1", "hazel"), claimed("yoke-a2", "imac-ph-1"), claimed("yoke-a3", "mini-101")];
 
-async function threeMacs(list: unknown[] | null = onBoard, tickets: Record<string, string> = { t: "#2481 merged, so carry on" }) {
+async function threeMacs(list: unknown[] | null = onBoard, tickets: Record<string, string> = { t: "#2481 merged, so carry on" }, again: () => unknown = () => { throw new Error("no answer"); }) {
   const working = (name: string) => ({ kitchen_id: name, agents: [{ name, role: "eng", state: "busy", active: "t", backend: "claude" }] });
   app.state.projects = [local, remote, mini];
   app.state.status = new Map([["local", working("hazel")], ["remote", working("ph-1")], ["mini", working("101")]]);
@@ -265,7 +265,7 @@ async function threeMacs(list: unknown[] | null = onBoard, tickets: Record<strin
   for (const id of ["local", "remote", "mini"]) agents.briefs.set(id, { tickets, last_reports: {} });
   for (const id of ["remote", "mini"]) noteBeads(id, []);
   if (list) noteBeads("local", list as never);
-  app.call.mockImplementation(async (cmd: unknown) => { if (cmd === "beads_list") throw new Error("no answer"); return null; });
+  app.call.mockImplementation(async (cmd: unknown) => cmd === "beads_list" ? again() : null);
   const { agentsPanel } = await import("./agentsPanel");
   return agentsPanel(local as never);
 }
@@ -303,4 +303,47 @@ it("a pill whose task list can no longer be read says its details aren't there",
   const { agentsPanel } = await import("./agentsPanel");
   const row = agentsPanel(local as never).querySelector('[data-cook="ph-1"]');
   expect([pillOf(row)[0], row?.querySelector(".task-gap")?.textContent]).toEqual(["yoke-a2", "Priority and size not read"]);
+});
+
+/** The iMac's ph-1's reason for no task, and its pill, with `assignee` holding the one claim. */
+async function claimedAs(assignee: string, change: () => void = () => {}, sameTracker = false) {
+  const list = [claimed("yoke-a2", assignee)];
+  await threeMacs(list, undefined, () => ({ version: null, beads: list }));
+  if (sameTracker) (await import("../chat")).noteBeads("remote", list as never);
+  change();
+  const row = (await import("./agentsPanel")).agentsPanel(local as never).querySelector('[data-cook="ph-1"]');
+  return [pillOf(row)[0], row?.querySelector(".task-gap")?.textContent];
+}
+const roster = (...names: string[]) => ({ kitchen_id: "k", agents: names.map((name) => ({ name, role: "eng", state: "busy", active: "t", backend: "claude" })) });
+const unsure = [undefined, "Can't tell which task"];
+
+it("another Mac's row shows only a claim no other agent could have signed, and says when it can't tell", async () => {
+  expect(await claimedAs("imac-ph-1")).toEqual(["task-a2", undefined]);
+  vi.resetModules();
+  expect(await claimedAs("ph-1"), "a bare name").toEqual(unsure);
+  vi.resetModules();
+  expect(await claimedAs("imac-ph-1", () => app.state.status.set("local", roster("imac-ph-1"))), "an agent here").toEqual(unsure);
+  vi.resetModules();
+  expect(await claimedAs("imac-ph-1", () => app.state.status.set("remote", roster("ph-1", "imac-ph-1"))), "its own Mac").toEqual(unsure);
+  vi.resetModules();
+  const office = { ...mini, kitchen: { host: "imac.office", name: "mini" } };
+  expect(await claimedAs("imac-ph-1", () => { app.state.projects = [local, remote, office]; app.state.status.set("mini", roster("ph-1")); }), "another Mac").toEqual(unsure);
+  vi.resetModules();
+  expect(await claimedAs("imac-ph-1", () => { app.state.projects = [local, remote, office]; app.state.status.set("mini", { kind: "unreachable", message: "no route" }); }), "a Mac that can't be read").toEqual(unsure);
+});
+
+it("a bare name isn't trusted either when the other Mac's project lists the same board, nor does it colour the mark", async () => {
+  expect(await claimedAs("ph-1", () => {}, true)).toEqual(unsure);
+  const { noteBeads } = await import("../chat");
+  const held = [{ ...claimed("yoke-a2", "ph-1"), labels: ["needs-you"] }];
+  for (const id of ["local", "remote"]) noteBeads(id, held as never);
+  const row = (await import("./agentsPanel")).agentsPanel(local as never).querySelector('[data-cook="ph-1"]');
+  expect(row?.classList).toContain("mark-green");
+});
+
+it("a working Concierge on another Mac says nothing of tasks", async () => {
+  await threeMacs([]);
+  app.state.status.set("remote", { kitchen_id: "r", agents: [{ name: "sous", role: "sous", state: "busy", active: "t", backend: "claude" }] });
+  const { agentsPanel } = await import("./agentsPanel");
+  expect(agentsPanel(local as never).querySelector('[data-cook="sous"] .task-gap')).toBeNull();
 });
