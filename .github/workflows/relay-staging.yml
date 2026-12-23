@@ -11,6 +11,7 @@ on:
       - relay/**
       - src/invitePath.ts
       - src/ringChoice.ts
+      - src/memory/momentCatalog.json
       # The relay's redactor is built from these (relay/redact-wasm).
       - src-tauri/src/redact.rs
       - src-tauri/src/secrets.rs

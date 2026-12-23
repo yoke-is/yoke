@@ -85,7 +85,7 @@ impl Target {
 /// The name ssh looks the host key up by in known_hosts.
 fn known_name(reach: &WorkerReach, target: &Target) -> String {
     if let Some(alias) = reach.alias.as_ref().or(target.alias.as_ref()) {
-        return alias.clone();
+        return alias.to_ascii_lowercase();
     }
     let host = target.host.to_ascii_lowercase();
     if target.port == 22 {
