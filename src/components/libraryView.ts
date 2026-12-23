@@ -9,7 +9,7 @@ import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
 import { isGuestIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, labelsOf, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
@@ -411,8 +411,9 @@ async function undoEdit(p: Project) {
         previews.delete(back.id);
       }
     }
-    // The filter follows the label back to its old name.
-    if (was.renamed) s.labels.chosen = relabelled(s.labels.chosen, was.renamed.to, was.renamed.from);
+    // A filter on a name no item has any more follows the label back to its old one.
+    const r = was.renamed;
+    if (r && Array.isArray(s.items) && !s.items.some((i) => labelsOf(i).includes(r.to))) s.labels.chosen = relabelled(s.labels.chosen, r.to, r.from);
     s.error = undefined;
   } catch (err) {
     s.edited ??= was;
@@ -442,7 +443,6 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
   // One a first try changed only in case still has the label: it isn't changed, or counted, twice.
   const todo = toRelabel(l, to);
   let left = todo.length;
-  let moved = false;
   let unfinished: { name: string; to: string | null } | undefined;
   try {
     for (const { item: i, labels } of todo) {
@@ -453,8 +453,6 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
       left--;
     }
     f.renaming = undefined;
-    // A filter already on the new name isn't the rename's to take back.
-    moved = f.chosen.some((c) => sameLabel(c, l.name)) && !f.chosen.some((c) => to !== null && sameLabel(c, to));
     f.chosen = relabelled(f.chosen, l.name, to);
   } catch (e) {
     unfinished = { name, to };
@@ -463,7 +461,7 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
   f.saving = false;
   if (edits.length) {
     const on = `${edits.length} ${edits.length === 1 ? "item" : "items"}`;
-    s.edited = { says: to === null ? `Took the label ${name} off ${on}.` : `Renamed the label ${name} to ${to} on ${on}.`, title: `the label ${name}`, edits, unfinished, ...(to !== null && moved ? { renamed: { from: name, to } } : {}) };
+    s.edited = { says: to === null ? `Took the label ${name} off ${on}.` : `Renamed the label ${name} to ${to} on ${on}.`, title: `the label ${name}`, edits, unfinished, ...(to === null ? {} : { renamed: { from: name, to } }) };
   }
   render();
 }

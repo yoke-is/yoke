@@ -148,8 +148,11 @@ it("counts a second try once per item when only a label's case changes, with Und
   await settle();
   expect(document.body.textContent).toContain("Renamed the label launch to LAUNCH on 2 items.");
   expect(shelf.map((i) => i.labels)).toEqual([["LAUNCH"], ["LAUNCH"]]);
+  // A filter picked on the new name after the rename goes back with it.
+  $('[data-item="a"] .lib-label').click();
   named("Undo").click();
   await settle();
+  expect([$(".lib-chosen").textContent, titles()]).toEqual(["Labelledlaunch", ["Plan", "Shot"]]);
   expect(shelf.map((i) => i.labels)).toEqual([["launch"], ["Launch"]]);
 });
 
@@ -182,9 +185,11 @@ it("keeps the rename form and one Undo when the items spell the label differentl
   named("Save").click();
   await settle();
   expect(document.body.textContent).toContain("Renamed the label launch to Release on 2 items.");
+  $('[data-item="a"] .lib-label').click();
   named("Undo").click();
   await settle();
   expect(shelf.map((i) => i.labels)).toEqual([["launch"], ["Launch"]]);
+  expect(titles()).toEqual(["Plan", "Shot"]);
 });
 
 it("leaves an item's labels out of a change to its title, however others spell them", async () => {
