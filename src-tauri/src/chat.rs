@@ -2798,6 +2798,8 @@ struct Asked {
     retries: u8,
     /// Its agent was interrupted since it was last asked for.
     interrupted: bool,
+    /// When that was; 0 while it never has been.
+    interrupted_at: u64,
 }
 
 /// Whether a message is a bare thumbs up or down quoting an image: feedback nobody waits on an
@@ -2869,6 +2871,7 @@ impl OpenIndex {
                     asked: *at,
                     retries: 0,
                     interrupted: false,
+                    interrupted_at: 0,
                 })
             }
             Event::AgentChat {
@@ -2890,6 +2893,7 @@ impl OpenIndex {
                 asked: *at,
                 retries: 0,
                 interrupted: false,
+                interrupted_at: 0,
             }),
             // Only an agent's replies come from a file; a line without one is Yoke's own.
             Event::AgentChat {
@@ -2923,7 +2927,11 @@ impl OpenIndex {
                         None => (m.at, m.retries) = (m.at.max(*at), 0),
                     }
                     m.asked = m.asked.max(*at);
-                    m.interrupted = false;
+                    // This line is written once the ask has gone: an interrupt made meanwhile
+                    // is already read, and came after it.
+                    if *at > m.interrupted_at {
+                        m.interrupted = false;
+                    }
                     if *resent {
                         m.ticket.clone_from(ticket);
                     }
@@ -2933,6 +2941,7 @@ impl OpenIndex {
                 for m in self.asked.iter_mut() {
                     if m.to == *to && m.agent() == cook && *at >= m.asked {
                         m.interrupted = true;
+                        m.interrupted_at = m.interrupted_at.max(*at);
                     }
                 }
             }
