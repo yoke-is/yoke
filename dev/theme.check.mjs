@@ -5,6 +5,7 @@
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { openSettings } from './settings.mjs';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -44,6 +45,7 @@ const SCREENS = {
   chat: ['', view('chat')],
   board: ['', view('board')],
   task: ['', async (page) => { await view('board')(page); await page.locator('.board-view .card').first().click(); await page.locator('.board-view .drawer').waitFor(); }],
+  thread: ['bigthread=40&people&relay=up&signedin', async (page) => { await view('chat')(page); await openReplies(page, 'answer 9'); }],
   library: ['library=demo', view('library')],
   memory: ['', view('memory')],
   deploy: ['', view('deploy')],

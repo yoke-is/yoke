@@ -1,16 +1,17 @@
 .confirm-dialog { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(420px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px rgb(var(--shade) / 0.19); }
 .confirm-dialog::backdrop { background: rgb(var(--shade) / 0.27); }
 .confirm-dialog-card { position: relative; padding: 22px 26px 24px; }
-.confirm-dialog h2 { font-size: 18px; margin: 0 28px 8px 0; overflow-wrap: anywhere; }
-.confirm-dialog p { margin: 0 0 18px; color: var(--muted); line-height: 1.45; }
+/* Not what is drawn over the dialog: an Ask window or a picture opens inside it (topLayer in modal.ts). */
+.confirm-dialog h2:not(:where(.yk-pop *, .image-scrim *)) { font-size: 18px; margin: 0 28px 8px 0; overflow-wrap: anywhere; }
+.confirm-dialog p:not(:where(.yk-pop *, .image-scrim *)) { margin: 0 0 18px; color: var(--muted); line-height: 1.45; }
 .confirm-dialog-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
 .confirm-dialog-actions button { font: inherit; border-radius: 6px; padding: 8px 16px; background: var(--ink); color: var(--white); }
 .confirm-dialog-actions .confirm-dialog-yes { background: var(--danger); font-weight: 600; }
 .join-name { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(420px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px rgb(var(--shade) / 0.19); }
 .join-name::backdrop { background: rgb(var(--shade) / 0.27); }
 .join-name-card { position: relative; padding: 22px 26px 24px; }
-.join-name h2 { font-size: 18px; margin: 0 28px 8px 0; }
-.join-name p { margin: 0 0 14px; color: var(--muted); line-height: 1.45; }
+.join-name h2:not(:where(.yk-pop *, .image-scrim *)) { font-size: 18px; margin: 0 28px 8px 0; }
+.join-name p:not(:where(.yk-pop *, .image-scrim *)) { margin: 0 0 14px; color: var(--muted); line-height: 1.45; }
 .join-name p.error { color: var(--danger); }
 .join-name-field { display: grid; gap: 6px; margin-bottom: 14px; }
 .join-name-field input { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }

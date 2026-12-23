@@ -104,6 +104,8 @@ export const state = {
   loadError: null as UiError | null,
   notice: null as string | null,
   status: new Map<string, KitchenStatus | UiError | "loading">(),
+  /** When the read behind each project's `status` began, so a line can tell a read from before a send. */
+  statusReadAt: new Map<string, number>(),
   beads: new Map<string, boolean | UiError>(),
 };
 
@@ -320,9 +322,11 @@ const refreshSeq = new Map<string, number>();
 /** Store a status read begun now unless a refresh started since has the newer one. */
 export function statusWriter(id: string) {
   const seq = refreshSeq.get(id) ?? 0;
+  const began = Date.now();
   return (st: KitchenStatus | UiError) => {
     if ((refreshSeq.get(id) ?? 0) === seq) {
       state.status.set(id, st);
+      state.statusReadAt.set(id, began);
       const p = state.projects.find((p) => p.id === id);
       if (p && "agents" in st) rememberRemote(p);
     }
@@ -334,6 +338,7 @@ export async function refreshProject(id: string, draw = true) {
   if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
+  const began = Date.now();
   if (!state.status.has(id)) state.status.set(id, "loading");
   if (draw) render();
   const [st, beads] = await Promise.allSettled([
@@ -342,6 +347,7 @@ export async function refreshProject(id: string, draw = true) {
   ]);
   if (refreshSeq.get(id) !== seq) return;
   state.status.set(id, st.status === "fulfilled" ? st.value : (st.reason as UiError));
+  state.statusReadAt.set(id, began);
   const p = state.projects.find((p) => p.id === id);
   if (p && st.status === "fulfilled") rememberRemote(p);
   state.beads.set(id, beads.status === "fulfilled" ? beads.value : (beads.reason as UiError));

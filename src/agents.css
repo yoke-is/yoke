@@ -102,6 +102,7 @@
 .live-view .screen { flex: 1; min-height: 0; margin: 0; padding: 12px 16px 20px; overflow: auto; background: var(--screen); color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre; tab-size: 8; }
 .live-view .live-error { margin: 0; padding: 0 16px; color: var(--danger); font-size: 12px; }
 .live-view .live-error:empty { display: none; }
+.live-view .live-paused { margin: 0; padding: 8px 16px; color: var(--muted); font-size: 12px; }
 .live-view footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--rule); }
 .live-view .live-type { flex: 1; display: flex; gap: 8px; }
 .live-view .live-input { flex: 1; font: 12px ui-monospace, "SF Mono", Menlo, monospace; padding: 6px 9px; border: 1px solid var(--rule); border-radius: var(--radius-control); }

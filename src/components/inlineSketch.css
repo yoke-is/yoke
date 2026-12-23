@@ -24,6 +24,8 @@
 .inline-sketch .sketch-expand { display: inline-flex; align-items: center; justify-content: center; padding: 5px 7px; }
 /* Over the whole window: the editor takes every row the header, note and footer leave. */
 .inline-sketch.expanded { position: fixed; inset: 0; z-index: 60; margin: 0; border: 0; border-radius: 0; padding: 14px 18px; display: flex; flex-direction: column; }
+/* A thread's panel layers what is in it, so the sketch takes the panel up with it. */
+.window > .side-panel.thread-panel:has(.inline-sketch.expanded) { z-index: 60; }
 .inline-sketch.expanded > .inline-sketch-editor { flex: 1; height: auto; min-height: 0; }
 /* At the top the toast would sit over the canvas's tool row; at the bottom of the canvas, between its
    bottom-left and bottom-right controls, it covers only drawing space. The offset clears the note and

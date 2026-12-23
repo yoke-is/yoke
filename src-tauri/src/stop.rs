@@ -1138,6 +1138,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("site_access_set", "change preview access"),
     ("site_deploy", "deploy a preview"),
     ("site_preview_open", "open a preview"),
+    ("site_product_plan", "check what a folder deploys"),
     ("site_roll_back", "roll a preview back"),
     ("site_take_down", "take a preview down"),
     ("start_plow_chat", "ask a bot"),
@@ -1274,6 +1275,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_add",
     "library_add_attachment",
+    "library_add_sketch",
     "library_content",
     "library_download",
     "library_edit",

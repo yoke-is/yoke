@@ -15,8 +15,7 @@ const seed = (old) => {
     c.getContext('2d').fillRect(0, 0, 300, 160);
     const data = c.toDataURL('image/png');
     window.refs.push(`yoke-image:01SEEDLOCAL.${i * 2 + 1}.0.${data.length}.300.160`);
-    return [{ type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: '01SEEDLOCAL', label: 'Concierge', text: `Question ${i}` },
-      { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}.\n\n![Picture ${i}](${data})` }];
+    return [      { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n![Picture ${i}](${data})` }];
   }).flat()));
   const Native = window.IntersectionObserver;
   if (old) window.IntersectionObserver = class extends Native { constructor(cb, { scrollMargin: _, ...known } = {}) { super(cb, known); } };

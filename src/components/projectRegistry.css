@@ -6,20 +6,21 @@
   box-shadow: 0 20px 80px rgb(var(--shade) / 0.19);
 }
 .project-registry::backdrop { background: rgb(var(--shade) / 0.27); }
-.project-registry h2 { font-size: 18px; margin: 0 32px 12px 0; }
-.project-registry p { color: var(--muted); margin: 8px 0 12px; }
-.project-registry p:empty { display: none; }
+/* Not what is drawn over the dialog: an Ask window or a picture opens inside it (topLayer in modal.ts). */
+.project-registry h2:not(:where(.yk-pop *, .image-scrim *)) { font-size: 18px; margin: 0 32px 12px 0; }
+.project-registry p:not(:where(.yk-pop *, .image-scrim *)) { color: var(--muted); margin: 8px 0 12px; }
+.project-registry p:empty:not(:where(.yk-pop *, .image-scrim *)) { display: none; }
 .project-registry dl { display: grid; grid-template-columns: minmax(80px, 30%) 1fr; gap: 8px 12px; padding: 14px 0; border-block: 1px solid var(--line); }
 .project-registry dt { color: var(--muted); }
 .project-registry dd { margin: 0; white-space: pre-line; user-select: text; }
-.project-registry textarea { box-sizing: border-box; width: 100%; font: inherit; padding: 8px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; }
+.project-registry textarea:not(:where(.yk-pop *, .image-scrim *)) { box-sizing: border-box; width: 100%; font: inherit; padding: 8px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; }
 .registry-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .registry-actions button { font: inherit; padding: 7px 12px; border-radius: 6px; background: var(--ink); color: var(--white); }
 .registry-actions .primary { background: var(--amber); color: var(--on-light); }
-.project-registry summary { cursor: pointer; margin: 12px 0 8px; }
+.project-registry summary:not(:where(.yk-pop *, .image-scrim *)) { cursor: pointer; margin: 12px 0 8px; }
 .project-registry input[type="password"] { box-sizing: border-box; display: block; width: 100%; margin-top: 5px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
 .project-registry .registry-actions { align-items: center; }
-.project-registry select, .project-storage > label select { font: inherit; border: 1px solid var(--line); background: var(--white); color: var(--ink); padding: 6px 8px; border-radius: 6px; }
+.project-registry select:not(:where(.yk-pop *, .image-scrim *)), .project-storage > label select { font: inherit; border: 1px solid var(--line); background: var(--white); color: var(--ink); padding: 6px 8px; border-radius: 6px; }
 .project-storage > label { display: flex; align-items: center; gap: 8px; }
 .board-tracker .btn { margin-left: auto; padding: 4px 10px; font-size: 12px; }
 .memory .board-tracker { flex-wrap: wrap; padding-inline: 0; }
