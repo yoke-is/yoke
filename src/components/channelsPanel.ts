@@ -1,6 +1,7 @@
 // The chat's Channels panel: General, which every project starts with, the channels the host
 // added, and + to add one. An invited person has the ones they can read, as the host's app shares
 // them (`state.joined.channels`), and can't change them.
+import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
 import { button, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
@@ -11,6 +12,7 @@ import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
+import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
 
 const views = new Map<string, ChannelsView>();
 const chosen = new Map<string, string>();
@@ -27,6 +29,8 @@ const loading = new Set<string>();
 /** When each project's channels were last asked for, so a failed read is tried again at most every half minute. */
 const asked = new Map<string, number>();
 const RETRY_MS = 30_000;
+/** Projects whose channels changed during the read under way: read them once more. */
+const again = new Set<string>();
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
@@ -41,9 +45,19 @@ let adding: { project: string; draft: string; agents: Pick; people: Pick; error?
 /** What of a channel can be changed: the agents it holds, or the people it is for. */
 type Part = "agents" | "people";
 /** The channel whose agents or people are being changed, the choice and why the last change was refused. */
-let editing: { project: string; channel: string; part: Part; pick: Pick; error?: string } | null = null;
+/** `opened`: the list the form last took from the channel (`rebase`). */
+let editing: { project: string; channel: string; part: Part; pick: Pick; opened: string[] | null; error?: string } | null = null;
 /** The channel whose settings panel is open, what is chosen there and why the last save was refused. */
-let settings: { project: string; channel: string; agents: Pick; people: Pick; error?: string; saving?: boolean } | null = null;
+/** `opened`: the channel's agents and people as the panel last took them from the channel (`rebase`). */
+type Settings = { project: string; channel: string; agents: Pick; people: Pick; opened: Record<Part, string[] | null>; error?: string; saving?: boolean };
+let settings: Settings | null = null;
+/** Every way the settings close: whatever panel they covered shows again. */
+function shutSettings() {
+  if (settings) putSettingsBehind(settings.project);
+  settings = null;
+}
+/** Settings whose save goes on, open or not: they follow the channel's changes until it ends. */
+const saving = new Set<Settings>();
 /** The agents and people the panel last drew for each project, which the settings panel offers. */
 const offered = new Map<string, { cooks: Cooks; people: People }>();
 /** Each project's last change of a channel's agents or people (both, from one settings save), which
@@ -84,6 +98,16 @@ function noteNames(project: string, view: ChannelsView | undefined) {
   const known = names.get(project) ?? new Map<string, string>();
   for (const c of view?.channels ?? []) known.set(c.id, c.name);
   names.set(project, known);
+  if ([...known.keys()].some((id) => id !== GENERAL)) try { localStorage.setItem(SEVERAL_KEY + project, "1"); } catch { /* known for this session */ }
+}
+
+/** Kept once a project has had a channel beside General, not which: it outlasts the channel and a
+ *  restart, so a sketch from it is never taken for one drawn in General. A forgotten project leaves
+ *  its mark, which says nothing about it. */
+const SEVERAL_KEY = "yoke.severalChannels.";
+function everSeveral(project: string): boolean {
+  if ([...(names.get(project)?.keys() ?? [])].some((id) => id !== GENERAL)) return true;
+  try { return localStorage.getItem(SEVERAL_KEY + project) !== null; } catch { return true; }
 }
 
 /** Keep the host's channels as just read. */
@@ -91,7 +115,49 @@ function take(project: string, view: ChannelsView | null) {
   if (!view) return;
   views.set(project, view);
   noteNames(project, view);
+  // Someone else removed the channel its Agents or People form is for.
+  if (editing?.project === project && !view.channels.some((c) => c.id === editing!.channel)) editing = null;
+  // Someone else may have changed the channel an open form is for, or one whose save goes on.
+  const of = (channel: string) => view.channels.find((c) => c.id === channel);
+  const form = editing?.project === project ? of(editing.channel) : undefined;
+  if (editing && form) editing.opened = rebase(editing.pick, editing.opened, form[editing.part] ?? null);
+  for (const draft of new Set([settings, ...saving])) {
+    const open = draft?.project === project ? of(draft.channel) : undefined;
+    if (!draft || !open) continue;
+    for (const part of ["agents", "people"] as const) draft.opened[part] = rebase(draft[part], draft.opened[part], open[part] ?? null);
+  }
 }
+
+/** Bring a form's choice up to the channel's list, which went from `opened` to `there`, changed
+ *  elsewhere or by a save, and give the list to remember instead of `opened`. Left as it was, the
+ *  choice takes the new list; changed here, it keeps the people or agents added and taken out here,
+ *  on top of the new list, so Save never sends back what someone else changed. A choice of everyone,
+ *  or a list chosen where everyone was, is the form's own and stays. `pick` is changed in place: the
+ *  boxes on screen write to it until the next redraw. */
+function rebase(pick: Pick, opened: string[] | null, there: string[] | null): string[] | null {
+  if (same(there, opened)) return opened;
+  const mine = chosenOf(pick);
+  if (same(mine, opened)) Object.assign(pick, pickOf(there ?? undefined));
+  else if (opened !== null && there !== null) {
+    // Behind "Every agent" the boxes keep their ticks, which follow the same way.
+    const added = pick.picked.filter((x) => !opened.includes(x));
+    const kept = there.filter((x) => pick.picked.includes(x) || !opened.includes(x));
+    pick.picked = [...kept, ...added.filter((x) => !kept.includes(x))];
+  }
+  return there;
+}
+
+/** Read a project's channels again when someone else changes them on its server, or a message from
+ *  there is in one. */
+export function watchChannels() {
+  void listen<string>("channels-changed", ({ payload }) => {
+    if (loading.has(payload)) again.add(payload);
+    else if (views.has(payload)) void loadChannels(payload);
+  });
+}
+
+/** Whether `channel` is on the project's server, where a private one can't be opened to everyone again. */
+const onServer = (project: string, channel: string) => !!views.get(project)?.on_server?.includes(channel);
 
 /** What is known of the project's channels without asking for them. */
 function known(project: string): ChannelsView | undefined {
@@ -125,6 +191,7 @@ async function loadChannels(project: string) {
   } finally {
     loading.delete(project);
   }
+  if (again.delete(project)) return loadChannels(project);
   // Drawn either way: a jump waiting for the read goes on now.
   render();
 }
@@ -141,6 +208,15 @@ export const channelGone = (project: string, channel: string): boolean =>
 export const channelName = (project: string, channel: string): string =>
   known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
 
+/** Whether the project's channels were read and this Mac never saw more than one, so there is nothing
+ *  to choose. One left of several isn't that: the sketch may be from the one that went. An invited
+ *  person whose host shares none has the whole thread. */
+function oneChannel(project: string): boolean {
+  if (everSeveral(project)) return false;
+  if (!isGuestIn(project)) return views.get(project)?.channels.length === 1;
+  return state.joined?.room === project && (guestShared(project)?.view.channels.length ?? 1) === 1;
+}
+
 /** The channel the message box's words are for, when Send has to wait for the person to choose
  *  where they go: that channel is gone, or the chat moved to another without them choosing it. */
 export function waitingWords(project: string): { channel: string; gone: boolean } | null {
@@ -148,8 +224,18 @@ export function waitingWords(project: string): { channel: string; gone: boolean 
   const all = written.get(project) ?? [];
   const channel = all.find((c) => channelGone(project, c)) ?? all.find((c) => c !== now) ?? now;
   const gone = channelGone(project, channel);
-  return gone || channel !== now ? { channel, gone } : null;
+  if (gone || channel !== now) return { channel, gone };
+  return unplaced.attached(project) && !oneChannel(project) ? { channel: UNPLACED, gone: true } : null;
 }
+
+/** The channel Send asks about for a sketch whose own nobody knows, one kept before drafts had a
+ *  channel or opened from the history: no channel has this id. */
+export const UNPLACED = "";
+
+/** Whether the message box holds such a sketch, and settling where it goes; told by the
+ *  attachments, which own it, so a sketch taken out of the box stops being asked about. */
+let unplaced: { attached(project: string): boolean; place(project: string): void } = { attached: () => false, place: () => {} };
+export const trackUnplaced = (t: typeof unplaced) => void (unplaced = t);
 
 /** Something in the message box was written in `channel`. */
 export function wroteIn(project: string, channel = currentChannel(project)) {
@@ -170,12 +256,16 @@ export const boxEmptied = (project: string) => void written.delete(project);
 function moveTo(project: string, channel: string) {
   if (channel !== currentChannel(project)) leaving(project);
   chosen.set(project, channel);
+  // Before the draw, so a panel the settings covered shows in it.
+  if (settings?.project === project && settings.channel !== channel) shutSettings();
 }
 
 /** Asks where words written for `was` go, with a button for each channel; `pick` gets the answer. */
 export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void): HTMLElement {
   const name = channelName(project, was.channel);
-  const said = was.gone
+  const said = was.channel === UNPLACED
+    ? "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:"
+    : was.gone
     ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
   const channels = (known(project) ?? ONLY_GENERAL).channels;
@@ -262,9 +352,10 @@ export function choose(project: string, channel: string) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   chosen.set(project, channel);
   if (written.has(project)) written.set(project, [channel]);
+  unplaced.place(project);
   // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
-  if (settings?.project === project && settings.channel !== channel) settings = null;
+  if (settings?.project === project && settings.channel !== channel) shutSettings();
   render();
 }
 
@@ -321,7 +412,10 @@ async function setPart(project: string, channel: string, part: Part, list: strin
   try {
     const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
     take(project, readChannels(r.view));
-    if (into) into.parts.push({ part, before: r.before ?? null });
+    // Made private on the project's server, it stays so: there is no way back to offer.
+    const stays = part === "people" && !r.before && !!list && onServer(project, channel);
+    if (stays) changed.delete(project);
+    else if (into) into.parts.push({ part, before: r.before ?? null });
     else if (!undoing) changed.set(project, { channel, parts: [{ part, before: r.before ?? null }] });
     editing = null;
   } catch (e) {
@@ -368,7 +462,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
   const status = state.status.get(p.id);
   const roster = !!status && typeof status === "object" && "agents" in status;
   offered.set(p.id, { cooks, people });
-  if (settings?.project === p.id && !view.channels.some((c) => c.id === settings!.channel)) settings = null;
+  if (settings?.project === p.id && !view.channels.some((c) => c.id === settings!.channel)) shutSettings();
   const rows = view.channels.map((c) => {
     const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
     // The open channel's own mentions are marked on the chat's rail instead.
@@ -385,9 +479,10 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
     const undoable = added.get(p.id) === c.id && !used.has(c.id);
-    const last = changed.get(p.id);
+    // Not during a settings save: Undo would mix its changes with the save's, which brings its own.
+    const last = [...saving].some((s) => s.project === p.id) ? undefined : changed.get(p.id);
     const edit = (part: Part, label: string, some: boolean) => !invited && c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {
-      editing = { project: p.id, channel: c.id, part, pick: pickOf(c[part]) };
+      editing = { project: p.id, channel: c.id, part, pick: pickOf(c[part]), opened: c[part] ?? null };
       if (adding?.project === p.id) adding = null;
       render();
     }, `link channel-${part}-edit`) : null;
@@ -430,7 +525,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
 
 /** This project's direct-message conversations, above its channels; each opens beside the chat. */
 function dmSection(project: string): HTMLElement | null {
-  const rows = dmRows(dmLists.get(project), dmOpen(project));
+  const rows = dmRows(dmLists.get(project), settingsInFront(project) ? null : dmOpen(project));
   if (!rows.length) return null;
   return h("section", { class: "dm-list", "aria-label": "Direct messages" },
     h("div", { class: "channels-head" }, h("span", {}, "Direct messages")),
@@ -482,6 +577,8 @@ function picker(cls: string, legend: string, everyLabel: string | null, everyCla
 /** Said beside every choice of people: the room seals such a channel for its people alone. */
 const ONLY_THEM = "From now on, only you and the people chosen can read what's said here.";
 
+const STAYS = "Once it's only for the people chosen, it can't be opened to everyone again.";
+
 const OLD_YOKE = "Anyone marked “needs newest Yoke” can't read this channel until they open this project in the newest Yoke for Mac.";
 
 function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
@@ -518,10 +615,11 @@ function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null 
   const name = channel?.name ?? "this channel";
   const save = () => void setPart(p.id, now.channel, now.part, chosenOf(now.pick));
   const agents = (): Item[] => [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel?.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
+  const there = onServer(p.id, now.channel);
   const form = h("form", { class: `channel-form channel-${now.part}-form` },
     now.part === "agents"
       ? picker("channel-agents-choice", `Agents in ${name}`, "Every agent", "channel-every", "channel-agent", agents(), now.pick)
-      : picker("channel-people-choice", `People in ${name}`, "Everyone in the project", "channel-everyone", "channel-person", people, now.pick, ONLY_THEM),
+      : picker("channel-people-choice", `People in ${name}`, there && channel?.people ? null : "Everyone in the project", "channel-everyone", "channel-person", people, now.pick, there && !channel?.people ? `${ONLY_THEM} ${STAYS}` : ONLY_THEM),
     button("Save", save, `btn primary channel-${now.part}-save`),
     button("Cancel", () => {
       editing = null;
@@ -535,24 +633,27 @@ function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null 
   return form;
 }
 
-/** Open the settings panel of `channel`, beside the chat. */
+/** Open the settings panel of `channel`, beside the chat and in front of any other side panel. Brought
+ *  forward from behind one, they keep what was chosen there. */
 export function openChannelSettings(project: string, channel: string) {
   const c = channelsOf(project).channels.find((x) => x.id === channel);
   if (!c) return;
-  settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people) };
+  const behind = settings?.project === project && settings.channel === channel && !settingsInFront(project);
+  if (!behind) settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people), opened: { agents: c.agents ?? null, people: c.people ?? null } };
+  putSettingsInFront(project);
   moveTo(project, channel);
   editing = null;
   render();
 }
 
 export function closeChannelSettings() {
-  settings = null;
+  shutSettings();
   render();
 }
 
 /** The chat is gone from the screen: its settings panel closes with it, and stays closed after. */
 export function dropChannelSettings() {
-  settings = null;
+  shutSettings();
 }
 
 /** What a public and a private channel are, said beside the switch. */
@@ -570,37 +671,39 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   // is only ever replaced by a newer read (views is set, never cleared), so a miss means it's gone.
   const channel = now.project === p.id && !isGuestIn(p.id) && chosen.get(p.id) === now.channel ? channelsOf(p.id).channels.find((c) => c.id === now.channel) : undefined;
   if (!channel) {
-    settings = null;
+    shutSettings();
     return null;
   }
   const { cooks, people } = offered.get(p.id) ?? { cooks: [], people: [] };
   const isPrivate = !now.people.every;
-  const side = (kind: "public" | "private", label: string, glyph: typeof Hash, disabled: boolean) => {
+  const there = onServer(p.id, now.channel);
+  const side = (kind: "public" | "private", label: string, glyph: typeof Hash, why: string | null) => {
     const b = button([icon(glyph), label], () => {
       now.people = kind === "public" ? { ...now.people, every: true } : { ...now.people, every: false };
       render();
     }, `channel-access-${kind}`);
     b.setAttribute("aria-pressed", String(kind === "private" ? isPrivate : !isPrivate));
-    if (disabled) {
+    if (why) {
       b.setAttribute("disabled", "");
-      b.title = "Invite people to the project first: a private channel is for some of them.";
+      b.title = why;
     }
     return b;
   };
   const access = h("fieldset", { class: "channel-access" },
     h("legend", {}, "Who can see it"),
-    h("div", { class: "channel-access-switch", role: "group" }, side("public", "Public", Hash, false), side("private", "Private", Lock, !people.length && !isPrivate)),
-    h("p", { class: "channel-note" }, isPrivate ? PRIVATE_NOTE : PUBLIC_NOTE));
+    h("div", { class: "channel-access-switch", role: "group" }, side("public", "Public", Hash, there && channel.people ? STAYS : null), side("private", "Private", Lock, !people.length && !isPrivate ? "Invite people to the project first: a private channel is for some of them." : null)),
+    h("p", { class: "channel-note" }, isPrivate ? (there && !channel.people ? `${PRIVATE_NOTE} ${STAYS}` : PRIVATE_NOTE) : PUBLIC_NOTE));
   const whom = isPrivate ? picker("channel-people-choice", "People in it", null, "channel-everyone", "channel-person", people, now.people) : null;
   const agentItems: Item[] = [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
   const agents = agentItems.length || channel.agents ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", agentItems, now.agents) : null;
   const save = async () => {
     if (now.saving) return;
     now.saving = true;
+    saving.add(now);
     delete now.error;
     render();
     const people = chosenOf(now.people);
-    const parts: [Part, string[] | null][] = [["people", people], ["agents", chosenOf(now.agents)]];
+    const parts: Part[] = ["people", "agents"];
     // Said only when who can see it really changed before the agents were refused.
     const peopleChange = !same(views.get(p.id)?.channels.find((c) => c.id === now.channel)?.people ?? null, people);
     let savedPeople = false;
@@ -612,12 +715,12 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
       else problems.set(p.id, `${channel.name}: ${said}`);
     };
     try {
-      for (const [part, list] of parts) {
-        const why = await setPart(p.id, now.channel, part, list, false, true, change);
+      for (const part of parts) {
+        const why = await setPart(p.id, now.channel, part, chosenOf(now[part]), false, true, change);
         if (why) return fail(why);
         if (part === "people") savedPeople = peopleChange;
       }
-      if (settings === now) settings = null;
+      if (settings === now) shutSettings();
     } catch (e) {
       console.warn("channel settings save failed", e);
       fail("Couldn't save the channel's settings.");
@@ -625,6 +728,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
       // Even a save refused halfway offers Undo of the part it made.
       if (change.parts.length) changed.set(p.id, change);
       now.saving = false;
+      saving.delete(now);
       render();
     }
   };

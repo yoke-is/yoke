@@ -84,7 +84,7 @@ input, select { font: inherit; color: inherit; }
 .compact-guest > .joined-owner::after { content: ""; flex-basis: 100%; height: 0; order: 2; }
 .compact-guest > .joined-owner h1 { flex: 1; max-width: none; }
 .compact-guest > .joined-owner .guest-pane-toggle { order: 1; }
-.compact-guest > .joined-owner :is(.view-toggle, .availability, .bar-acts, .stop-act) { order: 3; }
+.compact-guest > .joined-owner :is(.view-toggle, .availability, .bar-acts) { order: 3; }
 .compact-guest > .joined-owner :is(.meta, .spacer) { display: none; }
 .guest-pane-toggle { min-height: 44px; padding-inline: 8px; border-radius: var(--radius-control); font-weight: 600; cursor: pointer; }
 .guest-pane-toggle:hover, .guest-pane-toggle[aria-expanded="true"] { background: var(--side-sel); }
@@ -178,20 +178,14 @@ input, select { font: inherit; color: inherit; }
 .project-switch .name-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-switch .sub { grid-column: 2; grid-row: 2; font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-switch .switch-marks { grid-column: 3; grid-row: 1; display: flex; align-items: center; }
+.need-mark { flex: none; width: 8px; height: 8px; margin-left: 6px; border-radius: 2px; background: var(--bad); }
 .project-switch > .icon { grid-column: 4; grid-row: 1; width: 14px; height: 14px; color: var(--muted); transition: transform .12s; }
 .project-switch[aria-expanded="true"] > .icon { transform: rotate(180deg); }
-.switch-needs { list-style: none; margin: 2px 0 0; padding: 0; }
-.switch-need { width: 100%; text-align: left; display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: var(--radius-control); font-size: 12px; color: var(--ink); }
-.switch-need:hover { background: var(--side-hover); }
-.switch-need > span:last-child { min-width: 0; overflow-wrap: anywhere; }
-.switch-need .mono { flex: none; width: 16px; height: 16px; border-radius: 4px; background: var(--bad); color: var(--white); font: 600 9px/16px var(--display); text-align: center; }
 .project-menu { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin-top: 4px; max-height: 60vh; overflow-y: auto; padding: 4px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 8px 24px rgba(21, 20, 15, .14); }
-.project-menu .menu-label { display: block; padding: 4px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+/* Stays at the top while the projects scroll under it. */
+.project-menu .menu-head { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: -4px -4px 2px; padding: 6px 8px 4px 12px; background: var(--white); }
+.project-menu .menu-label { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .project-menu .proj:hover { background: var(--side-hover); }
-.project-menu hr { margin: 4px 2px; border: 0; border-top: 1px solid var(--rule); }
-.project-menu .new-project { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); font-weight: 500; }
-.project-menu .new-project:hover { opacity: .9; }
-.project-menu .new-project .icon { width: 16px; height: 16px; }
 .side .grow { flex: 1; min-height: 8px; }
 .side .add { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; }
 .side .add:hover { background: var(--side-hover); color: var(--ink); }
@@ -265,7 +259,7 @@ input, select { font: inherit; color: inherit; }
 .app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
 /* In a narrow bar only the first crumb (the project's name) shortens; the section and the page you
    are on keep their words (a person's name past 24ch ends in …, whole in its tooltip), and
-   Here/Away and Stop always show. */
+   Here/Away always shows. */
 .app-bar .page-breadcrumb > * { flex: none; }
 .app-bar .page-breadcrumb > .crumb-lead { flex: 0 1 auto; min-width: 0; }
 .app-bar .page-breadcrumb > [role="heading"] .breadcrumb-back { max-width: 24ch; }
@@ -278,15 +272,14 @@ input, select { font: inherit; color: inherit; }
 .app-bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; flex-shrink: 0; max-width: 28%; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .spacer { flex: 1; }
-/* A narrower bar drops the action buttons' words first, then the emergency Stop's word (kept as long
-   as the bar has room for it), then the view tabs' words; each keeps its name in its label and tooltip. */
+/* A narrower bar drops the action buttons' words first, then the view tabs' words; each keeps its
+   name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
 /* The action words need about 1053px with the relay up and a two-digit needs-you count. */
-@container app-bar (max-width: 1060px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
+@container app-bar (max-width: 1060px) { .app-bar .bar-act .bar-word { display: none; } }
 @container app-bar (max-width: 930px) { .app-bar .view-toggle button { padding-inline: 7px; } }
-/* Under 800px the bar's controls tighten so the tabs and Stop keep their words. */
+/* Under 800px the bar's controls tighten so the tabs keep their words. */
 @container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar :is(.bar-act, .page-invite) { padding-inline: 6px; } .app-bar .page-invite .bar-word { display: none; } }
-@container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
@@ -494,7 +487,7 @@ input, select { font: inherit; color: inherit; }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
 .channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
 .channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
-.channels ul { list-style: none; margin: 0; padding: 0; }
+.channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .dm-list { margin-bottom: 14px; }
 @media (pointer: coarse) { .compact-guest .dm-row { min-height: 44px; } }
 .channels li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
@@ -615,7 +608,7 @@ input, select { font: inherit; color: inherit; }
 .person-row:hover { background: var(--side); }
 .person-row > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .person-when { flex: none; font-size: 12px; }
-.person-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.person-tiles, .card-files-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
 .lib-tile { display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .lib-tile .lib-preview { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; height: 72px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); font-size: 11px; }
 .lib-tile .lib-preview img { width: 100%; height: 100%; object-fit: cover; }
@@ -775,8 +768,10 @@ input, select { font: inherit; color: inherit; }
 .msg.me .bubble > .message-secret-link { right: 18px; }
 .msg.me .bubble:has(> .message-secret-link) > .msg-menu { right: -9px; }
 .msg.me .bubble .msg-menu .items { left: auto; right: 0; }
-/* Just under the 52px toolbar; text only, so clicks pass through to what it covers. */
-.toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
+/* Just under the 52px toolbar; text only, so clicks pass through to what it covers. Above the
+   expanded sketch (60) and the drag popovers (61), so what those do still shows; below the
+   scrims of modal views (80 and up). */
+.toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 70; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
 .toast-lines, .notice-lines { white-space: pre-line; }
 /* Asked to take part: stays until Chat or Dismiss, under the app bar like a toast. */
 .task-asks { position: fixed; right: 16px; top: 64px; z-index: 50; display: flex; align-items: flex-start; gap: 6px; max-width: min(440px, 90vw); padding: 10px 8px 10px 14px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper, #fff); color: var(--ink); font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
@@ -817,6 +812,9 @@ input, select { font: inherit; color: inherit; }
 .person-mention .member-avatar { width: 16px; height: 16px; font-size: 8px; }
 button.person-mention, button.channel-mention { border: 0; padding: 0; font-family: inherit; font-size: inherit; line-height: inherit; color: inherit; cursor: pointer; }
 button.person-mention:hover, button.person-mention:focus-visible, button.channel-mention:hover, button.channel-mention:focus-visible { text-decoration: underline; }
+/* Pressed while the person's side panel is open, as their name pill is: a deeper tint, since the
+   name pill's --side would read lighter than a mention's own tint on a message bubble. */
+button.person-mention[aria-pressed="true"] { background: rgb(21 20 15 / 0.14); box-shadow: 0 0 0 2px rgb(21 20 15 / 0.14); }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
@@ -969,15 +967,13 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* Board view: board.css draws the board itself (mockup C) */
 .window > main.board { display: flex; flex-direction: column; overflow: hidden; }
 .board-tracker { display: flex; align-items: center; gap: 10px; padding: 8px 22px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
-.board-tracker .link, .linear-form .link { font-size: inherit; }
+.board-tracker .link { font-size: inherit; }
 .board-sync { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
 .board-sync-outcome { color: var(--muted); }
 .board-sync-outcome.failed { color: var(--danger); }
 .dialog .linear-form { display: grid; gap: 12px; margin-top: 14px; }
 .dialog .linear-form .help, .dialog .linear-form .hire-status { margin: 0; }
 .dialog .linear-form .hire-status:empty { display: none; }
-.dialog .linear-form label { min-width: 0; font-weight: 600; }
-.dialog .linear-form input, .dialog .linear-form select { display: block; margin-top: 5px; box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-weight: 400; }
 .board > .notice { margin: 16px 20px 0; }
 .board .board-view { margin: 0; flex: 1; }
 .form-view .settings { width: min(940px, 100% - 64px); margin-inline: auto; }
@@ -1034,6 +1030,11 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .short-clip .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .short-clip .short-clip-length { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .short-clip .status.error { color: var(--danger); }
+/* A screen video recording: one bar at the bottom of the window, with its Stop. */
+.screen-video-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; max-width: min(560px, calc(100vw - 32px)); padding: 10px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-control); box-shadow: 0 4px 16px rgb(0 0 0 / 0.18); }
+.screen-video-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
+.screen-video-time { font-variant-numeric: tabular-nums; }
+.screen-video-note { flex-basis: 100%; margin: 0; font-size: 12px; }
 .short-clip .short-clip-share { flex-wrap: wrap; justify-content: flex-start; }
 .help-name { display: inline-flex; align-items: center; gap: 4px; }
 .help-offers p { margin: 4px 0; }
@@ -1131,6 +1132,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .thread .msg.me.shown .bubble { box-shadow: 0 0 0 3px rgba(255, 178, 0, 0.55); }
 .agent-prompt { max-width: 560px; margin: 0 0 20px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); }
 .agent-prompt h3 { margin: 0 0 6px; font-size: 13px; }
+.agent-prompt .source { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .about { margin: 0 0 8px; white-space: pre-wrap; font-size: 12px; color: var(--muted); }
 .agent-prompt .question { margin: 0 0 10px; }
 .agent-prompt .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
@@ -1214,10 +1216,16 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .message-image img { display: block; max-width: 100%; width: auto; max-height: 240px; object-fit: contain; }
 .message-image.loading img, .message-image.missing img { background: var(--rule); }
 .message-image:not(.sized).loading img, .message-image:not(.sized).missing img { width: 240px; height: 160px; }
+/* A box that can't show its image is drawn blank: the note under it says why, and its button's name says so to screen readers. */
+.message-image.missing { cursor: default; background: var(--rule); }
+.message-image.missing img { visibility: hidden; }
+.media-missing { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
 /* Feedback on an image: its toolbar sits over the image's top corner, shown on hover or keyboard focus. */
 .message-media:has(> .image-feedback) { position: relative; width: fit-content; max-width: 100%; }
 .image-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }
 .message-media:hover .image-tools, .image-tools:focus-within { opacity: 1; pointer-events: auto; }
+/* Reacting to or annotating a picture that can't be shown means nothing; its earlier reactions stay. */
+.message-media:has(> .message-image.missing) .image-tools { display: none; }
 .image-tool { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; }
 .image-tool:hover { background: var(--side-hover); }
 .image-tool[aria-pressed="true"] { background: var(--amber); }
@@ -1424,6 +1432,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-copied { display: inline-flex; align-items: center; gap: 4px; color: var(--ok-text); font-size: 12px; font-weight: 600; }
 .share-link-acts { display: flex; align-items: center; justify-content: space-between; gap: 4px 10px; }
 .share-joined { color: var(--muted); font-size: 12px; }
+.share-expiry { color: var(--muted); font-size: 12px; }
+.share-lasts-row { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+.share-lasts { font-size: 12px; }
+.share-invite-lasts { margin-top: 4px; }
 .share-email { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .share-email .room-email-form { display: flex; gap: 6px; align-items: center; }
 .share-sent { flex-basis: 100%; display: inline-flex; align-items: center; gap: 4px; color: var(--ok-text); font-size: 12px; font-weight: 600; }
@@ -1686,6 +1698,19 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .term-help:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .term-help-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); font-weight: 400; }
 .term-help-text[hidden] { display: none; }
+
+/* Camera bubble over a screen video's area. Its controls are recorded with it, so they show only
+   while the pointer or focus is on the bubble. */
+.camera-bubble { position: absolute; z-index: 30; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(0 0 0 / 0.35), 0 0 0 3px var(--white); }
+.camera-bubble-video { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; transform: scaleX(-1); display: block; }
+.camera-bubble-note { position: absolute; inset: 12%; margin: 0; display: none; align-items: center; justify-content: center; text-align: center; font-size: 11px; line-height: 1.3; color: var(--muted); }
+.camera-bubble.failed .camera-bubble-video { display: none; }
+.camera-bubble.failed .camera-bubble-note { display: flex; }
+.camera-bubble-resize, .camera-bubble-off { position: absolute; width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid var(--rule); background: var(--paper); color: var(--ink); font-size: 14px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.camera-bubble-resize { top: 4%; right: 4%; cursor: nesw-resize; touch-action: none; }
+.camera-bubble-resize::after { content: ""; position: absolute; inset: 6px; border-top: 2px solid currentColor; border-right: 2px solid currentColor; }
+.camera-bubble-off { top: 4%; left: 4%; }
+.camera-bubble:hover .camera-bubble-resize, .camera-bubble:hover .camera-bubble-off, .camera-bubble:focus-within .camera-bubble-resize, .camera-bubble:focus-within .camera-bubble-off { opacity: 1; }
 
 /* A voice note beside a message box: the mic, then while recording a timer with Stop and Cancel. */
 .voice-note { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }

@@ -18,9 +18,12 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 #   CLERK_MAC_AUDIENCE (optional: the Mac app's own OAuth client id, with Clerk's consent screen off;
 #   the Mac's releases use it once the YOKE_CLERK_MAC_CLIENT_ID repository variable names it). Register
 #   that client in Clerk as public, with PKCE required and http://127.0.0.1/callback its only redirect.
+#   CLERK_WEB_AUDIENCE (optional: the web app's own OAuth client id, with Clerk's consent screen off;
+#   the web app uses it once web/wrangler.toml's CLERK_CLIENT_ID names it). Register it as public,
+#   with PKCE required and the web app's /oauth/callback its only redirect. Set it here first.
 # CLERK_SECRET_KEY is a Worker secret only: `wrangler secret put CLERK_SECRET_KEY`.
 # While apps move to another Clerk instance, a relay can take that instance's sign-ins too:
-#   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY, CLERK_ALT_MAC_AUDIENCE), with its secret key in
+#   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY, CLERK_ALT_MAC_AUDIENCE, CLERK_ALT_WEB_AUDIENCE), with its secret key in
 #   CLERK_ALT_SECRET_KEY (a Worker secret). Each person is looked up in the instance they signed in with.
 #   With CLERK_ALT_PUBLISHABLE_KEY too, /sign-in serves that instance when it resumes one of its authorizations.
 # CLERK_DOMAIN_ISSUERS names the issuers (production instances, separated by spaces or commas) whose
@@ -28,7 +31,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # Until they are set, every sign-in is refused.
 # APNs (push to the owner's phone). Public config, per environment: APNS_KEY_ID, APNS_TEAM_ID,
 # APNS_TOPIC (the iOS bundle id). APNS_KEY (the .p8) is a Worker secret only:
-# `wrangler secret put APNS_KEY`. Until all four are set, nothing is pushed.
+# `wrangler secret put APNS_KEY`. Until all four are set, nothing is pushed. APNS_TEAM_ID and
+# APNS_TOPIC also name the app in /.well-known/apple-app-site-association, a 404 until both are set.
 # Invite email: RESEND_API_KEY is a Worker secret only (`wrangler secret put RESEND_API_KEY`), a
 # Resend key with sending access to yoke.is. INVITE_FROM (optional var) is the sender. Without the
 # key, email invites go through the host's own mail app.
@@ -45,7 +49,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # becomes three.
 # Memory provisioning: SPARKLE_PARTNER_KEY is a Worker secret (owner role with
 # partner_member:manage). Never put it in vars or the desktop app. Optional vars:
-# SPARKLE_API_URL (default https://api.sparkle.ai/public/v1),
+# SPARKLE_API_URL (default https://api.sparkle.ai/public/v1), and SPARKLE_MOMENTS="dry-run", which logs
+# the moments an organization needs instead of creating them.
 # Cumulative funded seconds come from the credit ledger. No provisioning
 # is available until the partner secret is configured. Configure only after the
 # partner account's payer and owner have been decided.
@@ -162,6 +167,8 @@ routes = [
   { pattern = "yoke.is/sign-up*", zone_name = "yoke.is" },
   { pattern = "yoke.is/signed-in*", zone_name = "yoke.is" },
   { pattern = "yoke.is/auth-logo.svg", zone_name = "yoke.is" },
+  # Apple reads this file, without a query, to let the iPhone app claim its sign-in address.
+  { pattern = "yoke.is/.well-known/apple-app-site-association", zone_name = "yoke.is" },
 ]
 durable_objects.bindings = [
   { name = "ROOMS", class_name = "Room" },

@@ -1112,6 +1112,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bot_send", "ask a bot"),
     ("canvas_send", "send a canvas to agents"),
     ("capacity_estimate", "estimate available room"),
+    ("chat_ask_again", "ask an agent again"),
     ("chat_interrupt", "interrupt an agent"),
     ("chat_send", "send to an agent"),
     ("deploy_note_save", "write the deployment note"),
@@ -1168,7 +1169,6 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
-    ("linear_destinations", "load Linear teams and projects"),
     ("machine_pair", "pair a Mac with Yoke's node"),
     ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
@@ -1188,7 +1188,11 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
     ("room_link", "invite someone"),
+    // Renewing a link that ran out lets people in again.
+    ("room_link_lasts", "invite someone"),
     ("room_move", "move a project's sharing"),
+    ("screen_video_reveal", "show a video in Finder"),
+    ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
     ("set_environment", "change the project environment"),
     ("set_improving", "change Keep improving"),
@@ -1227,6 +1231,9 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Stop ends a video at once; these only say whether it still records and how it ended.
+    "screen_video_recording",
+    "screen_video_stop",
     // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
     "agent_sessions",
     "set_agent_sessions",
@@ -1293,7 +1300,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "products",
     "starter_ci_state",
     // A live stream's stop and narrowing end exposure, so they go while stopped; its state reads
-    // streams.json alone; widening is refused while stopped.
+    // streams.json alone; widening is refused while stopped. Whether one ended by itself, and
+    // dismissing that, touch only the Mac's own file.
+    "stream_dismiss_ended",
+    "stream_ended",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
@@ -1503,6 +1513,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "screenshot_open_settings",
     "screenshot_request_access",
     "sketch_draft",
+    "sketch_history",
+    "sketch_history_keep",
+    "sketch_history_scene",
     "take_join_link",
     "take_shared_item_link",
     "terminal_close",
@@ -1720,7 +1733,7 @@ pub fn refused(cmd: &str) -> Option<&'static str> {
         .map(|(_, what)| *what)
 }
 
-/// The cause the window may name: the key or the Stop button.
+/// The cause the window may name: the key, or "button" for Emergency Stop… and Retry.
 pub fn by_from_window(by: &str) -> &'static str {
     if by == "key" {
         "key"

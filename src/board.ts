@@ -4,7 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import type { RiskSettings } from "./autonomyLogic";
-import { focusAgain } from "./dom";
+import { button, focusAgain } from "./dom";
 import { browserGuest } from "./platform";
 import { ARCI, ARCI_HELP, RACI_HELP } from "./arciLogic";
 import { holderPicker, newTask, statusPicker, type NewTask } from "./components/serverTask";
@@ -20,6 +20,7 @@ import { assigneeChoices } from "./assigneeLogic";
 import { readProjectAccountable } from "./projectAccountableLogic";
 import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
+import { roleLabel } from "./directoryLogic";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
@@ -150,6 +151,10 @@ export interface ChatLinks {
   discuss?: (id: string, words: string, epic: boolean, holder: string | null) => Promise<string | null>;
   /** Whether this person may post there now: a Viewer only reads. */
   mayDiscuss?: () => boolean;
+  /** A task's or epic's Files: what was added on it, kept in the Library. Null when there's none to show. */
+  cardFiles?: (id: string, epic: boolean) => HTMLElement | null;
+  /** What that section shows, so an open card redraws when it changes. */
+  cardFilesKey?: (id: string) => string;
   /** The voice note control for a card's Discussion box; `insert` adds the note's words to it. */
   voiceNote?: (id: string, insert: (words: string) => void) => (HTMLElement & { said: HTMLElement }) | null;
   /** `text` with each Library reference as its pill (a recording's plays where it is). */
@@ -284,6 +289,11 @@ class Board {
   private detailError: UiError | null = null;
   /** Cards being read: a copy shown meanwhile says so, and Try again waits for the read. */
   private readonly readingDetails = new Set<string>();
+  /** Epics a task's card is reading now: a poll doesn't start another read of one. */
+  private readonly readingEpics = new Set<string>();
+  /** The epic canvases the open task's card last drew, so any read of that epic, whoever
+   *  started it, redraws the card only when they changed. */
+  private drawnEpicCanvases: { epic: string; key: string } | null = null;
   /** Open cards a list poll is reading again; the next poll waits for that read. */
   private readonly reloading = new Map<string, object>();
   /** Each card's latest read started. bd may take minutes, so an older read can answer after
@@ -342,6 +352,7 @@ class Board {
   private discussionErrors = new Map<string, string>();
   /** The discussion the open panel last drew, so a new line in the chat redraws it. */
   private drawnDiscussion = "";
+  private drawnFiles = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
   /** A card dropped on Blocked, waiting for its optional reason. */
   private blocking: Bead | null = null;
@@ -540,6 +551,7 @@ class Board {
       return this.render();
     }
     if (!this.room) void this.loadPeople();
+    void this.readEpicOf(id);
     const read = this.readDetail(id);
     // With no copy to show, the comments alone are one bd read, quicker than the whole task's two.
     this.panelComments.delete(id);
@@ -761,7 +773,7 @@ class Board {
     const label = arciLabeller(choices, (entry) => {
       if (typeof entry === "string") return entry.toLowerCase() === host.toLowerCase() ? "project owner" : undefined;
       const role = roles.get(entry.id);
-      return role ? role[0].toUpperCase() + role.slice(1) : undefined;
+      return role ? roleLabel(role) : undefined;
     });
     const selected = chosenOption(chosen[b.id], choices, host, this.room ? undefined : p?.memberNames);
     const readOnly = !!this.room && !sent?.canChange;
@@ -888,6 +900,7 @@ class Board {
 
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
+    void this.readEpicOf(id);
     const latest = this.startRead(this.detailReads, id);
     // Marked, so the next list poll doesn't start another read that would outdate this one.
     const mark = {};
@@ -899,6 +912,8 @@ class Board {
       keepDetail(this.project, id, d);
       // The panel's own comments-only read is older than this one.
       this.panelComments.delete(id);
+      // A task card open under this epic shows what its read found.
+      this.epicRead(id);
       if (this.detail?.id !== id) return;
       const fixed = this.detailError !== null;
       this.detailError = null;
@@ -1261,6 +1276,11 @@ class Board {
   private canvasesSection(bead: string, comments: readonly { text: string }[]): HTMLElement | null {
     const ids = attachedCanvases(bead, comments);
     if (!ids.length) return null;
+    return h("section", { class: "canvases" }, h("h3", {}, `Canvases (${ids.length})`), this.canvasThumbs(bead, ids));
+  }
+
+  /** `bead`'s canvases `ids` as pictures, each opening that canvas of `bead` for editing. */
+  private canvasThumbs(bead: string, ids: readonly string[]): HTMLElement {
     const thumbs = ids.map((canvas, i) => {
       const key = `${bead}/${canvas}`;
       const url = this.previews.get(key);
@@ -1271,7 +1291,65 @@ class Board {
       b.addEventListener("click", () => void this.openCanvas(bead, canvas));
       return b;
     });
-    return h("section", { class: "canvases" }, h("h3", {}, `Canvases (${ids.length})`), h("div", { class: "canvas-thumbs" }, ...thumbs));
+    return h("div", { class: "canvas-thumbs" }, ...thumbs);
+  }
+
+  /**
+   * What a card takes from the epic it sits under, on the card itself: the epic, a link to its
+   * Discussion (on the epic's card, where it is posted to) and its canvases, each opening as the
+   * epic's. A card under a task takes nothing. The epic's comments, which name its canvases, are
+   * read with the card (`readEpicOf`), never by a redraw.
+   */
+  private inheritedSection(epic: Bead | undefined, byId: Map<string, Bead>): HTMLElement | null {
+    if (!epic || !isEpic(epic)) return null;
+    const discussion = button("Its Discussion", () => void this.open(epic.id), "link epic-discussion-open");
+    const ids = this.epicCanvases(epic.id);
+    this.drawnEpicCanvases = { epic: epic.id, key: JSON.stringify(ids) };
+    return h("section", { class: "task-section from-epic", "data-task-section": "from-epic" },
+      h("h3", {}, "From its epic"),
+      h("p", {}, this.identityPill(epic, byId), " ", epic.title, " · ", discussion),
+      ids.length ? h("p", { class: "muted from-epic-canvases" }, `Its canvases (${ids.length})`) : null,
+      ids.length ? this.canvasThumbs(epic.id, ids) : null);
+  }
+
+  /** The canvases of `epic` as last read. */
+  private epicCanvases(epic: string): string[] {
+    const read = lastDetail(this.project, epic);
+    return read ? attachedCanvases(epic, read.comments) : [];
+  }
+
+  /** Redraw the open task's card when its epic's canvases, as last read, aren't what it drew. */
+  private epicRead(epic: string) {
+    const drawn = this.drawnEpicCanvases;
+    const parent = this.beads?.find((b) => b.id === this.detail?.id)?.parent;
+    if (!drawn || drawn.epic !== epic || parent !== epic) return;
+    if (JSON.stringify(this.epicCanvases(epic)) !== drawn.key) this.render();
+  }
+
+  /** Read the epic card `id` sits under, when it has one, as its own card is read: on opening it
+   *  and at each poll. A newer read of the epic wins, and any read of it that lands redraws the
+   *  card when its canvases changed. A failed read leaves the last copy, and the next poll tries
+   *  again. */
+  private async readEpicOf(id: string) {
+    const parent = this.beads?.find((b) => b.id === id)?.parent;
+    const epic = parent ? this.beads?.find((b) => b.id === parent) : undefined;
+    if (!epic || !isEpic(epic) || this.snapshot || this.room || this.server) return;
+    // One read of the epic at a time, whoever started it: a slower read superseded at each poll
+    // would never land.
+    if (this.readingEpics.has(epic.id) || this.readingDetails.has(epic.id) || this.reloading.has(epic.id)) return;
+    const latest = this.startRead(this.detailReads, epic.id);
+    this.readingEpics.add(epic.id);
+    let d: BeadDetail;
+    try {
+      d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: epic.id });
+    } catch {
+      return;
+    } finally {
+      this.readingEpics.delete(epic.id);
+    }
+    if (!latest() || this.stopped) return;
+    keepDetail(this.project, epic.id, d);
+    this.epicRead(epic.id);
   }
 
   private async loadPreview(bead: string, canvas: string) {
@@ -1338,7 +1416,7 @@ class Board {
       if (!ghost) {
         if (!isDrag(start, { x: e.clientX, y: e.clientY }, 4)) return;
         ghost = card.cloneNode(true) as HTMLElement;
-        ghost.className = "card card-ghost";
+        ghost.className = `card card-ghost${isEpic(b) ? " epic-ghost" : ""}`;
         ghost.style.width = `${card.offsetWidth}px`;
         document.body.append(ghost);
         card.classList.add("lifted");
@@ -2072,12 +2150,15 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
       },
       rank >= 0 ? this.rankBadge(b, rank + 1) : null,
+      h("p", { class: "epic-kind" }, "EPIC"),
       h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
       // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
       columnOf(b, byId) === "blocked" ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
       epicBoard(s.strip, (id) => void this.open(id)),
-      h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
+      h("div", { class: "epic-foot" },
+        h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
+        h("span", { class: "epic-status", style: `--dot: ${beadMark(b, this.beads ?? [], byId).color}` }, h("i", { "aria-hidden": "true" }), columnTitle(column))),
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
@@ -2482,6 +2563,7 @@ class Board {
         b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
+        this.filesSection(known),
         // The card's comments sit in its discussion with the chat's messages about it, by time.
         this.discussionSection(assignee, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments),
         // Each child as its task ID pill, under its status column.
@@ -2492,6 +2574,8 @@ class Board {
           return pill;
         }) : null,
         this.server ? null : this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
+        // The host's own card only: a guest's snapshot and the project server carry no epic comments.
+        this.server || this.room ? null : this.inheritedSection(parent, byId),
         // The host's snapshot carries no comments: say so rather than count none.
         this.server ? null : this.room ? h("p", { class: "muted" }, "Comments stay on the project owner's Mac.") : fromList ?? this.auditSection(b, splitComments(this.withPosted(b.id, data.comments)).notes),
       ].filter((n): n is HTMLElement => n !== null);
@@ -2536,7 +2620,7 @@ class Board {
     const role = (id: string) => {
       if (id === p?.hostId) return "project owner";
       const r = roles.get(id);
-      return !p ? undefined : !r ? "left" : r === "not let in" ? r : r[0].toUpperCase() + r.slice(1);
+      return !p ? undefined : !r ? "left" : r === "not let in" ? r : roleLabel(r);
     };
     const fields = this.fieldChanges.get(b.id);
     const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role, createdEntry(b), Array.isArray(fields) ? fields : []);
@@ -2682,7 +2766,7 @@ class Board {
       if (entry === host) return "project owner";
       if (typeof entry === "string") return undefined;
       const role = roles.get(entry.id);
-      return !role ? "left" : role === "not let in" ? role : role[0].toUpperCase() + role.slice(1);
+      return !role ? "left" : role === "not let in" ? role : roleLabel(role);
     });
     const identity = { members: p.members, priorNames: p.memberNames, hostId };
     const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor, identity);
@@ -2819,6 +2903,11 @@ class Board {
     return taskMediaGrid(images, this.project.id, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { id: this.project.id, url }), show: key => this.links.show(key) });
   }
 
+  private filesSection(b: Bead): HTMLElement | null {
+    this.drawnFiles = this.links.cardFilesKey?.(b.id) ?? "";
+    return this.links.cardFiles?.(b.id, isEpic(b)) ?? null;
+  }
+
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
   chatChanged() {
     if (this.startReason() !== this.drawnStartReason) {
@@ -2840,7 +2929,8 @@ class Board {
     const data = this.snapshot ? this.shared(id) : this.detail?.data;
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
     const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
-    if (sameMedia && discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion) return;
+    const sameFiles = (this.links.cardFilesKey?.(id) ?? "") === this.drawnFiles;
+    if (sameMedia && sameFiles && discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion) return;
     const focused = document.activeElement as HTMLElement | null;
     const onPill = focused?.closest(".discussion-list") ? focused.dataset.msg : undefined;
     this.render();

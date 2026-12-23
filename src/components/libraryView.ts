@@ -15,6 +15,12 @@ import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { withHelpAsk } from "./helpAsk";
+import { beadChip } from "./beadChip";
+import { beadLabel } from "../boardLogic";
+import { chat } from "../chat";
+
+/** A card's name as its pill shows it: task-… or epic-… once the Board knows which. */
+const cardName = (project: string) => (id: string) => beadLabel(id, chat.beadMarks.get(project)?.get(id)?.epic);
 
 const DENSITY_KEY = "yoke.library.view";
 const why = (e: unknown) => plainWords(call, e, { from: "the Library", failed: "something went wrong." });
@@ -123,6 +129,8 @@ async function load(p: Project, quiet = false) {
   const was = { items: JSON.stringify(s.items), error: s.error };
   try {
     const items = await call<LibraryItem[]>("library_list", { id: p.id });
+    // Anything but a list is no list: other views (a card's Files) draw from what is kept here.
+    if (!Array.isArray(items)) throw { kind: "failed", message: "Yoke couldn't read the Library." };
     // A read that began earlier but came back later has an older list.
     if (turn > r.applied) {
       r.applied = turn;
@@ -243,7 +251,7 @@ async function remove(p: Project, item: LibraryItem) {
   // Stamped before the core's own clock starts, so Undo is never offered past the core's day.
   const at = Date.now();
   // The Remove button goes with its card: focus moves on rather than dropping to the page.
-  const shown = Array.isArray(s.items) ? matching(s.items, inputs(p).search.value).map((i) => i.id) : [];
+  const shown = Array.isArray(s.items) ? matching(s.items, inputs(p).search.value, cardName(p.id)).map((i) => i.id) : [];
   let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
@@ -731,7 +739,9 @@ function openLink(url: string) {
 
 function meta(p: Project, i: LibraryItem): HTMLElement {
   const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), i.added_by, when(i.added_at)].filter(Boolean);
-  return h("span", { class: "lib-meta" }, bits.join(" · "), memoryAction(p, i));
+  // Added on a task or epic: its pill names the card and opens it.
+  const card = i.card ? h("span", { class: "lib-card" }, beadChip(i.card, p.id)) : null;
+  return h("span", { class: "lib-meta" }, bits.join(" · "), card, memoryAction(p, i));
 }
 
 /** How many lists the project had read when an item was first missing from one, by project/id. */
@@ -762,7 +772,7 @@ export function openLibraryItem(project: string, item: string) {
   // A search that hides the item would make the click look like it did nothing.
   const f = fields.get(project);
   const i = libraryItem(project, item);
-  if (f && i && typeof i !== "string" && !matching([i], f.search.value).length) f.search.value = "";
+  if (f && i && typeof i !== "string" && !matching([i], f.search.value, cardName(project)).length) f.search.value = "";
   setView("library");
 }
 
@@ -1057,7 +1067,7 @@ export function libraryView(p: Project): HTMLElement {
     views.append(b);
   }
   const all = Array.isArray(s.items) ? s.items : [];
-  const shown = matching(all, f.search.value);
+  const shown = matching(all, f.search.value, cardName(p.id));
   const may = rights(p);
   let body: HTMLElement;
   if (s.items === "loading") body = h("p", { class: "lib-note" }, "Loading the Library…");
