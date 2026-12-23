@@ -346,6 +346,25 @@ describe("the thread panel", () => {
     expect(messageFor("p", "").sent.map((f) => f.path)).toEqual([`/store/sketches/Sketch-${second}.png`, `/store/sketches/Sketch-${second}.excalidraw`]);
   });
 
+  it("brings the sketch under way to the message box it is asked for in", async () => {
+    const { to } = await start();
+    const { draw, useCanvasAdapter } = await import("./attachments");
+    const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
+    let change: (value: { text: string; empty: boolean }) => void = () => {};
+    useCanvasAdapter(async () => ({ mount: (_h: unknown, _s: unknown, on: typeof change) => ((change = on), { destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }), preview: async () => new Blob(["picture"]) }) as never);
+    await draw(p as never);
+    await flush();
+    change({ text: scene, empty: false });
+    await to("a");
+    expect(document.querySelector(".inline-sketch")).toBeNull();
+    await draw(p as never);
+    app.render();
+    await flush();
+    expect(document.querySelector(".inline-sketch")).not.toBeNull();
+    await to(null);
+    expect(document.querySelector(".inline-sketch")).toBeNull();
+  });
+
   it("leaves a sketch started elsewhere while an attached one was opening where it is", async () => {
     const { to } = await start();
     const { draw, editSketch, useCanvasAdapter } = await import("./attachments");
