@@ -429,9 +429,13 @@ pub(super) fn desk_prompt(
         &Threads::new(b.store().dir()),
     )?;
     // As a rendered ticket does: the bytes stay out of the shell argument, the files are listed.
-    let quote = match expanded.as_ref() {
-        Some(delivery) => delivery.quote.as_deref(),
-        None => context.as_deref(),
+    let encoded = expanded
+        .as_ref()
+        .and_then(|delivery| delivery.encoded_quote());
+    let quote = if expanded.is_some() {
+        encoded.as_deref()
+    } else {
+        context.as_deref()
     };
     let text = crate::chat::text_only(&preamble::with_context(quote, &text));
     let text = match expanded {
@@ -616,9 +620,13 @@ impl Threads {
                 "Couldn't pass the thread's earlier messages on to the helper. Your request is still open.".into(),
             )),
         };
-        let quote = match expanded.as_ref() {
-            Some(delivery) => delivery.quote.as_deref(),
-            None => context.as_deref(),
+        let encoded = expanded
+            .as_ref()
+            .and_then(|delivery| delivery.encoded_quote());
+        let quote = if expanded.is_some() {
+            encoded.as_deref()
+        } else {
+            context.as_deref()
         };
         let text = preamble::with_context(quote, &format!("{handed}\n\n{original}"));
         let text = match expanded {

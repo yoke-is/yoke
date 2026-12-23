@@ -6506,7 +6506,7 @@ fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Val
 /// An event as the room gets it, small enough for one frame: an oversized context is left
 /// out, then an overlong text cut, each saying so. None if even that won't fit. A message's
 /// kitchen ticket id is the host's own bookkeeping and stays on the Mac.
-fn fit_event(mut e: Event) -> Option<Event> {
+pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
     if let Event::Posted { file, text, .. } = &mut e {
         // Saved delivery notes from earlier builds may still contain host diagnostics.
         if let Some((label, _)) = text
