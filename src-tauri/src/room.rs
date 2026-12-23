@@ -2894,7 +2894,7 @@ impl HostRoom {
                 } => {
                     let name = self.member(member).map_or("", |m| m.name.as_str());
                     let author = Author::guest(member, name);
-                    let asked = Held {
+                    let mut asked = Held {
                         member: member.into(),
                         id: id.into(),
                         text: text.clone(),
@@ -2910,6 +2910,8 @@ impl HostRoom {
                         capped: None,
                         approved: None,
                     };
+                    // It is done as it is asked, so what counts is what the channel is now.
+                    asked.in_private = self.in_private(&asked);
                     let refused = match sous.on_server() {
                         true => Some(CHAT_MOVED.to_string()),
                         false => self.channel_refusal(member, &asked),

@@ -12199,6 +12199,34 @@ pub(crate) mod tests {
         assert_eq!(kinds, ["event"]);
     }
 
+    #[test]
+    fn a_steer_in_a_channel_that_was_private_and_is_open_now_is_everyones() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        // Whether or not the steering Owner was one of those it was for.
+        for people_then in ["m1", "m2"] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &[people_then]);
+            let host_dir = d.path().join("host");
+            crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+            let relay = people(Owner, Collaborator);
+            let sous = FakeSous::default();
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &sous, &relay).1.unwrap();
+            g.hello(true, Some(HOST), Some(Owner));
+            h.room.auto_approve = true;
+            let steer = OwnerAsk::Steer {
+                cook: "eng1".into(),
+                text: "use the v2 API".into(),
+                channel: Some(plans),
+            };
+            let (id, _) = ask_with(&mut h, &mut g, &relay, steer, &mut 0, &sous);
+            let answer = g.answer(&id);
+            assert!(matches!(answer, Some(Ok(Answer::Steered(_)))), "{answer:?}");
+            let kinds = shared_as(&host_dir, &mut h, &mut g, &mut 0, "use the v2 API");
+            assert_eq!(kinds, ["event"]);
+        }
+    }
+
     /// The channels' file of `host_dir` as a Yoke that doesn't note what was private leaves it.
     fn forget_private(host_dir: &Path) {
         let file = host_dir.join("channels/P.json");
