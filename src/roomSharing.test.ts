@@ -892,7 +892,8 @@ it("makes a link that lasts the length picked, shows when it stops, and changes 
     if (cmd === "room_view" || cmd === "room_act") return openRoom;
     if (cmd === "room_links") return [];
     if (cmd === "room_link") return { ...link(a.role), expires: soon };
-    if (cmd === "room_history") return [entry("l-viewer", "active", soon), entry("l-old", "expired", 1)];
+    // The new link's row comes only once the link has been made.
+    if (cmd === "room_history") return [...(app.call.mock.calls.some(([c]) => c === "room_link") ? [entry("l-viewer", "active", soon)] : []), entry("l-old", "expired", 1)];
     if (cmd === "room_link_lasts") return Date.now() + 86_400_000;
     return null;
   });
