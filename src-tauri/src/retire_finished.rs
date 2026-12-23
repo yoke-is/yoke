@@ -730,18 +730,12 @@ mod tests {
     fn an_earlier_message_asked_again_since_the_handoff_is_new_work() {
         for resent in [true, false] {
             let s = Swarm::new(TASK);
-            let sent = |id: &str, cook: &str| Event::Sent {
-                id: id.into(),
-                at: crate::chat::now_ms(),
-                text: "Fix the map".into(),
-                to: s.project.id.clone(),
-                label: cook.into(),
-                cook: Some(cook.into()),
-                context: None,
-                author: Default::default(),
-                ticket: Some("t0".into()),
-                group_id: None,
-                unwatched: false,
+            let sent = |id: &str, cook: &str| -> Event {
+                serde_json::from_value(serde_json::json!({
+                    "type": "sent", "id": id, "at": crate::chat::now_ms(), "text": "Fix the map",
+                    "to": s.project.id, "label": cook, "cook": cook, "ticket": "t0"
+                }))
+                .unwrap()
             };
             let again = |id: &str| Event::AskedAgain {
                 id: id.into(),

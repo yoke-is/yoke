@@ -796,7 +796,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
-        settingsHelp(`Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. One with tasks still in progress is asked for a short handoff first. A reviewer, an agent whose role is bare, or one waiting on a job it left running, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired.`),
+        settingsHelp(`Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. One with tasks still in progress is asked for a short handoff first. A reviewer, an agent with no set role, or one waiting on a job it left running, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired.`),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),
