@@ -2065,6 +2065,8 @@ fn deploy_preview(
         failed("Couldn't read this Mac's record of deploys, so nothing was deployed.".into())
     };
     let project = preview_project(b.store(), id)?.id;
+    // Whose deploy this is, before any wait in which someone else can sign in.
+    let settled = account.settle(relay);
     // Behind any change already under way, so only a later one counts as made after this deploy.
     let pressed = {
         let _changes = preview_cleanup::changing();
@@ -2107,7 +2109,9 @@ fn deploy_preview(
         Ok(folder) => {
             // Said before a build that can take minutes, not after it.
             deploy_room(b.store(), &id)?;
-            site_deploy::prepare(relay, &account.token(), &id, &folder, &stopped)
+            settled.and_then(|()| {
+                site_deploy::prepare(relay, &account.token(), &id, &folder, &stopped)
+            })
         }
         Err(reason) => Err(reason),
     };
@@ -10845,7 +10849,23 @@ mod tests {
         ),
         before_upload: impl FnOnce(&std::sync::Arc<crate::stop::Stop>),
     ) -> (super::R<crate::site_deploy::Entry>, usize) {
-        use crate::site_deploy::{tests as sites, DeployAccount};
+        // For any server: the stand-in relay starts later.
+        let source = std::sync::Arc::new(|_: &str| Ok("test-token".to_string()));
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
+        deploy_as(&account, during, before_upload)
+    }
+
+    /// `deploy_while`, signed in as `account` says.
+    fn deploy_as(
+        account: &crate::site_deploy::DeployAccount,
+        during: impl FnOnce(
+            &crate::bridge::tests::Rig,
+            &crate::Project,
+            &std::sync::Arc<crate::stop::Stop>,
+        ),
+        before_upload: impl FnOnce(&std::sync::Arc<crate::stop::Stop>),
+    ) -> (super::R<crate::site_deploy::Entry>, usize) {
+        use crate::site_deploy::tests as sites;
         let rig = crate::bridge::tests::Rig::new();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
         let (project, folder) = slow_worker(&rig, "chef");
@@ -10853,14 +10873,13 @@ mod tests {
             sites::HOSTS_WORKERS,
             ("200 OK", r#"{"url":"https://chef.workers.dev"}"#),
         ]);
-        let account = DeployAccount::holding("test-token", &base);
         let answer = std::thread::scope(|scope| {
             let deploy = scope.spawn(|| {
                 super::deploy_preview(
                     &rig.bridge,
                     &stop,
                     &base,
-                    &account,
+                    account,
                     &project.id,
                     Default::default(),
                     |_, _| {},
@@ -10878,6 +10897,15 @@ mod tests {
             drop(changes);
             deploy.join().unwrap()
         });
+        if let Ok(entry) = &answer {
+            let log = std::fs::read_to_string(rig.bridge.store().dir().join("deploys.jsonl"));
+            let last = log
+                .unwrap()
+                .lines()
+                .last()
+                .map(serde_json::from_str::<crate::site_deploy::Entry>);
+            assert_eq!(&last.unwrap().unwrap(), entry, "the answer is logged");
+        }
         let uploads = seen
             .lock()
             .unwrap()
@@ -10885,6 +10913,134 @@ mod tests {
             .filter(|(line, _)| line.starts_with("POST "))
             .count();
         (answer, uploads)
+    }
+
+    /// Deploys a Worker as user_a, with the sign-in answering `later` once the build began.
+    fn deploy_signed_in_then(
+        later: Result<String, String>,
+    ) -> (super::R<crate::site_deploy::Entry>, usize) {
+        use crate::site_deploy::{tests::token_for, DeployAccount};
+        let now = std::sync::Arc::new(std::sync::Mutex::new(Ok(token_for("user_a", 1))));
+        let asked = std::sync::Arc::clone(&now);
+        let account = DeployAccount::asking(
+            std::sync::Arc::new(move |_: &str| asked.lock().unwrap().clone()),
+            || None,
+        );
+        deploy_as(&account, |_, _, _| *now.lock().unwrap() = later, |_| {})
+    }
+
+    #[test]
+    fn a_worker_is_uploaded_when_the_sign_in_was_only_renewed_while_it_built() {
+        let renewed = crate::site_deploy::tests::token_for("user_a", 2);
+        let (answer, uploads) = deploy_signed_in_then(Ok(renewed));
+        let entry = answer.unwrap();
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!(entry.account.as_deref(), Some("user_a"));
+        assert_eq!(uploads, 1);
+    }
+
+    #[test]
+    fn a_worker_is_not_uploaded_once_the_sign_in_changed_while_it_built() {
+        let other = crate::site_deploy::tests::token_for("user_b", 1);
+        for (later, why) in [
+            (Ok(other), "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now."),
+            (Err(crate::auth::AuthError::SignedOut), "Sign up or log in to Yoke to deploy."),
+            (Err(crate::auth::AuthError::Failed("couldn't reach Clerk (Dns)".into())), "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again."),
+        ] {
+            let (answer, uploads) = deploy_signed_in_then(later.map_err(|e| e.to_string()));
+            let entry = answer.unwrap();
+            assert!(!entry.ok, "{entry:?}");
+            assert_eq!(entry.reason.as_deref(), Some(why));
+            assert_eq!(uploads, 0, "{why}");
+        }
+    }
+
+    /// Deploys a static site that waits for another build, with the sign-in answering `press`
+    /// before the wait and `later` after it. The answer, and how many uploads were sent.
+    fn deploy_after_a_wait(
+        known: fn() -> Option<String>,
+        press: Result<String, String>,
+        later: Result<String, String>,
+    ) -> (crate::site_deploy::Entry, usize) {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("index.html"), "hi").unwrap();
+        let project = rig.project(
+            crate::store::LOCAL,
+            "chef",
+            &folder.path().to_string_lossy(),
+        );
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = sites::relay(vec![up]);
+        let now = std::sync::Arc::new(std::sync::Mutex::new(press));
+        let asked = std::sync::Arc::clone(&now);
+        let source = std::sync::Arc::new(move |_: &str| asked.lock().unwrap().clone());
+        let account = DeployAccount::asking(source, known);
+        let build = rig.bridge.preview_build(&project.id);
+        let entry = std::thread::scope(|scope| {
+            let building = build.lock().unwrap();
+            let deploy = scope.spawn(|| {
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &base,
+                    &account,
+                    &project.id,
+                    Default::default(),
+                    |_, _| {},
+                )
+            });
+            eventually("the deploy waits", || {
+                std::sync::Arc::strong_count(&build) == 3
+            });
+            *now.lock().unwrap() = later;
+            drop(building);
+            deploy.join().unwrap().unwrap()
+        });
+        let uploads = seen.lock().unwrap().len();
+        (entry, uploads)
+    }
+
+    #[test]
+    fn a_deploy_that_waits_its_turn_is_still_the_account_that_pressed_it() {
+        use crate::site_deploy::tests::token_for;
+        let a = || Ok(token_for("user_a", 1));
+        let b = || Ok(token_for("user_b", 1));
+        let unread = || Err("sign-in failed: couldn't reach Clerk (Dns)".to_string());
+        let known: fn() -> Option<String> = || Some("user_a".into());
+        for (known, press, later, refusal) in [
+            (known, a(), a(), None),
+            (known, unread(), a(), None),
+            (known, a(), b(), Some("Someone else signed in to Yoke")),
+            (known, unread(), b(), Some("Someone else signed in to Yoke")),
+            (|| None, a(), b(), Some("Someone else signed in to Yoke")),
+            (
+                || None,
+                unread(),
+                b(),
+                Some("Yoke couldn't check your sign-in"),
+            ),
+        ] {
+            let case = format!("{:?}, {press:?}, {later:?}", known());
+            let (entry, uploads) = deploy_after_a_wait(known, press, later);
+            match refusal {
+                None => {
+                    assert_eq!(
+                        entry.account.as_deref(),
+                        Some("user_a"),
+                        "{case}: {entry:?}"
+                    );
+                    assert_eq!(uploads, 1, "{case}");
+                }
+                Some(why) => {
+                    let said = entry.reason.unwrap_or_default();
+                    assert!(said.starts_with(why), "{case}: {said:?}");
+                    assert_eq!(uploads, 0, "{case}");
+                }
+            }
+        }
     }
 
     #[test]
