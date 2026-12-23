@@ -120,6 +120,14 @@ pub(super) fn small_originals(dir: &Path) -> Vec<Source> {
     listed(dir)
 }
 
+/// A Mac with Yoke's folders and none of the project's files, as they are listed.
+pub(super) fn no_originals(dir: &Path) -> Vec<Source> {
+    for root in roots(dir) {
+        std::fs::create_dir_all(root).unwrap();
+    }
+    listed(dir)
+}
+
 fn listed(dir: &Path) -> Vec<Source> {
     with_roots(dir, |r| project_sources(r, "p-1", "acct-1", Some("room-1"))).unwrap()
 }

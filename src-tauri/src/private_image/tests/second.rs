@@ -1,4 +1,4 @@
-use super::moving::{as_copied, contents, read, small_originals as originals};
+use super::moving::{as_copied, contents, no_originals, read, small_originals as originals};
 use super::*;
 use crate::private_image::move_in::{copy_in, Source, Step};
 use crate::private_image::second::{copy_twice, drop_second, Twice, Which};
@@ -325,7 +325,9 @@ fn one_image_of_several_projects_is_kept_until_the_files_of_each_are_in_use() {
 fn a_project_with_no_files_keeps_the_second_copy_only_until_it_is_in_use() {
     let (d, keys, disk, _) = stand_ins();
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
-    let both = copy_twice(&direct, &keys, &disk, "p-1", &[], &|_, _| Ok(())).unwrap();
+    let sources = no_originals(d.path());
+    assert!(!sources.is_empty());
+    let both = copy_twice(&direct, &keys, &disk, "p-1", &sources, &|_, _| Ok(())).unwrap();
     both.keep_from(days_on(0)).unwrap();
     drop(both);
     assert_eq!(drop_second(&direct, &keys, &disk, days_on(30)), Ok(false));
