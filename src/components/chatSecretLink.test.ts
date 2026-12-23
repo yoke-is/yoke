@@ -46,6 +46,9 @@ it("shares the selected chat row in toolbar order without including neighboring 
     { type: "sent", id: "group-second", at: 7, to: project.id, label: "Cedar", cook: "cedar", group_id: "check", text: "Check the release" },
     { type: "reply", id: "group-first", at: 8, file: "ash.md", seq: null, is_final: true, text: "Build passed" },
     { type: "reply", id: "group-second", at: 9, file: "cedar.md", seq: null, is_final: true, text: "Tests passed" },
+    { type: "sent", id: "own", at: 10, to: project.id, label: "Concierge", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic' },
+    { type: "reply", id: "own", at: 11, file: "own.md", seq: null, is_final: true, text: "Booked" },
+    { type: "sent", id: "quoting", at: 12, to: project.id, label: "Concierge", text: "<!-- yoke:imessage quoted Private. -->\nThanks" },
   ];
   chat.threads.set(project.id, events);
 
@@ -82,6 +85,12 @@ it("shares the selected chat row in toolbar order without including neighboring 
     expect(open).toHaveBeenLastCalledWith({ project: project.id, kind: "message", id, title, author, text }, share);
   }
   expect(open).toHaveBeenCalledTimes(9);
+
+  for (const id of ["own", "own#0", "quoting"]) {
+    const row = view.querySelector(`[data-msg="${id}"]`)!;
+    expect(row.querySelector("button[aria-label='Copy message']")).not.toBeNull();
+    expect(row.querySelector(shareSelector)).toBeNull();
+  }
 
   const keptShare = view.querySelector<HTMLButtonElement>(shareSelector)!;
   app.state.joined.room = project.id;

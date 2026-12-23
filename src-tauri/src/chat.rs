@@ -1042,6 +1042,18 @@ impl Threads {
         }
     }
 
+    /// Whether message `key` of the thread stays with the host (`host_only`): a message's id, with
+    /// "#" and the reply's place for an answer to it, as the window names a row.
+    pub(crate) fn stays_with_host(&self, thread: &str, key: &str) -> io::Result<bool> {
+        let id = key.split('#').next().unwrap_or_default();
+        let events = self.load(thread)?;
+        let ids = private_ids(&events);
+        Ok(ids.contains(id)
+            || events.iter().any(|e| {
+                matches!(e, Event::AgentChat { id: note, .. } if note == id) && host_only(e, &ids)
+            }))
+    }
+
     /// The thread's whole lines after byte `since` of its file, the cursor just past the last of
     /// them, and whether they are the whole thread instead: when there is no `since`, or it no
     /// longer starts a line of the file. A line still being written waits for the next read.

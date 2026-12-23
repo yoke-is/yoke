@@ -286,8 +286,16 @@ fn message_from_beads(mut snapshot: Snapshot, beads: &[Bead]) -> Snapshot {
     snapshot
 }
 
+/// Why no link is made to a message only the host sees.
+const MESSAGE_PRIVATE: &str = "Only you see this message, so it can't be shared by link.";
+
+/// Said when the thread that would tell whether a message is private can't be read.
+const MESSAGE_UNREAD: &str =
+    "Yoke couldn't read this chat to share the message. Try again in a moment.";
+
 /// The displayed message, frozen with its project's name and the pills of the tasks and epics it
 /// names. A project whose tracker can't be read in time still shares the message, with plain words.
+/// Refused for a message only the host sees.
 pub fn shared_message(
     bridge: &KitchenBridge,
     project: &str,
@@ -296,6 +304,16 @@ pub fn shared_message(
     text: String,
 ) -> Result<Snapshot, String> {
     let mut snapshot = message_snapshot(target, title, text)?;
+    // Asked of the thread: the words the window sends no longer say so.
+    let private = crate::chat::Threads::new(bridge.store().dir())
+        .stays_with_host(project, &target.id)
+        .map_err(|e| {
+            eprintln!("yoke: couldn't read the thread to share a message ({e})");
+            MESSAGE_UNREAD
+        })?;
+    if private {
+        return Err(MESSAGE_PRIVATE.into());
+    }
     match held_beads(bridge, project) {
         Ok((name, beads, current)) => {
             snapshot.more.project = shown_name(&name);
@@ -555,6 +573,71 @@ impl Halt for Refresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_that_stays_with_the_host_is_never_shared_by_link() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/");
+        let dir = rig.bridge.store().dir();
+        let sent = |id: &str, text: &str| serde_json::json!({"type": "sent", "id": id, "at": 1, "to": p.id, "label": "sous", "text": text});
+        let reply = |id: &str| {
+            serde_json::json!({"type": "reply", "id": id, "at": 2, "file": format!("{id}.md"),
+                "seq": null, "is_final": true, "text": "Booked."})
+        };
+        let peer = |name: &str| serde_json::json!({"name": name, "project": p.id});
+        let note = |id: &str, about: &str| {
+            serde_json::json!({"type": "agent_chat", "id": id, "at": 3, "from": peer("Yoke"),
+                "to": peer("you"), "text": "It waits.", "reply_to": about})
+        };
+        let from = crate::chat::FromImessage {
+            chat: "c1".into(),
+            message: "m1".into(),
+            sent: None,
+        };
+        let quoting = format!("{} Private. -->\nThanks", crate::chat::IMESSAGE_QUOTED);
+        let events = [
+            sent("own", &crate::chat::imessage_text(&from, "Book the clinic")),
+            reply("own"),
+            sent("quoting", &quoting),
+            reply("quoting"),
+            note("about-own", "own"),
+            sent("plain", "Ship it"),
+            reply("plain"),
+            note("about-plain", "plain"),
+        ]
+        .map(|e| format!("{e}\n"));
+        let file = dir.join("threads").join(format!("{}.jsonl", p.id));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, events.concat()).unwrap();
+        let read = crate::chat::Threads::new(dir).load(&p.id).unwrap();
+        assert_eq!(read.len(), events.len());
+        let share = |id: &str| {
+            let target = Target {
+                kind: Kind::Message,
+                id: id.into(),
+            };
+            // The words the window sends no longer hold the mark.
+            shared_message(
+                &rig.bridge,
+                &p.id,
+                &target,
+                "Message".into(),
+                "Thanks".into(),
+            )
+        };
+        for id in ["own", "own#0", "quoting", "quoting#0", "about-own"] {
+            assert_eq!(share(id).err().as_deref(), Some(MESSAGE_PRIVATE), "{id}");
+        }
+        for id in ["plain", "plain#0", "about-plain"] {
+            assert_eq!(share(id).unwrap().text, "Thanks", "{id}");
+        }
+        // A thread that can't be read may hold a private one.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(share("plain").err().as_deref(), Some(MESSAGE_UNREAD));
+    }
 
     #[test]
     fn a_failed_task_read_says_so_in_words_for_people_not_the_commands_output() {

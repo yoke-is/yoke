@@ -1088,6 +1088,8 @@ export function time(at: number, hour: "numeric" | "2-digit" = "numeric"): strin
 }
 
 function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
+  // The core refuses a link to a message only the host sees (`shared_message`).
+  if (hostOnlyIds(chat.threads.get(p.id) ?? []).has(id.split("#")[0]!)) return null;
   const share = secretLinkButton(p.id, () => ({
     kind: "message",
     id,
