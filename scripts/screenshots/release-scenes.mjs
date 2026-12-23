@@ -1512,16 +1512,17 @@ export const SCENES = {
     },
   },
   'local-web': {
-    alt: 'The Project registry, with Local web’s Open Yoke and Open Plow',
+    alt: 'Project details, with Local web’s Open Yoke and Open Plow',
     steps: [
-      { text: 'Open this Mac’s projects in your browser.', at: '.project-registry .registry-actions button:has-text("Open Yoke")' },
-      { text: 'Label the project Local, Staging or Prod.', at: '.project-registry select[aria-label="Environment"]' },
+      { text: 'Open this Mac’s projects in your browser.', at: '.project-facts button.local-web-yoke' },
+      { text: 'Copy the project’s ID for an agent.', at: '.project-facts button.copy[aria-label="Copy the project ID"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      await page.getByRole('button', { name: 'Project registry', exact: true }).click();
-      await page.locator('.project-registry').getByText('Local web').waitFor();
-      return { selector: '.project-registry', pad: 24 };
+      const details = page.locator('details.project-facts');
+      if (!(await details.evaluate((d) => d.open))) await details.locator('summary').click();
+      await details.locator('button.local-web-yoke').waitFor();
+      return { selector: 'details.project-facts', pad: 24 };
     },
   },
   'autonomy-from-settings': {

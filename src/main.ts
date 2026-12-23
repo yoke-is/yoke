@@ -30,7 +30,7 @@ import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { readsSame, shows } from "./arrivalRedraw";
-import { chat, dropReviewStatus, loadBots, noteDraw, startPolling, threadTurns } from "./chat";
+import { chat, dropReviewStatus, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { leaveThread, threadPanel } from "./components/threadPanel";
@@ -60,11 +60,13 @@ import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { shortClipModal } from "./components/shortClip";
+import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
+import { showWindowTitle } from "./windowTitle";
 import { stopBar, watchStop } from "./stop";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
@@ -156,6 +158,7 @@ function render(came?: ReadonlySet<string>) {
       dialog.dataset.scrollScope = `dialog:${project}:${dialog.getAttribute("aria-label") ?? dialog.className}`;
     }
   });
+  announceRestarts(root);
   noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0);
 }
 
@@ -178,7 +181,9 @@ function renderWindow(came?: ReadonlySet<string>) {
     void loadBots();
   }
   inSettings = state.mode.kind === "settings";
-  if (state.role === "fresh" && state.mode.kind !== "settings") {
+  const starting = state.role === "fresh" && state.mode.kind !== "settings";
+  showWindowTitle(starting || inSetup() ? undefined : selectedProject());
+  if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
     return;
@@ -447,6 +452,7 @@ async function boot() {
   void startUpdates(updateSafety);
   watchStop();
   watchChannels();
+  watchThreads();
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();

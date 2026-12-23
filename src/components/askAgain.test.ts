@@ -80,7 +80,7 @@ describe("Ask again", () => {
     // The same message, still the only one: nothing new was sent.
     const after = m.draw();
     expect(after.querySelectorAll("[data-msg]").length).toBe(1);
-    expect(lines(after, "m1")).toEqual(["Asked again at 2:05 PM", "Waiting for Dragon, who is busy, 3 s"]);
+    expect(lines(after, "m1")).toEqual(["Asked again at 2:05 PM", "Dragon has it and is busy, 3 s"]);
     expect(after.querySelector(".asked-again")!.getAttribute("title")).toBe("Dragon still had it, so it was reminded of it");
     vi.useRealTimers();
   });
