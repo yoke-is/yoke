@@ -5,9 +5,10 @@
 # Run: bash scripts/tests/stop-cargo-check.test.sh
 set -uo pipefail
 unset YOKE_CARGO
-export YOKE_CARGO_WARM_DIR="" # Only the hook's own cargo call is counted here.
+export YOKE_CARGO_WARM_DIR="" YOKE_CARGO_MAX_GIB=0 # Only the hook's own cargo call is counted here.
 hook="$(cd "$(dirname "$0")/../.." && pwd)/scripts/stop-cargo-check.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+export YOKE_CARGO_SLOT_DIR="$tmp/slots" # The stub needs none of this Mac's build slots.
 mkdir -p "$tmp/bin" "$tmp/repo/src-tauri/src"
 printf '#!/bin/sh\necho "$PWD $*" >> "%s/calls"\n[ -e "%s/fail" ] && { echo "error[E0425]: boom"; exit 101; }\nexit 0\n' "$tmp" "$tmp" > "$tmp/bin/cargo"
 chmod +x "$tmp/bin/cargo"

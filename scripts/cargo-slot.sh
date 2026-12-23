@@ -34,6 +34,11 @@
 #                        GiB, and one that runs out fails late with 'No space left on device'.
 #   YOKE_CARGO_MAX_GIB   the most the build folder's debug/ may hold before replaced objects are removed
 #                        (default 60; 0 turns it off)
+#   YOKE_BUILD_HOLD      a file (default ~/.cache/yoke/build-hold; empty turns this off). While it exists, a
+#                        whole Rust suite (`test` that names no test, or all of node_e2e) refuses (exit 75)
+#                        with the file's text, which says why and who lifts it; a test you name, and every
+#                        build, still runs. For a Mac short of power: `echo WHY > FILE` acts on the
+#                        next run, also on one waiting for a slot, and removing the file ends it.
 #   YOKE_CARGO, YOKE_CARGO_LOAD, YOKE_CARGO_FREE_KIB, YOKE_CARGO_SIZE_KIB  the cargo to run, a load,
 #                        and the free and total KiB to report, for tests
 # Works with macOS's bash 3.2.
@@ -94,9 +99,39 @@ check_floor() {
     return 28
   fi
 }
+# Whether these cargo arguments run a whole suite: `test` with no test, test file or package named.
+whole_suite() {
+  local after="" named="" e2e=""
+  case "${1:-}" in +*) shift ;; esac
+  case "${1:-}" in test|t) shift ;; *) return 1 ;; esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) after=1 ;;
+      --test) if [ "${2:-}" = node_e2e ]; then e2e=1; else named=1; fi; shift ;;
+      --test=node_e2e) e2e=1 ;;
+      --help|-h|--no-run|--list|--test=*|--package=*|-p?*) named=1 ;;
+      --package|-p) named=1; shift ;;
+      --features|-F|--manifest-path|--target-dir|--target|--profile|--jobs|-j|--color|--message-format|--config|-Z|--exclude) shift ;;
+      --test-threads|--skip|--format|--logfile) [ -z "$after" ] || shift ;;
+      -*) ;;
+      *) named=1; e2e="" ;;
+    esac
+    [ $# -eq 0 ] || shift
+  done
+  [ -z "$named" ] || [ -n "$e2e" ]
+}
+# Refuses (exit 75) a whole suite while this Mac is on hold, before the slot wait and again after it.
+check_hold() {
+  local file="${YOKE_BUILD_HOLD-$HOME/.cache/yoke/build-hold}"
+  [ -n "$file" ] && [ -f "$file" ] && whole_suite "$@" || return 0
+  echo "cargo-slot: this Mac is on hold, so the whole suite isn't started: $(head -c 500 "$file")" >&2
+  echo "cargo-slot: name the tests your change touches, and leave the full suite to CI." >&2
+  return 75
+}
 # slot.sh runs this script again once it has a slot, so copying crates waits its turn too.
 if [ "${1:-}" = --holding-slot ]; then
   shift
+  check_hold "$@" || exit 75
   check_floor "$@" || exit 28
   warmed=""
   case "${1:-}" in
@@ -117,6 +152,7 @@ fi
 
 if [ -n "${CI:-}" ] && [ -z "${YOKE_CARGO_SLOT_DIR:-}" ]; then exec "$cargo" "$@"; fi
 
+check_hold "$@" || exit 75
 check_floor "$@" || exit 28
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
