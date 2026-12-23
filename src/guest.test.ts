@@ -60,6 +60,7 @@ describe("the web app's first screen", () => {
     await loadPerson();
     const empty = welcome(() => {});
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
+    expect(empty.querySelector(".web-no-projects")?.textContent).toContain("Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.");
     expect([...empty.querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
     app.state.projects = [{ id: "r", name: "Rocket" }];
     const listed = welcome(() => {});
@@ -96,6 +97,94 @@ describe("the web app's start page", () => {
     expect([...join.querySelectorAll(".web-invited button")].map((b) => b.textContent)).toEqual(["Sign up or log in"]);
     press("Back");
     expect(choices()).toEqual(["Create project", "Join project"]);
+  });
+
+  const INVITE = "https://yoke.is/join/abc#k=key&i=secret";
+  /** The page opened by an invite link. */
+  const openInvite = async () => {
+    const answers = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => cmd === "take_join_link" ? INVITE : answers(cmd, ...rest));
+    await (await import("./guest")).takeJoinLink();
+    app.call.mockImplementation(answers);
+  };
+  const box = () => welcome(start).querySelector<HTMLTextAreaElement>("textarea[name=link]");
+
+  it.each([null, "Sam Rivera"])("opens an invite link on Join with the link filled in (signed in as %s)", async (name) => {
+    // An earlier sign-up to create a project, never finished, doesn't take the page from the invite.
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    await signIn(name);
+    await openInvite();
+    expect(box()?.value).toBe(INVITE);
+    if (!name) await signIn("Sam Rivera");
+    expect(box()?.value).toBe(INVITE);
+    expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_join");
+    // Only the room's first characters are logged.
+    const logged = JSON.stringify(app.call.mock.calls.filter((c) => c[0] === "log_ui"));
+    expect(logged).toContain("invite link for room");
+    expect(logged).not.toMatch(/key|secret/);
+    press("Back");
+    expect(choices()).toEqual(["Create project", "Join project"]);
+  });
+
+  it("keeps the link in the box through either sign-in button, without joining", async () => {
+    await signIn(null);
+    await openInvite();
+    for (const pick of [".web-invited button", ".web-welcome > button"]) {
+      app.call.mockClear();
+      const page = document.createElement("div");
+      page.append(welcome(start));
+      [...page.querySelectorAll<HTMLButtonElement>(pick)].find((b) => b.textContent === "Sign up or log in")!.click();
+      expect(app.call.mock.calls[0]).toEqual(["web_prepare_invite", { link: INVITE, join: false }]);
+      expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_join");
+    }
+  });
+
+  it("says why a link in the box can't be kept instead of signing in without it, and signs in once it is cleared", async () => {
+    await signIn(null);
+    press("Join project");
+    box()!.value = "https://elsewhere.example/join/abc#k=key&i=secret";
+    app.call.mockImplementation(async (cmd: string, args?: { link?: string }) => {
+      if (cmd === "web_prepare_invite") throw new Error(args?.link ? "This invite names an untrusted relay. Ask the host for a new link." : "That isn't a Yoke invite link.");
+      return true;
+    });
+    press("Sign up or log in");
+    await vi.waitFor(() => expect(welcome(start).querySelector(".error")?.textContent).toBe("This invite names an untrusted relay. Ask the host for a new link. To sign in without it, clear the box."));
+    expect(box()!.value).toContain("elsewhere");
+    const { resetSignIn, signInOverlay } = await import("./signin");
+    expect(signInOverlay()).toBeNull();
+    // A good link pasted instead, and Join: the old reason goes, also when the sign-in is closed.
+    const refuse = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async () => true);
+    box()!.value = INVITE;
+    welcome(start).querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(signInOverlay()).not.toBeNull());
+    expect(welcome(start).querySelector(".error")).toBeNull();
+    resetSignIn();
+    await signIn(null);
+    app.call.mockImplementation(refuse);
+    box()!.value = " ";
+    press("Sign up or log in");
+    await vi.waitFor(() => expect(signInOverlay()).not.toBeNull());
+    expect(welcome(start).querySelector(".error")).toBeNull();
+    // On another step the box isn't on screen, so what is left in it doesn't stop a sign-in.
+    resetSignIn();
+    await signIn(null);
+    box()!.value = "junk";
+    press("Back");
+    app.call.mockImplementation(async (cmd: string) => { if (cmd === "web_prepare_invite") throw new Error("no"); return true; });
+    press("Sign up or log in");
+    await vi.waitFor(() => expect(signInOverlay()).not.toBeNull());
+  });
+
+  it("goes back to the two choices, with an empty box, once the invite is used", async () => {
+    await signIn("Sam Rivera");
+    await openInvite();
+    app.call.mockImplementation(async (cmd: string) => cmd === "guest_join" ? view({ room: "abc", admitted: true }) : true);
+    welcome(start).querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(choices()).toEqual(["Create project", "Join project"]);
+    press("Join project");
+    expect(box()?.value).toBe("");
   });
 
   it("asks On my Mac or Hosted; On my Mac ends at the download", async () => {
@@ -321,6 +410,81 @@ describe("welcome", () => {
   });
 });
 
+describe("joining with no name on the account", () => {
+  const link = "https://yoke.is/join/studio/owner/0123456789abcdef0123456789abcdef#i=secret&w=token";
+  const nameless = { user_id: "u1", name: "", email: "sam@example.com", org: null, org_name: null };
+  const joins = () => app.call.mock.calls.filter(([cmd]) => cmd === "guest_join");
+  async function submitJoin(person: object) {
+    let account = person;
+    app.call.mockImplementation(async (cmd: string, args: { name?: string }) => {
+      if (cmd === "auth_person") return account;
+      if (cmd === "auth_set_name") return (account = { ...account, name: args.name! });
+      if (cmd === "guest_join") return view({ room: "0123456789abcdef0123456789abcdef" });
+      return undefined;
+    });
+    const { loadPerson } = await import("./signin");
+    await loadPerson();
+    Object.assign(app.state, { role: "fresh" });
+    const form = welcome(() => {}).querySelector<HTMLFormElement>("form")!;
+    form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = link;
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setTimeout(r));
+  }
+
+  it("asks for a name and keeps it on the account before the invite is used", async () => {
+    await submitJoin(nameless);
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
+    expect(dialog.textContent).toContain("Add your name to join");
+    expect(joins()).toEqual([]);
+    const name = dialog.querySelector<HTMLInputElement>("input[name=name]")!;
+    const form = dialog.querySelector("form")!;
+    // An address is what the host would have seen as no name, so it isn't taken.
+    name.value = "sam@example.com";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(dialog.querySelector("[role=alert]")!.textContent).toContain("not an email address");
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "auth_set_name")).toBe(false);
+    name.value = "  Sam   Rivera ";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(joins()).toHaveLength(1));
+    const order = app.call.mock.calls.map(([cmd]) => cmd).filter((cmd) => cmd === "auth_set_name" || cmd === "guest_join");
+    expect(order).toEqual(["auth_set_name", "guest_join"]);
+    expect(app.call.mock.calls.find(([cmd]) => cmd === "auth_set_name")![1]).toEqual({ expectedUser: "u1", name: "Sam Rivera" });
+    expect(joins()[0][1]).toEqual({ link, name: "Sam Rivera" });
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+  });
+
+  it("joins nothing when the person closes it, and asks again on the next Join", async () => {
+    await submitJoin(nameless);
+    document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+    await new Promise((r) => setTimeout(r));
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    expect(joins()).toEqual([]);
+    await submitJoin(nameless);
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+  });
+
+  it("says why when the name can't be saved, and stays open to try again", async () => {
+    await submitJoin(nameless);
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_set_name") throw { kind: "account", message: "Your name couldn't be changed. Try another." };
+      return undefined;
+    });
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
+    dialog.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam";
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(dialog.querySelector("[role=alert]")!.textContent).toBe("Your name couldn't be changed. Try another."));
+    expect(dialog.isConnected).toBe(true);
+    expect(joins()).toEqual([]);
+  });
+
+  it("joins at once with an account that has a name", async () => {
+    await submitJoin({ ...nameless, name: "Sam Rivera" });
+    await vi.waitFor(() => expect(joins()).toHaveLength(1));
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "auth_set_name")).toBe(false);
+  });
+});
+
 describe("welcome without the relay", () => {
   it("offers only hosting on this Mac while the relay doesn't answer, and Join once it does", () => {
     app.state.relayUp = false;
@@ -439,7 +603,7 @@ describe("an invite link Yoke was opened with", () => {
     await takeJoinLink();
     const waiting = welcome(() => {});
     expect(waiting.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("yoke://join/abc#k=key&i=secret");
-    expect(waiting.querySelector("[role=status]")!.textContent).toContain("hasn't reached its relay yet");
+    expect(waiting.querySelector("[role=status]")!.textContent).toContain("hasn't reached its server yet");
     // The check's next try can be far off, so Join is open meanwhile: joining asks the relay itself.
     expect(waiting.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
     // Clearing the field to paste another link doesn't take the form away.
@@ -790,6 +954,20 @@ describe("pending turns", () => {
     expect(el.textContent).not.toContain("Selected:");
   });
 
+  it("names the channel a message was written for once that channel is gone", () => {
+    app.state.role = "guest";
+    const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });
+    const outbox = [{ id: "o1", at: 1, text: "Our secret", channel: "c1", ack: { status: "refused", error: "That channel is gone. Choose another one." } }];
+    const project = { id: "gone", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([{ id: "c1", name: "secret", at: 1 }]) });
+    // In its own channel, so not in General, where the chat is.
+    expect(pendingTurns(project as never)).toEqual([]);
+    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([]) });
+    const said = pendingTurns(project as never)[0].textContent;
+    expect(said).toContain("Our secret");
+    expect(said).toContain("Written for secret, not for this channel. Not sent: That channel is gone.");
+  });
+
   // Held for the host's approval, a message waits on the host, not on whoever wrote last.
   it("says a message held for approval waits on the host, without blaming another person's message", async () => {
     app.state.role = "guest";
@@ -801,6 +979,16 @@ describe("pending turns", () => {
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
     expect(line).toBe("Waiting for the host's approval");
+  });
+
+  it("says why a held message waits when its agent took its day's requests from other people", async () => {
+    app.state.role = "guest";
+    const now = Date.now();
+    const error = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+    app.state.joined = view({ admitted: true, host_online: true, outbox: [{ id: "o1", at: now, text: "Can I help?", ack: { status: "held", error } }] });
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
+    expect(line).toBe("Waiting: app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.");
   });
 
   it.each([

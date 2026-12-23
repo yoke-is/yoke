@@ -196,7 +196,7 @@ Yoke copies the model, the exact match, the free-mail block, and the link from e
 
 **Log and undo.** Adding and removing a domain go in `room-links.jsonl` through `rooms::log_domain`, with the domain and role:
 - `domain_add`, undo "remove the domain";
-- `domain_remove`, undo "add it again; people it removed can join again through it".
+- `domain_remove`, undo "add it again; people it removed come back only if you admit them".
 
 ## 11. Anyone at a domain, on secret links and streams (D8)
 

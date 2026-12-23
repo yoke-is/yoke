@@ -58,7 +58,10 @@ pub trait Host {
     /// The host's own name, to notice a person @-mentioning them.
     fn name(&self) -> String;
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
+    /// The tasks to show: they can be `beads::LIST_GAP` behind what others changed.
     fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
+    /// The tasks as they are now, for a command that decides a write from one.
+    fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     fn thread(&self, project: &str) -> Result<Vec<Event>, String>;
     /// A message from the host to the project's Concierge.
     fn send(&self, project: &str, text: &str) -> Result<(), String>;
@@ -385,7 +388,10 @@ fn phone_event(e: &Event) -> Event {
         | Event::Posted { text, .. }
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => *text = phone_text(text),
-        Event::Interrupted { .. } | Event::Cancelled { .. } | Event::Reaction { .. } => {}
+        Event::Interrupted { .. }
+        | Event::Cancelled { .. }
+        | Event::Reaction { .. }
+        | Event::AskedAgain { .. } => {}
     }
     e
 }
@@ -434,7 +440,7 @@ fn fresh_id() -> String {
 impl Control {
     pub fn new(app_dir: &Path, rec: Record) -> io::Result<Control> {
         let key = RoomKey::decode(&rec.key)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
         Ok(Control {
             key,
             path: path(app_dir),
@@ -788,7 +794,7 @@ impl Control {
                     return refuse("No such project on this Mac.");
                 }
                 let Some(card) = host
-                    .beads(&project)
+                    .beads_now(&project)
                     .ok()
                     .and_then(|bs| bs.into_iter().find(|b| b.id == bead))
                 else {
@@ -1158,17 +1164,20 @@ pub mod api {
 
     fn why(e: ureq::Error) -> String {
         match e {
-            ureq::Error::Status(401, _) => "the relay didn't accept your sign-in".into(),
+            ureq::Error::Status(401, _) => "Yoke's server didn't accept your sign-in".into(),
             ureq::Error::Status(403, _) => {
-                "the relay refused: you're not in that organization".into()
+                "Yoke's server refused: you're not in that organization".into()
             }
             // The relay answered, but the phones' room on it failed: not a sign-in problem.
             ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
-                "the relay can't open your phone pairing right now. Try again in a minute.".into()
+                "Yoke's server can't open your phone pairing right now. Try again in a minute."
+                    .into()
             }
-            ureq::Error::Status(503, _) => "the relay can't reach Yoke's sign-in service".into(),
-            ureq::Error::Status(c, _) => format!("the relay answered {c}"),
-            ureq::Error::Transport(t) => format!("couldn't reach the relay: {t}"),
+            ureq::Error::Status(503, _) => {
+                "Yoke's server can't reach Yoke's sign-in service".into()
+            }
+            ureq::Error::Status(c, _) => format!("Yoke's server answered {c}"),
+            ureq::Error::Transport(t) => format!("couldn't reach Yoke's server: {t}"),
         }
     }
 
@@ -1287,8 +1296,16 @@ impl Host for AppHost {
             .map(|s| s.agents)
             .map_err(|e| e.to_string())
     }
-    fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+    fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
         crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
+    }
+    fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+        crate::beads::recent(
+            &self.bridge,
+            &self.project(project)?,
+            crate::beads::READ_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())
     }
     fn thread(&self, project: &str) -> Result<Vec<Event>, String> {
         self.threads
@@ -1816,7 +1833,9 @@ fn pump(
             }
             Ok(Message::Close(c)) => {
                 let code = c.map(|c| u16::from(c.code));
-                return Err(format!("the relay closed the control room ({code:?})"));
+                return Err(format!(
+                    "the relay closed the phone's connection ({code:?})"
+                ));
             }
             Ok(_) => heard = Instant::now(),
             Err(tungstenite::Error::Io(e))
@@ -2123,9 +2142,12 @@ mod tests {
         };
         assert_eq!(
             listed("x-yoke-error: room_unavailable\r\n"),
-            "the relay can't open your phone pairing right now. Try again in a minute."
+            "Yoke's server can't open your phone pairing right now. Try again in a minute."
         );
-        assert_eq!(listed(""), "the relay can't reach Yoke's sign-in service");
+        assert_eq!(
+            listed(""),
+            "Yoke's server can't reach Yoke's sign-in service"
+        );
     }
 
     #[test]
@@ -2163,6 +2185,8 @@ mod tests {
     struct Fake {
         agents: RefCell<serde_json::Value>,
         beads: RefCell<serde_json::Value>,
+        /// The tasks as an agent has since changed them, which `beads` doesn't show yet.
+        changed: RefCell<Option<serde_json::Value>>,
         screen: RefCell<String>,
         thread: RefCell<Vec<Event>>,
         calls: RefCell<Vec<String>>,
@@ -2210,6 +2234,12 @@ mod tests {
                 return Err("bd failed".into());
             }
             Ok(serde_json::from_value(self.beads.borrow().clone()).unwrap())
+        }
+        fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+            match self.changed.borrow().clone() {
+                Some(now) => Ok(serde_json::from_value(now).unwrap()),
+                None => self.beads(project),
+            }
         }
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(self.thread.borrow().clone())
@@ -2426,6 +2456,9 @@ mod tests {
             Ok(Vec::new())
         }
         fn beads(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
+            Ok(Vec::new())
+        }
+        fn beads_now(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
             Ok(Vec::new())
         }
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
@@ -3415,6 +3448,30 @@ mod tests {
         let out = c.on_frame(cmd(&c, 2, "s2", start("yoke-2")), &h);
         assert_eq!(acks(&c, &out)[0]["status"], "done");
         assert_eq!(h.calls(), ["move P yoke-2 in_progress"]);
+    }
+
+    #[test]
+    fn the_phone_moves_a_task_from_where_it_is_now_not_where_it_was_shown() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let task = |id: &str, status: &str, who: Option<&str>| serde_json::json!({"id": id, "title": "T", "status": status, "issue_type": "task", "assignee": who, "labels": []});
+        *h.beads.borrow_mut() =
+            serde_json::json!([task("yoke-1", "open", None), task("yoke-2", "open", None)]);
+        *h.changed.borrow_mut() = Some(serde_json::json!([
+            task("yoke-1", "open", Some("eng1")),
+            task("yoke-2", "closed", None)
+        ]));
+        let mv = |b: &str, to: &str| serde_json::json!({"op": "move", "project": "P", "bead": b, "to": to});
+        let out = c.on_frame(cmd(&c, 1, "m1", mv("yoke-1", "in_progress")), &h);
+        assert_eq!(
+            acks(&c, &out)[0]["status"],
+            "done",
+            "eng1 has just taken it"
+        );
+        c.on_frame(cmd(&c, 2, "m2", mv("yoke-2", "backlog")), &h);
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["undo"]["to"], "done", "it was closed since");
     }
 
     #[test]

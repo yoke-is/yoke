@@ -70,6 +70,12 @@ describe("text contrast", () => {
     }
   }
 
+  it("the note on a big black choice of the web app's start page is at least 4.5:1", () => {
+    const color = (rule: string) => new RegExp(`^${rule.replaceAll(".", "\\.")} \\{[^}]*\\bcolor: ([^;]+);`, "m").exec(css)?.[1];
+    const button = /^\.btn \{[^}]*\bbackground: ([^;]+);/m.exec(css)![1];
+    expect(contrast((color(".web-choice .note") ?? color(".note"))!, button)).toBeGreaterThanOrEqual(4.5);
+  });
+
   // ARCI letter squares in chat: each letter on its square, white unless the square sets a colour.
   for (const letter of ["a", "r", "c", "i"]) {
     it(`the ${letter.toUpperCase()} letter square is at least 4.5:1`, () => {
