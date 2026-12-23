@@ -4,6 +4,7 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { closeX } from "./closeX";
+import "./projectRegistry.css";
 
 export function memoryStorage(p: Project, change: (apply: () => Promise<void>) => Promise<void>) {
   if (browserGuest || isGuestIn(p.id)) return null;
