@@ -306,6 +306,7 @@ pub fn shared_message(
         }
         Err(_) => {
             snapshot.more.project = project_name(bridge, project);
+            snapshot.more.ids_incomplete = true;
             Ok(snapshot)
         }
     }
@@ -799,6 +800,59 @@ mod tests {
         for private in ["Detect", "private words", "eng1", "Unnamed"] {
             assert!(!wire.to_string().contains(private), "{private}");
         }
+    }
+
+    /// The snapshot, card preview included, that a link to a message reading `text` is made from.
+    fn message_link(rig: &crate::bridge::tests::Rig, project: &str, text: &str) -> Snapshot {
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1".into(),
+        };
+        let words = crate::ItemShareWords {
+            title: String::new(),
+            text: text.into(),
+            who: None,
+            author: Some("Dragon".into()),
+            people: None,
+        };
+        crate::item_share_snapshot(&rig.bridge, project, &target, words).unwrap()
+    }
+
+    #[test]
+    fn a_message_whose_tasks_cant_be_read_hides_each_id_shaped_word_whole() {
+        let rig = crate::bridge::tests::Rig::new();
+        rig.kitchen_cases("  list) echo 'no tracker' >&2; exit 1 ;;");
+        let folder = rig.dir.path().join("far");
+        std::fs::create_dir_all(&folder).unwrap();
+        let project = rig.project("box", "chef", folder.to_str().unwrap());
+        // A link waits only `PILLS_WAIT` for the list.
+        rig.start_scripts();
+        let text = "See yoke-zo7pyé, 3d-ab1cd and yoke-zo7py-ab.";
+        let snapshot = message_link(&rig, &project.id, text);
+        assert_eq!(crate::bridge::tests::lists_run(&rig), 1);
+        assert!(snapshot.more.id_prefixes.is_empty(), "nothing was read");
+        assert!(snapshot.more.ids_incomplete);
+        assert_eq!(
+            snapshot.preview.unwrap().text,
+            "See task-•••, task-••• and task-•••."
+        );
+    }
+
+    #[test]
+    fn a_card_preview_masks_an_id_of_a_prefix_the_held_tasks_may_lack() {
+        use crate::bridge::tests::{embedded_project, shown};
+        let (rig, project, manifest) = embedded_project(Duration::from_secs(3600));
+        shown(&rig, &project).unwrap();
+        let text = "See newapp-zo7py.";
+        let preview = || {
+            let snapshot = message_link(&rig, &project.id, text);
+            assert_eq!(snapshot.more.id_prefixes, ["r"]);
+            (snapshot.more.ids_incomplete, snapshot.preview.unwrap().text)
+        };
+        assert_eq!(preview(), (false, text.into()), "all prefixes are known");
+        // Someone else's write, which may have added a task of a new prefix.
+        std::fs::write(&manifest, "root-2").unwrap();
+        assert_eq!(preview(), (true, "See task-•••.".into()));
     }
 
     #[test]

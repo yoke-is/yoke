@@ -4,6 +4,7 @@
 //! words name without a pill, and each PR or issue number, is masked in place.
 
 use regex::Regex;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// What a hidden id or number shows instead.
@@ -30,10 +31,10 @@ pub fn prefixes<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 impl Ids {
     /// Aliases for `ids`, in the order given, each once. `project` is the prefixes of the
     /// project's ids as its tracker read them: an id the words name needs no alias to be found.
-    /// With none known at all (the tracker couldn't be read), any word shaped like an id is
-    /// masked, since hiding a harmless word costs less than sealing an id: a hyphenated phrase
-    /// such as `well-known` or `end-to-end` reads as `task-•••` then (`read_file-tool` as
-    /// `read_task-•••`), a known cost.
+    /// With none known at all, any word shaped like an id is masked, since hiding a harmless word
+    /// costs less than sealing an id: a hyphenated phrase such as `well-known` or `end-to-end`
+    /// reads as `task-•••` then (`read_file-tool` as `read_task-•••`), a known cost. When the
+    /// tracker couldn't be read, or may hold more, `or_any` also takes each such word whole.
     pub fn new<'a>(
         ids: impl IntoIterator<Item = &'a str>,
         project: impl IntoIterator<Item = &'a str>,
@@ -92,21 +93,16 @@ impl Ids {
 
     /// `ids` for `incomplete`: each hyphenated word is taken whole, so no part of an id is left
     /// beside a masked one, whichever part of the word its prefix is.
-    fn any_ids(&self, text: &str, masked: bool) -> String {
+    fn any_ids(&self, text: &str, masked: bool) -> Vec<(Range<usize>, String)> {
         static RUN: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)+(?:\.[0-9]+)*").unwrap());
-        let mut out = String::with_capacity(text.len());
-        let mut at = 0;
-        for m in RUN.find_iter(text) {
-            if self.could_be(m.as_str()) {
-                out.push_str(&text[at..m.start()]);
+        RUN.find_iter(text)
+            .filter(|m| self.could_be(m.as_str()))
+            .map(|m| {
                 let bare = !drawn(text, m.start(), m.end());
-                out.push_str(&self.spelled(m.as_str(), masked || bare));
-                at = m.end();
-            }
-        }
-        out.push_str(&text[at..]);
-        out
+                (m.range(), self.spelled(m.as_str(), masked || bare))
+            })
+            .collect()
     }
 
     /// The same, knowing which of the ids are epics, for `masked`.
@@ -132,21 +128,44 @@ impl Ids {
     /// `text` with each task or epic id it spells, by id (`yoke-7k2.5`) or label (`task-7k2.5`),
     /// replaced by its alias or masked, and each PR or issue number masked.
     pub fn text(&self, text: &str) -> String {
-        numbers(&self.ids(text, false))
+        self.hidden(text, false)
     }
 
     /// `text` as `text` gives it, with every id masked by kind, even one with a pill: for words
     /// read where no pill is drawn, such as a link's card preview.
     pub fn masked(&self, text: &str) -> String {
-        numbers(&self.ids(text, true))
+        self.hidden(text, true)
     }
 
-    fn ids(&self, text: &str, masked: bool) -> String {
+    /// `text` with its ids and numbers hidden. Both are looked for in `text` as written: a mask in
+    /// place of `yoke-site` would leave the `#4` of `acme/yoke-site#4` with no repo before it, and
+    /// one in place of the number of `pr-482.5`, an id where `pr` is a prefix, would leave the `.5`.
+    fn hidden(&self, text: &str, masked: bool) -> String {
+        let mut spans = self.ids(text, masked);
+        spans.extend(number_spans(text).map(|digits| (digits, MASK.to_string())));
+        // A stable sort: an id comes before the number it starts with, which it hides too.
+        spans.sort_by_key(|(span, _)| span.start);
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for (span, shown) in spans {
+            if span.start < at {
+                continue;
+            }
+            out.push_str(&text[at..span.start]);
+            out.push_str(&shown);
+            at = span.end;
+        }
+        out.push_str(&text[at..]);
+        // Again, for a number that only follows a mask: the `#34` of `PR #12#34`.
+        numbers(&out)
+    }
+
+    /// Each id `text` spells, in order, with what it becomes.
+    fn ids(&self, text: &str, masked: bool) -> Vec<(Range<usize>, String)> {
         if self.incomplete {
             return self.any_ids(text, masked);
         }
-        let mut out = String::with_capacity(text.len());
-        let mut at = 0;
+        let mut out = Vec::new();
         for m in self.pattern.find_iter(text) {
             let before = text[..m.start()].chars().next_back();
             let after = &text[m.end()..];
@@ -159,12 +178,9 @@ impl Ids {
             if before.is_some_and(word) || after.starts_with(word) {
                 continue;
             }
-            out.push_str(&text[at..m.start()]);
             let pill = drawn(text, m.start(), m.end());
-            out.push_str(&self.spelled(m.as_str(), masked || !pill));
-            at = m.end();
+            out.push((m.range(), self.spelled(m.as_str(), masked || !pill)));
         }
-        out.push_str(&text[at..]);
         out
     }
 
@@ -208,26 +224,36 @@ fn prefix(id: &str) -> Option<String> {
         .then(|| head.to_string())
 }
 
-/// `text` with each PR or issue number masked: `PR #1979`, `PR-12`, `PR:12`, `pull request 12`,
-/// `issue #4`, `pull/12`, `owner/repo#12` and a bare `#1979`.
+/// How a PR or issue number is written, its digits last: `PR #1979`, `PR-12`, `PR:12`,
+/// `pull request 12`, `issue #4`, `pull/12`, `owner/repo#12` and a bare `#1979`.
+static NUMBERS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+    [
+        r"(?i)\b((?:PRs?|pull requests?|issues?)[\s:#-]*)([0-9]+)\b",
+        // Before the next: once that has masked `pull/123`, the `#4` after it is no longer a repo's.
+        r"\b([\w.-]+/[\w.-]+#)([0-9]+)\b",
+        // Also a route such as `docs/pr/2024`: hiding a number costs less than sealing one.
+        r"(?i)\b((?:pulls?|issues?|prs?)/)([0-9]+)\b",
+        // `/` may precede a bare number: `owner/repo#12` is already taken.
+        r"((?:^|[^\w&#])#)([0-9]{2,})\b",
+    ]
+    .map(|shape| Regex::new(shape).unwrap())
+});
+
+/// `text` with the digits of each PR or issue number masked.
 fn numbers(text: &str) -> String {
-    static NAMED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(PRs?|pull requests?|issues?)([\s:#-]*)[0-9]+\b").unwrap()
-    });
-    // Also a route such as `docs/pr/2024`: hiding a number costs less than sealing one.
-    static PATH: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(pulls?|issues?|prs?)/[0-9]+\b").unwrap());
-    static REPO: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b([\w.-]+/[\w.-]+)#[0-9]+\b").unwrap());
-    // `/` may precede a bare number: REPO has already taken `owner/repo#12`.
-    static BARE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(^|[^\w&#])#[0-9]{2,}\b").unwrap());
-    let text = NAMED.replace_all(text, format!("${{1}}${{2}}{MASK}"));
-    // REPO first: once PATH has masked `pull/123`, the `#4` after it is no longer REPO's.
-    let text = REPO.replace_all(&text, format!("${{1}}#{MASK}"));
-    let text = PATH.replace_all(&text, format!("${{1}}/{MASK}"));
-    BARE.replace_all(&text, format!("${{1}}#{MASK}"))
-        .into_owned()
+    NUMBERS.iter().fold(text.to_string(), |text, shape| {
+        shape
+            .replace_all(&text, format!("${{1}}{MASK}"))
+            .into_owned()
+    })
+}
+
+/// Where the digits of each PR or issue number in `text` are; one that two shapes find comes twice.
+fn number_spans(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    NUMBERS
+        .iter()
+        .flat_map(|shape| shape.captures_iter(text))
+        .map(|found| found.get(2).unwrap().range())
 }
 
 #[cfg(test)]
@@ -411,6 +437,38 @@ mod tests {
             "PR-••• and PR:•••, #•••/#•••, see pull/•••, pulls/•••, issues/•••, issue/••• and pr/•••"
         );
         assert_eq!(ids().text("see pull/123#4"), "see pull/•••#•••");
+    }
+
+    #[test]
+    fn a_number_is_masked_though_the_name_before_it_is_masked_as_an_id() {
+        let read = Ids::new([], ["yoke"]);
+        let stale = Ids::new([], ["yoke"]).or_any(true);
+        let unread = Ids::new([], []).or_any(true);
+        for ids in [&read, &stale, &unread] {
+            assert_eq!(ids.text("see acme/yoke-site#4"), "see acme/task-•••#•••");
+            assert_eq!(ids.masked("see acme/yoke-site#4"), "see acme/task-•••#•••");
+        }
+        for ids in [&stale, &unread] {
+            assert_eq!(ids.text("my-org/my-repo#4"), "task-•••/task-•••#•••");
+            assert_eq!(ids.text("follow-up-issues 4"), "task-••• •••");
+            assert_eq!(ids.text("the-old-pull/4"), "task-•••/•••");
+        }
+    }
+
+    #[test]
+    fn an_id_of_a_prefix_that_reads_as_a_pr_or_issue_is_hidden_whole() {
+        let read = Ids::new(["pr-482.5"], ["pr", "issue"]);
+        assert_eq!(
+            read.text("pr-482.5 and issue-731.2"),
+            "hidden-1 and task-•••"
+        );
+        let unread = Ids::new([], []).or_any(true);
+        assert_eq!(
+            unread.text("pr-482.5, pr-2024-ab1cd and PR-12"),
+            "task-•••, task-••• and PR-•••"
+        );
+        // A number beside another masked one is still found.
+        assert_eq!(read.text("PR #12#34"), "PR #•••#•••");
     }
 
     #[test]
