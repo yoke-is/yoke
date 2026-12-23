@@ -9,7 +9,7 @@ const icons = new URL("../src-tauri-ios/icons/", import.meta.url).pathname;
 const svg = readFileSync(`${icons}app-icon.svg`, "utf8");
 const browser = await chromium.launch();
 try {
-  for (const name of readdirSync(`${icons}ios`)) {
+  for (const name of readdirSync(`${icons}ios`).filter((file) => file.endsWith(".png"))) {
     const [, points, scale] = /^AppIcon-([\d.]+)(?:x[\d.]+)?@(\d)x(?:-1)?\.png$/.exec(name);
     const size = Math.round(points * scale);
     const page = await browser.newPage({ viewport: { width: size, height: size } });

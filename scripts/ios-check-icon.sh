@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 # Check a built Yoke for iPhone shows Yoke's icon, not the one Tauri's Xcode project starts with.
 #   scripts/ios-check-icon.sh APP
+# Also refuses an icon set with an alpha channel, as App Store Connect does at upload.
 # Xcode re-encodes the icon it packs, so this compares the pictures, not the files.
 set -euo pipefail
 app="$1"
-want="$(cd "$(dirname "$0")/.." && pwd)/src-tauri-ios/icons/ios/AppIcon-60x60@2x.png"
+icons="$(cd "$(dirname "$0")/.." && pwd)/src-tauri-ios/icons/ios"
+want="$icons/AppIcon-60x60@2x.png"
+for icon in "$icons"/*.png; do
+  case "$(sips -g hasAlpha "$icon")" in
+    *"hasAlpha: no"*) ;;
+    *) echo "ios-check-icon: $icon has an alpha channel, which App Store Connect refuses: run scripts/ios-icons.mjs" >&2; exit 1 ;;
+  esac
+done
 got="$app/AppIcon60x60@2x.png"
 test -f "$got" || { echo "ios-check-icon: $app has no AppIcon60x60@2x.png" >&2; exit 1; }
 tmp="$(mktemp -d)"

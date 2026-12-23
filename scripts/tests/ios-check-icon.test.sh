@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for scripts/ios-check-icon.sh and the icon set it compares with (macOS: needs sips).
+# Tests for scripts/ios-check-icon.sh, against a copy of it and the icon set in a scratch repo
+# (macOS: needs sips).
 # Run: bash scripts/tests/ios-check-icon.test.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -10,11 +11,14 @@ failures=0
 check() { # name expected-substring actual
   case "$3" in *"$2"*) echo "ok   $1" ;; *) echo "FAIL $1: expected [$2] in [$3]"; failures=$((failures + 1)) ;; esac
 }
-set=src-tauri-ios/icons/ios
+set="$tmp/repo/src-tauri-ios/icons/ios"
+mkdir -p "$tmp/repo/scripts" "$set"
+cp scripts/ios-check-icon.sh "$tmp/repo/scripts/"
+cp src-tauri-ios/icons/ios/*.png "$set/"
 app="$tmp/Yoke.app"
 packed="$app/AppIcon60x60@2x.png"
 mkdir "$app"
-run() { bash scripts/ios-check-icon.sh "$app" 2>&1; echo "exit $?"; }
+run() { bash "$tmp/repo/scripts/ios-check-icon.sh" "$app" 2>&1; echo "exit $?"; }
 
 check "an app with no icon is refused" "has no AppIcon60x60@2x.png" "$(run)"
 # Through TIFF and back: other bytes, the same picture, as when Xcode packs it.
@@ -27,8 +31,9 @@ check "another picture of the same size is refused" "isn't Yoke's icon" "$(run)"
 cp "$set/AppIcon-60x60@3x.png" "$packed"
 check "another size is refused" "the sizes differ" "$(run)"
 
-alpha=$(for f in "$set"/*.png; do sips -g hasAlpha "$f"; done | grep -c 'hasAlpha: yes')
-check "no icon has the alpha channel App Store Connect refuses" "[0]" "[$alpha]"
+sips -s format png "$tmp/icon.tiff" --out "$packed" >/dev/null
+cp src-tauri/icons/icon.png "$set/AppIcon-512@2x.png"
+check "an icon with an alpha channel is refused, whatever the app shows" "AppIcon-512@2x.png has an alpha channel" "$(run)"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
