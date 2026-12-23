@@ -40,8 +40,13 @@ const added = new Map<string, string>();
 const removed = new Map<string, Channel>();
 /** The channels being removed now, by id. */
 const goingOut = new Set<string>();
-/** The channels whose agents or people are being changed now, by id. */
-const changing = new Set<string>();
+/** How many changes to its agents or people each channel has under way, by id. */
+const changing = new Map<string, number>();
+const change = (channel: string, by: 1 | -1) => {
+  const n = (changing.get(channel) ?? 0) + by;
+  if (n) changing.set(channel, n);
+  else changing.delete(channel);
+};
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
 interface Pick {
   every: boolean;
@@ -479,6 +484,8 @@ const same = (a: readonly string[] | null, b: readonly string[] | null) => (a ==
  *  sets back the last change, which then has no Undo of its own. A change made into `into` joins the
  *  others of the same save, which offers them as one Undo once it has finished. */
 async function setPart(project: string, channel: string, part: Part, list: string[] | null, undoing = false, shown = false, into?: Change): Promise<string | null> {
+  // Its controls are off by now; Undo of the removal brings back the channel as last read.
+  if (goingOut.has(channel)) return "The channel is being removed.";
   problems.delete(project);
   const now = views.get(project)?.channels.find((c) => c.id === channel)?.[part] ?? null;
   // Nothing to change: no log line, and the last real change keeps its Undo.
@@ -487,10 +494,10 @@ async function setPart(project: string, channel: string, part: Part, list: strin
     render();
     return null;
   }
-  changing.add(channel);
+  change(channel, 1);
   render();
   try {
-    const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) }).finally(() => changing.delete(channel));
+    const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) }).finally(() => change(channel, -1));
     take(project, readChannels(r.view));
     // Made private on the project's server, it stays so: there is no way back to offer.
     const stays = part === "people" && !r.before && !!list && onServer(project, channel);
@@ -560,7 +567,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     if (c.id === current) row.setAttribute("aria-current", "true");
     const undoable = added.get(p.id) === c.id && !used.has(c.id) && !goingOut.has(c.id);
     // Not during a settings save: Undo would mix its changes with the save's, which brings its own.
-    const last = [...saving].some((s) => s.project === p.id) ? undefined : changed.get(p.id);
+    const last = goingOut.has(c.id) || [...saving].some((s) => s.project === p.id) ? undefined : changed.get(p.id);
     const edit = (part: Part, label: string, some: boolean) => !invited && c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {
       editing = { project: p.id, channel: c.id, part, pick: pickOf(c[part]), opened: c[part] ?? null };
       if (adding?.project === p.id) adding = null;
@@ -697,11 +704,13 @@ function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null 
   const save = () => void setPart(p.id, now.channel, now.part, chosenOf(now.pick));
   const agents = (): Item[] => [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel?.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
   const there = onServer(p.id, now.channel);
+  const submit = button("Save", save, `btn primary channel-${now.part}-save`);
+  submit.disabled = goingOut.has(now.channel);
   const form = h("form", { class: `channel-form channel-${now.part}-form` },
     now.part === "agents"
       ? picker("channel-agents-choice", `Agents in ${name}`, "Every agent", "channel-every", "channel-agent", agents(), now.pick)
       : picker("channel-people-choice", `People in ${name}`, there && channel?.people ? null : "Everyone in the project", "channel-everyone", "channel-person", people, now.pick, there && !channel?.people ? `${ONLY_THEM} ${STAYS}` : ONLY_THEM),
-    button("Save", save, `btn primary channel-${now.part}-save`),
+    submit,
     button("Cancel", () => {
       editing = null;
       render();

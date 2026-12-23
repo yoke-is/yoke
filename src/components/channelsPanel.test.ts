@@ -1327,6 +1327,80 @@ describe("removing a channel from its settings", () => {
     expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"] }]);
   });
 
+  it("waits for every change of it under way, not only the first answered", async () => {
+    await start();
+    app.state.status.set("p", { agents: [{ name: "ana" }] });
+    drawBoth();
+    const everyOne = (part: string, box: string) => {
+      find(`.channel-${part}-edit`)!.click();
+      drawBoth();
+      const every = document.querySelector<HTMLInputElement>(`.channel-form .${box}`)!;
+      every.checked = true;
+      every.dispatchEvent(new Event("change"));
+      drawBoth();
+      find(`.channel-${part}-save`)!.click();
+    };
+    everyOne("agents", "channel-every");
+    await flush();
+    drawBoth();
+    const people = hold("channel_people");
+    try {
+      everyOne("people", "channel-everyone");
+      drawBoth();
+      // Undo of the agents' change is answered while the people are still being saved.
+      find(".channel-agents-undo")!.click();
+      await flush();
+      drawBoth();
+      expect([ran("channel_agents").length, ran("channel_people").length]).toEqual([2, 1]);
+      expect(remove()!.disabled).toBe(true);
+      people.answer();
+      await flush();
+      drawBoth();
+      expect(remove()!.disabled).toBe(false);
+    } finally {
+      people.real();
+    }
+  });
+
+  it("changes nothing in a channel while it is being removed", async () => {
+    await start();
+    app.state.status.set("p", { agents: [{ name: "ana" }] });
+    drawBoth();
+    // A change to undo, and the People form open.
+    find(".channel-agents-edit")!.click();
+    drawBoth();
+    const every = document.querySelector<HTMLInputElement>(".channel-form .channel-every")!;
+    every.checked = true;
+    every.dispatchEvent(new Event("change"));
+    drawBoth();
+    await press(find(".channel-agents-save"));
+    find(".channel-people-edit")!.click();
+    drawBoth();
+    const held = hold("channel_remove");
+    try {
+      const [save, back] = [find(".channel-people-save")!, find(".channel-agents-undo")!];
+      app.call.mockClear();
+      remove()!.click();
+      drawBoth();
+      expect(find(".channel-people-save")!.disabled).toBe(true);
+      expect(find(".channel-agents-undo")).toBeNull();
+      const everyone = document.querySelector<HTMLInputElement>(".channel-form .channel-everyone")!;
+      everyone.checked = true;
+      everyone.dispatchEvent(new Event("change"));
+      save.click();
+      back.click();
+      await flush();
+      expect([...ran("channel_people"), ...ran("channel_agents")]).toEqual([]);
+      held.answer();
+      await flush();
+    } finally {
+      held.real();
+    }
+    drawBoth();
+    expect(document.querySelector(".channel-error")).toBeNull();
+    expect(undo()).not.toBeNull();
+  });
+
   it("can be pressed again after a change of its people was refused", async () => {
     await start();
     const real = app.call.getMockImplementation()!;
