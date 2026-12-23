@@ -45,6 +45,7 @@ pub mod envrestore;
 pub mod exec;
 pub mod first_contact;
 pub mod fleet;
+pub mod front_facts;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;
@@ -9355,6 +9356,13 @@ pub fn run() {
             }
             stop.govern(Arc::clone(&item_share_refresh) as Arc<dyn stop::Halt>);
             item_share_refresh.start();
+            // Reads nothing until something watches a project.
+            let facts = front_facts::Facts::new(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+            );
+            stop.govern(Arc::new(front_facts::Governed(Arc::clone(&facts))) as Arc<dyn stop::Halt>);
+            app.manage(facts);
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
