@@ -78,6 +78,11 @@ async function run(engine, view) {
       assert.equal(seen.bar.find(([t]) => t.includes('Priya'))?.[1], priya, 'the same in the top bar');
       assert.equal(seen.mention, priya, 'and on a mention');
       assert.ok(seen.own, 'the person at this window has one');
+      // Pointed at, a face in the bar is marked inside its ring, which stays.
+      const face = page.locator('.app-bar .member-avatar-open[title*="Priya"]');
+      await face.hover();
+      assert.deepEqual(await face.evaluate((e) => { const c = getComputedStyle(e); return [c.borderTopColor, c.outlineStyle]; }), [priya, 'solid'], 'pointed at in the top bar');
+      if (out) await page.screenshot({ path: `${out}/hover-${name}${tag}.png`, clip: { x: 520, y: 0, width: 160, height: 50 } });
     }
     // Every ask is followed by an agent's answer, so the ticks alternate; the message being read
     // shows as the amber dot.

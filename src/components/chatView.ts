@@ -1148,6 +1148,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const keepable = hostFiles && p.kitchen.host === "local";
     // Each other person's message carries their photo, or their initials.
     const face = mine ? null : factsIn(p, t.author);
+    // Yoke's own notices are no one's.
+    const colour = mine ? ownRing() : t.author.role === "notice" ? undefined : ringFor(face!);
     const copySent = () => withImages(p.id, t.text);
     const sentText = () => {
       if (!files) return body;
@@ -1170,7 +1172,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null, ringFor(face)) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
+      mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null, colour) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
       t.context ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -1186,7 +1188,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       ),
       reactionRow(p, t.id),
     );
-    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author), colour: mine ? ownRing() : ringFor(face!) }));
+    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author), colour }));
     const recipients = group.map((member) => member.label).join(", ");
     f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: recipients, text: t.text }));
   }

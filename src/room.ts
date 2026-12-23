@@ -213,7 +213,7 @@ function requestRows(p: Project, r: RoomView): HTMLElement[] {
     h(
       "div",
       { class: "share-person request" },
-      memberAvatar(initials(x.name), x.name, photoAt(x.photo), null, ringFor(x)),
+      memberAvatar(initials(x.name), x.name, photoAt(x.photo), null, ringFor({ id: x.member, name: x.name })),
       h("span", { class: "share-person-name" }, x.name, h("span", { class: "share-person-email" }, x.email)),
       h("span", { class: "share-person-role" }, requestFrom(x)),
       x.returning ? h("span", { class: "share-person-role", title: "You removed them before" }, "Removed before") : null,
@@ -1039,7 +1039,7 @@ export function waitingCards(p: Project): HTMLElement[] {
     h(
       "section",
       { class: "agent-prompt", "aria-label": `${x.name} asked to join` },
-      h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null, ringFor(x)), `${x.name} asked to join`),
+      h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null, ringFor({ id: x.member, name: x.name })), `${x.name} asked to join`),
       h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? "You removed them before, so once they use it they wait for your Admit again." : "They're let in when they use it."}`),
       h(
         "div",

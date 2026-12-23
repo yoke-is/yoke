@@ -341,3 +341,14 @@ it("a guest sees no one else's request to join", async () => {
   expect(app.call).not.toHaveBeenCalled();
   Object.assign(app.state, { role: undefined });
 });
+
+it("someone asking to join has the colour they keep once they're in", async () => {
+  const p = { id: "asks", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
+  app.call.mockReset();
+  app.call.mockImplementation((cmd: string) => Promise.resolve(cmd === "person_photo" ? null : { online: true, held: [], members: [{ id: "u2", name: "Wren", admitted: false }], requests: [{ member: "u2", name: "Wren Ito", email: "w@example.com", status: "open" }] }));
+  app.state.relayUp = true;
+  const cards = await vi.waitFor(() => { const c = waitingCards(p); if (c.length < 2) throw new Error("not read yet"); return c; });
+  const [asks, waits] = cards.map((c) => c.querySelector<HTMLElement>("h3 .member-avatar")!.style.getPropertyValue("--ring"));
+  expect(asks).toMatch(/^#/);
+  expect(asks).toBe(waits);
+});

@@ -292,7 +292,7 @@ class Board {
    *  a newer one; only the latest is applied. */
   private readonly detailReads = new Map<string, number>();
   /** The host's name, the room's people and whether the relay can take an invite: the Responsible and Accountable pickers' choices. */
-  private people: { host: string; hostId?: string; hostPhoto?: (() => string | null) | null; members: (Member & { photo?: string | null })[]; memberNames?: MemberNames; canInvite: boolean } | null = null;
+  private people: { host: string; hostId?: string; hostPhoto?: (() => string | null) | null; hostRing?: (() => string) | null; members: (Member & { photo?: string | null })[]; memberNames?: MemberNames; canInvite: boolean } | null = null;
   /** Bead id → the person the host chose as Accountable (a member by id with their name, the
    *  host by name); the rest use the default. */
   private accountable: Record<string, ArciEntry> = {};
@@ -597,7 +597,7 @@ class Board {
   private async loadPeople() {
     const gen = this.accountableGen;
     const lgen = this.listGen;
-    const [host, room, relayUp, chosen, lists, hostId, hostPhoto] = await Promise.all([
+    const [host, room, relayUp, chosen, lists, hostId, hostPhoto, hostRing] = await Promise.all([
       this.call<string>("host_name").catch(() => ""),
       this.call<{ members?: Member[]; member_names?: MemberNames } | null>("room_view", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => !!m.state?.relayUp, () => false),
@@ -605,9 +605,10 @@ class Board {
       this.room ? null : this.call<Record<string, ArciLists> | null>("arci_lists", { id: this.project.id }).catch(() => null),
       this.room ? undefined : import("./signin").then((m) => m.signedInPerson()?.user_id, () => undefined),
       this.room ? null : import("./profile").then((m) => m.ownPhoto, () => null),
+      this.room ? null : import("./ownRing").then((m) => m.ownRing, () => null),
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
-    this.people = { host: typeof host === "string" ? host : "", hostId, hostPhoto, members, memberNames: room?.member_names, canInvite: relayUp };
+    this.people = { host: typeof host === "string" ? host : "", hostId, hostPhoto, hostRing, members, memberNames: room?.member_names, canInvite: relayUp };
     if (chosen && typeof chosen === "object" && gen === this.accountableGen && !this.accounting.size) this.accountable = { ...chosen };
     if (lists && typeof lists === "object" && lgen === this.listGen && !this.listing.size) this.lists = { ...lists };
     if (this.detail) this.render();
@@ -669,7 +670,7 @@ class Board {
     const p = this.people;
     if (!p) return { name, shown };
     const id = typeof entry === "string" ? undefined : entry.id;
-    if (id ? id === p.hostId : name.toLowerCase() === p.host.trim().toLowerCase()) return { name, shown, src: p.hostPhoto?.(), ring: ringFor({ id: p.hostId, name: p.host }) };
+    if (id ? id === p.hostId : name.toLowerCase() === p.host.trim().toLowerCase()) return { name, shown, src: p.hostPhoto?.(), ring: p.hostRing?.() ?? ringFor({ id: p.hostId, name: p.host }) };
     const named = p.members.filter((m) => m.admitted && m.name.trim().toLowerCase() === name.toLowerCase());
     const member = id ? p.members.find((m) => m.id === id) : named.length === 1 ? named[0] : undefined;
     return { name, shown, photo: member?.photo, ring: member && ringFor(member) };
