@@ -31,8 +31,6 @@ export type SecretShareItem = {
   textBlock?: string;
   headers?: string;
   link?: SecretShareLink;
-  /** The link's card, when pasted, shows who sent the item and its first words: a message's does. */
-  cardPreview?: boolean;
   /** The project's links live in a room only its owner is in (its own room is on another relay,
    *  such as the test server), so a members-only link opens for the owner alone. */
   membersApart?: boolean;
@@ -53,21 +51,24 @@ export type SecretShareActions = {
 };
 
 // Not the older key, whose "anyone" could be the old default rather than a person's choice.
-const visibilityKey = "yoke.secret-share.visibility.chosen";
+const itemChoice = { key: "yoke.secret-share.visibility.chosen", version: 0 };
+// Apart from an item's: anyone for one message must not start a whole project's stream at anyone.
+const streamChoice = { key: "yoke.live-stream.visibility.chosen", version: 0 };
 let visibilityVersion = 0;
-let rememberedVersion = 0;
 
-/** Who a new link opens for: project members, until the person picks anyone with the link. */
-export function defaultVisibility(): SecretLinkVisibility {
-  try { return localStorage.getItem(visibilityKey) === "anyone" ? "anyone" : "members"; }
+/** Who a new link opens for: project members, until the person picks anyone with the link. A live
+ *  stream keeps its own choice. */
+export function defaultVisibility(stream = false): SecretLinkVisibility {
+  try { return localStorage.getItem((stream ? streamChoice : itemChoice).key) === "anyone" ? "anyone" : "members"; }
   catch { return "members"; }
 }
 
-function rememberVisibility(visibility: SecretLinkVisibility, version: number) {
+function rememberVisibility(visibility: SecretLinkVisibility, version: number, stream = false) {
+  const choice = stream ? streamChoice : itemChoice;
   // A confirmed change can return after the person makes a newer choice in another dialog.
-  if (version < rememberedVersion) return;
-  rememberedVersion = version;
-  try { localStorage.setItem(visibilityKey, visibility); } catch { /* storage may be unavailable */ }
+  if (version < choice.version) return;
+  choice.version = version;
+  try { localStorage.setItem(choice.key, visibility); } catch { /* storage may be unavailable */ }
 }
 
 /** How the dialog opens. With `create`, it makes the item's link at once when there is none. `made`
@@ -75,10 +76,6 @@ function rememberVisibility(visibility: SecretLinkVisibility, version: number) {
  *  true once that address is on the clipboard. */
 export type SecretShareOpening = { create?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
-/** A message link's pasted card isn't encrypted: said in one line, with the whole of it on hover. */
-export const CARD_PREVIEW_NOTE = "Its pasted preview card, showing the sender and up to 140 characters of the message with sensitive data hidden, isn't encrypted: anyone who sees the link can read it.";
-export const CARD_PREVIEW_DETAIL =
-  "Pasted, the link shows a card with who sent this and up to 140 characters of the message, with sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.";
 export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
 
 /** An action that ended well and has already said so in the status line. */
@@ -98,7 +95,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   let link = item.link;
   let justCopied = false;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-  let visibility = link?.visibility ?? defaultVisibility();
+  let visibility = link?.visibility ?? defaultVisibility(item.stream);
   /** A stream whose last change of who can watch the server never confirmed. */
   const streamUnsure = () => !!item.stream && link?.pending === "visibility";
   // A live stream can't be watched by anyone with it unhidden: nobody reviews a whole live project.
@@ -168,8 +165,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const options = [
     item.textBlock === undefined ? null
       : option(item.textBlock, AlignLeft, "Share text block", "Copy text block", "Text block copied.", "No text in this item."),
-    item.headers === undefined ? null
-      : option(item.headers, List, "Copy all headers", "Copy headers", "Headers copied.", "No headers in this item."),
+    // Most messages have no headers: no row then, rather than one with nothing to copy.
+    item.headers
+      ? option(item.headers, List, "Copy all headers", "Copy headers", "Headers copied.", "") : null,
   ].filter(o => o !== null);
   const copies = options.length ? h("section", { class: "secret-share-copies" }, ...options.map(o => o.row)) : null;
   const emailLink = actions.emailLink?.bind(actions);
@@ -201,7 +199,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         throw error;
       }
       link = undefined;
-      visibility = defaultVisibility();
+      visibility = defaultVisibility(item.stream);
       hide = newHide();
     });
   }, "btn danger");
@@ -225,8 +223,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Link), item.stream ? "Live stream link" : "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
-        opens,
-        item.cardPreview ? h("p", { class: "secret-share-muted secret-share-card-note", title: CARD_PREVIEW_DETAIL }, CARD_PREVIEW_NOTE) : null),
+        opens),
       copies,
       emailLink ? h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form) : null),
@@ -392,11 +389,11 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (nextVisibility === visibility && nextHide === hide && !streamUnsure()) return;
     const version = ++visibilityVersion;
     // Ticking Hide alone picks no audience: an older link's "anyone" may never have been a choice.
-    const picked = nextVisibility !== visibility;
+    const picked = nextVisibility !== visibility || streamUnsure();
     if (!current) {
       visibility = nextVisibility;
       hide = nextHide;
-      if (picked) rememberVisibility(nextVisibility, version);
+      if (picked) rememberVisibility(nextVisibility, version, item.stream);
       if (hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
       refresh();
       return;
@@ -413,7 +410,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       }
       visibility = link.visibility;
       hide = link.hide ?? nextHide;
-      if (picked) rememberVisibility(visibility, version);
+      if (picked) rememberVisibility(visibility, version, item.stream);
       if (hideSensitiveShown(visibility)) rememberHide(visibility, hide);
       // A stream keeps its link, which an unconfirmed one was only shown without.
       if (!item.stream && link.url !== current.url && dialog.open) {

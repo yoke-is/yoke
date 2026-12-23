@@ -31,6 +31,20 @@ it("does not invent a message link for task-only media or a view without chat ac
   expect(taskMediaGrid([{ ...image, source: { task: "demo-1", message: key } }], "p", { ...io, show: undefined })!.querySelector(".msg-pill")).toBeNull();
 });
 
+it("keeps the source pill on a picture that can't be shown, then and when drawn again", async () => {
+  const { forgetImages } = await import("../chatImages");
+  forgetImages();
+  const io = access();
+  const bad = { ...image, src: "data:image/png;base64,aGVsbG8=", source: { task: "demo-1", message: key, author: "Sam" } };
+  const first = taskMediaGrid([bad], "p", io)!;
+  first.querySelector("img")!.dispatchEvent(new Event("error"));
+  const again = taskMediaGrid([bad], "p", io)!;
+  for (const grid of [first, again]) {
+    expect([grid.querySelector(".message-image.missing") !== null, grid.querySelector(".msg-pill")?.textContent, grid.querySelector(".media-missing")?.textContent]).toEqual([true, "msg-BGMYF46", "This image can't be shown."]);
+  }
+  forgetImages();
+});
+
 it("marks the pictures of a message only the host sees, and no others", () => {
   const sent = (id: string, text: string) => ({ type: "sent" as const, id, at: 1, text, to: "p", label: "AD" });
   chat.threads.set("p", [sent("i1", '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nLook'), sent("m1", "Look")]);

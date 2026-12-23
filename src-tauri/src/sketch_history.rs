@@ -111,7 +111,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
-/// What the window asks to keep: entry `id` again when given, else a new one.
+/// What the window asks to keep: entry `id` again when given and not attached, else a new one.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Keep {
@@ -122,7 +122,8 @@ pub struct Keep {
 }
 
 /// Keep a sketch and its thumbnail `thumb` (a PNG) in `project`'s history, replacing what entry
-/// `keep.id` held when given. The newest kept comes first.
+/// `keep.id` held when given. The newest kept comes first. An attached entry stays as it was sent:
+/// a draft that still names it, as one an attach didn't clear does, is kept as a new one.
 pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Result<Entry> {
     let Keep {
         id,
@@ -142,16 +143,19 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
             "Keep the sketch name under 4,000 bytes.".into(),
         ));
     }
-    let fresh = id.is_none();
-    let id = match id {
-        Some(id) => {
-            entry_id(&id)?;
-            id
-        }
-        None => ulid::Ulid::new().to_string(),
-    };
+    if let Some(id) = &id {
+        entry_id(id)?;
+    }
     let dir = folder(root, project)?;
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    let id = match id {
+        Some(id) if (read_index(&dir)?.iter()).any(|e| e.id == id && e.kind == Kind::Attached) => {
+            None
+        }
+        id => id,
+    };
+    let fresh = id.is_none();
+    let id = id.unwrap_or_else(|| ulid::Ulid::new().to_string());
     let files = [
         dir.join(format!("{id}.excalidraw")),
         dir.join(format!("{id}.png")),
@@ -186,12 +190,16 @@ fn entry(id: &str, name: &str, kind: Kind, at: u64) -> Entry {
     }
 }
 
+/// Where `project`'s sketch history is kept, whether or not it has one.
+pub fn kept_in(root: &Path, project: &str) -> PathBuf {
+    root.join("sketches")
+        .join("history")
+        .join(crate::canvas::scene_sha(project))
+}
+
 /// Delete a forgotten project's sketch history. A project with none is fine.
 pub fn forget_project(root: &Path, project: &str) -> Result<()> {
-    let dir = root
-        .join("sketches")
-        .join("history")
-        .join(crate::canvas::scene_sha(project));
+    let dir = kept_in(root, project);
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
@@ -342,6 +350,30 @@ mod tests {
             Some("data:image/png;base64,iVBORw0KGgp0aHVtYg==")
         );
         assert_eq!(listed[0].entry.at, 3);
+    }
+
+    #[test]
+    fn an_attached_sketch_is_never_written_over() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        let put = |id, kind, drawing: &str, now| {
+            keep(p, "p", id, "Logo", kind, &drawn(drawing), PNG, now).unwrap()
+        };
+        let draft = put(None, Kind::Draft, "a", 1);
+        let sent = put(Some(draft.id.clone()), Kind::Attached, "a", 2);
+        assert_eq!(sent.id, draft.id, "the draft became the attached sketch");
+        // Its draft wasn't cleared, so it still names that entry when the sketch opens again.
+        let later = put(Some(sent.id.clone()), Kind::Draft, "b", 3);
+        assert_ne!(later.id, sent.id);
+        let resent = put(Some(sent.id.clone()), Kind::Attached, "c", 4);
+        assert_eq!(scene(p, "p", &sent.id).unwrap(), drawn("a"));
+        assert_eq!(scene(p, "p", &later.id).unwrap(), drawn("b"));
+        assert_eq!(scene(p, "p", &resent.id).unwrap(), drawn("c"));
+        let listed: Vec<_> = (list(p, "p").unwrap().into_iter())
+            .map(|l| (l.entry.id, l.entry.kind, l.entry.at))
+            .collect();
+        let line = |e: &Entry| (e.id.clone(), e.kind, e.at);
+        assert_eq!(listed, [line(&resent), line(&later), line(&sent)]);
     }
 
     #[test]

@@ -50,6 +50,22 @@ describe("the stop bar's errors", () => {
     expect(told).toHaveBeenCalledTimes(1);
   });
 
+  it("tells the window's pieces once when everything resumes, not on each refresh", async () => {
+    const { onResume } = await import("./stopSignal");
+    const told = vi.fn();
+    const off = onResume(told);
+    stop.state = { ...running, stopped: true, at: 1 };
+    call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });
+    await loadStop();
+    expect(told).not.toHaveBeenCalled();
+    call.mockResolvedValueOnce(running);
+    await loadStop();
+    call.mockResolvedValueOnce(running);
+    await loadStop();
+    off();
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
   it("drops a failed read once a read works", async () => {
     call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
     await loadStop();
