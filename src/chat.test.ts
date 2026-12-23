@@ -425,10 +425,13 @@ describe("sendMessage", () => {
     setupFanout();
     chat.threads.delete(fanHome.id);
     const text = "@AP are you there? @Dragon, can you check? @ph-1 take a look. Thanks @ap.";
-    const sent: { to: string; cook?: string; groupId?: string; text: string }[] = [];
+    const sent: { to: string; cook?: string; groupId?: string; text: string; message?: string }[] = [];
+    // Each send takes a second, so a time taken at a later one would show.
+    const pressed = 1797984000000, clock = vi.spyOn(Date, "now").mockReturnValue(pressed);
     app.call.mockImplementation(async (cmd: string, a) => {
       if (cmd !== "chat_send") return null;
       sent.push(a);
+      clock.mockReturnValue(pressed + sent.length * 1000);
       const event = { type: "sent" as const, id: `fan-${sent.length}`, at: sent.length, text: a.text, to: a.to, cook: a.cook, label: a.cook ?? "AP", group_id: a.groupId };
       // The poll can pick up the persisted event before the command returns.
       if (sent.length === 1) chat.threads.set(fanHome.id, [event]);
@@ -441,7 +444,13 @@ describe("sendMessage", () => {
       expect(sent[0].groupId).toEqual(expect.any(String));
       expect(sent.map((a) => a.groupId)).toEqual([sent[0].groupId, sent[0].groupId, sent[0].groupId]);
       expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-1", "fan-2", "fan-3"]);
-    } finally { app.call.mockReset(); }
+      // An id of its own for each, all begun at the press, so no wait leaves out the sends before it.
+      expect(sent.map((a) => a.message?.slice(0, 10))).toEqual(["01MAG35600", "01MAG35600", "01MAG35600"]);
+      expect(new Set(sent.map((a) => a.message)).size).toBe(3);
+    } finally {
+      clock.mockRestore();
+      app.call.mockReset();
+    }
   });
 
   it("shows a message from the press until the thread has it, once, and in the channel it was said in", async () => {

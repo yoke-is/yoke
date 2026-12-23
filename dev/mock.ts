@@ -3624,6 +3624,18 @@ mockIPC(async (cmd, args) => {
     }
     case "own_agents_here":
       return mockNodeAgents.filter((n) => n.life === "running").map((n) => [n.name, n.runtime]);
+    case "message_timing_read":
+      return {
+        messages: 72,
+        stages: [
+          { stage: "received", count: 72, median_ms: 640, p95_ms: 4_200 },
+          { stage: "first_words", count: 66, median_ms: 146_000, p95_ms: 3_156_000 },
+          { stage: "picked_up", count: 61, median_ms: 95_000, p95_ms: 2_900_000 },
+          { stage: "answered", count: 58, median_ms: 344_000, p95_ms: 5_460_000 },
+        ],
+        stand_in: 0,
+        raced: 0,
+      };
     case "node_agents":
       return mockNodeAgents.filter((n) => n.project === a.id);
     // A project moved to its server: its bd copy, as the app's last pass left it.

@@ -29,6 +29,7 @@ import { avatar } from "../photos";
 import { ownPhoto } from "../profile";
 import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
+import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
@@ -62,6 +63,13 @@ const BEADS_MS = 60_000;
  *  holds only some of them, those alone. */
 export function agentsPanel(p: Project): HTMLElement {
   if (onServer(p.id)) return serverAgents(p);
+  const panel = swarmAgents(p);
+  const times = limitedChannel(p.id) ? null : replyTimes(p);
+  if (times) panel.append(times);
+  return panel;
+}
+
+function swarmAgents(p: Project): HTMLElement {
   const only = limitedChannel(p.id);
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);

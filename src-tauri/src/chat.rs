@@ -793,6 +793,8 @@ pub struct Threads {
     retrying: std::sync::atomic::AtomicBool,
     /// Told a thread's name each time lines are saved to it (see `on_change`).
     changed: std::sync::OnceLock<Changed>,
+    /// The people's messages being timed.
+    timing: crate::message_timing::Tracker,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -822,6 +824,7 @@ impl Threads {
             retry_held: Mutex::new(HashMap::new()),
             retrying: Default::default(),
             changed: Default::default(),
+            timing: Default::default(),
             #[cfg(test)]
             read: Default::default(),
         }
@@ -1153,7 +1156,33 @@ impl Threads {
             changed(thread);
         }
         self.audit(thread, events);
+        self.time_replies(thread, events);
         Ok(())
+    }
+
+    /// The app's folder, which holds this one.
+    fn app_dir(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
+    }
+
+    fn time_replies(&self, thread: &str, events: &[Event]) {
+        for e in events {
+            if let Event::Reply {
+                id,
+                at,
+                is_final,
+                text,
+                ..
+            } = e
+            {
+                // Yoke's own word that a message was passed on, or couldn't be.
+                if text.starts_with(front_desk::RECEIPT) {
+                    continue;
+                }
+                self.timing
+                    .replied(self.app_dir(), thread, id, *at, *is_final);
+            }
+        }
     }
 
     /// Record messages read from a moved project's server (`project_chat`), which no agent here
@@ -1577,6 +1606,7 @@ impl Threads {
         unwatched: bool,
         id: Option<String>,
     ) -> Result<Event> {
+        let began = now_ms();
         let desk = if intake && matches!(author.role, Role::Host | Role::Guest) {
             bridge
                 .front_desk(to)
@@ -1722,6 +1752,24 @@ impl Threads {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events: Vec<Event> = std::iter::once(e.clone()).chain(unconfirmed).collect();
             self.append(thread, &events)?;
+        }
+        if !unwatched && matches!(author.role, Role::Host | Role::Guest) {
+            use crate::message_timing::{pressed, record, Stage, Who};
+            let app_dir = self.app_dir();
+            let sent = pressed(&id, author.role == Role::Host, began);
+            record(app_dir, thread, &id, Stage::Sent, sent, Who::default());
+            if confirmed {
+                let shown = now_ms();
+                record(app_dir, thread, &id, Stage::Received, shown, Who::default());
+            }
+            if let Event::Sent {
+                ticket: Some(t), ..
+            } = &e
+            {
+                let joined = crate::waiting::ticket_of(bridge.store().dir(), &id).is_some();
+                self.timing
+                    .sent(app_dir, thread, &to.id, &id, t.clone(), at, joined);
+            }
         }
         if confirmed && author.role == Role::Host {
             let store = bridge.store();
