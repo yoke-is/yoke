@@ -75,6 +75,7 @@ pub mod machines;
 mod memory_credits;
 pub mod memory_store;
 mod mention;
+mod message_timing;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;
@@ -205,6 +206,7 @@ const HOST_ONLY: &[&str] = &[
     "knightwatch_review",
     "knightwatch_settings",
     "knightwatch_setup",
+    "message_timing_read",
     "nearby_macs",
     "node_agent_start",
     "node_agent_stop",
@@ -3277,6 +3279,20 @@ fn is_message_id(m: &str) -> bool {
     m.len() == 26
         && m.bytes()
             .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c))
+}
+
+/// How long the messages people sent in project `id` in the last 24 hours waited for each stage.
+#[tauri::command]
+async fn message_timing_read(b: State<'_, Bridge>, id: String) -> R<message_timing::Summary> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(message_timing::summary(
+            b.store().dir(),
+            &id,
+            chat::now_ms(),
+        )?)
+    })
+    .await
 }
 
 /// The project's channels, General first, and the channel each message was sent in. The host's:
@@ -9566,6 +9582,7 @@ pub fn run() {
             reading_undo,
             reading_retry,
             channels_list,
+            message_timing_read,
             channel_add,
             channel_agents,
             channel_people,
