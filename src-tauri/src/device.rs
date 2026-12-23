@@ -586,11 +586,14 @@ impl HostChains {
             return Some(Err(Refusal::Settled));
         }
         let body = self.body_of(host, &s.body.member, l);
-        if self.waits(l.number) {
+        // Staged by this same change, it waits for this change's own Keychain write.
+        if self.waits(l.number) || self.gate.staged.contains(&body) {
             return Some(Ok(Countersign::unsigned(body)));
         }
         if self.gate.staging {
-            self.gate.again.push(body.clone());
+            if !self.gate.again.contains(&body) {
+                self.gate.again.push(body.clone());
+            }
             return Some(Ok(Countersign::unsigned(body)));
         }
         Some(Ok(sign_countersign(host, body)))

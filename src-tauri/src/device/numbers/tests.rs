@@ -463,3 +463,34 @@ fn an_addition_from_before_a_revocation_is_not_countersigned_again_once_the_devi
     h.try_again(&host, &n, disk.save(&kc)).unwrap();
     assert_eq!(h.accept(&host, s), Err(Refusal::Settled));
 }
+
+#[test]
+fn a_statement_delivered_twice_in_one_change_is_countersigned_once_and_only_after_the_keychain() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    let s = adds(&h, &a, &b);
+    let twice = |h: &mut HostChains| {
+        h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+            h.accept(host, s.clone()).unwrap();
+            h.accept(host, s.clone()).unwrap();
+        })
+        .unwrap()
+    };
+    kc.no_write.store(true, SeqCst);
+    let held = twice(&mut h);
+    assert!(held.keychain_error.is_some());
+    assert!(held.released.is_empty(), "the Keychain never recorded b");
+    assert_eq!(h.waiting().len(), 1);
+    kc.no_write.store(false, SeqCst);
+    assert_eq!(h.try_again(&host, &n, disk.save(&kc)).unwrap().len(), 1);
+    // Recorded now: asked for twice in one change, it still goes once.
+    assert_eq!(twice(&mut h).released.len(), 1);
+}
