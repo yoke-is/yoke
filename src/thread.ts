@@ -345,7 +345,7 @@ export function waitingSince(t: Turn): number {
 }
 
 /** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
-const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
+export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't

@@ -2258,8 +2258,9 @@ mockIPC(async (cmd, args) => {
       record(a.id, e);
       return e;
     }
+    // The mock sends no retries: `yoke-mock-still-asking` lists the messages one says Yoke still asks about.
     case "chat_poll":
-      return agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since);
+      return { ...agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since), still_asking: JSON.parse(localStorage.getItem("yoke-mock-still-asking") ?? "[]") as string[] };
     case "chat_outbox":
       return agentSnapshot("chat_outbox", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
     // As the core does: one copy for each agent the post's leading @mentions name, from the host.
