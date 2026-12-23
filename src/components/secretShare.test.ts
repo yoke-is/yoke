@@ -687,6 +687,23 @@ it("starts the next stream at project members after a switch to them failed and 
   expect(visibility(open(stream, service())).value).toBe("members");
 });
 
+it("starts the next stream at project members after a switch to them was refused while everything is stopped", async () => {
+  const first = open(stream, service());
+  choose(first, "anyone");
+  first.close();
+  const { observeStop } = await import("../stopSignal");
+  observeStop(true);
+  const actions = service();
+  const live = open({ ...stream, link: { url, visibility: "anyone", hide: true } }, actions);
+  choose(live, "members");
+  expect(actions.setVisibility).not.toHaveBeenCalled();
+  expect(visibility(live).value, "the running stream is still open to anyone").toBe("anyone");
+  button(live, "Stop live stream").click();
+  button(live, "Stop").click();
+  await vi.waitFor(() => expect(live.textContent).toContain("Live stream stopped."));
+  expect(visibility(live).value).toBe("members");
+});
+
 it("keeps the choice for the next stream when a switch to anyone, or an item's switch to members, fails", async () => {
   const failing = () => {
     const actions = service();

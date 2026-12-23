@@ -398,10 +398,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       refresh();
       return;
     }
+    // Kept even if this is refused or never confirmed: the next stream mustn't start wider than was last asked.
+    if (item.stream && nextVisibility === "members") rememberVisibility("members", version, true);
     const success = nextVisibility === visibility ? "Link updated." : "Visibility updated.";
     void run("changing link visibility", success, "Couldn't change link visibility.", async () => {
-      // Kept even if the server never confirms it: the next stream mustn't start wider than was last asked.
-      if (item.stream && nextVisibility === "members") rememberVisibility("members", version, true);
       making = "Updating the link…";
       refresh();
       try {
