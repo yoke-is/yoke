@@ -45,6 +45,8 @@ const BODY_MAX: usize = 256 * 1024;
 const FILE: &str = "guest.json";
 /// Where each further joined room is kept, as `<room>.json`.
 const MORE: &str = "guest-rooms";
+/// Which rooms are gone though a copy of one may still be saved ([`Gone`]).
+const GONE: &str = "guest-gone.json";
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -82,6 +84,71 @@ fn more_files(dir: &Path) -> Vec<PathBuf> {
         .collect();
     files.sort();
     files
+}
+
+/// When a room was left, or its project moved away from it: `guest-gone.json`, by room id.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Gone {
+    at: u64,
+    /// Left by this person, rather than moved by the host.
+    left: bool,
+}
+
+fn gone_rooms(dir: &Path) -> BTreeMap<String, Gone> {
+    std::fs::read_to_string(dir.join(GONE))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// The room and join time of the joined room saved in `path`, if it can be read.
+fn saved_room(path: &Path) -> Option<(String, u64)> {
+    let j: Joined = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    Some((j.room, j.joined_at))
+}
+
+/// Room `id`, whose own file is deleted, is gone from this Mac. An older copy of it can be left
+/// from a time it couldn't be opened, and one that can't be read now may be readable later: it is
+/// written down, so none of them is opened again. The room list's lock is held for this.
+fn note_gone(dir: &Path, id: &str, left: bool, open: &[Live]) {
+    let mut others = more_files(dir);
+    others.push(dir.join(FILE));
+    others.retain(|p| p.exists() && !open.iter().any(|l| l.path == *p));
+    if others.is_empty() {
+        return;
+    }
+    let mut gone = gone_rooms(dir);
+    gone.insert(id.into(), Gone { at: now_ms(), left });
+    let saved = serde_json::to_vec(&gone)
+        .map_err(io::Error::other)
+        .and_then(|text| {
+            let tmp = dir.join(GONE).with_extension("tmp");
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(tmp, dir.join(GONE))
+        });
+    if let Err(e) = saved {
+        eprintln!("yoke: noting a joined room as gone: {e}");
+    }
+    for p in others {
+        drop_if_left(&p, &gone);
+    }
+}
+
+/// Whether the room saved in `path` was left, or moved, after it was joined there. A copy of one
+/// that was left is deleted, with its key; one the project moved from may hold unsent words.
+fn drop_if_left(path: &Path, gone: &BTreeMap<String, Gone>) -> bool {
+    let Some((room, joined_at)) = saved_room(path) else {
+        return false;
+    };
+    let Some(g) = gone.get(&room).filter(|g| joined_at <= g.at) else {
+        return false;
+    };
+    if g.left {
+        if let Err(e) = std::fs::remove_file(path) {
+            eprintln!("yoke: deleting a copy of a room that was left: {e}");
+        }
+    }
+    true
 }
 
 pub fn choose_host(dir: &Path) -> io::Result<()> {
@@ -2798,6 +2865,7 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
     if let Err(e) = r.close() {
         eprintln!("yoke: forgetting the room a project moved from: {e}");
     }
+    note_gone(&r.dir, &r.j.room, false, &rooms.lock().unwrap());
     Beside::Folded
 }
 
@@ -2944,12 +3012,14 @@ impl Guest {
     }
 
     fn connect_saved(&self) {
+        let gone = gone_rooms(&self.dir);
+        let read = |p: &Path| (!drop_if_left(p, &gone)).then(|| self.read(p)).flatten();
         let mut more: Vec<GuestRoom> = more_files(&self.dir)
             .iter()
-            .filter_map(|p| self.read(p))
+            .filter_map(|p| read(p))
             .collect();
         more.sort_by_key(|r| r.j.joined_at);
-        let first = self.read(&self.dir.join(FILE));
+        let first = read(&self.dir.join(FILE));
         // One that couldn't be opened and was joined again has two files: the newer join counts.
         let mut newest: HashMap<String, u64> = HashMap::new();
         for r in first.iter().chain(&more) {
@@ -3127,6 +3197,7 @@ impl Guest {
             r.close().map_err(|e| e.to_string())?;
             r.j.relay.clone()
         };
+        note_gone(&self.dir, id, true, &self.rooms.lock().unwrap());
         if !self.halted.load(Ordering::SeqCst) {
             // one-shot: one request to the relay, ended by its 15 s timeout.
             std::thread::spawn(move || {
@@ -8204,6 +8275,61 @@ pub(crate) mod tests {
         let g = opened(&dir);
         g.connect_saved();
         assert_eq!(outbox(&g, SECOND), ["written since"]);
+    }
+
+    /// `room` as it was saved in `path` before it was joined again: a copy with an older join.
+    fn older_copy(g: &Guest, room: &str, path: &Path) {
+        let saved = g.with(room, |r| r.path.clone()).unwrap();
+        let mut j: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(saved).unwrap()).unwrap();
+        j["relay"] = crate::relay::base().into();
+        j["joined_at"] = 1.into();
+        std::fs::write(path, j.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_project_left_stays_gone_when_an_older_copy_of_it_was_saved_too() {
+        let d = tempfile::tempdir().unwrap();
+        let g = in_two(d.path());
+        let more = d.path().join("guest").join(MORE);
+        let (one, two) = (more.join("one.json"), more.join("two.json"));
+        older_copy(&g, SECOND, &one);
+        // This one can't be read when the project is left, and can be later.
+        std::fs::write(&two, "{torn").unwrap();
+        let text = std::fs::read_to_string(&one).unwrap();
+        g.leave_with(SECOND, tokens()).unwrap();
+        assert!(!one.exists(), "its key is forgotten with it");
+        std::fs::write(&two, &text).unwrap();
+        let again = opened(&d.path().join("guest"));
+        again.connect_saved();
+        assert!(!rooms_of(&again).contains(&SECOND.to_string()));
+        assert!(!two.exists());
+        // Joined again after, it is a project like any other.
+        again
+            .join_with(&link_to(SECOND), "Sam", &Invites(true), &tokens())
+            .unwrap();
+        again
+            .with(SECOND, |r| {
+                r.j.relay = crate::relay::base();
+                r.persist();
+            })
+            .unwrap();
+        let last = opened(&d.path().join("guest"));
+        last.connect_saved();
+        assert!(rooms_of(&last).contains(&SECOND.to_string()));
+    }
+
+    #[test]
+    fn an_older_copy_of_a_project_that_moved_isnt_opened_again() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        let copy = d.path().join("guest").join(MORE).join("older.json");
+        older_copy(&g, ROOM, &copy);
+        assert!(follow_first(&g, &MoveRelay::default()).is_none());
+        let again = opened(&d.path().join("guest"));
+        again.connect_saved();
+        assert!(!rooms_of(&again).contains(&ROOM.to_string()));
+        assert!(copy.exists(), "what was unsent in it is kept");
     }
 
     #[test]
