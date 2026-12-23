@@ -458,8 +458,10 @@ fn freeze(
 /// tag, by its session and descendants alone, reading no environment): SIGTERM to the whole tree
 /// and up to `grace` to exit, then freeze and SIGKILL whatever is left, including anything it
 /// started meanwhile. Whether every process in the tree is gone; false too when the processes
-/// couldn't be listed, since one it never saw may still run. A later call can't find such a one
-/// either once its parent has gone, unless it is in the session or its tag can be read.
+/// couldn't be listed, since one it never saw may still run. While `root` runs, it kills nothing
+/// it couldn't list first: a process it never saw may be found only through its parent, so the tree
+/// goes on for a later call to end whole. Once `root` has ended, what is left is killed all the same,
+/// since a later call may not find it.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
     end_in(&listed, root, tag, grace)
 }
@@ -471,7 +473,11 @@ fn end_in(
     tag: Option<&str>,
     grace: Duration,
 ) -> bool {
-    let (tree, before) = freeze(procs, root, tag, &BTreeSet::new());
+    let (tree, listed) = freeze(procs, root, tag, &BTreeSet::new());
+    if !listed {
+        signal(&tree, libc::SIGCONT);
+        return false;
+    }
     signal(&tree, libc::SIGTERM);
     signal(&tree, libc::SIGCONT);
     let until = Instant::now() + grace;
@@ -479,6 +485,10 @@ fn end_in(
         std::thread::sleep(Duration::from_millis(50));
     }
     let (mut left, after) = freeze(procs, root, tag, &tree);
+    if !after && running(root) {
+        signal(&left, libc::SIGCONT);
+        return false;
+    }
     for _ in 0..50 {
         signal(&left, libc::SIGKILL);
         std::thread::sleep(Duration::from_millis(20));
@@ -488,7 +498,7 @@ fn end_in(
         left.retain(|&p| !zombie(p));
         if left.is_empty() {
             // A listing that works only now can't show a child whose parent ended before it.
-            return before && after && listed;
+            return after && listed;
         }
     }
     false
@@ -828,10 +838,21 @@ int main(int argc, char **argv) {
 
     impl Family {
         fn start() -> Family {
+            Family::first_doing("")
+        }
+
+        /// One whose root goes on when asked to end.
+        fn ignoring_term() -> Family {
+            Family::first_doing("$SIG{TERM} = 'IGNORE'; ")
+        }
+
+        /// One whose root runs `first` before it starts its child.
+        fn first_doing(first: &str) -> Family {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("pid");
             let script = "if (my $p = fork) { waitpid $p, 0; sleep 60 } else { POSIX::setsid(); \
                           open my $f, '>', $ARGV[0]; print $f \"$$\\n\"; close $f; sleep 60 }";
+            let script = &format!("{first}{script}");
             let args = ["-MPOSIX", "-e", script, file.to_str().unwrap()];
             let root = tagged_child("/usr/bin/perl".as_ref(), &own_id("t-family"), &args);
             let child = pid_written(&file);
@@ -871,31 +892,75 @@ int main(int argc, char **argv) {
         }
     }
 
-    #[test]
-    fn a_stop_whose_every_listing_failed_ends_the_root_and_says_the_rest_may_run() {
-        let f = Family::start();
-        let ended = end_in(&|| None, f.root(), None, Duration::ZERO);
-        assert!(!running(f.root()), "the agent itself was left running");
-        assert!(
-            running(f.child),
-            "this test needs a child the Stop can't see"
-        );
-        assert!(
-            !ended,
-            "Stop says an agent ended while its child still runs"
-        );
+    /// Whether `pid` is suspended, as a frozen tree is.
+    fn frozen(pid: i32) -> bool {
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&ps.stdout).trim().starts_with('T')
     }
 
     #[test]
-    fn a_stop_that_couldnt_list_at_any_one_point_doesnt_say_everything_ended() {
-        // The listings before the first signal, those before the kill, and those after it.
-        for fails in [0..5, 1..6, 2..usize::MAX] {
+    fn a_stop_after_one_that_couldnt_list_ends_the_child_that_one_never_saw() {
+        // No listing at all, and one that shows the child but can't say it shows everything.
+        for fails in [0..5, 1..6] {
+            let f = Family::start();
+            let first = end_in(
+                &failing(|n| fails.contains(&n)),
+                f.root(),
+                None,
+                Duration::ZERO,
+            );
+            assert!(
+                !first,
+                "{fails:?}: Stop says an agent ended that it never listed"
+            );
+            // The root is all that leads to the child, so ending it would hide the child for good.
+            for pid in [f.root(), f.child] {
+                assert!(
+                    running(pid),
+                    "{fails:?}: {pid} ended, and Stop lost its link"
+                );
+                assert!(!frozen(pid), "{fails:?}: {pid} was left suspended");
+            }
+            let again = end_in(&listed, f.root(), None, Duration::ZERO);
+            assert!(
+                !running(f.child),
+                "{fails:?}: the next Stop missed the child"
+            );
+            assert!(!running(f.root()), "{fails:?}");
+            assert!(
+                again,
+                "{fails:?}: the next Stop ended everything and doesn't say so"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_list_before_the_kill_leaves_the_root_to_lead_the_next_one() {
+        let f = Family::ignoring_term();
+        // The child starts too late for the first listing, so nothing shows it to this Stop.
+        let child = f.child;
+        let listing = failing(|n| (1..6).contains(&n));
+        let procs = || Some(listing()?.into_iter().filter(|p| p.pid != child).collect());
+        assert!(!end_in(&procs, f.root(), None, Duration::ZERO));
+        assert!(running(f.root()), "the root ended, and Stop lost its child");
+        assert!(!frozen(f.root()), "the root was left suspended");
+        assert!(end_in(&listed, f.root(), None, Duration::ZERO));
+        assert!(!running(f.child) && !running(f.root()));
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_list_once_the_agent_ended_doesnt_say_everything_did() {
+        // The listings before the kill, once the agent has ended when asked to, and those after it.
+        for (fails, grace) in [(1..6, 2_000), (2..usize::MAX, 0)] {
             let f = Family::start();
             // No listing shows the child, as when it started meanwhile or its parent has ended.
             let child = f.child;
             let listing = failing(|n| fails.contains(&n));
             let procs = || Some(listing()?.into_iter().filter(|p| p.pid != child).collect());
-            let ended = end_in(&procs, f.root(), None, Duration::ZERO);
+            let ended = end_in(&procs, f.root(), None, Duration::from_millis(grace));
             assert!(!running(f.root()), "{fails:?}: the agent was left running");
             assert!(
                 running(f.child),
