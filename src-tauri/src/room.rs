@@ -1081,8 +1081,9 @@ pub trait Sous {
         Err("The host's Yoke can't add agents".into())
     }
     /// `hire`, then `done` with how it went: off the room's thread where this sous can, so a
-    /// slow start doesn't hold up the room's other frames. Here it runs in place.
-    fn hire_then(&self, name: &str, backend: &str, done: HireDone) {
+    /// slow start doesn't hold up the room's other frames, and only while `permit` lasts. Here it
+    /// runs in place.
+    fn hire_then(&self, name: &str, backend: &str, _permit: HirePermit, done: HireDone) {
         done(self.hire(name, backend))
     }
     /// The project's jobs, sent with the agents so everyone in the room sees them; None when
@@ -1314,6 +1315,9 @@ pub enum OwnerAsk {
 /// Told how an Owner's new agent's start went.
 pub type HireDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
+/// Whether an Owner's new agent may still be added, asked again just before it is.
+pub struct HirePermit(std::sync::Weak<hires::Permit>);
+
 /// An Owner's ask's line in `room-owner-actions.jsonl`, before it is known how it went.
 struct OwnerLog {
     dir: PathBuf,
@@ -1394,6 +1398,7 @@ struct Hiring {
     /// Set by the start once it has finished, on whichever thread it ran.
     outcome: std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>,
     since: std::time::Instant,
+    permit: std::sync::Arc<hires::Permit>,
     /// It ran out of `hires::PATIENCE`: the host was told, and the next one may start.
     late: bool,
 }
@@ -1852,6 +1857,8 @@ impl HostRoom {
             return Ok(());
         }
         self.closed = true;
+        // A start not yet adding its agent loses its permit with this.
+        self.hiring.clear();
         if let Some(dir) = self.rooms_parent() {
             forget_members(dir, &self.room.project);
         }
@@ -3040,16 +3047,21 @@ impl HostRoom {
             slot: std::sync::Arc::clone(&outcome),
             set: false,
         };
+        let since = std::time::Instant::now();
+        let permit = std::sync::Arc::new(hires::Permit::new(Some(since + self.hire_patience)));
+        let lent = HirePermit(std::sync::Arc::downgrade(&permit));
         self.hiring.push(Hiring {
             member: member.into(),
             id: id.into(),
             reply,
             name: name.into(),
             outcome,
-            since: std::time::Instant::now(),
+            since,
+            permit,
             late: false,
         });
-        sous.hire_then(name, backend, Box::new(move |done| started.finish(done)));
+        let done = Box::new(move |done| started.finish(done));
+        sous.hire_then(name, backend, lent, done);
         self.hired()
     }
 
@@ -3295,8 +3307,9 @@ impl HostRoom {
     }
 
     /// Drop the approved agents of anyone no longer an Owner here: removed, gone, or given
-    /// another role.
+    /// another role. Their new agents still starting aren't added either.
     fn drop_unowned_agents(&mut self) {
+        self.withdraw_starts();
         let members = &self.room.members;
         (self.room.owner_agents).retain(|a| {
             members
@@ -3308,9 +3321,7 @@ impl HostRoom {
     /// Whether everything is running: not while the host pressed Stop. A room with no folder
     /// above it has no stop file to read, so it counts as stopped.
     fn running(&self) -> bool {
-        self.rooms_parent().is_some_and(|dir| {
-            matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        })
+        self.rooms_parent().is_some_and(running_in)
     }
 
     /// An Owner's ask answered, sealed with its reply key.
@@ -6710,19 +6721,21 @@ impl Sous for AppSous<'_> {
                 }
             })
     }
-    fn hire(&self, name: &str, backend: &str) -> Result<(), String> {
-        hire_on(self.bridge, &self.project, name, backend)
-    }
-    fn hire_then(&self, name: &str, backend: &str, done: HireDone) {
+    fn hire_then(&self, name: &str, backend: &str, permit: HirePermit, done: HireDone) {
         let Some(bridge) = self.shared.clone() else {
-            return done(self.hire(name, backend));
+            return done(hire_on(self.bridge, &self.project, name, backend, permit));
         };
         let (project, name, backend) =
             (self.project.clone(), name.to_string(), backend.to_string());
         crate::stop::spawn("owner-hire", move || {
-            done(hire_on(&bridge, &project, &name, &backend))
+            done(hire_on(&bridge, &project, &name, &backend, permit))
         });
     }
+}
+
+/// Whether nothing is stopped in the app's folder `dir`.
+fn running_in(dir: &Path) -> bool {
+    matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
 /// An Owner's new agent, started as `Sous::hire` says once the Mac that runs the project's swarm
@@ -6732,6 +6745,7 @@ fn hire_on(
     project: &str,
     name: &str,
     backend: &str,
+    permit: HirePermit,
 ) -> Result<(), String> {
     let couldnt = || {
         format!("The host's Mac couldn't start {name} right now. The host can see why in Add agents there.")
@@ -6740,9 +6754,7 @@ fn hire_on(
         eprintln!("yoke: an Owner's new agent {name}: reading the project: {e}");
         couldnt()
     })?;
-    // One at a time on this Mac, so each counts the agents the one before started.
-    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    let turn = hires::Turn::wait(permit.0)?;
     crate::autoscale::room_for_another(bridge, &p.kitchen.host)?;
     let store = bridge.store();
     // The project's last model and effort for this runtime, as the host's Add agents picks.
@@ -6750,11 +6762,18 @@ fn hire_on(
         .and_then(|o| crate::agent_models::profile(backend, &o.saved))
         .unwrap_or_default();
     // The room checked the name and runtime; what's left can name the host's machines.
-    let hire =
-        crate::agents::hire(bridge, &p, name, &p.folder, backend, None, &profile).map_err(|e| {
-            eprintln!("yoke: an Owner's new agent {name} failed: {e}");
-            couldnt()
-        })?;
+    let refused = std::cell::RefCell::new(None);
+    let add = || {
+        turn.add(store.dir()).map_err(|why| {
+            refused.replace(Some(why.clone()));
+            crate::bridge::BridgeError::Refused(why)
+        })
+    };
+    let to = (name, p.folder.as_str(), backend, None);
+    let hire = crate::agents::hire_if(bridge, &p, to, &profile, &add).map_err(|e| {
+        eprintln!("yoke: an Owner's new agent {name} failed: {e}");
+        refused.take().unwrap_or_else(couldnt)
+    })?;
     match hire {
         crate::agents::Hire::Hired => {}
         crate::agents::Hire::Problem { message, .. } => {
@@ -7343,7 +7362,7 @@ pub(crate) mod tests {
             self.hired.borrow_mut().push((name.into(), backend.into()));
             Ok(())
         }
-        fn hire_then(&self, name: &str, backend: &str, done: HireDone) {
+        fn hire_then(&self, name: &str, backend: &str, _permit: HirePermit, done: HireDone) {
             match self.later.borrow_mut().as_mut() {
                 Some(later) => {
                     self.hired.borrow_mut().push((name.into(), backend.into()));

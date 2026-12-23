@@ -5,6 +5,8 @@ use super::{Ack, Answer, Approval, Frame, Held, HostRoom, Member, OwnerAsk, Room
 use super::{APPROVAL_NOT_LOGGED, OWNERS_HIRE};
 use crate::seal::RoomKey;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// How long a start may go unanswered before the host is told and the next one goes. Each command
@@ -22,6 +24,88 @@ pub const HIRE_CUT_OFF: &str =
 /// Why Deny, or its sender's cancel, can't stop a start that is under way.
 pub const HIRE_UNDER_WAY: &str =
     "It's already starting, so it can't be stopped here. Once it's added, it can be retired in Agents";
+
+/// Why a start that ran out of time before its agent was added wasn't let go on.
+pub const HIRE_TOO_LATE: &str = "It took too long, so the agent wasn't started. Try again";
+/// Why a start that everything was stopped under wasn't let go on.
+pub const HIRE_STOPPED: &str = "Everything was stopped before the agent started. Try again";
+
+/// Until when a start may still add its agent; None once whoever asked may no longer add one.
+/// Its `Hiring` owns it, so a start the room has let go of may not either.
+pub(super) type Permit = Mutex<Option<Instant>>;
+
+fn may_start(permit: &Weak<Permit>) -> Result<(), String> {
+    let permit = permit.upgrade().ok_or(super::HIRE_LOST)?;
+    let until = *permit.lock().unwrap_or_else(|e| e.into_inner());
+    match until {
+        None => Err(OWNERS_HIRE.into()),
+        Some(until) if Instant::now() >= until => Err(HIRE_TOO_LATE.into()),
+        Some(_) => Ok(()),
+    }
+}
+
+impl super::Hiring {
+    fn permit_until(&self, until: Option<Instant>) {
+        *self.permit.lock().unwrap_or_else(|e| e.into_inner()) = until;
+    }
+}
+
+/// The start whose turn it is on this Mac: one at a time, so each counts the agents the one
+/// before started.
+struct Holder {
+    permit: Weak<Permit>,
+    /// It is adding its agent, so nobody takes its turn before it has finished.
+    adding: bool,
+}
+
+fn holder() -> MutexGuard<'static, Option<Holder>> {
+    static HOLDER: Mutex<Option<Holder>> = Mutex::new(None);
+    HOLDER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A start's turn, given up when dropped.
+pub(super) struct Turn(Weak<Permit>);
+
+impl Turn {
+    /// Wait for the turn while `permit` lasts. One whose holder may no longer start is taken over.
+    pub(super) fn wait(permit: Weak<Permit>) -> Result<Turn, String> {
+        loop {
+            may_start(&permit)?;
+            let mut now = holder();
+            if (now.as_ref()).is_none_or(|h| !h.adding && may_start(&h.permit).is_err()) {
+                *now = Some(Holder {
+                    permit: permit.clone(),
+                    adding: false,
+                });
+                return Ok(Turn(permit));
+            }
+            drop(now);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Whether its agent may be added now, asked just before it is: still its turn, still
+    /// allowed, and nothing stopped in the app's folder `dir`. From a yes on, the turn is kept.
+    pub(super) fn add(&self, dir: &Path) -> Result<(), String> {
+        let mut now = holder();
+        may_start(&self.0)?;
+        if !super::running_in(dir) {
+            return Err(HIRE_STOPPED.into());
+        }
+        let mine = now.as_mut().filter(|h| h.permit.ptr_eq(&self.0));
+        mine.ok_or(HIRE_TOO_LATE)?.adding = true;
+        Ok(())
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut now = holder();
+        if now.as_ref().is_some_and(|h| h.permit.ptr_eq(&self.0)) {
+            *now = None;
+        }
+    }
+}
 
 /// Where an approved new agent's start is. One approved with none of these is queued.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105,6 +189,9 @@ impl HostRoom {
         let late = |s: &&mut super::Hiring| s.member == h.member && s.id == h.id;
         if let Some(s) = self.hiring.iter_mut().find(late) {
             (s.late, s.since) = (false, Instant::now());
+            if m.role == RoomRole::Owner {
+                s.permit_until(Some(s.since + self.hire_patience));
+            }
             self.set_start(&h.member, &h.id, Some(HireStart::Starting));
             return (Vec::new(), Ok(()));
         }
@@ -142,6 +229,16 @@ impl HostRoom {
         (frames, Ok(()))
     }
 
+    /// Starts asked for by anyone no longer an admitted Owner add no agent, unless already adding.
+    pub(super) fn withdraw_starts(&mut self) {
+        for s in &self.hiring {
+            let owner = |m: &Member| m.id == s.member && m.admitted && m.role == RoomRole::Owner;
+            if !self.room.members.iter().any(owner) {
+                s.permit_until(None);
+            }
+        }
+    }
+
     fn drop_held(&mut self, member: &str, id: &str) {
         (self.room.held).retain(|x| !(x.member == member && x.id == id));
         self.hires_changed = true;
@@ -173,6 +270,7 @@ impl HostRoom {
                     // Unanswered yet: what it says later still counts.
                     if unanswered {
                         h.late = true;
+                        h.permit_until(Some(Instant::now()));
                         self.hiring.push(h);
                     }
                 }
@@ -219,7 +317,7 @@ impl HostRoom {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{host_room, FakeMembers, FakeSous};
-    use super::super::{HeldHire, HIRE_LOST};
+    use super::super::{AppSous, HeldHire, HIRE_LOST};
     use super::*;
     use std::path::Path;
 
@@ -392,6 +490,116 @@ mod tests {
         assert_eq!(shown(&h), [row("wren", "starting")]);
         assert_eq!(added(&h), ["finch"]);
         assert_eq!(started(&sous), ["finch", "wren"]);
+    }
+
+    /// Approves finch through the app's own starter, on a Mac that doesn't answer its room check
+    /// until the test says so, and runs `then` meanwhile. Gives the agents kitchen was asked to
+    /// start by the time every start has said how it went.
+    fn stalled(
+        then: impl FnOnce(&mut HostRoom, &AppSous, &dyn Fn() -> Vec<String>),
+    ) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let d = dir.path().to_path_buf();
+        let script = |name: &str, body: &str| {
+            let (path, new) = (d.join(name), d.join(format!("{name}.new")));
+            std::fs::write(&new, body).unwrap();
+            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::rename(new, path).unwrap();
+        };
+        script("claude", "#!/bin/sh\necho '{\"loggedIn\": true}'\n");
+        std::fs::rename(d.join("ssh"), d.join("ssh-rig")).unwrap();
+        // The first room check waits for `go`; each says there is room.
+        script(
+            "ssh",
+            r#"#!/bin/sh
+d=$(dirname "$0")
+in=$(mktemp "$d/in.XXXXXX")
+cat > "$in"
+if grep -q iostat "$in"; then
+  if mkdir "$d/stalled" 2>/dev/null; then while [ ! -e "$d/go" ]; do sleep 0.05; done; fi
+  echo "10 68719476736 90 90 100 20"; exit 0
+fi
+exec "$d/ssh-rig" "$@" < "$in"
+"#,
+        );
+        let folder = d.to_str().unwrap();
+        let kitchen = crate::store::KitchenRef {
+            host: "box".into(),
+            name: "chef".into(),
+        };
+        let p = bridge.store().add_project("P", folder, kitchen).unwrap();
+        let bridge = std::sync::Arc::new(bridge);
+        let threads = crate::chat::Threads::new(bridge.store().dir());
+        let app = AppSous {
+            bridge: &bridge,
+            threads: &threads,
+            project: p.id,
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: Some(std::sync::Arc::clone(&bridge)),
+        };
+        let asked = || -> Vec<String> {
+            let log = std::fs::read_to_string(d.join("kitchen.log")).unwrap_or_default();
+            (log.split('\x1e').filter(|c| c.starts_with("hire\0")))
+                .filter_map(|c| c.trim_end_matches('\0').rsplit('\0').next())
+                .map(str::to_string)
+                .collect()
+        };
+        let (mut h, _) = waiting(bridge.store().dir(), &["finch", "wren"]);
+        h.approve("m1", "ask-finch", &app).1.unwrap();
+        until("finch's room check", || d.join("stalled").exists());
+        then(&mut h, &app, &asked);
+        std::fs::write(d.join("go"), "").unwrap();
+        until("every start's answer", || {
+            h.hired();
+            h.hiring.is_empty()
+        });
+        asked()
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        // Under the 10 s the room check has, so a stalled one is still stalled.
+        let end = Instant::now() + Duration::from_secs(8);
+        while !done() {
+            assert!(Instant::now() < end, "waited too long for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // One test, since every start on this Mac shares one turn.
+    #[test]
+    fn a_stalled_start_gives_up_its_turn_and_starts_nothing_once_it_may_not() {
+        // Out of time: the next one is added meanwhile, and the stalled one never is.
+        let started = stalled(|h, app, asked| {
+            h.hire_patience = Duration::ZERO;
+            h.hired();
+            h.hire_patience = PATIENCE;
+            h.approve("m1", "ask-wren", app).1.unwrap();
+            until("wren", || asked() == ["wren"]);
+        });
+        assert_eq!(started, ["wren"]);
+        // Everything stopped meanwhile.
+        let started = stalled(|_, app, _| {
+            std::fs::write(app.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
+        });
+        assert_eq!(started, [""; 0]);
+        // Whoever asked was removed, or is no longer an Owner.
+        let started = stalled(|h, _, _| h.revoke("m1", &FakeMembers(vec![])).unwrap());
+        assert_eq!(started, [""; 0]);
+        let started = stalled(|h, _, _| h.joined("m1", "Mark", None, RoomRole::Viewer));
+        assert_eq!(started, [""; 0]);
+        // Nothing changed: it is added.
+        assert_eq!(stalled(|_, _, _| {}), ["finch"]);
+        // One already adding its agent keeps its turn, even out of time.
+        let permit = |wait| std::sync::Arc::new(Permit::new(Some(Instant::now() + wait)));
+        let adding = permit(PATIENCE);
+        let turn = Turn::wait(std::sync::Arc::downgrade(&adding)).unwrap();
+        turn.add(tempfile::tempdir().unwrap().path()).unwrap();
+        *adding.lock().unwrap() = None;
+        let next = permit(Duration::from_millis(300));
+        let waited = Turn::wait(std::sync::Arc::downgrade(&next)).map(drop);
+        assert_eq!(waited, Err(HIRE_TOO_LATE.to_string()));
     }
 
     #[test]

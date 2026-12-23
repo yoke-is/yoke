@@ -341,6 +341,19 @@ pub fn hire(
     account: Option<&str>,
     profile: &Profile,
 ) -> Result<Hire> {
+    let to = (name, folder, backend, account);
+    hire_if(b, project, to, profile, &|| Ok(()))
+}
+
+/// [`hire`], unless `may_start`, asked once every check has passed and just before kitchen starts
+/// the cook, says why not.
+pub(crate) fn hire_if(
+    b: &KitchenBridge,
+    project: &Project,
+    (name, folder, backend, account): (&str, &str, &str, Option<&str>),
+    profile: &Profile,
+    may_start: &dyn Fn() -> Result<()>,
+) -> Result<Hire> {
     let hire = hire_in(
         b,
         project,
@@ -348,6 +361,7 @@ pub fn hire(
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_live_token,
+        may_start,
     )?;
     // A new agent follows Settings, whatever an earlier agent of its name was set to. Not for
     // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
@@ -388,6 +402,7 @@ pub fn hire_as(
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_live_token,
+        &|| Ok(()),
     )
 }
 
@@ -520,6 +535,7 @@ fn hire_in(
     profile: &Profile,
     root: &Path,
     has_token: fn(&str) -> bool,
+    may_start: &dyn Fn() -> Result<()>,
 ) -> Result<Hire> {
     check_cook(name)?;
     if !HIRE_BACKENDS.contains(&backend) {
@@ -670,7 +686,7 @@ fn hire_in(
             None
         });
     }
-    let started = match &profile.role {
+    let started = may_start().and_then(|()| match &profile.role {
         // A kitchen role brings its own instructions.
         Some(role) => {
             args.extend(["--role", role, "--", name]);
@@ -680,7 +696,7 @@ fn hire_in(
             args.extend(["--", name]);
             crate::instructions::hire(b, &k, name, &args, &text)
         }
-    };
+    });
     if let Err(e) = started {
         // No cook started: its route goes back to what it was.
         if let Some(i) = &instance {
@@ -2008,6 +2024,7 @@ mod tests {
             &Profile::default(),
             &rig.dir.path().join("kroot"),
             |_| true,
+            &|| Ok(()),
         )
     }
 
@@ -2025,6 +2042,7 @@ mod tests {
                 profile,
                 &rig.dir.path().join("kroot"),
                 |_| true,
+                &|| Ok(()),
             )
             .unwrap()
         };
@@ -2454,6 +2472,7 @@ mod tests {
             &Profile::default(),
             &rig.dir.path().join("kroot"),
             |_| false,
+            &|| Ok(()),
         ));
         assert!(m.contains("Renew it in Settings → Accounts"), "{m}");
         assert!(matches!(
