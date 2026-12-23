@@ -193,6 +193,31 @@ it.each([
   expect([$(".lib-chosen").textContent, titles()]).toEqual([chip, shown]);
 });
 
+it("takes a filter picked on the new name while the rename was saving back on Undo", async () => {
+  const answer = call.getMockImplementation()!;
+  let go!: () => void;
+  const held = new Promise<void>((r) => (go = r));
+  call.mockImplementation(async (cmd, a) => {
+    if (cmd === "library_edit" && a.item === "b") await held;
+    return answer(cmd, a);
+  });
+  named("Labels").click();
+  named("Rename the label Launch").click();
+  (named("New name for the label Launch") as HTMLInputElement).value = "Release";
+  named("Save").click();
+  await settle();
+  // Each item is drawn as it is saved only on a redraw, such as the list's own refresh.
+  draw();
+  $('[data-item="a"] .lib-label').click();
+  go();
+  await settle();
+  expect($(".lib-chosen").textContent).toBe("LabelledRelease");
+  named("Undo").click();
+  await settle();
+  expect([$(".lib-chosen").textContent, titles()]).toEqual(["LabelledLaunch", ["Plan", "Shot"]]);
+  call.mockImplementation(answer);
+});
+
 it("keeps the rename form and one Undo when the items spell the label differently", async () => {
   shelf = [file("a", "Plan", { labels: ["launch"] }), file("b", "Shot", { labels: ["Launch"] })];
   view.forgetLibrary("p");

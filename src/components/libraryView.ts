@@ -412,10 +412,10 @@ async function undoEdit(p: Project) {
         previews.delete(back.id);
       }
     }
-    // The filter goes back too. One picked since the rename moves only off a name no item has now.
+    // The filter goes back too, unless it was changed since. Either way it leaves a name no item has now.
     const r = was.renamed;
     if (r && s.labels.chosen === r.left) s.labels.chosen = r.filter;
-    else if (r && Array.isArray(s.items) && (sameLabel(r.from, r.to) || !s.items.some((i) => labelsOf(i).some((l) => sameLabel(l, r.to))))) s.labels.chosen = relabelled(s.labels.chosen, r.to, r.from);
+    if (r && Array.isArray(s.items) && (sameLabel(r.from, r.to) || !s.items.some((i) => labelsOf(i).some((l) => sameLabel(l, r.to))))) s.labels.chosen = relabelled(s.labels.chosen, r.to, r.from);
     s.error = undefined;
   } catch (err) {
     s.edited ??= was;
