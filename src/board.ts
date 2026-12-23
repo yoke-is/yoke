@@ -197,6 +197,9 @@ export interface DetailPresentation {
   showLabel(label: string): void;
 }
 
+const NO_BEADS: Bead[] = [];
+const knownIn = new WeakMap<Bead[], { byId: Map<string, Bead>; ids: ReadonlySet<string> }>();
+
 class Board {
   readonly el = h("section", { class: "board-view", "aria-label": "Board" });
   private readonly resize = taskPanelResize(this.el);
@@ -2064,11 +2067,22 @@ class Board {
     return result;
   }
 
+  /** The tasks by id, made once per list (`beads` is replaced, never changed in place): every run
+   *  of text drawn looks them up, and `beadReferences` keeps its aliases per set of ids. */
+  private known(): { byId: Map<string, Bead>; ids: ReadonlySet<string> } {
+    const beads = this.beads ?? NO_BEADS;
+    let known = knownIn.get(beads);
+    if (!known) {
+      const byId = new Map(beads.map((b) => [b.id, b]));
+      knownIn.set(beads, (known = { byId, ids: new Set(byId.keys()) }));
+    }
+    return known;
+  }
+
   /** Reference controls stop at their own action, even inside a clickable card. */
   private references(text: string): (HTMLElement | string)[] {
-    const beads = this.beads ?? [];
-    const byId = new Map(beads.map((b) => [b.id, b]));
-    return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
+    const { byId, ids } = this.known();
+    return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, ids).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
       if (run.kind === "pr") {
