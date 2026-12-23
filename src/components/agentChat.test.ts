@@ -457,8 +457,8 @@ it("makes a bare pull request number in an agent's line a pill once it is confir
   app.call.mockImplementation((async (cmd: string, args?: { repo: string | null; number: number }) => {
     if (cmd !== "pull_request") return null;
     // The project's repository has #955; yoke-site has #957; nothing has #956.
-    const repo = args!.repo === "yoke-site" ? "team/yoke-site" : "team/app";
-    const has = (args!.repo === null && args!.number === 955) || (args!.repo === "yoke-site" && args!.number === 957);
+    const repo = args!.repo?.includes("/") ? args!.repo : args!.repo === "yoke-site" ? "team/yoke-site" : "team/app";
+    const has = (args!.repo === "team/app" && args!.number === 955) || (args!.repo === "team/yoke-site" && args!.number === 957);
     return { repo, url: `https://github.com/${repo}/pull/${args!.number}`, state: has ? "open" : null };
   }) as never);
   try {

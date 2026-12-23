@@ -16,7 +16,10 @@ const invokeApp: Invoke = async (cmd, args) => {
 type Info = { url: string; repo: string; state: "open" | "merged" | "closed" | null };
 const CACHE_MS = 60_000;
 const RETRY_MS = CACHE_MS + 250;
-const caches = new WeakMap<Invoke, Map<string, { at: number; value: Promise<Info | null> }>>();
+type Cache = { round: number; entries: Map<string, { at: number; value: Promise<Info | null> }> };
+const caches = new WeakMap<Invoke, Cache>();
+/** How many state reads run at once: the Mac asks GitHub about all of them in one call. */
+const SLOTS = 50;
 let active = 0;
 const waiting: (() => void)[] = [];
 /** Bound concurrent GitHub state lookups, including links rendered outside chat. */
@@ -29,14 +32,22 @@ function scheduled<T>(job: () => Promise<T>): Promise<T> {
         waiting.shift()?.();
       });
     };
-    if (active < 4) start(); else waiting.push(start);
+    if (active < SLOTS) start(); else waiting.push(start);
   });
 }
-/** Share queued reads; cache resolved values briefly and discard expired entries. */
+/** Share queued reads; cache resolved values briefly and discard expired entries. They all expire
+ *  together, once a minute, so the reads that follow are asked together too, however far apart
+ *  their pills were drawn. */
 function read(project: string | null, repo: string | null, number: number, invoke: Invoke, destinationOnly = false): Promise<Info | null> {
-  let pending = caches.get(invoke);
-  if (!pending) { pending = new Map(); caches.set(invoke, pending); }
-  for (const [key, entry] of pending) if (Date.now() - entry.at >= CACHE_MS) pending.delete(key);
+  const now = Date.now();
+  let cache = caches.get(invoke);
+  if (!cache) { cache = { round: now, entries: new Map() }; caches.set(invoke, cache); }
+  const pending = cache.entries;
+  // The clock can also be set back, which would leave every read looking new.
+  if (now - cache.round >= CACHE_MS || now < cache.round) {
+    cache.round = now;
+    for (const [key, entry] of pending) if (entry.at !== Infinity) pending.delete(key);
+  }
   // The origin is shared by every PR number in the same project and repository.
   const key = JSON.stringify([repo?.includes("/") ? null : project, repo, destinationOnly ? null : number]);
   const old = pending.get(key);
@@ -119,7 +130,8 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
 function confirmed(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke): Text {
   const text = document.createTextNode(ref.text);
   const check = async (retries: number) => {
-    const info = await read(project, ref.repo, ref.number, invoke);
+    const repo = ref.repo?.includes("/") ? ref.repo : (await read(project, ref.repo, ref.number, invoke, true))?.repo;
+    const info = repo ? await read(project, repo, ref.number, invoke) : null;
     if (!text.parentNode) return;
     if (info?.state) text.replaceWith(prPill(ref, project, invoke));
     // A failed read looks the same as no such pull request; try again while it is shown.
