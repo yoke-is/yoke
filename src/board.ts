@@ -2997,11 +2997,30 @@ class Board {
       h("h3", {}, comments ? `Discussion (${lines.length})` : "Discussion"), empty, lines.length ? list : null, this.discussionBox(id, isEpic(b), b.assignee));
   }
 
+  /** Adds a voice note's words to the box of card `id`; false when that card isn't the one open. */
+  addWords(id: string, words: string): boolean {
+    if (this.detail?.id !== id) return false;
+    // The box may have been drawn again meanwhile: add to the draft and to whichever box shows it.
+    const next = joined(this.discussionDrafts.get(id), words);
+    this.discussionDrafts.set(id, next);
+    const shown = this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea");
+    if (shown) {
+      shown.value = next;
+      shown.focus();
+    }
+    return true;
+  }
+
   /** Posts to the project chat about the card: a person or an agent answers as in the chat. */
   private discussionBox(id: string, epic: boolean, holder: string | null): HTMLElement | null {
     const discuss = this.links.discuss;
     if (!discuss || this.links.mayDiscuss?.() === false) return null;
     const about = `Message about this ${epic ? "epic" : "task"}`;
+    const waiting = lateWords.get(lateKey(this.project.id, id));
+    if (waiting) {
+      lateWords.delete(lateKey(this.project.id, id));
+      this.discussionDrafts.set(id, joined(this.discussionDrafts.get(id), waiting));
+    }
     const text = h("textarea", { name: "discussion", rows: "3", placeholder: `${about}…`, "aria-label": about });
     text.value = this.discussionDrafts.get(id) ?? "";
     text.addEventListener("input", () => {
@@ -3012,17 +3031,8 @@ class Board {
     const send = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.discussing ? "Sending…" : "Send");
     send.disabled = this.discussing;
     const why = this.discussionErrors.get(id);
-    const voice = this.links.voiceNote?.(id, (words) => {
-      // The box may have been drawn again meanwhile: add to the draft and to whichever box shows it.
-      const had = this.discussionDrafts.get(id) ?? "";
-      const next = had.trim() ? `${had.trimEnd()} ${words}` : words;
-      this.discussionDrafts.set(id, next);
-      const shown = this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea");
-      if (shown && this.detail?.id === id) {
-        shown.value = next;
-        shown.focus();
-      }
-    }) ?? null;
+    const project = this.project.id;
+    const voice = this.links.voiceNote?.(id, (words) => addVoiceWords(project, id, words)) ?? null;
     const form = h("form", { class: "comment-box discussion-box" }, text, why ? h("p", { class: "discussion-error", role: "alert" }, why) : null, voice?.said ?? null, h("div", {}, voice, h("span", { class: "muted" }, "Posts in the project chat. @ an agent to ask it."), send));
     const submit = async () => {
       const words = text.value;
@@ -3130,6 +3140,18 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
+/** A voice note's words that came while its card wasn't open, by project and card, until the card's
+ *  box is next drawn: the note can outlast the card, and the Board it was recorded on. */
+const lateWords = new Map<string, string>();
+const lateKey = (project: string, id: string) => `${project}:${id}`;
+const joined = (had: string | undefined, words: string) => (had?.trim() ? `${had.trimEnd()} ${words}` : words);
+
+function addVoiceWords(project: string, id: string, words: string) {
+  if (current?.project.id === project && current.addWords(id, words)) return;
+  const key = lateKey(project, id);
+  lateWords.set(key, joined(lateWords.get(key), words));
+}
+
 /** The card the next board to list its beads opens on: from an invite link's `b=`, or ⌘← going back to it. */
 let landing: string | null = null;
 /** Whether `landing` came from an invite, whose canvas opens with the card. */

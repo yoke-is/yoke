@@ -195,3 +195,31 @@ it("drops a card's unsent post when the card closes, and keeps it while the card
   await vi.waitFor(() => expect(box()).not.toBeNull());
   expect(box().value).toBe("");
 });
+
+it("keeps a voice note's words that come after its Board closed for the card's next opening", async () => {
+  let insert!: (words: string) => void;
+  const links: Partial<ChatLinks> = {
+    discussion: () => [],
+    discuss: async () => null,
+    voiceNote: (_id, fn) => {
+      insert = fn;
+      return Object.assign(document.createElement("span"), { said: document.createElement("p") });
+    },
+  };
+  const box = (el: HTMLElement) => el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
+  await open(links).ready;
+  const words = insert;
+  stopBoard();
+  words("what the note said");
+  // Another card's box doesn't take them, and leaving the Board again before opening theirs keeps them.
+  const other = open(links, "demo-2");
+  await other.ready;
+  expect(box(other.el).value).toBe("");
+  stopBoard();
+  const again = open(links);
+  await again.ready;
+  expect(box(again.el).value).toBe("what the note said");
+  // Words that come from the closed Board while the card is open go into the box on screen, once.
+  words("and more");
+  expect(box(again.el).value).toBe("what the note said and more");
+});
