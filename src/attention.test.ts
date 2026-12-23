@@ -311,6 +311,19 @@ describe("a mention in a channel that isn't on screen", () => {
     await vi.waitFor(() => expect(badge()).toEqual({ count: null }));
   });
 
+  it("leaves the badge when General opens, though it came before an invited person's channels did", async () => {
+    const { note, see } = await open("guest");
+    channels.shown.mockReturnValue(null);
+    front = false;
+    note([said("a", "@Mark one")]);
+    await new Promise((done) => setTimeout(done));
+    expect(badge()).toEqual({ count: 1 });
+    channels.shown.mockReturnValue("general");
+    front = true;
+    see();
+    expect(badge()).toEqual({ count: null });
+  });
+
   it("is in General when the channels still record none, or can't be read", async () => {
     const { note } = await open("host");
     note([said("a", "@Mark one")]);

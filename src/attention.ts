@@ -274,7 +274,8 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const sees = onScreen(thread);
   const banner = attention.observe(thread, events, viewer, { looking: looks, inFront: inFront(), now: Date.now(), concierge, me, onScreen: (i) => {
     const shown = sees(i);
-    if (shown === undefined) unplaced.add(idOf(i));
+    // Told from elsewhere, it is asked for even while the chat has no channels, which may come before it is opened.
+    if (shown === undefined || (!looks && channels && placeOf(thread, i) === undefined)) unplaced.add(idOf(i));
     else if (!shown) place = placeOf(thread, i);
     return shown;
   } });
