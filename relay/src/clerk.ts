@@ -298,7 +298,7 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
     const address = e.verification?.status === "verified" && inviteAddress(e.email_address);
     if (address && !data.email_addresses.includes(e)) uncounted?.push(address);
   }
-  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
+  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim()) || personName(data.username ?? "");
   const listed = (list: typeof claimed) => list.flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
   return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed), domains: verifiedDomains(data.email_addresses) };
 }
