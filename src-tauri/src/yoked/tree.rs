@@ -836,23 +836,32 @@ int main(int argc, char **argv) {
         _dir: tempfile::TempDir,
     }
 
+    /// Perl that has its process go on when asked to end.
+    const IGNORE_TERM: &str = "$SIG{TERM} = 'IGNORE'; ";
+
     impl Family {
         fn start() -> Family {
-            Family::first_doing("")
+            Family::with("", "")
         }
 
         /// One whose root goes on when asked to end.
         fn ignoring_term() -> Family {
-            Family::first_doing("$SIG{TERM} = 'IGNORE'; ")
+            Family::with(IGNORE_TERM, "")
         }
 
-        /// One whose root runs `first` before it starts its child.
-        fn first_doing(first: &str) -> Family {
+        /// One whose child goes on when asked to end, and whose root doesn't.
+        fn with_a_child_ignoring_term() -> Family {
+            Family::with("", IGNORE_TERM)
+        }
+
+        /// One whose root runs `root` before it starts its child, which runs `child` first.
+        fn with(root: &str, child: &str) -> Family {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("pid");
-            let script = "if (my $p = fork) { waitpid $p, 0; sleep 60 } else { POSIX::setsid(); \
-                          open my $f, '>', $ARGV[0]; print $f \"$$\\n\"; close $f; sleep 60 }";
-            let script = &format!("{first}{script}");
+            let script = &format!(
+                "{root}if (my $p = fork) {{ waitpid $p, 0; sleep 60 }} else {{ {child}POSIX::setsid(); \
+                 open my $f, '>', $ARGV[0]; print $f \"$$\\n\"; close $f; sleep 60 }}"
+            );
             let args = ["-MPOSIX", "-e", script, file.to_str().unwrap()];
             let root = tagged_child("/usr/bin/perl".as_ref(), &own_id("t-family"), &args);
             let child = pid_written(&file);
@@ -971,6 +980,26 @@ int main(int argc, char **argv) {
                 "{fails:?}: Stop says an agent ended while its child runs"
             );
         }
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_list_once_the_agent_ended_still_ends_what_it_found() {
+        let f = Family::with_a_child_ignoring_term();
+        // The first listing finds the child and the second nothing more; then the agent ends.
+        let procs = failing(|n| (2..7).contains(&n));
+        let ended = end_in(&procs, f.root(), None, Duration::from_secs(2));
+        assert!(
+            !running(f.root()),
+            "this test needs the agent to end when asked"
+        );
+        assert!(
+            !running(f.child),
+            "nothing leads a later Stop to this child"
+        );
+        assert!(
+            !ended,
+            "Stop says all of it ended, and it couldn't list what there was"
+        );
     }
 
     #[test]
