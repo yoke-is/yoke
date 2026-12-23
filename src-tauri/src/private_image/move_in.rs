@@ -22,8 +22,8 @@ pub struct Roots<'a> {
     pub app: &'a Path,
     /// `~/.yoke`.
     pub yoke: &'a Path,
-    /// The project's own folder.
-    pub folder: &'a Path,
+    /// The project's own folder, when it is on this Mac.
+    pub folder: Option<&'a Path>,
 }
 
 /// A file or folder to copy, and its path in the image.
@@ -64,25 +64,24 @@ pub fn project_sources(
     ];
     let mut yoke = vec![format!("outbox/{project}"), format!("sessions/{project}")];
     yoke.extend(room.map(|r| format!("yoked/projects/{r}.jsonl")));
-    let mut all = under(roots.app, "app", app);
-    all.extend(under(roots.yoke, "yoke", yoke));
-    all.extend(under(
-        roots.folder,
-        "folder",
-        [crate::canvas::DIR.to_string()],
-    ));
+    let mut all = under(roots.app, "app", app)?;
+    all.extend(under(roots.yoke, "yoke", yoke)?);
+    if let Some(folder) = roots.folder {
+        all.extend(under(folder, "folder", [crate::canvas::DIR.to_string()])?);
+    }
     Ok(all)
 }
 
 /// What is a person's own in `project`, for their account's image.
 pub fn direct_sources(roots: &Roots, project: &str) -> Result<Vec<Source>, String> {
     named(project)?;
-    let draft = crate::canvas::scene_sha(project);
+    let sketches = crate::canvas::scene_sha(project);
     let app = [
         format!("dm/{project}"),
-        format!("sketches/draft-{draft}.json"),
+        format!("sketches/draft-{sketches}.json"),
+        format!("sketches/history/{sketches}"),
     ];
-    Ok(under(roots.app, "app", app))
+    under(roots.app, "app", app)
 }
 
 /// An id must name one thing in a folder: an empty one would name the folder, and all in it.
@@ -93,11 +92,36 @@ fn named(id: &str) -> Result<(), String> {
     }
 }
 
-fn under(root: &Path, name: &str, paths: impl IntoIterator<Item = String>) -> Vec<Source> {
+/// `paths` in the folder `root`, which must be there: a missing one, on a disk that isn't plugged in
+/// say, would pass for a project with no files. So must no folder on the way be a link, which could
+/// lead to files that aren't the project's.
+fn under(
+    root: &Path,
+    name: &str,
+    paths: impl IntoIterator<Item = String>,
+) -> Result<Vec<Source>, String> {
+    let folder = |at: &Path| match std::fs::symlink_metadata(at) {
+        Ok(is) if is.is_dir() => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && at != root => Ok(false),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("couldn't look for {}: {e}", at.display()))
+        }
+        _ => Err(format!("{} isn't a folder", at.display())),
+    };
+    folder(root)?;
     (paths.into_iter())
-        .map(|p| Source {
-            from: root.join(&p),
-            to: Path::new(name).join(&p),
+        .map(|p| {
+            let mut at = root.to_path_buf();
+            for part in Path::new(&p).parent().into_iter().flatten() {
+                at.push(part);
+                if !folder(&at)? {
+                    break;
+                }
+            }
+            Ok(Source {
+                from: root.join(&p),
+                to: Path::new(name).join(&p),
+            })
         })
         .collect()
 }

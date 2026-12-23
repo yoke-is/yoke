@@ -210,11 +210,17 @@ impl Disk for Hdiutil {
 
     fn detach(&self, at: &Path, force: bool) -> Result<(), Closing> {
         let last: &[&str] = if force { &["-force"] } else { &[] };
-        match Self::run(&["detach", "-quiet"], &[at], last, None) {
-            Ok(()) => Ok(()),
-            // EBUSY: a program holds a file open there.
-            Err((Some(16), _)) if !force => Err(Closing::Busy),
-            Err((_, e)) => Err(Closing::Failed(e)),
+        let mut tries = 10;
+        loop {
+            match Self::run(&["detach", "-quiet"], &[at], last, None) {
+                Ok(()) => return Ok(()),
+                // EBUSY: a program holds a file open there.
+                Err((Some(16), _)) if !force => return Err(Closing::Busy),
+                // Even a forced one gets it for a moment, while macOS itself looks at a volume.
+                Err((Some(16), _)) if tries > 0 => tries -= 1,
+                Err((_, e)) => return Err(Closing::Failed(e)),
+            }
+            std::thread::sleep(Duration::from_millis(300));
         }
     }
 

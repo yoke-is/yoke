@@ -96,7 +96,7 @@ fn with_roots<T>(dir: &Path, then: impl FnOnce(&Roots) -> T) -> T {
     then(&Roots {
         app: &app,
         yoke: &yoke,
-        folder: &folder,
+        folder: Some(&folder),
     })
 }
 
@@ -158,6 +158,14 @@ fn direct_messages_and_an_unsent_sketch_go_in_the_accounts_own_image() {
     std::fs::create_dir(app.join("sketches")).unwrap();
     std::fs::write(app.join(&draft), "unsent").unwrap();
     std::fs::write(app.join("sketches/draft-other.json"), "another's").unwrap();
+    let kept = format!(
+        "sketches/history/{}/a.json",
+        crate::canvas::scene_sha("p-1")
+    );
+    for path in [kept.as_str(), "sketches/history/other/a.json"] {
+        std::fs::create_dir_all(app.join(path).parent().unwrap()).unwrap();
+        std::fs::write(app.join(path), "drawn before").unwrap();
+    }
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
     // One image for every project: a second one's copy leaves the first's.
     for project in ["p-1", "p-2"] {
@@ -165,10 +173,13 @@ fn direct_messages_and_an_unsent_sketch_go_in_the_accounts_own_image() {
         copy_in(&direct, &keys, &disk, project, &sources).unwrap();
     }
     let held: Vec<_> = read(&direct.at.join("incoming")).into_keys().collect();
-    let want = ["p-1/app/dm/p-1/bo.jsonl".into(), format!("p-1/app/{draft}")]
-        .into_iter()
-        .chain(["p-2/app/dm/p-2/bo.jsonl".into()]);
-    assert_eq!(held, want.map(PathBuf::from).collect::<Vec<_>>());
+    let want = [
+        "p-1/app/dm/p-1/bo.jsonl",
+        &format!("p-1/app/{draft}"),
+        &format!("p-1/app/{kept}"),
+        "p-2/app/dm/p-2/bo.jsonl",
+    ];
+    assert_eq!(held, want.map(PathBuf::from));
     assert!(!p.bundle.exists());
 }
 
@@ -277,4 +288,39 @@ fn an_id_that_could_name_a_whole_folder_is_refused() {
             assert!(copy_in(&p, &keys, &disk, bad, &[]).is_err(), "{bad}");
         }
     });
+}
+
+#[test]
+fn a_folder_that_isnt_there_is_an_error_not_a_project_with_no_files() {
+    for missing in ["data", "yoke", "code"] {
+        let d = tempfile::tempdir().unwrap();
+        originals(d.path());
+        let gone = d.path().join("mac").join(missing);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let why = with_roots(d.path(), |r| project_sources(r, "p-1", "acct-1", None)).unwrap_err();
+        assert_eq!(why, format!("{} isn't a folder", gone.display()));
+    }
+    // One on another Mac is left to that Mac.
+    let d = tempfile::tempdir().unwrap();
+    originals(d.path());
+    let [app, yoke, _] = roots(d.path());
+    let roots = Roots {
+        app: &app,
+        yoke: &yoke,
+        folder: None,
+    };
+    let sources = project_sources(&roots, "p-1", "acct-1", None).unwrap();
+    assert!(!sources.iter().any(|s| s.to.starts_with("folder")));
+}
+
+#[test]
+fn a_link_on_the_way_to_a_file_is_refused_by_name() {
+    let d = tempfile::tempdir().unwrap();
+    originals(d.path());
+    let linked = d.path().join("mac/code/.yoke");
+    let elsewhere = d.path().join("elsewhere");
+    std::fs::rename(&linked, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+    let why = with_roots(d.path(), |r| project_sources(r, "p-1", "acct-1", None)).unwrap_err();
+    assert_eq!(why, format!("{} isn't a folder", linked.display()));
 }
