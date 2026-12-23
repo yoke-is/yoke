@@ -119,6 +119,27 @@ describe("an agent's @name", () => {
   expect(view.querySelector("button.agent-pill")).toBeNull();
  });
 
+ it("takes a left agent's whole name when it has a space, and the longest name there is", async () => {
+  const { agents } = await import("../agents");
+  agents.aliases.p = { "cx-9": "Fern Helper", "cx-8": "Fern" };
+  const left = [record("report", "cx-9", "AD"), record("report", "cx-8", "AD")];
+  const receipt9 = { ...receipt, text: "<!-- yoke:front-desk-receipt -->@Fern Helper is on it." };
+  // Read before the next draw, which takes the nodes it can keep from this one.
+  const read = async (...drawn: Parameters<typeof draw>) => {
+   const view = await draw(...drawn);
+   return { all: pills(view), open: pills(view).filter((_, i) => view.querySelectorAll(".agent-pill")[i].matches("button")) };
+  };
+  const asked = ask("Did @Fern Helper or @Fern finish?");
+  const gone = await read([agent("wren")], [...left, asked, receipt9, answer("@Fern Helper did.")]);
+  // One still here whose name starts another's that left, and the other way round.
+  const fern = await read([agent("cx-8")], [...left, asked]);
+  const helper = await read([agent("cx-9")], [...left, asked]);
+  delete agents.aliases.p;
+  expect(gone).toEqual({ all: ["@Fern Helper", "@Fern", "@Fern Helper", "@Fern Helper"], open: [] });
+  expect(fern).toEqual({ all: ["@Fern Helper", "@Fern"], open: ["@Fern"] });
+  expect(helper).toEqual({ all: ["@Fern Helper", "@Fern"], open: ["@Fern Helper"] });
+ });
+
  it("leaves words that only look like a name as text", async () => {
   const view = await draw([agent("hazel")], [record("ticket", "outside", "researcher-1"), ask("Ask @nobody or @outside, not researcher-1, about @types/node and me@researcher-1.com"), answer("`@researcher-1` is code; @nobody isn't here.")]);
   expect(pills(view)).toEqual([]);

@@ -29,7 +29,7 @@ import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { STILL, whenStill } from "../scrollStill";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
-import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
+import { conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
@@ -256,26 +256,12 @@ export function mentionWorld(p: Project): MentionWorld {
   };
 }
 
-/** The agents `p` has had, by their own names and the ones they were given, that nothing in `known`
- *  or its roster goes by now. Their names are drawn, never offered: a message can't go to one. */
-function leftAgents(p: Project, known: readonly Mentionable[]): Mentionable[] {
-  const aliases = agents.aliases[p.id];
-  const taken = new Set([...known.map((m) => m.handle), ...rosterOf(p).flatMap((a) => [a.name, agentName(p, a, aliases)])].map(handleKey));
-  return [...seenAgents(p.id, chat.threads.get(p.id) ?? [])]
-    .flatMap((name) => [...new Set([name, displayName(name, aliases)])])
-    .filter((name) => !taken.has(handleKey(name)))
-    .map((name) => ({ handle: name, project: p.id, label: name }));
-}
-
 /** The pill of the agent named by `written` (its @name), or null when it names no agent: one of
- *  `p`'s, one it had that has left, another project's Concierge or agent, or a Plow chat's. Every agent's pill looks alike:
+ *  `p`'s, another project's Concierge or agent, or a Plow chat's. Every agent's pill looks alike:
  *  its runtime's icon and its name, the name it goes by in whatever case it was typed. */
 function agentMentionPill(p: Project, written: string): HTMLElement | null {
   const found = mentionedAgent(p, written, mentionWorld(p));
-  if (!found) {
-    const gone = leftAgents(p, knownMentions(p)).find((m) => handleKey(m.handle) === handleKey(written.slice(1)));
-    return gone ? h("span", { class: "chip agent-pill", title: gone.handle }, ...pillWords(null, `@${gone.handle}`)) : null;
-  }
+  if (!found) return null;
   const said = `@${found.name}`;
   const project = state.projects.find((x) => x.id === found.project);
   if (found.agent && project) return agentPill(project, found.agent, said, openAgentPanel);
@@ -1353,7 +1339,7 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   let marker = "\uE000";
   for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
   const handles: string[] = [];
-  const marked = splitMentions(body, body.includes("@") ? [...roster, ...leftAgents(p, roster)] : roster).map((run) => {
+  const marked = splitMentions(body, roster).map((run) => {
     if (!run.mention) return run.text;
     return `${marker}${handles.push(run.text) - 1}${marker}`;
   }).join("");
@@ -1798,27 +1784,27 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
   });
 }
 
-/** Decorate only prose left over after task, memory and message references. */
+/** Decorate only prose left over after task, memory and message references. An agent that has left
+ *  is named by its own name or the one it was given, which are kept after it goes. */
 function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
+  let names: string[] | undefined;
+  const had = () => (names ??= [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]));
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
-    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel) : [run]);
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had() : []) : [run]);
 }
 
 /** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:
  *  a person's pill, an agent's pill, a group's name. Agents write people's names as they read
  *  them, so "@Mark Ku" is Mark Ku's pill. `known` is read once per message, when first needed. */
 function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionable[]): (Node | string)[] {
-  let named: Mentionable[] | undefined;
   return runs.flatMap((run) => {
     if (typeof run !== "string" || !run.includes("@")) return [run];
-    named ??= [...known(), ...leftAgents(p, known())];
-    const drawn = named;
     const people = known().filter(isPersonMention);
     return spacedNameRuns(run, people).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
-      return splitMentions(spaced, drawn).map(({ text, mention }) => {
+      return splitMentions(spaced, known()).map(({ text, mention }) => {
         if (!mention) return text;
         const handle = text.slice(1);
         const person = people.find((k) => handleKey(k.handle) === handleKey(handle));
