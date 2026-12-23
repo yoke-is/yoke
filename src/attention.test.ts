@@ -6,7 +6,7 @@ vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.f
 vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const { Attention, QUIET_MS, bannerAboutTask, firstLine, itemsIn, tellAboutTask } = await import("./attention");
-import { HOST, ROOM_MARKER, type Author, type ChatEvent } from "./thread";
+import { authoredMentions, HOST, ROOM_MARKER, turns, type Author, type ChatEvent } from "./thread";
 
 const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
 const sent = (id: string, author: Author = HOST): ChatEvent => ({ type: "sent", id, at: 1, text: `ask ${id}`, to: "Y", label: "AD", author });
@@ -19,6 +19,25 @@ describe("itemsIn", () => {
     const events = [sent("a"), reply("a", "note", false, "a.1.md"), reply("a", "Done."), sent("b", sam), reply("b", "Hi Sam."), sent("c"), reply("c", `${ROOM_MARKER}\nnot for me`)];
     expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["sent|b", "reply|a|a.md"]);
     expect(itemsIn(events, sam).map((i) => i.key)).toEqual(["sent|a", "sent|c", "reply|b|b.md"]);
+  });
+  it("folds a thread with nothing quiet in it once, for the chat too, and leaves quiet posts out", () => {
+    let folds = 0;
+    const ask = Object.defineProperty(sent("a"), "to", { enumerable: true, get: () => (folds++, "Y") });
+    const events = [ask, reply("a", "Done.")];
+    expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["reply|a|a.md"]);
+    turns(events);
+    expect(folds).toBe(1);
+    expect(itemsIn([...events, posted("q", "<!-- yoke:quiet -->\nRoutine?")], HOST).map((i) => i.key)).toEqual(["reply|a|a.md"]);
+  });
+  it("looks for a mention only in a message with an @, and not in its code", () => {
+    const split = vi.spyOn(String.prototype, "split");
+    try {
+      expect(authoredMentions("No one is named here.\n\nNor `here`.")).toEqual([]);
+      expect(split).not.toHaveBeenCalled();
+    } finally {
+      split.mockRestore();
+    }
+    expect(authoredMentions("Ask @Mark, not `@Ada`.")).toEqual(["mark"]);
   });
   // presence.rs reads the same cases, so Away texts exactly the posts this Mac announces.
   it.each(JSON.parse(readFileSync(new URL("../test-fixtures/unasked-posts.json", import.meta.url), "utf8")) as { name: string; text: string; notifies: boolean }[])(
@@ -53,7 +72,7 @@ it("a task's news is in sight on whatever page is open while Yoke is in front, a
   vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
   const news = { title: "Done: task-ab1 Ship it · Proj", body: "You're on its Informed list." };
   const said = ["Done: task-ab1 Ship it · Proj: You're on its Informed list."];
-  const toasted = [...said, { lines: true }];
+  const toasted = [...said, { lines: true, plain: true }];
   const tell = () => {
     for (const f of [call, showNotice, toast]) f.mockClear();
     tellAboutTask("p", news.title, news.body);
@@ -122,7 +141,7 @@ it("news told only by banner while Yoke was in the background is said in the win
   listeners.get("w:focus")!();
   // One under another, never one run-on paragraph.
   const both = "Done: task-ab1 Ship it · Proj\nBlocked: task-cd2 Test it · Proj: You're on its Informed list.\n2 tasks changed · Proj:\nBlocked: task-ef3 Fix it\nDone: task-gh4 Tag it";
-  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both, { lines: true }]]]);
+  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both, { lines: true, plain: true }]]]);
   // Said once.
   listeners.get("visibilitychange")!();
   expect(showNotice).toHaveBeenCalledTimes(1);
@@ -141,7 +160,7 @@ it("a mention in a project not on screen is a notice in the window while Yoke is
   noteThread("q", [], HOST);
   for (const f of [call, toast]) f.mockClear();
   noteThread("q", [said("a", "@Mark can you check the copy?")], HOST);
-  expect(toast.mock.calls).toEqual([["Sam mentioned you in Site: @Mark can you check the copy?"]]);
+  expect(toast.mock.calls).toEqual([["Sam mentioned you in Site: @Mark can you check the copy?", { plain: true }]]);
   expect(call.mock.calls.filter((c: unknown[]) => c[0] === "notify")).toEqual([]);
   // In the project's chat it is in sight already: no notice.
   state.selected = "q";

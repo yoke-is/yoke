@@ -130,6 +130,22 @@ fn script(target: &Target, body: &str) -> String {
 fn with_kitchen(kitchen: &str, script: &str) -> String {
     format!("yoke_kitchen={}\n{script}", sh_quote(kitchen))
 }
+/// Writes the idle check and backlog drain (`keep_busy`) to the worker and adds them to its swarm
+/// `engine`, so an idle agent there gets work while the board has some. False when that didn't
+/// work.
+fn keep_busy(remote: &impl Remote, target: &Target, engine: &str) -> bool {
+    let line =
+        crate::keep_busy::keep_line(&target.folder, crate::bridge::CHIEF_OF_STAFF, Some(engine));
+    // The checks run later in shells of their own, so install keeps the kitchen's path for them.
+    let body = format!(
+        "YOKE_KITCHEN=\"${{yoke_kitchen-}}\"\n{}{line} </dev/null",
+        crate::keep_busy::install()
+    );
+    remote
+        .run(&script(target, &body), Duration::from_secs(60))
+        .is_ok_and(|out| out.success())
+}
+
 #[cfg(test)]
 fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
     inspect_with(remote, target, &|_| false)
@@ -613,6 +629,27 @@ fn cleanup_detail(b: &KitchenBridge, target: &Target) -> Option<&'static str> {
         Err(_) => Some("Worker cleanup history couldn't be read. Existing agents were kept."),
     }
 }
+/// Forgets the project a disconnected connection made, as [`crate::project_forget`] does for any
+/// removal that doesn't ask. True when it is kept instead, because its Library has items that
+/// only Remove, which asks first, deletes.
+fn forget_created(b: &KitchenBridge, c: &Connection) -> Result<bool> {
+    if !c.created_project
+        || !b
+            .store()
+            .load_projects()?
+            .unwrap_or_default()
+            .iter()
+            .any(|p| p.id == c.project)
+    {
+        return Ok(false);
+    }
+    if crate::project_forget::library_held(b, &c.project)? {
+        return Ok(true);
+    }
+    crate::project_forget::remove_unasked(b, &c.project)?;
+    Ok(false)
+}
+
 fn clear_cleanup(b: &KitchenBridge, target: &Target) -> Result<()> {
     let mut entries = cleanup_entries(b)?;
     let key = target.key();
@@ -919,6 +956,8 @@ fn read_receipt(b: &KitchenBridge, target: &Target, attempt: &str) -> Result<Rec
     })
 }
 fn suspend_engine(b: &KitchenBridge, target: &Target, id: &str) -> bool {
+    // One suspended on purpose stays down even if its Mac then restarts.
+    crate::kitchen_revive::forget(b.store().dir(), &target.host, id);
     let body = format!("kitchen --kitchen-id {} suspend </dev/null", sh_quote(id));
     b.worker_script(
         &target.host,
@@ -1307,6 +1346,22 @@ fn list_folders(remote: &dyn Remote, path: &str) -> Result<Folders> {
     Ok(Folders { path, folders })
 }
 
+/// `act`, then `close` each project a Disconnect forgot: one its setup made, which may have been
+/// shared since, so its room is closed as Remove closes it.
+pub fn act_closing(
+    b: Arc<KitchenBridge>,
+    stop: Arc<crate::stop::Stop>,
+    target: Target,
+    action: Action,
+    close: impl FnMut(String),
+) -> Result<Check> {
+    let run = || act(Arc::clone(&b), stop, target, action);
+    if !matches!(action, Action::Disconnect) {
+        return run();
+    }
+    crate::closing_dropped(&b, run, close)
+}
+
 pub fn act(
     b: Arc<KitchenBridge>,
     stop: Arc<crate::stop::Stop>,
@@ -1688,7 +1743,7 @@ pub fn act(
                     });
                     if let Err(error) = save(&b, &all) {
                         if created {
-                            let _ = b.store().remove_project(&p.id);
+                            let _ = crate::project_forget::remove_unasked(&b, &p.id);
                         }
                         return Err(error);
                     }
@@ -1743,6 +1798,9 @@ pub fn act(
                 new_engine.armed = false;
                 check.phase = "running";
                 check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
+                if !keep_busy(&remote, &target, &engine.id) {
+                    check.detail.push_str(" Its idle check and backlog drain couldn't be added: press Start again to add them.");
+                }
                 check.project = Some(project.id);
                 Ok(check)
             })();
@@ -1872,15 +1930,7 @@ pub fn act(
                 }
             }
             clear_cleanup(&b, &target)?;
-            if c.created_project
-                && b.store()
-                    .load_projects()?
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|p| p.id == c.project)
-            {
-                b.store().remove_project(&c.project)?;
-            }
+            let kept = forget_created(&b, c)?;
             all.remove(i);
             save(&b, &all)?;
             Ok(Check {
@@ -1892,7 +1942,11 @@ pub fn act(
                 phase: "blocked",
                 tools: vec![],
                 free_gb: 0.0,
-                detail: "Worker disconnected. Installed tools and project files were kept.".into(),
+                detail: if kept {
+                    "Worker disconnected. Installed tools and project files were kept, and so was its project, whose Library has items: remove it from the sidebar to delete them.".into()
+                } else {
+                    "Worker disconnected. Installed tools and project files were kept.".into()
+                },
                 code: None,
                 url: None,
                 project: None,
@@ -3790,7 +3844,7 @@ printf '%s\n' "$!" > "$1/helper""#,
         let log = dir.path().join("worker.actions");
         let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
         let kitchens=serde_json::json!({"kitchens":[{"id":"i1","name":"chef","cwd":target.folder,"running":true}]}).to_string();
-        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
+        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nschedule) [ \"$2\" = ls ] && echo '[]'; printf '%s\\n' \"$*\" >> {log}.schedules ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
         std::fs::write(dir.path().join("kitchen"), body).unwrap();
         let bin = dir.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -3813,6 +3867,28 @@ printf '%s\n' "$!" > "$1/helper""#,
         .unwrap();
         assert_eq!(check.phase, "running");
         assert!(marker.exists());
+        // The new worker's swarm gets the idle check and backlog drain.
+        assert!(
+            !check.detail.contains("couldn't be added"),
+            "{}",
+            check.detail
+        );
+        let schedules = std::fs::read_to_string(format!("{}.schedules", log.display())).unwrap();
+        let adds: Vec<&str> = schedules
+            .lines()
+            .filter(|l| l.starts_with("schedule add"))
+            .collect();
+        assert_eq!(adds.len(), 2, "{schedules}");
+        // Each runs its script, written to the worker, in the swarm it was added to.
+        let home = dir.path().display();
+        assert_eq!(
+            adds,
+            [
+                format!("schedule add idle-check --every 5m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/idle-check.sh\" i1", target.folder),
+                format!("schedule add backlog-drain --every 30m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/backlog-drain.sh\" i1", target.folder),
+            ]
+        );
+        assert!(dir.path().join(".yoke/keep-busy/idle-check.sh").exists());
         let status_text = std::fs::read_to_string(dir.path().join("kitchen")).unwrap();
         let held = status_text.replace(
             "\"state\":\"idle\"",
@@ -3852,7 +3928,14 @@ printf '%s\n' "$!" > "$1/helper""#,
                 .count(),
             1
         );
-        act(Arc::clone(&bridge), stop, target, Action::Disconnect).unwrap();
+        let mut closed = Vec::new();
+        let close = |id| closed.push(id);
+        act_closing(Arc::clone(&bridge), stop, target, Action::Disconnect, close).unwrap();
+        assert_eq!(
+            closed,
+            [made[0].id.clone()],
+            "the project its setup made is closed"
+        );
         assert!(!marker.exists());
         assert!(load(&bridge).unwrap().is_empty());
         assert!(folder.is_dir());
@@ -4854,6 +4937,72 @@ echo wrong-kitchen >> {}
         assert_eq!(kept.len(), 1, "one set-aside copy of {name}");
         std::fs::read(kept[0].path()).unwrap()
     }
+    #[test]
+    fn disconnecting_forgets_the_project_it_made_as_remove_would_unless_its_library_has_items() {
+        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed};
+        let rig = crate::bridge::tests::Rig::new();
+        let b = &rig.bridge;
+        let made = b
+            .store()
+            .add_project(
+                "Made",
+                "/Users/test/made",
+                KitchenRef {
+                    host: "worker.local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        let mine = b
+            .store()
+            .add_project(
+                "Mine",
+                "/Users/test/mine",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        let connection = |project: &str, created_project: bool| Connection {
+            host: "worker.local".into(),
+            folder: "/Users/test/made".into(),
+            project: project.into(),
+            cook: "c".into(),
+            kitchen: "k".into(),
+            created_project,
+            created_engine: true,
+        };
+        seed(b, &made.id, false);
+        seed(b, &mine.id, false);
+        // A project the person had before the connection is never forgotten with it.
+        assert!(!forget_created(b, &connection(&mine.id, false)).unwrap());
+        assert_kept(b, &mine.id, false);
+        assert!(!forget_created(b, &connection(&made.id, true)).unwrap());
+        assert!(b.store().get_project(&made.id).is_err());
+        assert_forgotten(b, &made.id);
+        assert_kept(b, &mine.id, false);
+        // It is on the worker's Mac, which Deploy can't publish from, so no preview of it waits
+        // to be taken down.
+        assert!(b.store().pending_preview_cleanup().unwrap().is_empty());
+
+        let held = b
+            .store()
+            .add_project(
+                "Held",
+                "/Users/test/held",
+                KitchenRef {
+                    host: "worker.local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        seed(b, &held.id, true);
+        assert!(forget_created(b, &connection(&held.id, true)).unwrap());
+        assert!(b.store().get_project(&held.id).is_ok());
+        assert_kept(b, &held.id, true);
+    }
+
     #[test]
     fn repairing_history_keeps_the_bytes_owns_no_engine_and_keeps_every_cleanup_pending() {
         let rig = crate::bridge::tests::Rig::new();

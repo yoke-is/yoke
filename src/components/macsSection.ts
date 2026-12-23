@@ -5,7 +5,7 @@ import { button, h } from "../dom";
 import { macsFrom, type KitchenCard, type MacLine } from "../kitchensLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { busy, machineLine, type Action, type Machine, type MachineRows } from "../machinesLogic";
-import { workerSetup, workerSetupShown } from "./workerSetup";
+import { workerSetup, workerSetupShown, type AddOnMac } from "./workerSetup";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -76,7 +76,7 @@ function line(m: MacLine, row: Row, available: boolean, act: (a: Action, host: s
   let control: HTMLButtonElement | null = null;
   if (pairing.action) {
     const kind = pairing.action.kind;
-    control = button(pairing.action.label, () => act(kind, m.host), `btn ${CONTROL[kind]}`);
+    control = button(pairing.action.label, () => act(kind, m.host), `btn ${kind === "unpair" ? "danger " : ""}${CONTROL[kind]}`);
     control.disabled = row.pending;
   }
   return h(
@@ -93,10 +93,10 @@ function line(m: MacLine, row: Row, available: boolean, act: (a: Action, host: s
 }
 
 /** The section, and a stop for its reads (Settings calls it when it closes). */
-export function macsSection(call: Call, records?: MacRecords): { element: HTMLElement; stop: () => void } {
+export function macsSection(call: Call, records?: MacRecords, addOnMac?: AddOnMac): { element: HTMLElement; stop: () => void } {
   const list = h("ul", { class: "macs" });
   let adding = false;
-  const steps = h("div", { id: "mac-setup" }, workerSetup());
+  const steps = h("div", { id: "mac-setup" }, workerSetup(addOnMac));
   steps.hidden = true;
   const add = button("Add a Mac", () => {
     adding = !adding;

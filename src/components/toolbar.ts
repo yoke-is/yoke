@@ -1,4 +1,5 @@
 import { availabilityControl } from "./availability";
+import { roleLabel } from "../directoryLogic";
 import { boardFilters } from "../board";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
@@ -11,8 +12,6 @@ import { icon, type Icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { needsYouTasks } from "./needsYouTasks";
-import { needsYouCount } from "./needsYouCount";
-import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { inviteOffer } from "./inviteOffer";
@@ -79,13 +78,12 @@ export function toolbar(): HTMLElement {
       open: (m) => togglePersonPanel(p, memberAuthor(m)),
       pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
     }),
-    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${state.joined ? `${onServer(p.id) ? "You're" : " · you're"} ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
+    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${state.joined ? `${onServer(p.id) ? "You're" : " · you're"} ${state.joined.name}${state.joined.access ? `, ${roleLabel(state.joined.access)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availability(),
     can.invite ? h("span", { class: "bar-acts" },
       action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", !can.addAgents ? "The project host adds agents in Yoke for Mac." : browserGuest ? "Add agents from Yoke for Mac." : undefined),
     ) : null,
-    browserGuest ? null : withStop(),
   );
   return bar;
 }
@@ -158,12 +156,12 @@ function crumbNav(crumbs: Crumb[]): HTMLElement {
   return h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" }, ...parts);
 }
 
-/** The bar of a top-level page: its breadcrumb, then Here/Away and the emergency Stop on the right. */
+/** The bar of a top-level page: its breadcrumb, then Here/Away on the right. */
 function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
-  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability, browserGuest ? null : withStop());
+  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability);
 }
 
-/** On the People page, Invite people at the top right, beside Here/Away and Stop. */
+/** On the People page, Invite people at the top right, beside Here/Away. */
 function peopleInvite(): HTMLElement | null {
   const p = selectedProject();
   const offer = state.mode.kind === "people" && p ? inviteOffer(p) : null;
@@ -201,23 +199,18 @@ export function buildBar(p: Project): HTMLElement {
     return withContext(withShortcut(b, key), controlContext(says, p));
   };
   const board = tab("Board", summary ? `Board, ${summary}` : "Board", `Show this project's task board${summary ? ` (${summary})` : ""}`, "board");
-  // Red counts only the tasks a person must act on, as its own button after Board that opens
-  // the Inbox, which lists them; otherwise amber counts tasks waiting on work.
+  // Amber counts tasks waiting on work. Tasks a person must act on get no count here: the Inbox
+  // lists them, and the tab's label still says how many.
   if (blocked && !needs) board.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
   const seg = h("div", { class: "sub-seg build-views", role: "group", "aria-label": "Build views" }, tab("Chat", "Chat", `Show the chat with ${conciergeName(p)}`, "chat"), board);
   // Board's filters sit to the right of its tab, so no filter row is open over the lanes.
-  return h("div", { class: "sub-bar build-bar" }, seg, needs ? needsYouCount(needs, p.id) : null, view === "board" ? boardFilters(p.id) : null);
+  return h("div", { class: "sub-bar build-bar" }, seg, view === "board" ? boardFilters(p.id) : null);
 }
 
 /** Puts Build's bar at the top of a project's Chat or Board; every other main is left as it is. */
 export function withBuildBar(main: HTMLElement, p: Project | undefined): HTMLElement {
   if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) main.prepend(buildBar(p));
   return main;
-}
-
-function withStop(): HTMLElement | null {
-  const b = stopButton();
-  return b && withShortcut(b, "emergency-stop");
 }
 
 /** The Concierge's own agent icon, in the colour of its agents-panel row (its task bead included); a plain gray dot until its status is known. */

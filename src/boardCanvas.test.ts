@@ -408,7 +408,7 @@ describe("a card's added canvases", () => {
     await vi.waitFor(() => expect(el.querySelector(".canvas-thumb img")).not.toBeNull());
     scenes["t-1/c1"] = new Error("permission denied");
     el.querySelector<HTMLElement>(".canvas-thumb")!.click();
-    await vi.waitFor(() => expect(el.querySelector(".canvas-panel")?.textContent).toContain("Couldn't open this canvas: permission denied"));
+    await vi.waitFor(() => expect(el.querySelector(".canvas-panel")?.textContent).toContain("Couldn't open this canvas: something went wrong. Try again"));
     expect(editor.mounts).toHaveLength(0);
   });
 
@@ -435,7 +435,7 @@ describe("a card's added canvases", () => {
     failSave = "disk full";
     editor.mounts[0].onChange({ text: "drawn", empty: false });
     el.querySelector<HTMLElement>(".canvas-panel button.close")!.click();
-    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Couldn't save: disk full"));
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Couldn't save: something went wrong. Try again"));
     expect(editor.mounts[0].destroyed).toBe(false);
     expect(el.querySelector(".drawer")).not.toBeNull();
     const discard = el.querySelector<HTMLElement>(".canvas-panel button.discard")!;
@@ -559,7 +559,7 @@ describe("Send to agents", () => {
     const el = await openCard("t-1");
     await openAdded(el, "c1");
     sendButton(el).click();
-    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toBe("Couldn't send it: there's nothing on it. Draw something first"));
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toBe("Couldn't send it: there's nothing on it. Draw something first."));
     expect(sends()).toHaveLength(0);
     expect(tell).not.toHaveBeenCalled();
   });

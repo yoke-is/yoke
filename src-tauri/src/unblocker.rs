@@ -173,7 +173,9 @@ implementation agents that are idle with no active ticket, queue, pause or block
 reviewers, the Concierge and the improver on their existing duties. Exclude epics, tasks with an
 open child, assigned work, retros, explicit blockers, needs-you, one-reading (on the task or any bead above it), discussion
 and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
-agent with bd --actor <cook> update <id> --claim. Queue one specific task, and record the assignment in
+agent with bd --actor <cook> update <id> --claim.
+Before each claim, run bd dolt pull --remote origin if `bd dolt remote list` shows origin; while that fails, claim nothing.
+Queue one specific task, and record the assignment in
 a Sweep: comment after confirmed queuing. If
 queueing is conclusively rejected, release only your still-unmodified claim. If delivery is
 ambiguous, check live state before retrying or releasing. Stop if authorization, project
@@ -470,7 +472,7 @@ impl Port for LivePort<'_> {
             .map_err(BridgeError::Invalid)
     }
     fn tasks(&self, p: &Project) -> Result<Vec<Bead>> {
-        beads::list(&self.live.bridge, p)
+        beads::recent(&self.live.bridge, p, beads::READ_TIMEOUT)
     }
     fn sweep_enabled(&self, project: &str) -> Result<bool> {
         let bridge = &self.live.bridge;
@@ -1029,7 +1031,11 @@ mod tests {
         step(&port, &mut state, &p, 100 + SWEEP_INTERVAL - 1).unwrap();
         assert_eq!(port.assignment_checks.get(), 1);
         step(&port, &mut state, &p, 100 + SWEEP_INTERVAL).unwrap();
-        assert!(port.sent.borrow()[0].1.contains("Claim atomically"));
+        let text = port.sent.borrow()[0].1.clone();
+        assert!(text.contains("Claim atomically"));
+        assert!(text.contains(
+            "Before each claim, run bd dolt pull --remote origin if `bd dolt remote list` shows origin; while that fails, claim nothing."
+        ));
 
         port.sweep.set(false);
         step(&port, &mut state, &p, 101 + SWEEP_INTERVAL).unwrap();
@@ -1721,6 +1727,31 @@ mod roundtrip_tests {
         assert!(!calls.contains("the human cancelled"));
         assert!(calls.contains("cancelled automatically"));
         assert!(calls.contains("not a message or approval from the host"));
+    }
+
+    #[test]
+    fn a_review_doesnt_start_a_bead_list_after_others_writes() {
+        use crate::bridge::tests::{embedded_project, lists_run, shown};
+        let (mut rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        shown(&rig, &p).unwrap();
+        std::fs::write(&manifest, "root-2").unwrap();
+        let blank = tempfile::tempdir().unwrap();
+        let empty = KitchenBridge::open_unresolved(store::Store::new(blank.path().into()));
+        let bridge = Arc::new(std::mem::replace(&mut rig.bridge, empty));
+        let dir = bridge.store().dir().to_path_buf();
+        let controller = Controller::new(
+            Arc::clone(&bridge),
+            Arc::new(crate::chat::Threads::new(&dir)),
+            Arc::new(guest::Guest::new(dir.clone())),
+            Arc::new(stop::Stop::load(&dir)),
+        )
+        .unwrap();
+        let port = LivePort {
+            live: &controller.live,
+            generation: 0,
+        };
+        assert_eq!(port.tasks(&p).unwrap().len(), 1);
+        assert_eq!(lists_run(&rig), 1);
     }
 
     /// A review of `project` dispatched now by the controller's current generation and policy.

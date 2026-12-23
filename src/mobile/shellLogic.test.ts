@@ -42,12 +42,12 @@ describe("the phone shell", () => {
     });
   });
 
-  it("says when the Mac's owner deleted this phone's room, and what to do", () => {
+  it("says when the Mac's owner deleted this phone's pairing, and what to do", () => {
     const link = { kind: "deleted", mac: "imac" } as const;
-    expect(linkLine(link)).toBe("Room deleted on imac");
+    expect(linkLine(link)).toBe("Pairing deleted on imac");
     expect(emptyState("projects", link)).toEqual({
-      title: "imac's room was deleted",
-      body: "This phone's room on the Mac was deleted, so it won't reconnect. In Settings, unpair, then pair again from Yoke on your Mac.",
+      title: "imac's pairing was deleted",
+      body: "This phone's pairing with the Mac was deleted, so it won't reconnect. In Settings, unpair, then pair again from Yoke on your Mac.",
     });
   });
 
@@ -108,8 +108,8 @@ describe("the phone shell", () => {
   });
 });
 
-it("explains incompatible room versions instead of claiming connectivity or empty projects", () => {
+it("explains incompatible pairing versions instead of claiming connectivity or empty projects", () => {
   const link = { kind: "incompatible", mac: "imac" } as const;
   expect(linkLine(link)).toBe("Update Yoke to connect to imac");
-  expect(emptyState("projects", link)).toEqual({ title: "Update Yoke on both devices", body: "This room uses a different message version. Update Yoke on this phone and imac, then reconnect." });
+  expect(emptyState("projects", link)).toEqual({ title: "Update Yoke on both devices", body: "This pairing uses a different message version. Update Yoke on this phone and imac, then reconnect." });
 });

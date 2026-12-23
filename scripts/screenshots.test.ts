@@ -244,8 +244,9 @@ function scenePages(reloads: ("no" | "breaks" | "quiet" | "hash")[], { lateListe
 
 describe("captureScene", () => {
   let said: ReturnType<typeof vi.spyOn>;
-  beforeEach(() => { said = vi.spyOn(console, "error").mockImplementation(() => {}); });
-  afterEach(() => { said.mockRestore(); });
+  // Not in GitHub Actions unless a test says so: these made-up scenes must not warn on a real run.
+  beforeEach(() => { vi.stubEnv("GITHUB_ACTIONS", ""); said = vi.spyOn(console, "error").mockImplementation(() => {}); });
+  afterEach(() => { vi.unstubAllEnvs(); said.mockRestore(); });
 
   it("takes a scene again from a fresh page when the page navigated while it ran", async () => {
     const { captureScene } = await import("./screenshots/release-features.mjs");
@@ -293,6 +294,69 @@ describe("captureScene", () => {
     expect(said.mock.calls.flat().join("\n")).toMatch(/redraw: the page redrew what frame\(\) marked; give this scene a stable selector/);
   });
 
+  it("takes a scene again when a redraw took a control away as it was measured, and fails when it is missing both times", async () => {
+    const { captureScene, measured, sceneClip } = await import("./screenshots/release-features.mjs");
+    const still = { query: "", steps: [], run: async () => ({ selector: ".card" }) };
+    const pages = (sized: (n: number) => boolean) => {
+      let n = 0;
+      return async () => {
+        const at = n++;
+        const card = { boundingBox: async () => (sized(at) ? { x: 0, y: 0, width: 100, height: 50 } : null), waitFor: async () => {} };
+        return { n: at, on: () => {}, url: () => "", evaluate: async () => false, viewportSize: () => ({ width: 1280, height: 860 }), locator: () => ({ first: () => card }), context: () => ({ close: async () => {} }) };
+      };
+    };
+    const shot = async (page: { n: number }, id: string, selector: string, pad: number) => { await sceneClip(page as never, id, selector, pad); return page.n; };
+    const flaky: string[] = [];
+    await expect(captureScene("card", still, pages((n) => n > 0), shot, flaky)).resolves.toBe(1);
+    expect(flaky).toEqual(["card: something in it had no size when it was measured (Nothing to capture for card)"]);
+    await expect(captureScene("card", still, pages(() => false), shot)).rejects.toThrow(/^Scene card: Nothing to capture for card$/);
+    let runs = 0;
+    const scrolls = { ...still, run: async () => { if (!runs++) throw Error("locator.scrollIntoViewIfNeeded: Element is not attached to the DOM"); return { selector: ".card" }; } };
+    await expect(captureScene("card", scrolls, pages(() => true), shot)).resolves.toBe(1);
+    // One of its steps' controls, rather than what the picture frames.
+    const step = async (page: { n: number }) => {
+      const control = { evaluate: async () => (page.n > 0 ? { x: 10, y: 10, width: 20, height: 20 } : null) };
+      await measured({ locator: () => ({ all: async () => [control] }) } as never, [{ text: "Press it.", at: ".go" }] as never, { x: 0, y: 0, width: 100, height: 100 });
+      return page.n;
+    };
+    await expect(captureScene("card", still, pages(() => true), step)).resolves.toBe(1);
+  });
+
+  it("measures again when a redraw took something away meanwhile, for a while, and not when frame()'s mark is gone", async () => {
+    const { framed } = await import("./screenshots/release-features.mjs");
+    const sized = { x: 10, y: 10, width: 20, height: 20 };
+    /** A page whose frame and control each show the next of `frames` and `controls`, then the last one again. */
+    const page = (frames: (typeof sized | null | Error)[], controls: (typeof sized | null | Error)[], marks = 1) => {
+      let f = 0, c = 0;
+      const next = <T>(from: (T | Error)[], at: number) => {
+        const found = from[Math.min(at, from.length - 1)];
+        if (found instanceof Error) throw found;
+        return found;
+      };
+      const locator = (at: string) => ({
+        first: () => ({ boundingBox: async () => next(frames, f++) }),
+        all: async () => (at === ".go" ? [{ evaluate: async () => next(controls, c++) }] : []),
+        count: async () => marks,
+      });
+      return { measures: () => f, evaluate: async () => {}, viewportSize: () => ({ width: 160, height: 90 }), locator };
+    };
+    const steps = [{ text: "Press it.", at: ".go" }];
+    const run = (p: ReturnType<typeof page>, selector = ".card", forMs = 5000) => framed(p as never, "card", selector, 0, steps as never, forMs);
+
+    const redrawn = page([sized, null, sized], [null, sized]);
+    expect((await run(redrawn)).steps).toEqual([{ text: "Press it.", x: 50, y: 50 }]);
+    expect(redrawn.measures()).toBe(3);
+
+    const gone = Error("locator.evaluate: Element is not attached to the DOM");
+    expect((await run(page([gone, sized], [gone, sized]))).steps).toEqual([{ text: "Press it.", x: 50, y: 50 }]);
+    await expect(run(page([Error("Target closed"), sized], [sized]))).rejects.toThrow(/^Target closed$/);
+
+    await expect(run(page([sized], [null]), ".card", 120)).rejects.toThrow(/^Nothing in the picture for "Press it\."/);
+    const unmarked = page([null], [sized], 0);
+    await expect(run(unmarked, "[data-release-frame]")).rejects.toThrow(/^Nothing to capture for card$/);
+    expect(unmarked.measures()).toBe(1);
+  });
+
   it("says once that the page navigated when a quiet reload spoils both tries", async () => {
     const { captureScene } = await import("./screenshots/release-features.mjs");
     const { open, scene, shoot } = scenePages(["quiet", "quiet"]);
@@ -314,11 +378,76 @@ describe("captureScene", () => {
     expect(opens).toBe(1);
   });
 
-  it("fails a scene whose control is really missing without trying again", async () => {
+  it("fails without trying again on an error that isn't a timeout", async () => {
     const { captureScene } = await import("./screenshots/release-features.mjs");
     const { open, shoot, opened } = scenePages(["no", "no"]);
-    const missing = { query: "", steps: [], run: async () => { throw Error("Timeout waiting for .gone"); } };
-    await expect(captureScene("gone", missing, open, shoot)).rejects.toThrow(/^Scene gone: Timeout waiting for \.gone$/);
+    const missing = { query: "", steps: [], run: async () => { throw Error("No task to open"); } };
+    await expect(captureScene("gone", missing, open, shoot)).rejects.toThrow(/^Scene gone: No task to open$/);
+    expect(opened).toHaveLength(1);
+  });
+
+  /** Made-up scenes: `slow` times out on its first page (`at` the step ready() waits for, or in the scene), `broken` on both. */
+  async function timeouts(at: "scene" | "step") {
+    const { errors } = await import("playwright-core");
+    const { open: plain, shoot, opened, closed } = scenePages(["no", "no", "no", "no"]);
+    const late = () => { throw new errors.TimeoutError("locator.waitFor: Timeout 15000ms exceeded.\nCall log:"); };
+    const open = async (query: string) => {
+      const page = await plain(query);
+      const fails = query === "broken" || (query === "slow" && opened.filter((q) => q === "slow").length === 1);
+      return { ...page, late: () => { if (fails && at === "scene") late(); }, locator: (s: string) => ({ count: async () => 1, first: () => ({ waitFor: async () => { if (fails && at === "step" && s === ".pick") late(); } }) }) };
+    };
+    const scene = (query: string) => ({ query, steps: [{ text: "Pick", at: ".pick" }], run: async ({ page }: { page: { late: () => void } }) => { page.late(); return { selector: ".window" }; } });
+    return { scenes: { fine: scene("fine"), slow: scene("slow"), broken: scene("broken") }, open, shoot, opened, closed };
+  }
+
+  it.each(["scene", "step"] as const)("takes a scene again when a wait timed out in the %s, and names it at the end", async (at) => {
+    const { captureScenes } = await import("./screenshots/release-features.mjs");
+    const { scenes, open, shoot, opened, closed } = await timeouts(at);
+    await expect(captureScenes(["slow", "fine"], scenes, open, shoot)).resolves.toEqual([{ id: "slow", page: 1 }, { id: "fine", page: 2 }]);
+    expect(opened).toEqual(["slow", "slow", "fine"]);
+    expect(closed).toEqual([0, 1, 2]);
+    const summary = said.mock.calls.at(-1)?.[0];
+    expect(summary).toMatch(/^Passed only on the second try, so still worth fixing \(1\):\n  slow: timed out \(.*Timeout 15000ms exceeded\.\)$/);
+  });
+
+  it("fails the run on a scene's second timeout, and still names the one that passed on its second try", async () => {
+    const { captureScenes } = await import("./screenshots/release-features.mjs");
+    const { scenes, open, shoot, opened } = await timeouts("scene");
+    await expect(captureScenes(["slow", "broken", "fine"], scenes, open, shoot)).rejects.toThrow(/^Scene broken: locator\.waitFor: Timeout 15000ms exceeded/);
+    expect(opened).toEqual(["slow", "slow", "broken", "broken"]);
+    expect(said.mock.calls.at(-1)?.[0]).toMatch(/^Passed only on the second try.*\(1\):\n  slow: /);
+    expect(said.mock.calls.at(-1)?.[0]).not.toContain("broken");
+  });
+
+  it("warns on the GitHub run for each scene that needed its second try, as one command whatever the error says", async () => {
+    const { captureScenes } = await import("./screenshots/release-features.mjs");
+    const { errors } = await import("playwright-core");
+    const { open, shoot } = scenePages(["no", "no", "no", "no"]);
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      let tries = 0;
+      // Every first try of a run times out.
+      const slow = { query: "", steps: [], run: async () => {
+        if (tries++ % 2 === 0) throw new errors.TimeoutError("100% late\r::error::made up\nCall log:");
+        return { selector: ".window" };
+      } };
+      await captureScenes(["slow"], { slow }, open, shoot);
+      expect(logged).not.toHaveBeenCalled();
+      vi.stubEnv("GITHUB_ACTIONS", "true");
+      await captureScenes(["slow"], { slow }, open, shoot);
+      expect(logged.mock.calls).toEqual([["::warning title=Release scene passed only on its second try::slow: timed out (100%25 late%0D::error::made up)"]]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("takes a scene again when its page timed out opening", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { errors } = await import("playwright-core");
+    const { open: plain, scene, shoot, opened } = scenePages(["no"]);
+    let opens = 0;
+    const open = async (query: string) => { if (!opens++) throw new errors.TimeoutError("page.goto: Timeout 15000ms exceeded."); return plain(query); };
+    await expect(captureScene("late", scene, open, shoot)).resolves.toEqual({ id: "late", page: 0 });
     expect(opened).toHaveLength(1);
   });
 });
