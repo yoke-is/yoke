@@ -239,7 +239,7 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
     })));
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
-  if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p)));
+  if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p, closeDialog)));
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
   if (open.kind === "mac-agents") return (botsEl ??= modal(isRemoteAgent(p) ? `Add agents on ${p.name}` : `Add agents to ${p.name} on ${p.kitchen.host}`, addAgentForm(p, open.part)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));

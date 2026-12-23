@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalText, auditRows, brokenText, linkText, type AuditEntry } from "./auditLogic";
+import { approvalText, auditMarkdown, auditRows, brokenText, linkedMessage, linkText, type AuditEntry } from "./auditLogic";
 
 const entry = (over: Partial<AuditEntry>): AuditEntry => ({
   id: "e", at: 1, project: "p", kind: "message", action: "DROdio asked dragon in p", actor: { name: "DROdio", kind: "person" },
@@ -37,6 +37,35 @@ describe("audit log rows", () => {
     expect(approvalText(undefined)).toBe("");
     expect(auditRows({ broken_at: null, entries: [entry({})] })[0].terms).toBe("");
     expect(linkText("reaction:r1:message|m1")).toBe("Reaction r1:message|m1");
+  });
+
+  it("leaves out the project's own id, which older entries end in, and names another project", () => {
+    const other = "01M9HVYV5NYG2WAZ2W2D2HCSFW";
+    const said = (action: string, kind = "message") => auditRows({ broken_at: null, entries: [entry({ action, kind })] }, (id) => (id === other ? "Dragon Swarm" : undefined))[0].action;
+    expect(said("DROdio asked dragon in p")).toBe("DROdio asked dragon");
+    expect(said(`DROdio asked Dragon in ${other}`)).toBe("DROdio asked Dragon in Dragon Swarm");
+    expect(said("DROdio asked Dragon in 01M9HVYV5NYG2WAZ2W2D2HCSFX")).toBe("DROdio asked Dragon");
+    expect(said("DROdio denied dragon in p", "denial")).toBe("DROdio denied dragon in p");
+    expect(said("DROdio asked dragon in haste")).toBe("DROdio asked dragon in haste");
+  });
+
+  it("knows the message each link is about", () => {
+    expect(linkedMessage("message:m1")).toEqual({ id: "m1" });
+    expect(linkedMessage("agent:c1")).toEqual({ id: "c1", agents: true });
+    expect(linkedMessage("posted:p1")).toEqual({ id: "p1", posted: true });
+    expect(linkedMessage("reaction:r1:reply|m1|m1.md")).toEqual({ id: "m1" });
+    expect(linkedMessage("reaction:r1:posted|p1")).toEqual({ id: "p1", posted: true });
+    expect(linkedMessage("account:a1")).toBeNull();
+    expect(linkedMessage(undefined)).toBeNull();
+  });
+
+  it("writes a Markdown file a name can't break out of, and says when the log doesn't check out", () => {
+    const log = { broken_at: 0, entries: [entry({ at: Date.UTC(2026, 11, 22), actor: { name: "Me*an [x](http://e)\n# Hi", kind: "person" }, approval: { mode: "approved_by" as const, name: "DROdio" }, link: "message:m1" })] };
+    const text = auditMarkdown("Yoke_1", log, auditRows(log), () => "#Launch", 0);
+    expect(text).toContain("# Audit log for Yoke\\_1\n");
+    expect(text).toContain("1 entry, newest first.");
+    expect(text).toContain("doesn't check out from entry 1 of 1");
+    expect(text).toContain("**DROdio asked dragon**\n  By Me\\*an \\[x\\](http://e) \\# Hi · Approved by DROdio · \\#Launch · Message m1\n");
   });
 
   it("says where the log stops checking out", () => {

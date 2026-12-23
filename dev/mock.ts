@@ -30,6 +30,7 @@
 //   attach              the next message has a file and a screenshot attached
 //   attach=fail-once    the first drawing's attach fails, to show the retry
 //   audit=broken        the Audit log says its chain breaks at entry 4
+//   audit=long          the Audit log holds 250 older entries too, and its first message is in a channel, Launch
 //   autonomy-unreadable Settings can't read the saved autonomy instructions
 //   calm                HIDES every blocked agent from status, so a blocked agent looks gone
 //                       and can't be routed to or listed in @-menus
@@ -737,6 +738,8 @@ if (params.has("leads")) {
   jobStatus.set("engineering", { version: 1, blocked: 0, flag: "Ask a reviewer to take it", rules: [{ id: "r2", verdict: "exception", breaks: [{ bead: "yoke-7k2.7", title: "Merge the sample beads", assignee: "mock" }] }] });
 }
 const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEntries([...jobChanges].map(([k, v]) => [k, v.length])) });
+/** The message the Audit log's first entry is about: the first the host sent in `project`. */
+const auditedMessage = (project: string) => thread(project).find((e) => e.type === "sent")?.id ?? "01MOCKM1";
 /** Each project's channels, as `src-tauri/src/channels.rs` keeps them: the added ones and where each message was sent. */
 type MockChannel = { id: string; name: string; at: number; agents?: string[]; people?: string[] };
 const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string> }>();
@@ -1044,6 +1047,11 @@ const record = (id: string, e: ChatEvent) => {
   record(project, { type: "reply", id, at: Date.now() + 1, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text });
   return id;
 };
+// ?audit=long: the message its log's first entry is about.
+if (params.get("audit") === "long" && !thread("01SEEDLOCAL").length) {
+  record("01SEEDLOCAL", { type: "sent", id: "01MSGAUDITED", at: Date.now() - 50 * 60_000, text: "Draft the **launch post** for Tuesday.", to: "01SEEDLOCAL", label: "Concierge" } as ChatEvent);
+  channelStore.set("01SEEDLOCAL", { channels: [{ id: "launch", name: "Launch", at: 1 }], placed: { "01MSGAUDITED": "launch" } });
+}
 // ?dms: Priya's line in the chat, so her name is a pill whose card offers Message.
 // Launch is everyone's, Design is for Sam and Bo, and Hiring for Bo alone, so Sam isn't told of it.
 if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) {
@@ -2505,14 +2513,25 @@ mockIPC(async (cmd, args) => {
       const now = Date.now();
       const base = { project: a.id, credential: "unknown", retention: "keep", prev: "", accountable: "DROdio" };
       const minutesAgo = [40, 35, 25, 20, 5];
+      const long = params.get("audit") === "long";
       return {
         broken_at: params.get("audit") === "broken" ? 3 : null,
         entries: [
-          { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", action: "DROdio asked Concierge in Yoke", actor: { name: "DROdio", kind: "person" }, agent: "Concierge", agent_owner: { name: "DROdio" }, requester: "DROdio", approval: { mode: "not_required" }, link: "message:01MOCKM1" },
+          ...Array.from({ length: long ? 250 : 0 }, (_, i) => ({ ...base, id: `old${i}`, at: now - (400 - i) * 60_000, kind: "agent_message", action: "dragon wrote to Concierge", actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon", link: `agent:c${i}`, output: "sha256:0" })),
+          { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", action: "DROdio asked Concierge in Yoke", actor: { name: "DROdio", kind: "person" }, agent: "Concierge", agent_owner: { name: "DROdio" }, requester: "DROdio", approval: { mode: "not_required" }, link: `message:${auditedMessage(a.id)}` },
           ...gateEntries.map((e, i) => ({ ...base, ...e, id: `a${i + 2}`, at: now - minutesAgo[i] * 60_000 })),
         ],
       };
     }
+    case "audit_message": {
+      const entry = (args as { entry: string }).entry;
+      // The denied request was never sent on, so the chat has no copy of it.
+      if (entry === "a4" || entry === "a5") return "missing";
+      const sent = thread(a.id).find((e) => e.type === "sent" && e.id === auditedMessage(a.id)) as { text?: string } | undefined;
+      return { text: entry === "a1" ? sent?.text ?? "" : entry.startsWith("old") ? "The build is **green**. Ready for review." : "Can dragon draft the launch post?" };
+    }
+    case "audit_download":
+      return `${(args as { name: string }).name}.md`;
     case "bead_field_changes":
       return fieldLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "accountable_history":

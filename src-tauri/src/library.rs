@@ -1457,6 +1457,11 @@ pub fn save_json(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf> {
     save_copy(&mut text.as_bytes(), dir, &file_name(title), "json")
 }
 
+/// Save `text` in `dir` as a Markdown file named after `title`.
+pub fn save_markdown(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf> {
+    save_copy(&mut text.as_bytes(), dir, &file_name(title), "md")
+}
+
 /// Mark a file as downloaded, with the attribute and value format browsers write.
 #[cfg(target_os = "macos")]
 fn quarantine(path: &Path) -> io::Result<()> {

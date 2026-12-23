@@ -23,7 +23,7 @@
 //! happened in it.
 
 use crate::auth;
-use crate::chat::{Author, Event, Role};
+use crate::chat::{Author, Event, Role, Threads};
 use crate::owners;
 use crate::store::{read_json, Config};
 use serde::{Deserialize, Serialize};
@@ -394,6 +394,73 @@ pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
     Ok(Log { entries, broken_at })
 }
 
+/// The message an entry is about, as `words` found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Words {
+    /// Its words, with images by reference as the window's copy of a thread has them.
+    Text(String),
+    /// The person deleted it before any agent replied.
+    Deleted,
+    /// The thread doesn't have it: it was never sent on, or its line is gone.
+    Missing,
+}
+
+/// The words of the message `entry` of `project`'s log is about, from the project's thread. An
+/// entry about what an agent wrote gets the text with the hash it kept, so one of several replies
+/// to a message is never taken for another. Any other entry gets the person's message by its id.
+pub fn words(app_dir: &Path, threads: &Threads, project: &str, entry: &str) -> io::Result<Words> {
+    let log = read(app_dir, project)?;
+    let Some(entry) = log.entries.into_iter().find(|e| e.id == entry) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "That entry isn't in the log any more.",
+        ));
+    };
+    let link = entry.link.as_deref().unwrap_or("");
+    let (kind, id) = link.split_once(':').unwrap_or_default();
+    // A reaction names what it is on: `message|id`, `reply|id|file` or `posted|id`.
+    let on: Vec<&str> = match kind {
+        "reaction" => id
+            .split_once(':')
+            .map_or(Vec::new(), |(_, t)| t.split('|').collect()),
+        _ => Vec::new(),
+    };
+    let id = on.get(1).copied().unwrap_or(id);
+    if id.is_empty() {
+        return Ok(Words::Missing);
+    }
+    let is_it = |e: &Event| match (on.as_slice(), e) {
+        (["reply", _, f], Event::Reply { id: r, file, .. }) => r == id && file == f,
+        (["posted", _], Event::Posted { id: p, .. }) => p == id,
+        ([], e) if entry.output.is_some() => {
+            let f = from_event(e);
+            f.link == entry.link && f.output == entry.output
+        }
+        (["message", _] | [], Event::Sent { id: m, .. } | Event::Steered { id: m, .. }) => m == id,
+        _ => false,
+    };
+    let mut found = Words::Missing;
+    for (at, mut e) in threads.naming(project, id)? {
+        if matches!(&e, Event::Cancelled { id: c, deleted: true, .. } if c == id) {
+            return Ok(Words::Deleted);
+        }
+        if is_it(&e) {
+            crate::chat::refer_images(&mut e, project, at);
+            if let Event::Sent { text, .. }
+            | Event::Steered { text, .. }
+            | Event::Reply { text, .. }
+            | Event::Posted { text, .. }
+            | Event::AgentChat { text, .. }
+            | Event::Bot { text, .. } = e
+            {
+                found = Words::Text(text);
+            }
+        }
+    }
+    Ok(found)
+}
+
 fn agent_of(cook: &Option<String>) -> String {
     cook.clone().unwrap_or_else(|| "Concierge".into())
 }
@@ -648,6 +715,91 @@ mod tests {
         );
         write_json(&d.path().join("owners.json"), &o).unwrap();
         d
+    }
+
+    /// The words the log's entries of `events` lead to, each as the window asks for them.
+    fn words_of(events: &[Event], more: &[Fact]) -> Vec<Words> {
+        let d = dir();
+        let threads = Threads::new(d.path());
+        threads.append("p", events).unwrap();
+        record(d.path(), "p", more).unwrap();
+        let log = read(d.path(), "p").unwrap();
+        (log.entries.iter())
+            .map(|e| words(d.path(), &threads, "p", &e.id).unwrap())
+            .collect()
+    }
+
+    fn events(lines: &[serde_json::Value]) -> Vec<Event> {
+        (lines.iter())
+            .map(|v| serde_json::from_value(v.clone()).unwrap())
+            .collect()
+    }
+
+    fn text(t: &str) -> Words {
+        Words::Text(t.into())
+    }
+
+    #[test]
+    fn an_entry_leads_to_the_words_of_its_own_message() {
+        let dro = serde_json::json!({"id": "", "name": "DROdio", "role": "host"});
+        let thread = events(&[
+            serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "Ship it", "to": "p", "label": "P", "author": dro}),
+            serde_json::json!({"type": "reply", "id": "m1", "at": 2, "file": "m1.1.md", "seq": 1, "is_final": false, "text": "On it"}),
+            serde_json::json!({"type": "reply", "id": "m1", "at": 3, "file": "m1.md", "seq": null, "is_final": true, "text": "Shipped"}),
+            serde_json::json!({"type": "reaction", "id": "r1", "at": 4, "target": "reply|m1|m1.md", "emoji": "👍", "on": true, "author": dro}),
+            serde_json::json!({"type": "agent_chat", "id": "c1", "at": 5, "from": {"name": "oak", "project": "p"}, "to": {"name": "elm", "project": "p"}, "text": "Review m1"}),
+        ]);
+        let mut approval = gated(
+            6,
+            "approval",
+            "DROdio approved dragon",
+            Actor::agent("dragon"),
+            Approval::NotRequired,
+        );
+        approval.link = Some("message:m1".into());
+        let mut held = approval.clone();
+        held.link = Some("message:never-sent".into());
+        assert_eq!(
+            words_of(&thread, &[approval, held]),
+            [
+                text("Ship it"),
+                text("On it"),
+                text("Shipped"),
+                text("Shipped"),
+                text("Review m1"),
+                text("Ship it"),
+                Words::Missing,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_its_person_deleted_keeps_its_words_to_itself() {
+        let thread = events(&[
+            serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "Oops", "to": "p", "label": "P"}),
+            serde_json::json!({"type": "cancelled", "id": "m1", "at": 2, "deleted": true}),
+            serde_json::json!({"type": "sent", "id": "m2", "at": 3, "text": "Kept", "to": "p", "label": "P"}),
+            serde_json::json!({"type": "cancelled", "id": "m2", "at": 4}),
+        ]);
+        assert_eq!(
+            words_of(&thread, &[]),
+            [Words::Deleted, Words::Deleted, text("Kept"), text("Kept")]
+        );
+    }
+
+    #[test]
+    fn a_picture_in_a_message_is_named_as_the_window_fetches_it() {
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        let thread = events(&[
+            serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": format!("Look\n![shot]({png})"), "to": "p", "label": "P"}),
+        ]);
+        let Words::Text(said) = &words_of(&thread, &[])[0] else {
+            panic!("no words")
+        };
+        assert!(
+            said.contains("yoke-image:") && !said.contains("base64"),
+            "{said}"
+        );
     }
 
     fn dro_signed_in() -> auth::LocalUser {

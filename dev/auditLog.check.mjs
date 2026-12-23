@@ -1,4 +1,4 @@
-// Headless check: Project details opens the project's Audit log, newest first, and a guest
+// Headless check: its pills, Show, Download and older entries work, Project details opens the project's Audit log, newest first, and a guest
 // is offered no Audit log.
 //   python3 scripts/check-ui.py -- node dev/auditLog.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -33,10 +33,10 @@ try {
     assert.match(rows[0], /Approved automatically: dragon is on YOLO/);
     assert.match(rows[0], /Approved automatically: YOLO, turned on by DROdio/);
     assert.match(rows[1], /Denied by DROdio/);
-    assert.match(rows[2], /Waiting for approval · Message 01MOCKM3/);
+    assert.match(rows[2], /Waiting for approval#Generalmsg-1MOCKM3Show/);
     assert.match(rows[3], /Approved by DROdio/);
     assert.match(rows[4], /By Megan · Agent dragon \(DROdio's agent\) · Accountable: DROdio/);
-    assert.match(rows[4], /Waiting for approval · Message 01MOCKM2/);
+    assert.match(rows[4], /Waiting for approval#Generalmsg-1MOCKM2Show/);
     assert.match(rows[5], /No approval needed/);
     const alert = await dialog.locator('[role="alert"]').count();
     assert.equal(alert, query ? 1 : 0, 'only a broken log says so');
@@ -44,6 +44,51 @@ try {
     assert.deepEqual(errors, []);
     await page.close();
   }
+
+  // Everything an entry leads to, in a long log with a channel.
+  const { page, errors, facts } = await open('?audit=long');
+  const openLog = async () => {
+    if (!(await facts.evaluate((d) => d.open))) await facts.locator('summary').click();
+    await facts.getByRole('button', { name: 'Open the audit log' }).click();
+    await page.locator('.dialog .audit-row').first().waitFor({ timeout: 15000 });
+  };
+  await openLog();
+  const log = page.locator('.dialog .audit-log');
+  assert.equal(await log.locator('.audit-row').count(), 100, 'a page at a time');
+  const row = log.locator('.audit-row').nth(5);
+  await row.getByRole('button', { name: 'Show', exact: true }).click();
+  await row.locator('.audit-message').waitFor();
+  assert.equal((await row.locator('.audit-message').innerText()).trim(), 'Draft the launch post for Tuesday.');
+  const agents = log.locator('.audit-row').nth(6);
+  await agents.getByRole('button', { name: 'Show', exact: true }).click();
+  assert.equal((await agents.locator('.audit-message').innerText()).trim(), 'The build is green. Ready for review.');
+  await log.locator('.audit-row').nth(2).getByRole('button', { name: 'Show', exact: true }).click();
+  assert.match(await log.locator('.audit-row').nth(2).innerText(), /This message isn't in the project's chat\./);
+  await log.getByRole('button', { name: 'Download' }).click();
+  await log.getByText('Saved in Downloads as Audit log for').waitFor();
+  await page.locator('.dialog').first().screenshot({ path: `${out}/audit-log-open.png` });
+  await row.scrollIntoViewIfNeeded();
+  await page.locator('.dialog').first().screenshot({ path: `${out}/audit-log-shown.png` });
+  await row.getByRole('button', { name: 'Hide' }).click();
+  assert.equal(await row.locator('.audit-message').count(), 0);
+  await log.getByRole('button', { name: 'Show older entries (156 more)' }).click();
+  assert.equal(await log.locator('.audit-row').count(), 200);
+  await log.getByRole('button', { name: 'Show older entries (56 more)' }).click();
+  assert.equal(await log.locator('.audit-row').count(), 256);
+  assert.equal(await log.getByRole('button', { name: /Show older/ }).count(), 0);
+  await row.getByRole('button', { name: '#Launch' }).click();
+  await page.locator('.dialog .audit-log').waitFor({ state: 'detached' });
+  await page.screenshot({ path: `${out}/audit-log-channel.png` });
+  await openLog();
+  await row.locator('.msg-pill').click();
+  await page.locator('.dialog .audit-log').waitFor({ state: 'detached' });
+  await page.locator('main.chat .msg').first().waitFor();
+  await openLog();
+  await log.locator('.audit-row').nth(6).locator('.agent-pill').first().click();
+  await page.locator('.dialog .audit-log').waitFor({ state: 'detached' });
+  await page.screenshot({ path: `${out}/audit-log-agent.png` });
+  assert.deepEqual(errors, []);
+  await page.close();
 
   // A guest's chat has no Project details; whatever it shows, it has no Audit log.
   const guest = await open('?mode=guest&relay=up', false);

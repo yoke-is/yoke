@@ -48,6 +48,32 @@ export interface AuditRow {
   terms: string;
   /** What it links to, such as "message 01J…". */
   link: string;
+  /** The message it is about, when it is about one. */
+  message: AuditMessage | null;
+}
+
+/** A message an entry is about. `agents`: one agent's to another, which the chat doesn't show.
+ *  `posted`: written unasked, so always in General. */
+export interface AuditMessage { id: string; agents?: true; posted?: true }
+
+/** The message a link names: a reaction's is the one it is on. */
+export function linkedMessage(link: string | undefined): AuditMessage | null {
+  const [kind, id = "", on = ""] = (link ?? "").split(":");
+  const [source, target = ""] = kind === "reaction" ? on.split("|") : [kind, id];
+  if (!target) return null;
+  if (source === "agent") return { id: target, agents: true };
+  if (source === "posted") return { id: target, posted: true };
+  return ["message", "reply", "bot"].includes(source) ? { id: target } : null;
+}
+
+/** What happened, in words: a message's entry ends in the id of the project it went to, which
+ *  says nothing in that project's own log and otherwise stands for the project's name. */
+function actionText(e: AuditEntry, projectName: (id: string) => string | undefined): string {
+  const to = / in ([0-9A-Za-z]+)$/.exec(e.action);
+  if (!to || !["message", "notice"].includes(e.kind)) return e.action;
+  const name = to[1] === e.project ? undefined : projectName(to[1]);
+  if (to[1] !== e.project && !name && !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(to[1])) return e.action;
+  return e.action.slice(0, to.index) + (name ? ` in ${name}` : "");
 }
 
 export function approvalText(a: Approval | undefined): string {
@@ -78,7 +104,7 @@ export function linkText(link: string | undefined): string {
   return `${word} ${id}`;
 }
 
-export function auditRows(log: AuditLog): AuditRow[] {
+export function auditRows(log: AuditLog, projectName: (id: string) => string | undefined = () => undefined): AuditRow[] {
   return log.entries.map((e) => {
     const agent = e.agent ? `${e.agent}${e.agent_owner?.name ? ` (${e.agent_owner.name}'s agent)` : ""}` : "";
     const who = [
@@ -88,8 +114,28 @@ export function auditRows(log: AuditLog): AuditRow[] {
       e.accountable ? `Accountable: ${e.accountable}` : "",
     ].filter(Boolean).join(" · ");
     const terms = [approvalText(e.approval), CREDENTIAL[e.credential] ?? ""].filter(Boolean).join(" · ");
-    return { id: e.id, at: e.at, action: e.action, who, terms, link: linkText(e.link) };
+    return { id: e.id, at: e.at, action: actionText(e, projectName), who, terms, link: linkText(e.link), message: linkedMessage(e.link) };
   }).reverse();
+}
+
+/** A name as Markdown shows it, whatever characters it holds. */
+const plain = (text: string) => text.replace(/[\\`*_[\]<>#|~]/g, "\\$&").replace(/\s+/g, " ");
+
+/** The log as a Markdown file, newest first: `rows` of it, with the channel each one's message is
+ *  in. It holds what the window shows, so never a message's words. */
+export function auditMarkdown(project: string, log: AuditLog, rows: AuditRow[], channel: (r: AuditRow) => string, now: number): string {
+  const time = (at: number) => new Date(at).toLocaleString();
+  const broken = brokenText(log);
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return [
+    `# Audit log for ${plain(project)}`,
+    `Saved ${time(now)}${zone ? ` (${zone})` : ""}. ${rows.length} ${rows.length === 1 ? "entry" : "entries"}, newest first.`,
+    ...(broken ? [`**${broken}**`] : []),
+    rows.map((r) => {
+      const more = [r.who, r.terms, channel(r), r.link].filter(Boolean).map(plain).join(" · ");
+      return `- ${time(r.at)}: **${plain(r.action)}**${more ? `\n  ${more}` : ""}`;
+    }).join("\n"),
+  ].join("\n\n") + "\n";
 }
 
 /** What to say when the log doesn't check out, or null when it does. */

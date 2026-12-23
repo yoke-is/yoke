@@ -1,37 +1,156 @@
 // The Audit log dialog: everything that happened in a project, newest first, with who acted,
-// whose agent it was, the approval in force and what it links to. Host only; read-only.
-import { call } from "../app";
-import { h } from "../dom";
-import type { Project, UiError } from "../logic";
-import { auditRows, brokenText, type AuditLog } from "../auditLogic";
+// whose agent it was, the approval in force and the message it is about. Host only; it changes
+// nothing in the project.
+import { MessagesSquare } from "lucide";
+import { agents } from "../agents";
+import { call, showNotice, state } from "../app";
+import { auditMarkdown, auditRows, brokenText, type AuditLog, type AuditRow } from "../auditLogic";
+import { channelOf, channelTag, readChannels, type ChannelsView } from "../channelsLogic";
+import { button, h } from "../dom";
+import type { AgentState, Project, UiError } from "../logic";
+import { openAgentChatLog } from "./agentChatLogPanel";
+import { openAgentPanel } from "./agentPanel";
+import { agentPill, agentReferences } from "./agentReference";
+import { showChannel } from "./channelsPanel";
+import { showInChat } from "./chatView";
+import { icon } from "./icons";
+import { markdown } from "./markdownView";
+import { messagePill } from "./messageReference";
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
+/** Rows drawn at a time: a busy project's log runs to many thousands. */
+const PAGE = 100;
 
-export function auditForm(p: Project): HTMLElement {
+interface Read { log: AuditLog; rows: AuditRow[]; channels: ChannelsView | null }
+
+/** `close` closes the dialog: what a pill opens is behind it. */
+export function auditForm(p: Project, close: () => void): HTMLElement {
   const root = h("div", { class: "audit-log" }, h("p", { class: "help" }, "Loading…"));
+  // The channels are read with the log: until the chat has loaded its own copy, that one says every
+  // message is in General. When they can't be read, no entry names one.
+  const read = async (): Promise<Read> => {
+    const [log, channels] = await Promise.all([
+      call<AuditLog>("audit_log", { id: p.id }),
+      call<unknown>("channels_list", { id: p.id }).then(readChannels, () => null),
+    ]);
+    return { log, channels, rows: auditRows(log, (id) => state.projects.find((x) => x.id === id)?.name) };
+  };
   void (async () => {
-    let log: AuditLog;
+    let now: Read;
     try {
-      log = await call<AuditLog>("audit_log", { id: p.id });
+      now = await read();
     } catch (e) {
       root.replaceChildren(h("p", { class: "help", role: "alert" }, `Couldn't read the audit log: ${message(e)}`));
       return;
     }
-    const rows = auditRows(log);
+    const { log, rows, channels } = now;
     const broken = brokenText(log);
+    const list = h("ol", { class: "audit-rows" });
+    const older = button("", () => more(), "btn audit-older");
+    const more = () => {
+      const from = list.childElementCount;
+      list.append(...rows.slice(from, from + PAGE).map((r) => row(p, r, channels, close)));
+      const left = rows.length - list.childElementCount;
+      older.textContent = `Show older entries (${left.toLocaleString()} more)`;
+      older.hidden = left === 0;
+    };
+    more();
     root.replaceChildren(
-      h("p", { class: "help" }, "What happened in this project, kept on this Mac. Each entry carries a fingerprint of the one before it, so an earlier entry changed or removed later shows here. Removing the latest entries doesn't."),
       ...(broken ? [h("p", { class: "error", role: "alert" }, broken)] : []),
-      rows.length
-        ? h("ol", { class: "audit-rows" }, ...rows.map((r) => h(
-            "li",
-            { class: "audit-row" },
-            h("div", { class: "audit-head" }, h("time", { datetime: new Date(r.at).toISOString() }, new Date(r.at).toLocaleString()), h("span", { class: "audit-action" }, r.action)),
-            r.who ? h("div", { class: "audit-who" }, r.who) : null,
-            r.terms || r.link ? h("div", { class: "audit-terms" }, [r.terms, r.link].filter(Boolean).join(" · ")) : null,
-          )))
-        : h("p", { class: "help" }, "Nothing has happened in this project yet."),
+      ...(rows.length
+        ? [download(p, read), list, older]
+        : [h("p", { class: "help" }, "Nothing has happened in this project yet.")]),
     );
   })();
   return root;
+}
+
+/** Saves the log as it is when pressed, and says where, or why it couldn't. */
+function download(p: Project, read: () => Promise<Read>): HTMLElement {
+  const said = h("span", { class: "help", role: "status" });
+  const press = button("Download", async () => {
+    press.disabled = true;
+    said.textContent = "";
+    try {
+      const { log, rows, channels } = await read();
+      const text = auditMarkdown(p.name, log, rows, (r) => channel(r, channels)?.tag ?? "", Date.now());
+      said.textContent = `Saved in Downloads as ${await call<string>("audit_download", { name: `Audit log for ${p.name}`, text })}`;
+    } catch (e) {
+      said.textContent = `Couldn't save it: ${message(e)}`;
+    } finally {
+      press.disabled = false;
+    }
+  }, "btn audit-download");
+  return h("div", { class: "audit-tools" }, press, said);
+}
+
+/** The channel an entry's message is in; null for what agents write each other, which is in none. */
+function channel(r: AuditRow, view: ChannelsView | null): { id: string; tag: string } | null {
+  if (!r.message || r.message.agents || !view) return null;
+  const id = channelOf(r.message, view);
+  return { id, tag: channelTag(view.channels.find((c) => c.id === id)?.name ?? "General") };
+}
+
+function row(p: Project, r: AuditRow, channels: ChannelsView | null, close: () => void): HTMLElement {
+  const status = state.status.get(p.id);
+  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
+  const names = (text: string) => withAgents(p, text, roster, close);
+  const at = channel(r, channels);
+  const about = r.message;
+  const links = [
+    at ? Object.assign(button(at.tag, () => { close(); showChannel(p.id, at.id); }, "mention channel-mention"), { title: "Show this channel" }) : null,
+    !about ? null
+      : about.agents ? Object.assign(button([icon(MessagesSquare, 12), "Agent chat"], () => { close(); openAgentChatLog(p.id); }, "chip msg-pill"), { title: "Open the log of what agents wrote to each other" })
+      : messagePill(about.id, (key) => { close(); showInChat(p.id, key, () => showNotice("That message isn't in this chat.")); }),
+    about ? show(p, r) : null,
+  ].filter((x) => x !== null);
+  return h(
+    "li",
+    { class: "audit-row" },
+    h("div", { class: "audit-head" }, h("time", { datetime: new Date(r.at).toISOString() }, new Date(r.at).toLocaleString()), h("span", { class: "audit-action" }, ...names(r.action))),
+    r.who ? h("div", { class: "audit-who" }, ...names(r.who)) : null,
+    r.terms ? h("div", { class: "audit-terms" }, r.terms) : null,
+    links.length ? h("div", { class: "audit-links" }, ...links) : null,
+  );
+}
+
+/** `text` with the project's agents as pills, its Concierge by that word too: entries call it so. */
+function withAgents(p: Project, text: string, roster: AgentState[], close: () => void): (Node | string)[] {
+  const open = (project: Project, cook: string) => { close(); openAgentPanel(project, cook); };
+  const lead = roster.find((a) => a.role === "sous");
+  const parts = lead ? text.split(/(?<![\p{L}\p{N}])(Concierge)(?![\p{L}\p{N}])/u) : [text];
+  return parts.flatMap((t) => (lead && t === "Concierge" ? [agentPill(p, lead, t, open)] : t ? agentReferences(p, t, roster, agents.aliases[p.id], open) : []));
+}
+
+/** Show, which opens the entry's message under it, and Hide, which closes it again. */
+function show(p: Project, r: AuditRow): HTMLElement {
+  const press = button("Show", async () => {
+    const row = press.closest(".audit-row");
+    const open = row?.querySelector(".audit-message");
+    if (open) {
+      open.remove();
+      set(false);
+      return;
+    }
+    press.disabled = true;
+    let body: (Node | string)[];
+    try {
+      const words = await call<{ text: string } | "deleted" | "missing">("audit_message", { id: p.id, entry: r.id });
+      body = words === "deleted" ? ["This message was deleted."]
+        : words === "missing" ? ["This message isn't in the project's chat."]
+        : markdown(words.text, undefined, undefined, `audit:${r.id}`, undefined, p.id);
+    } catch (e) {
+      body = [`Couldn't read this message: ${message(e)}`];
+    }
+    press.disabled = false;
+    row?.append(h("div", { class: "audit-message", role: "region", "aria-label": "Message" }, ...body));
+    set(true);
+    press.focus();
+  }, "link audit-show");
+  const set = (open: boolean) => {
+    press.textContent = open ? "Hide" : "Show";
+    press.setAttribute("aria-expanded", String(open));
+  };
+  set(false);
+  return press;
 }
