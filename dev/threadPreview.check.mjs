@@ -28,6 +28,8 @@ const events = [
   ask('long', 12, 'Write up what happened.'),
   answer('long', 13, Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of the write-up, and ${'a_very_long_word_'.repeat(i % 7)}.`).join('\n\n')),
   ...Array.from({ length: 12 }, (_, i) => ask(`late${i}`, 20 + i / 10, `A later message, number ${i}.`)),
+  ask('end', 30, 'Is the banner up?'),
+  answer('end', 31, 'Yes, since noon.'),
 ];
 
 async function run(engine) {
@@ -132,10 +134,12 @@ async function run(engine) {
     await away();
 
     // From the keyboard. WebKit's Tab goes to buttons only with Option held.
-    const tab = name === 'webkit' ? 'Alt+Tab' : 'Tab';
-    await page.evaluate(() => { const bars = [...document.querySelectorAll('.thread button, .thread summary, .thread a')]; const i = bars.findIndex((b) => b.matches('[data-thread="few"]')); bars.slice(0, i).filter((b) => b.checkVisibility()).at(-1).focus({ preventScroll: true }); });
-    for (let i = 0; i < 8 && !(await bar('few').evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press(tab);
-    assert.ok(await bar('few').evaluate((el) => el === document.activeElement), 'Tab reaches the line');
+    const tabTo = async (root) => {
+      await page.evaluate((root) => { const all = [...document.querySelectorAll('.thread button, .thread summary, .thread a')]; const i = all.findIndex((b) => b.matches(`[data-thread="${root}"]`)); all.slice(0, i).filter((b) => b.checkVisibility()).at(-1).focus({ preventScroll: true }); }, root);
+      for (let i = 0; i < 8 && !(await bar(root).evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press(name === 'webkit' ? 'Alt+Tab' : 'Tab');
+      assert.ok(await bar(root).evaluate((el) => el === document.activeElement), 'Tab reaches the line');
+    };
+    await tabTo('few');
     await card.waitFor();
     await shot('keyboard');
     // The chat scrolls under it: it goes with its line, onto the side with room, and still fits.
@@ -147,6 +151,31 @@ async function run(engine) {
     await page.keyboard.press('Escape');
     await card.waitFor({ state: 'detached' });
     assert.ok(await bar('few').evaluate((el) => el === document.activeElement), 'focus stays on the line');
+
+    // At the end of the chat, a reply and a message that moves its line up come in one redraw.
+    const both = (n) => page.evaluate(async ([id, more]) => {
+      const { chat, replaceThread } = await import('/src/chat.ts');
+      const line = document.querySelector('.thread .thread-bar[data-thread="end"]');
+      window.was = line.getBoundingClientRect().top;
+      replaceThread(id, [...chat.threads.get(id), ...more]);
+      (await import('/src/app.ts')).render();
+    }, [ID, [answer('end', soon + 3 + n, `Checked again, ${n}.`), ask(`below${n}`, soon + 3.5 + n, 'One more thing.\n\nAnd another.', { author: sam })]]);
+    const rose = () => page.waitForFunction(() => window.was - document.querySelector('.thread .thread-bar[data-thread="end"]').getBoundingClientRect().top > 40);
+    await page.evaluate(() => { document.activeElement.blur(); const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
+    await page.waitForTimeout(500);
+    await bar('end').hover();
+    await card.waitFor();
+    await both(1);
+    await rose();
+    await card.waitFor({ state: 'detached', timeout: 2000 });
+    await away();
+    await tabTo('end');
+    await card.waitFor();
+    await both(2);
+    await rose();
+    await card.getByText('Checked again, 2.').waitFor();
+    assert.deepEqual(await lies('end'), [], 'with the line that rose');
+    await page.keyboard.press('Escape');
 
     // In a narrow, short window.
     await page.setViewportSize({ width: 620, height: 420 });

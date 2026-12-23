@@ -221,6 +221,15 @@ describe("the preview of a thread", () => {
     expect(card()).not.toBeNull();
   });
 
+  it("opens again for a pointer that left the window from the line and came straight back", async () => {
+    await start();
+    await rest();
+    key("Escape");
+    pointer("pointerleave", bar());
+    await rest();
+    expect(card()).not.toBeNull();
+  });
+
   it("still opens for the pointer on a line whose preview the keyboard closed", async () => {
     await start();
     await tabTo();
@@ -275,6 +284,31 @@ describe("the preview of a thread", () => {
     await rest("z");
     expect(rows()).toEqual([["AD", "Looking."]]);
     expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("Progress so far");
+  });
+
+  it("closes when a reply comes and the line moves from under the pointer or out of the chat", async () => {
+    let top = 0;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.matches(".thread-bar") ? new DOMRect(0, top, 100, 28) : new DOMRect(0, 0, 800, 600);
+    });
+    const t = await start();
+    const more = async (n: number, to: number) => {
+      top = to;
+      t.chat.threads.set("p", [...base, ...Array.from({ length: n }, (_, i) => answer("b", later + 1 + i, `More ${i}`))] as never);
+      t.draw();
+      await wait(50);
+    };
+    pointer("pointermove", bar(), { clientX: 10, clientY: 10 });
+    await wait(600);
+    await more(1, 5);
+    expect(rows().at(-1), "still under the pointer").toEqual(["AD", "More 0"]);
+    await more(2, 90);
+    expect(card()).toBeNull();
+    await tabTo();
+    await more(3, 200);
+    expect(rows().at(-1), "goes with the line that has focus").toEqual(["AD", "More 2"]);
+    await more(4, -300);
+    expect(card()).toBeNull();
   });
 
   it("shows the latest progress of each message still unanswered, not every note", async () => {

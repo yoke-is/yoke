@@ -76,7 +76,11 @@ export function previewOn(line: HTMLElement, source: PreviewSource) {
   const pointed = (e: PointerEvent) => { if (e.pointerType !== "touch" && !e.buttons) rest("pointer"); };
   line.addEventListener("pointerenter", pointed);
   line.addEventListener("pointermove", pointed);
-  line.addEventListener("pointerleave", () => clearTimeout(resting));
+  line.addEventListener("pointerleave", () => {
+    clearTimeout(resting);
+    // Straight out of the window, it is seen nowhere else. One taken off the page wasn't left.
+    if (line.isConnected && dismissed?.key === source.key && dismissed.by === "pointer") dismissed = null;
+  });
   line.addEventListener("focus", () => { if (tabbing) rest("focus"); });
   // A redraw that replaces the line hands its focus to the new one, a moment later.
   line.addEventListener("blur", () => setTimeout(() => {
@@ -135,7 +139,7 @@ function show(line: HTMLElement, source: PreviewSource, by: Open["by"]) {
     close();
   }, on);
   window.addEventListener("resize", close, { signal: end.signal });
-  document.addEventListener("scroll", (e) => { if (e.target instanceof Node && e.target.contains(o.line)) moved(o); }, on);
+  document.addEventListener("scroll", (e) => { if (e.target instanceof Node && e.target.contains(o.line)) follow(o); }, on);
   let due = false;
   const seen = new MutationObserver(() => {
     if (due) return;
@@ -155,22 +159,23 @@ function update(o: Open) {
   }
   // Taken off the page with its focus, a line may not say that it lost it.
   if (covered(o.line) || o.source.shown() || (o.by === "focus" && document.activeElement !== o.line)) return close();
-  if (o.version !== o.source.version() && read(o)) {
-    if (!o.replies.rows.length) return close();
-    // Under the pointer it stays where it is.
-    if (o.card.matches(":hover")) draw(o);
-    else lay(o);
-  } else moved(o);
+  const changed = o.version !== o.source.version() && read(o);
+  if (!o.replies.rows.length) return close();
+  follow(o, changed);
 }
 
-/** The line moved. The preview goes with it, unless the pointer is on the preview, or was on the
- *  line and so isn't any more. */
-function moved(o: Open) {
+/** Go with the line when it moved, and draw the replies that `changed`. It closes when the line left the
+ *  pointer or the chat's view; with the pointer on the preview, it stays where it is. */
+function follow(o: Open, changed = false) {
+  if (o.card.matches(":hover")) {
+    if (changed) draw(o);
+    return;
+  }
   const { top } = o.line.getBoundingClientRect();
-  if (Math.abs(top - o.at) < 1 || o.card.matches(":hover")) return;
+  const moved = Math.abs(top - o.at) >= 1;
   const view = o.line.closest(".thread")!.getBoundingClientRect();
-  if (o.by === "pointer" || top < view.top || top > view.bottom) return close();
-  lay(o);
+  if (moved && ((o.by === "pointer" && !restsOn(o.line, "pointer")) || top < view.top || top > view.bottom)) return close();
+  if (moved || changed) lay(o);
 }
 
 /** Read the replies. True when they changed. */
