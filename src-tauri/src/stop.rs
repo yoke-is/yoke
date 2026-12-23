@@ -1163,6 +1163,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
+    ("guest_channel_add", "add a channel"),
+    ("guest_channel_remove", "remove a channel"),
     ("guest_hire", "add an agent"),
     ("guest_invite", "invite someone"),
     ("guest_join", "join a project"),

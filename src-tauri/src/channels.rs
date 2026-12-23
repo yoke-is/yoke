@@ -274,9 +274,23 @@ pub fn add(
     people: Option<Vec<String>>,
     by: &str,
 ) -> Result<(Channel, View)> {
+    add_seeing(dir, project, name, agents, people, by, &|_| true)
+}
+
+/// `add` for someone who can read only the channels `sees` says: a name one of the others has is
+/// free to them, as a refusal would tell them that channel exists.
+pub(crate) fn add_seeing(
+    dir: &Path,
+    project: &str,
+    name: &str,
+    agents: Option<Vec<String>>,
+    people: Option<Vec<String>>,
+    by: &str,
+    sees: &dyn Fn(&Channel) -> bool,
+) -> Result<(Channel, View)> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
-    let channel = new_in(&saved, name, agents, people)?;
+    let channel = new_in(&saved, name, agents, people, sees)?;
     saved.channels.push(channel.clone());
     save(dir, project, &saved)?;
     log_add(dir, project, &channel, by);
@@ -291,7 +305,7 @@ pub(crate) fn draft(
     agents: Option<Vec<String>>,
     people: Option<Vec<String>>,
 ) -> Result<Channel> {
-    new_in(&load(dir, project)?, name, agents, people)
+    new_in(&load(dir, project)?, name, agents, people, &|_| true)
 }
 
 fn new_in(
@@ -299,6 +313,7 @@ fn new_in(
     name: &str,
     agents: Option<Vec<String>>,
     people: Option<Vec<String>>,
+    sees: &dyn Fn(&Channel) -> bool,
 ) -> Result<Channel> {
     let agents = chosen_agents(agents)?;
     let people = chosen_people(people)?;
@@ -312,7 +327,7 @@ fn new_in(
         )));
     }
     let taken = |n: &str| n.to_lowercase() == name.to_lowercase();
-    if taken(GENERAL_NAME) || saved.channels.iter().any(|c| taken(&c.name)) {
+    if taken(GENERAL_NAME) || (saved.channels.iter()).any(|c| taken(&c.name) && sees(c)) {
         return Err(BridgeError::Invalid(format!(
             "There's already a channel named {name}."
         )));

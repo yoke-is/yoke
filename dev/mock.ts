@@ -235,6 +235,7 @@ import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
+import { invoke } from "@tauri-apps/api/core";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import gateEntries from "../test-fixtures/audit-gate.json";
@@ -2892,6 +2893,19 @@ mockIPC(async (cmd, args) => {
       if (at >= 0) guestHires.splice(at, 1);
       return null;
     }
+    // An Owner's new channel, added by the mock host's app: Sam is in it even when it's private.
+    case "guest_channel_add": {
+      await new Promise((r) => setTimeout(r, 300));
+      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can add a channel." };
+      const chosen = (args as { people?: string[] }).people;
+      const { channel } = (await invoke("channel_add", { ...(args as object), ...(chosen ? { people: ["user_sam", ...chosen] } : {}) })) as { channel: unknown };
+      void emit("guest-changed", null);
+      return channel;
+    }
+    case "guest_channel_remove":
+      await invoke("channel_remove", args);
+      void emit("guest-changed", null);
+      return null;
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));

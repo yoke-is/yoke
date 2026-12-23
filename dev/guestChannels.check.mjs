@@ -80,10 +80,36 @@ try {
   await page.getByText("Only @mock can be asked in build.").first().waitFor();
   await page.evaluate(() => localStorage.clear());
 
+  // An invited Owner adds a public channel, then a private one for Ana, and can undo each while empty.
+  await open("mode=guest&access=owner");
+  await panel.getByText("launch").waitFor();
+  const add = panel.getByRole("button", { name: "Add a channel" });
+  await add.click();
+  await panel.getByLabel("Channel name").fill("press");
+  await panel.getByText("Everyone in the project").waitFor();
+  await shot(page, "owner-add-form");
+  await panel.getByRole("button", { name: "Add", exact: true }).click();
+  await panel.locator(".channel-row.current", { hasText: "press" }).waitFor();
+  await add.click();
+  await panel.getByLabel("Channel name").fill("plans");
+  await panel.getByText("Everyone in the project").click();
+  await panel.getByText("Ana", { exact: true }).click();
+  assert.equal(await panel.getByText("Kim Lee").count(), 0, "not someone still waiting to be let in");
+  await shot(page, "owner-add-private");
+  await panel.getByRole("button", { name: "Add", exact: true }).click();
+  const plans = panel.locator(".channel-row.current", { hasText: "plans" });
+  await plans.waitFor();
+  assert.equal(await panel.locator(".channel-settings, .channel-people-edit").count(), 0, "changing a channel is the host's");
+  await shot(page, "owner-private-added");
+  await panel.getByRole("button", { name: "Undo", exact: true }).click();
+  await plans.waitFor({ state: "detached" });
+  assert.ok((await names()).includes("press"));
+  await page.evaluate(() => localStorage.clear());
+
   await open("mode=guest&oldhost");
   await page.locator(".thread").getByText("Launch is Thursday").waitFor();
   assert.equal(await panel.count(), 0, "an older host shares no channels");
-  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, and no panel with an older host.");
+  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, an Owner adds a public and a private one, and no panel with an older host.");
 } finally {
   await browser.close();
 }
