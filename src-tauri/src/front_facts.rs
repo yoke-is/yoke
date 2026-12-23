@@ -92,6 +92,8 @@ struct Task {
 pub struct Tasks {
     all: Vec<Task>,
     by_id: HashMap<String, usize>,
+    /// How many tasks the list these came from left out, and how many of those are open.
+    omitted: (u64, u64),
 }
 
 impl Tasks {
@@ -121,6 +123,11 @@ impl Tasks {
             });
         }
         tasks
+    }
+
+    pub(crate) fn leaving_out(mut self, all: u64, open: u64) -> Tasks {
+        self.omitted = (all, open);
+        self
     }
 
     fn get(&self, id: &str) -> Option<&Task> {
@@ -155,8 +162,15 @@ impl Tasks {
     fn counts(&self, now: u64) -> String {
         let today = day_start(now);
         let count = |f: &dyn Fn(&Task) -> bool| self.all.iter().filter(|t| !t.epic && f(t)).count();
+        let left_out = match self.omitted {
+            (0, _) => String::new(),
+            (all, open) => format!(
+                " These are not the project's totals: {all} more tasks and epics, {open} of them \
+                 open, are missing from every number and task here."
+            ),
+        };
         format!(
-            "{} open tasks: {} in progress, {} blocked, {} not started. {} done today.",
+            "{} open tasks: {} in progress, {} blocked, {} not started. {} done today.{left_out}",
             count(&|t| t.column != "done"),
             count(&|t| t.column == "in_progress"),
             count(&|t| t.column == "blocked"),
@@ -346,16 +360,19 @@ pub(crate) fn channel_of(view: &View, e: &Event) -> String {
 struct Chat {
     cursor: Option<u64>,
     by_channel: BTreeMap<String, VecDeque<Said>>,
-    /// People's messages still waiting for an answer, each with its channel, by id.
-    waiting: BTreeMap<String, (String, Said)>,
-    /// Who each message went to.
+    /// People's messages with no answer yet, each with its channel, by id.
+    unanswered: BTreeMap<String, (String, Said)>,
+    /// The ids of those Yoke still waits on: one drops out after a day, and is back when it is
+    /// asked again.
+    open: HashSet<String>,
+    /// Who each message kept here went to.
     to: HashMap<String, String>,
 }
 
 impl Chat {
     fn add(&mut self, view: &View, e: &Event, lead: &str) {
         if let Event::Cancelled { id, deleted, .. } = e {
-            self.waiting.remove(id);
+            self.unanswered.remove(id);
             if *deleted {
                 for said in self.by_channel.values_mut() {
                     said.retain(|s| &s.message != id);
@@ -417,6 +434,12 @@ impl Chat {
             Event::Bot { at, from, text, .. } => (at, display_name(from), None, None, text, false),
             _ => return,
         };
+        if let Event::Reply {
+            id, is_final: true, ..
+        } = &e
+        {
+            self.unanswered.remove(id);
+        }
         let message = channels::message_of(&e).unwrap_or_default().to_string();
         if let Some(to) = &to {
             self.to.insert(message.clone(), to.clone());
@@ -434,13 +457,26 @@ impl Chat {
         };
         let channel = channel_of(view, &e);
         if waits {
-            (self.waiting).insert(said.message.clone(), (channel.clone(), said.clone()));
+            (self.unanswered).insert(said.message.clone(), (channel.clone(), said.clone()));
         }
         let kept = self.by_channel.entry(channel).or_default();
         kept.push_back(said);
         if kept.len() > CHAT_KEPT {
             kept.pop_front();
         }
+    }
+
+    /// Take `open` as the messages Yoke waits on at `now`, and forget what nothing needs.
+    fn settle(&mut self, open: HashSet<String>, now: u64) {
+        // One that isn't open though it is young was answered or taken back.
+        self.unanswered.retain(|id, (_, s)| {
+            open.contains(id) || now.saturating_sub(s.at) >= crate::chat::POLL_FOR_MS
+        });
+        self.open = open;
+        let said = self.by_channel.values().flatten();
+        let kept: HashSet<&str> = said.map(|s| s.message.as_str()).collect();
+        let unanswered = &self.unanswered;
+        (self.to).retain(|id, _| kept.contains(id.as_str()) || unanswered.contains_key(id));
     }
 }
 
@@ -603,6 +639,11 @@ struct Kept {
     shipping: Option<Timed<Shipping>>,
     /// The lead's "what matters now".
     note: Option<Timed<String>>,
+    /// Which of Yoke's own lists `tasks` came from, by when it was read.
+    list: Option<Instant>,
+    /// When the swarm and the tracker were last asked, whether or not they answered.
+    asked_swarm: u64,
+    asked_tracker: u64,
 }
 
 /// `lines` under a heading that says when they were read, whole lines only and at most `max` bytes.
@@ -661,7 +702,9 @@ fn build(
         Role::Guest if guests.contains(&asked.author.id) => {}
         _ => return Err("They can't read that channel"),
     }
-    let host_only = guests.is_empty();
+    // Someone waiting to be let in is sent what was said once they are, so a channel they could
+    // read is no longer the host's alone.
+    let host_only = !room.listed.iter().any(|m| channel.open_to(m));
     let (tasks, agents) = if host_only {
         let tasks = kept.tasks.as_ref().map(|t| (t.at, &*t.what));
         (tasks, kept.agents.as_ref().map(|a| (a.at, &*a.what)))
@@ -684,18 +727,15 @@ fn build(
         line(&display_name(&kept.name), TITLE_MAX),
         line(&display_name(&channel.name), TITLE_MAX)
     );
-    // Its words can come from any channel, so only a channel nobody else can ever have opened
-    // carries it: someone waiting to be let in counts too, as they are sent what was said.
-    if !room.listed.iter().any(|m| channel.open_to(m)) {
-        if let Some(note) = &kept.note {
-            stable.push_str(&part(
-                "What matters now, from the lead",
-                Some(note.at),
-                now,
-                std::slice::from_ref(&*note.what),
-                NOTE_BYTES,
-            ));
-        }
+    // Its words can come from any channel.
+    if let Some(note) = kept.note.as_ref().filter(|_| host_only) {
+        stable.push_str(&part(
+            "What matters now, from the lead",
+            Some(note.at),
+            now,
+            std::slice::from_ref(&*note.what),
+            NOTE_BYTES,
+        ));
     }
     let lines = agents.map(|(_, a)| a.roster()).unwrap_or_default();
     // No time here: it would change this text at each look. The agents' part below has it.
@@ -730,7 +770,9 @@ fn build(
 
     let chat_at = kept.chat.as_ref().map(|c| c.at);
     let waiting: Vec<String> = (kept.chat.iter())
-        .flat_map(|c| c.what.waiting.values())
+        .flat_map(|c| c.what.unanswered.values().map(|u| (&c.what.open, u)))
+        .filter(|(open, (_, s))| open.contains(&s.message))
+        .map(|(_, unanswered)| unanswered)
         .filter(|(c, s)| *c == channel.id && readable(s))
         .filter(|(_, s)| match &s.author {
             Some((Role::Host, _)) => asked.author.role == Role::Host,
@@ -893,19 +935,43 @@ impl Facts {
         if let Err(e) = self.look_at_chat(project) {
             eprintln!("yoke: the front line's chat for {}: {e}", project.id);
         }
-        if let Some((list, current, read)) = beads::held_since(&self.bridge, project) {
-            let age = if current { Duration::ZERO } else { read };
-            let at = now_ms().saturating_sub(age.as_millis() as u64);
-            let last = self.kept(&project.id).and_then(|k| k.tasks);
-            if last.is_none_or(|t| t.at < at) {
-                let tasks = Timed::new(at, Tasks::of(&list));
-                self.keep(&project.id, |k| k.tasks = Some(tasks));
-            }
-        }
-        let asked = self.kept(&project.id).and_then(|k| k.agents);
-        if asked.is_none_or(|a| now_ms().saturating_sub(a.at) >= STATUS_EVERY_MS) {
+        self.look_at_tasks(project);
+        if self.due(project, STATUS_EVERY_MS, |k| &mut k.asked_swarm) {
             self.look_at_agents(project);
         }
+    }
+
+    /// Whether `every` has passed since what `last` names was asked; if so it counts as asked now.
+    fn due(&self, project: &Project, every: u64, last: impl Fn(&mut Kept) -> &mut u64) -> bool {
+        let mut due = false;
+        self.keep(&project.id, |k| {
+            let (now, last) = (now_ms(), last(k));
+            due = now.saturating_sub(*last) >= every;
+            if due {
+                *last = now;
+            }
+        });
+        due
+    }
+
+    /// Take in the task list Yoke holds, if it is newer than the one kept here.
+    fn look_at_tasks(&self, project: &Project) {
+        let known = self.kept(&project.id).and_then(|k| k.list);
+        let Some(held) = beads::held_since(&self.bridge, project, known) else {
+            return;
+        };
+        let age = if held.current {
+            Duration::ZERO
+        } else {
+            held.read.elapsed()
+        };
+        let at = now_ms().saturating_sub(age.as_millis() as u64);
+        let tasks = held.beads.map(|list| Arc::new(Tasks::of(&list)));
+        self.keep(&project.id, |k| {
+            let what = tasks.or_else(|| k.tasks.as_ref().map(|t| Arc::clone(&t.what)));
+            k.tasks = what.map(|what| Timed { at, what });
+            k.list = Some(held.read);
+        });
     }
 
     fn look_at_chat(&self, project: &Project) -> std::io::Result<()> {
@@ -919,9 +985,8 @@ impl Facts {
         let open: HashSet<String> = (self.threads.open_messages(&project.id)?.into_iter())
             .map(|(id, _)| id)
             .collect();
-        let settled = |c: &Chat| c.waiting.keys().all(|id| open.contains(id));
         let chat = match last {
-            Some(c) if !full && events.is_empty() && settled(&c) => c,
+            Some(c) if !full && events.is_empty() && c.open == open => c,
             last => {
                 let mut chat = match last {
                     Some(c) if !full => (*c).clone(),
@@ -932,7 +997,7 @@ impl Facts {
                     .map_err(|e| std::io::Error::other(e.to_string()))?;
                 let lead = lead_name(&project.chief);
                 events.iter().for_each(|e| chat.add(&view, e, &lead));
-                chat.waiting.retain(|id, _| open.contains(id));
+                chat.settle(open, at);
                 chat.cursor = Some(cursor);
                 Arc::new(chat)
             }
@@ -968,12 +1033,14 @@ impl Facts {
         let Some(kept) = self.kept(&project.id) else {
             return;
         };
-        let due = |at: Option<u64>, every| at.is_none_or(|at| now_ms().saturating_sub(at) >= every);
-        if due(kept.tasks.map(|t| t.at), LIST_EVERY_MS) {
+        let old = |at: Option<u64>, every| at.is_none_or(|at| now_ms().saturating_sub(at) >= every);
+        if old(kept.tasks.map(|t| t.at), LIST_EVERY_MS)
+            && self.due(project, LIST_EVERY_MS, |k| &mut k.asked_tracker)
+        {
             let at = now_ms();
             match beads::recent(&self.bridge, project, beads::READ_TIMEOUT) {
                 // The list may be up to `LIST_GAP` old; `look` takes that one with its true time.
-                Ok(_) if beads::held_since(&self.bridge, project).is_some() => {}
+                Ok(_) if beads::held_since(&self.bridge, project, None).is_some() => {}
                 Ok(list) => {
                     let tasks = Timed::new(at, Tasks::of(&list));
                     self.keep(&project.id, |k| k.tasks = Some(tasks));
@@ -981,7 +1048,7 @@ impl Facts {
                 Err(e) => eprintln!("yoke: the front line's tasks for {}: {e}", project.id),
             }
         }
-        if due(kept.shipping.map(|s| s.at), SHIPPING_EVERY_MS) {
+        if old(kept.shipping.map(|s| s.at), SHIPPING_EVERY_MS) {
             let at = now_ms();
             // Kept even when GitHub didn't answer, so a Mac with no sign-in asks no more often.
             let said = crate::pull_requests::shipping(&self.bridge, &project.id);
@@ -1488,6 +1555,130 @@ mod tests {
         assert!(note(&mine));
         facts.set_note("P", " ");
         assert!(!note(&mine));
+    }
+
+    #[test]
+    fn a_channel_someone_waits_to_be_let_in_to_has_only_what_the_room_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let facts = facts_in(d.path());
+        let host = host();
+        let list = json!([{"id": "y-1", "title": "Unsent task", "status": "open",
+            "issue_type": "task"}]);
+        let roster = json!([{"name": "ada", "role": "eng", "state": "busy"}]);
+        kept(&facts, list, roster, &[]);
+        record(d.path(), "P", &[recent("s1", "said to nobody else")]);
+        facts.look_at_chat(&project(&facts)).unwrap();
+        let text = || whole(&facts.snapshot(&asked(GENERAL, &host, "hi")).unwrap());
+        let unsent = ["Unsent task", "ada", "said to nobody else"];
+        assert!(unsent.iter().all(|u| text().contains(u)), "{}", text());
+        let mut h = crate::room::tests::host_room(d.path());
+        h.room.members.push(crate::room::Member {
+            id: "m2".into(),
+            name: "Bo".into(),
+            ..Default::default()
+        });
+        note_room(&crate::room::path(d.path(), "P"), Some(h.facts()));
+        assert!(!unsent.iter().any(|u| text().contains(u)), "{}", text());
+        // The room's file goes, and with it what was kept of the room.
+        crate::room::remove_file(d.path(), "P").unwrap();
+        assert!(unsent.iter().all(|u| text().contains(u)), "{}", text());
+    }
+
+    #[test]
+    fn numbers_say_what_didnt_fit_in_the_rooms_list() {
+        let d = tempfile::tempdir().unwrap();
+        let (facts, mut h, _g, _) = shared(d.path());
+        let words = "x".repeat(60_000);
+        let list: Vec<Value> = (0..5)
+            .map(|i| {
+                let status = if i == 4 { "closed" } else { "open" };
+                json!({"id": format!("y-{i}"), "title": "T", "description": words,
+                    "status": status, "issue_type": "task"})
+            })
+            .collect();
+        h.snapshot("beads", &json!(list)).unwrap();
+        let sam = Author::guest("m1", "Sam");
+        let text = whole(&facts.snapshot(&asked(GENERAL, &sam, "hi")).unwrap());
+        assert!(
+            text.contains(
+                "3 open tasks: 0 in progress, 0 blocked, 3 not started. 0 done today. These are \
+                 not the project's totals: 2 more tasks and epics, 1 of them open, are missing"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_list_is_kept_and_a_failed_read_waits_its_turn() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/");
+        let dir = rig.bridge.store().dir().to_path_buf();
+        rig.kitchen_cases("  status) exit 1 ;;");
+        let calls_to_swarm = |d: &Path| {
+            let log = std::fs::read_to_string(d.join("kitchen.log")).unwrap_or_default();
+            log.split('\u{1e}')
+                .filter(|c| c.starts_with("status\0") || c.contains("\0status\0"))
+                .count()
+        };
+        let Rig { dir: d, bridge } = rig;
+        let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
+        lock(&facts.kept).insert(p.id.clone(), Kept::default());
+        beads::recent(&facts.bridge, &p, beads::READ_TIMEOUT).unwrap();
+        facts.look(&p);
+        let first = facts.kept(&p.id).unwrap();
+        let calls = calls_to_swarm(d.path());
+        assert!(calls > 0 && first.agents.is_none());
+        facts.look(&p);
+        let again = facts.kept(&p.id).unwrap();
+        assert_eq!(calls_to_swarm(d.path()), calls, "not asked again yet");
+        let list = |k: &Kept| Arc::clone(&k.tasks.as_ref().unwrap().what);
+        assert!(Arc::ptr_eq(&list(&first), &list(&again)));
+        beads::recent(&facts.bridge, &p, beads::READ_TIMEOUT).unwrap();
+        facts.look(&p);
+        let newer = facts.kept(&p.id).unwrap();
+        assert!(!Arc::ptr_eq(&list(&first), &list(&newer)), "a new read is");
+    }
+
+    #[test]
+    fn a_message_asked_again_after_a_day_is_waited_for_again() {
+        let d = tempfile::tempdir().unwrap();
+        let facts = facts_in(d.path());
+        let host = host();
+        let waits = || {
+            facts.look_at_chat(&project(&facts)).unwrap();
+            let s = facts.snapshot(&asked(GENERAL, &host, "hi")).unwrap();
+            let (_, rest) = s.changing.split_once("still waiting for").unwrap();
+            rest.split_once("## ").unwrap().0.contains("ship it")
+        };
+        let mut old = recent("s1", "ship it");
+        if let Event::Sent { at, .. } = &mut old {
+            *at -= 25 * 3_600_000;
+        }
+        record(d.path(), "P", &[old]);
+        assert!(!waits());
+        record(
+            d.path(),
+            "P",
+            &[Event::AskedAgain {
+                id: "s1".into(),
+                at: now_ms(),
+                resent: false,
+                ticket: None,
+                retry: None,
+                author: host.clone(),
+            }],
+        );
+        assert!(waits());
+        record(d.path(), "P", &[reply("s1", "Shipped")]);
+        assert!(!waits());
+        assert!(facts
+            .kept("P")
+            .unwrap()
+            .chat
+            .unwrap()
+            .what
+            .unanswered
+            .is_empty());
     }
 
     #[test]

@@ -189,14 +189,28 @@ pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result
 /// near current while the project is open. None until one is read, and for a project whose tasks
 /// aren't in a bd store. With whether the store is known to be as it was when the list was read.
 pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, bool)> {
-    held_since(b, project).map(|(beads, current, _)| (beads, current))
+    let list = held_since(b, project, None)?;
+    Some((list.beads?, list.current))
 }
 
-/// [`held`], with how long ago that list was read.
+/// The list [`held`] gives, unless it is the one read at `known`: then `beads` is none.
+pub(crate) struct HeldList {
+    pub beads: Option<Vec<Bead>>,
+    /// The store is known to be as it was when the list was read.
+    pub current: bool,
+    pub read: std::time::Instant,
+}
+
 pub(crate) fn held_since(
     b: &KitchenBridge,
     project: &Project,
-) -> Option<(Vec<Bead>, bool, Duration)> {
+    known: Option<std::time::Instant>,
+) -> Option<HeldList> {
+    let list = |beads: &Vec<Bead>, current, read| HeldList {
+        beads: (known != Some(read)).then(|| beads.clone()),
+        current,
+        read,
+    };
     // A project moved to another task store leaves its last bd list behind.
     if !matches!(TaskStore::for_project(b.store(), &project.id), Ok(None)) {
         return None;
@@ -205,11 +219,10 @@ pub(crate) fn held_since(
     let key = project.is_local().then(|| store_key(folder)).flatten();
     let Some(key) = key else {
         let lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
-        return (lists.get(&project.id))
-            .map(|(read, beads)| (beads.clone(), false, read.elapsed()));
+        return (lists.get(&project.id)).map(|(read, beads)| list(beads, false, *read));
     };
     let lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
-    (lists.get(&project.id)).map(|c| (c.beads.clone(), c.key == key, c.read.elapsed()))
+    (lists.get(&project.id)).map(|c| list(&c.beads, c.key == key, c.read))
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.

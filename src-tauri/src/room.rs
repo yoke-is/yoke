@@ -1664,6 +1664,13 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("rooms").join(format!("{project}.json"))
 }
 
+/// Delete the project's saved room, and what is kept in memory of it.
+pub(crate) fn remove_file(app_dir: &Path, project: &str) -> io::Result<()> {
+    let path = path(app_dir, project);
+    crate::front_facts::note_room(&path, None);
+    std::fs::remove_file(path)
+}
+
 /// Write `room` to `path` in one step: a temp file (0600), then a rename over the old one.
 fn write_room(path: &Path, room: &Room) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -1867,7 +1874,8 @@ impl HostRoom {
         match kind {
             "beads" => keep(&mut self.sent_tasks, hash, to, || {
                 let beads: Vec<crate::beads::Bead> = Vec::deserialize(&value["beads"]).ok()?;
-                Some(Tasks::of(&beads))
+                let count = |of: &str| value[of].as_u64().unwrap_or(0);
+                Some(Tasks::of(&beads).leaving_out(count("omitted"), count("omitted_open")))
             }),
             "agents" => keep(&mut self.sent_agents, hash, to, || Agents::sent(value)),
             _ => return,
