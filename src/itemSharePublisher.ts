@@ -105,8 +105,7 @@ export const itemSharePublisher = {
           // The notice of links made before Hide sensitive data reads what the Mac holds after it.
           return call<T>(command, { ...item, ...extra }).finally(() => void rereadMadeBefore());
         };
-        // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
-        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
+        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text) } : {};
         // What the Mac seals the item from: a message's own words and sender, and the names the project
         // answers to, so Hide sensitive data shows the host and agents and hides the project's people.
         const words = () => {
@@ -114,6 +113,8 @@ export const itemSharePublisher = {
           return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
         openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
+          addressLink: (visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide }),
           // A message's link may be made again from its words, sealed for its new audience.
@@ -126,13 +127,13 @@ export const itemSharePublisher = {
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;
-        if (fromClick && signInAgain(e, "share this item", () => void load(false), true)) return false;
+        if (fromClick && signInAgain(e, "share this item", () => void load(false))) return false;
         showNotice("Couldn't read this item's shared link. Try again.");
         return false;
       }
     }
 
-    signedIn("share this item", () => void load(true), true);
+    signedIn("share this item", () => void load(true));
     return clip?.copied ?? Promise.resolve(false);
   },
 };

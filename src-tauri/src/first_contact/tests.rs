@@ -23,6 +23,10 @@ struct Fake {
     /// Stop is pressed while the password login runs.
     stops_midway: Cell<bool>,
     proxied: Cell<bool>,
+    port: Cell<u16>,
+    /// The alias Yoke reached the Mac by, and the one the ssh config sets.
+    reach_alias: RefCell<Option<String>>,
+    config_alias: RefCell<Option<String>>,
     /// keyscan reaches nothing.
     silent: Cell<bool>,
     /// The person's known_hosts files, as their ssh config names them.
@@ -36,6 +40,11 @@ impl Fake {
             dir.path().join("ssh/known_hosts"),
             dir.path().join("ssh/known_hosts2"),
         ];
+        // ssh only gets as far as asking for a login once the host key is saved.
+        if step == ReachStep::Login {
+            std::fs::create_dir_all(dir.path().join("ssh")).unwrap();
+            std::fs::write(&user_files[0], format!("mini.local ssh-ed25519 {KEY}\n")).unwrap();
+        }
         Fake {
             user_files: RefCell::new(user_files),
             dir,
@@ -50,6 +59,9 @@ impl Fake {
             batches: Cell::new(0),
             stops_midway: Cell::new(false),
             proxied: Cell::new(false),
+            port: Cell::new(22),
+            reach_alias: RefCell::default(),
+            config_alias: RefCell::default(),
             silent: Cell::new(false),
         }
     }
@@ -74,14 +86,15 @@ impl Link for Fake {
         Ok(WorkerReach {
             step: self.step.get(),
             address: "Mini.local".into(),
-            alias: None,
+            alias: self.reach_alias.borrow().clone(),
         })
     }
     fn target(&self, address: &str) -> Result<Target> {
         Ok(Target {
+            user: None,
             host: address.to_lowercase(),
-            port: 22,
-            alias: None,
+            port: self.port.get(),
+            alias: self.config_alias.borrow().clone(),
             proxied: self.proxied.get(),
             user_files: self.user_files.borrow().clone(),
             global_files: vec![self.dir.path().join("etc/ssh_known_hosts")],
@@ -112,7 +125,13 @@ impl Link for Fake {
     fn public_key(&self) -> Result<(String, bool)> {
         Ok((PUBLIC.into(), self.made_key.get()))
     }
-    fn with_password(&self, _reach: &WorkerReach, password: &str, script: &str) -> Result<String> {
+    fn with_password(
+        &self,
+        _reach: &WorkerReach,
+        _target: &Target,
+        password: &str,
+        script: &str,
+    ) -> Result<String> {
         if password != self.password {
             return Err(refused(&format!("{WRONG_PASSWORD}.")));
         }
@@ -341,6 +360,7 @@ fn a_mac_on_another_port_is_saved_under_the_name_ssh_checks() {
         alias: None,
     };
     let at = |port, alias: Option<&str>| Target {
+        user: None,
         host: "Mini.local".into(),
         port,
         alias: alias.map(str::to_string),
@@ -697,7 +717,7 @@ fn a_mac_that_takes_no_password_is_not_probed_either() {
         fn public_key(&self) -> Result<(String, bool)> {
             self.0.public_key()
         }
-        fn with_password(&self, _: &WorkerReach, _: &str, _: &str) -> Result<String> {
+        fn with_password(&self, _: &WorkerReach, _: &Target, _: &str, _: &str) -> Result<String> {
             Err(refused(&format!("{NO_PASSWORDS}.")))
         }
         fn batch(&self, h: &str, s: &str) -> Result<String> {
@@ -806,4 +826,96 @@ fn undo_says_nothing_to_undo_unless_a_step_stands() {
         matches!(e, BridgeError::Refused(ref m) if m.starts_with("Remove this Mac's key there first")),
         "{e:?}"
     );
+}
+
+#[test]
+fn the_password_is_not_used_through_another_machine_or_without_the_persons_own_saved_key() {
+    let f = Fake::new(ReachStep::Login);
+    f.proxied.set(true);
+    let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.contains("through another machine") && m.contains("I'll set up the key myself")),
+        "{e:?}"
+    );
+    let g = Fake::new(ReachStep::Login);
+    std::fs::remove_file(g.known_hosts()).unwrap();
+    g.write(
+        "etc/ssh_known_hosts",
+        &format!("mini.local ssh-ed25519 {KEY}\n"),
+    );
+    let e = authorize(&g, "Mini.local", "hunter2").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.contains("shared list") && m.contains("I'll set up the key myself")),
+        "{e:?}"
+    );
+    for m in [&f, &g] {
+        assert!(m.authorized.borrow().is_empty(), "no login was tried");
+        assert_eq!(m.log_text(), "", "nothing was made or recorded");
+    }
+}
+
+#[test]
+fn a_key_saved_under_the_bare_name_lets_the_password_reach_another_port_as_ssh_does() {
+    let f = Fake::new(ReachStep::Login);
+    f.port.set(2222);
+    assert_eq!(
+        f.hosts(),
+        format!("mini.local ssh-ed25519 {KEY}\n"),
+        "no line names the port"
+    );
+    let c = authorize(&f, "Mini.local", "hunter2").unwrap();
+    assert_eq!(c.step, "ready");
+}
+
+#[test]
+fn a_key_saved_under_the_bare_name_does_not_count_when_an_alias_applies() {
+    let by_yoke = Fake::new(ReachStep::Login);
+    *by_yoke.reach_alias.borrow_mut() = Some("studio".into());
+    let by_config = Fake::new(ReachStep::Login);
+    *by_config.config_alias.borrow_mut() = Some("studio".into());
+    for f in [&by_yoke, &by_config] {
+        f.port.set(2222);
+        let e = authorize(f, "Mini.local", "hunter2").unwrap_err();
+        assert!(
+            matches!(e, BridgeError::Refused(ref m) if m.contains("isn't there")),
+            "{e:?}"
+        );
+        assert!(f.authorized.borrow().is_empty(), "no login was tried");
+        assert_eq!(f.log_text(), "");
+    }
+}
+
+#[test]
+fn a_mac_the_password_wont_be_used_for_is_shown_without_asking_for_one() {
+    let proxied = Fake::new(ReachStep::Login);
+    proxied.proxied.set(true);
+    let shared = Fake::new(ReachStep::Login);
+    std::fs::remove_file(shared.known_hosts()).unwrap();
+    shared.write(
+        "etc/ssh_known_hosts",
+        &format!("mini.local ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&proxied, "Mini.local").unwrap();
+    assert_eq!(
+        (c.step, c.no_password),
+        ("own_key", Some(NoPassword::Proxied))
+    );
+    let c = look(&shared, "Mini.local").unwrap();
+    assert_eq!(
+        (c.step, c.no_password),
+        ("own_key", Some(NoPassword::NotOwnKey))
+    );
+    assert_eq!(
+        serde_json::to_value(&c).unwrap()["no_password"],
+        "not_own_key",
+        "the window reads the reason by this name"
+    );
+    // The person's own key: the password step, with no reason.
+    let own = Fake::new(ReachStep::Login);
+    let c = look(&own, "Mini.local").unwrap();
+    assert_eq!((c.step, c.no_password), ("login", None));
+    for f in [&proxied, &shared, &own] {
+        assert!(f.authorized.borrow().is_empty());
+        assert_eq!(f.log_text(), "");
+    }
 }

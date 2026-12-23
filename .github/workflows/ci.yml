@@ -25,8 +25,10 @@ jobs:
   # left queued PRs waiting up to an hour for a free Mac. A merge group runs them when its own PR
   # (diffed against the queue entry ahead of it) changes something they check: Rust, scripts, CI,
   # Cargo or package files (scripts/ci/needs-macos.sh) for build-and-test, frontend files for
-  # app-bar-fit. When needs-macos.sh finds nothing the Rust legs read, only scripts, other workflows
-  # or package files, it runs one build-and-test leg with the script tests and no Rust. On a PR,
+  # the app-bar fit check, which build-and-test's leg with the script tests runs when it runs and
+  # the app-bar-fit job runs only otherwise, so an entry waits for one Mac fewer. When
+  # needs-macos.sh finds nothing the Rust legs read, only scripts, other workflows or package files,
+  # it runs one build-and-test leg with the script tests and no Rust. On a PR,
   # Rust is checked on Linux only: formatting (rust-fmt) and clippy outside macOS-only code
   # (rust-clippy-linux). A test failure, or a clippy error in macOS-only code, first shows when the
   # queue drops the PR, so run clippy and test before queueing.
@@ -57,6 +59,7 @@ jobs:
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
           bash scripts/tests/health-notice.test.sh
+          bash scripts/tests/app-bar-fit-gate.test.sh
       # A pushed branch is public, and old commits can come back through one (an old main merged
       # in), so every commit the pull request brings is checked, not only its final files.
       - name: No forbidden name in this pull request's commits
@@ -286,6 +289,19 @@ jobs:
       # WebKit, as the Mac app draws it: a redraw keeps a scrolled-up reader's place.
       - name: Chat keeps a reader's place through redraws
         run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatRedrawKeepsPlace.check.mjs
+      # A long chat stays responsive: opening 30,000 events, sending and an answer arriving.
+      # The ceilings are about twice main's slower times on these runners (opening 1.5-2.0 s,
+      # sending or an answer 0.7-1.1 s, over two runs), so only a large slowdown fails; the
+      # check's own budget, 100 ms a step, is the target they come down to.
+      - name: A large thread stays responsive
+        env:
+          LARGE_THREAD_OPEN_MS: 4000
+          LARGE_THREAD_ADD_MS: 2000
+        run: python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs
+      - name: Chat writes no scroll position while the reader scrolls
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatWheelNoWrites.check.mjs
+      - name: Show earlier holds a reader's place as a picture arrives below
+        run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatEarlierPicture.check.mjs
       - name: Every release scene captures
         run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4
@@ -335,6 +351,8 @@ jobs:
           node dev/webMacBanner.check.mjs "$RUNNER_TEMP/web-app/banner" || failed="$failed webMacBanner"
           node dev/webStart.check.mjs "$RUNNER_TEMP/web-app/start" || failed="$failed webStart"
           python3 scripts/check-ui.py --timeout 120 -- node dev/webPhoneTaps.check.mjs "$RUNNER_TEMP/web-app/phone" || failed="$failed webPhoneTaps"
+          node dev/webArrival.check.mjs "$RUNNER_TEMP/web-app/arrival" || failed="$failed webArrival"
+          node dev/webShell.check.mjs "$RUNNER_TEMP/web-app/shell" || failed="$failed webShell"
           [ -z "$failed" ] || { echo "::error::Failed:$failed"; exit 1; }
       - name: Web project check
         if: github.event_name != 'pull_request'
@@ -386,12 +404,14 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings
 
-  # System font metrics affect toolbar geometry, so measure on the app's target OS.
+  # System font metrics affect toolbar geometry, so measure on the app's target OS. When the macOS
+  # legs run, the one with the script tests runs this check itself, so the entry waits for one Mac
+  # fewer.
   app-bar-fit:
     needs: changes
-    if: needs.changes.outputs.app_bar_fit == 'true'
+    if: needs.changes.outputs.app_bar_fit == 'true' && needs.changes.outputs.macos != 'true'
     runs-on: macos-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -408,13 +428,19 @@ jobs:
         run: npx playwright-core install --with-deps chromium
       - name: App bar fits with the relay down and up
         run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs
+      # macOS goes on scrolling a page a slow redraw froze; only the Mac's own WebKit does that.
+      - name: Chat keeps the reader's scroll through a slow redraw
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatFrozenScroll.check.mjs
+      - name: The message being read stays put through long glides while everything arrives
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatLongStill.check.mjs
 
   build-and-test:
     name: build-and-test (${{ matrix.name }})
     needs: changes
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-latest
-    timeout-minutes: 45
+    # 45 before the leg with the script tests took on the app-bar fit check (up to 10 as its own job).
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       # The Rust legs, or one leg of script tests: the changes job's classify step lists them.
@@ -475,6 +501,8 @@ jobs:
           bash scripts/tests/release-local.test.sh
           bash scripts/tests/verify-bundle.test.sh
           bash scripts/tests/ios-check-signing.test.sh
+          bash scripts/tests/ios-xcode.test.sh
+          bash scripts/tests/ios-project.test.sh
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh
@@ -484,8 +512,10 @@ jobs:
           bash scripts/tests/slot.test.sh
           bash scripts/tests/cargo-slot.test.sh
           bash scripts/tests/cargo-warm.test.sh
+          bash scripts/tests/cargo-prune.test.sh
           bash scripts/tests/cancel-superseded.test.sh
           bash scripts/tests/health-notice.test.sh
+          bash scripts/tests/docs-conflicts.test.sh
       # The Linux job runs these and the scripts' Vitest suites with bash 5 and GNU tools.
       - name: Script tests under bash 3.2
         if: matrix.ui
@@ -555,10 +585,32 @@ jobs:
         if: matrix.rust
         working-directory: src-tauri
         run: cargo test --locked ${{ matrix.features }}
+      # These mount throwaway encrypted disk images, so they run here alone, never on anyone's Mac.
+      # A filter that matches nothing passes too, so the count is checked.
+      # The limit is over the 120 s one hdiutil call may take, so a stuck call is ended and named first.
+      - name: Private image on the real hdiutil
+        if: matrix.ui && matrix.rust
+        working-directory: src-tauri
+        timeout-minutes: 5
+        env:
+          YOKE_REAL_HDIUTIL: '1'
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/real-hdiutil.log"
+          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored 2>&1 | tee "$log"
+          grep -q '^test result: ok\. 3 passed; 0 failed' "$log" || { echo "expected all three real hdiutil tests to run"; exit 1; }
       - name: Clippy
         if: matrix.rust
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
+      # Last, so a layout failure doesn't hide the Rust results.
+      - name: Install Chromium for layout checks
+        if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
+        run: npx playwright-core install --with-deps chromium
+      # ci-gate reads this step's conclusion by its name (scripts/ci/app-bar-fit-gate.sh).
+      - name: App bar fits with the relay down and up
+        if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
+        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs
 
   # The one required check. It passes when every leg that should run passed, including a PR (its
   # macOS legs always wait for the queue) or a merge group that changed nothing they check.
@@ -567,8 +619,13 @@ jobs:
     needs: [changes, web, relay, rust-fmt, rust-clippy-linux, build-and-test, app-bar-fit, capture, web-project]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - uses: actions/checkout@v4
       - env:
+          GH_TOKEN: ${{ github.token }}
           CHANGES: ${{ needs.changes.result }}
           WEB: ${{ needs.web.result }}
           RELAY: ${{ needs.relay.result }}
@@ -594,11 +651,14 @@ jobs:
           else
             [ "$MACOS" = skipped ] || { echo "the macOS legs should have been skipped"; exit 1; }
           fi
-          if [ "$WANT_APP_BAR_FIT" = true ]; then
-            [ "$APP_BAR_FIT" = success ] || { echo "the app-bar fit check did not pass"; exit 1; }
+          # The latest run of each job, so a leg that was run again counts by its rerun.
+          if [ "$WANT_APP_BAR_FIT" = true ] && [ "$WANT_MACOS" = true ]; then
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100") ||
+              { echo "couldn't read this run's jobs"; exit 1; }
           else
-            [ "$APP_BAR_FIT" = skipped ] || { echo "the app-bar fit check should have been skipped"; exit 1; }
+            jobs='{"jobs":[]}'
           fi
+          printf '%s' "$jobs" | bash scripts/ci/app-bar-fit-gate.sh "$WANT_APP_BAR_FIT" "$WANT_MACOS" "$APP_BAR_FIT" || exit 1
           if [ "$WANT_CAPTURE" = true ]; then
             [ "$CAPTURE" = success ] || { echo "the screenshot captures did not pass"; exit 1; }
           else

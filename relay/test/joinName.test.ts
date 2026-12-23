@@ -3,7 +3,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { personName } from "../src/text";
-import { addresses, call, clerk, gone, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { addresses, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(mockClerk);
 afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); named.clear(); });
@@ -126,11 +126,16 @@ describe("an older team's room", () => {
     await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
     return p;
   };
-  const una = () => nameless("una", { username: "una" });
+  const onTeam = async (...as: Parameters<typeof nameless>) => {
+    const who = await nameless(...as);
+    joinTeam("org_t", who);
+    return who;
+  };
+  const una = () => onTeam("una", { username: "una" });
 
   it.each(["a secret link", "an email invite"])("asks by %s too, going by the username the team list leaves out", async (way) => {
     const p = await team();
-    const [nora, u] = [await nameless(), await una()];
+    const [nora, u] = [await onTeam(), await una()];
     expect((await (await ways[way](p, nora))(nora, { asks_name: true })).body).toEqual({ error: "name_needed" });
     expect((await (await ways[way](p, u))(u, { asks_name: true })).status).toBe(201);
   });
@@ -139,7 +144,7 @@ describe("an older team's room", () => {
     const p = await team();
     await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed, level) VALUES (?, 'anyone', 'x', 'full')", SHARE));
     const ask = (who: Someone) => call(who, "POST", `/api/rooms/${p.room}/shares/${SHARE}/join`, { asks_name: true });
-    expect((await ask(await nameless())).body).toEqual({ error: "name_needed" });
+    expect((await ask(await onTeam())).body).toEqual({ error: "name_needed" });
     expect((await ask(await una())).status).toBe(201);
   });
 

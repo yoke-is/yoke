@@ -184,7 +184,13 @@ pub fn snapshot() -> Vec<Proc> {
 
 /// Every process this account can see, or None when the kernel won't list them.
 pub fn listed() -> Option<Vec<Proc>> {
-    Some(pids()?.into_iter().filter_map(info).collect())
+    listing(pids()?.into_iter().filter_map(info).collect())
+}
+
+/// `procs` as the kernel listed them, or None when there are none: a real listing holds at least
+/// this process, and macOS answers 0, not an error, when it can't list them.
+fn listing(procs: Vec<Proc>) -> Option<Vec<Proc>> {
+    (!procs.is_empty()).then_some(procs)
 }
 
 /// When `pid` started, as the kernel keeps it: two processes that had the same pid started at
@@ -229,14 +235,65 @@ fn info(pid: i32) -> Option<Proc> {
     };
     // SAFETY: getsid has no preconditions.
     let sid = unsafe { libc::getsid(pid) };
-    (got == size).then(|| {
-        Proc::new(
+    if got != size {
+        // The kernel gives this only for this user's own processes; one run as another user
+        // (through sudo) is still the agent's, so it is listed from what is open to anyone.
+        return across_users(pid, sid);
+    }
+    Some(Proc::new(
+        pid,
+        info.pbi_ppid as i32,
+        sid,
+        info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+    ))
+}
+
+/// `pid` as any user may read it: its parent from its short BSD info, and when it started from
+/// its kinfo_proc, whose extern_proc starts with that time (a timeval, in a union).
+#[cfg(target_os = "macos")]
+fn across_users(pid: i32, sid: i32) -> Option<Proc> {
+    // SAFETY: a zeroed proc_bsdshortinfo is valid plain data, and proc_pidinfo writes at most
+    // its size.
+    let mut short: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    let got = unsafe {
+        libc::proc_pidinfo(
             pid,
-            info.pbi_ppid as i32,
-            sid,
-            info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            (&mut short as *mut libc::proc_bsdshortinfo).cast(),
+            size,
         )
-    })
+    };
+    let (buf, len) = kinfo(pid)?;
+    if got != size || len < 12 {
+        return None;
+    }
+    let secs = i64::from_ne_bytes(buf[0..8].try_into().ok()?);
+    let usecs = i32::from_ne_bytes(buf[8..12].try_into().ok()?);
+    let start = u64::try_from(secs).ok()? * 1_000_000 + u64::try_from(usecs).ok()?;
+    Some(Proc::new(pid, short.pbsi_ppid as i32, sid, start))
+}
+
+/// `pid`'s kinfo_proc from sysctl, which libc doesn't declare, and how many bytes it holds.
+#[cfg(target_os = "macos")]
+fn kinfo(pid: i32) -> Option<([u8; 1024], usize)> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    let mut buf = [0u8; 1024];
+    let mut size = buf.len();
+    // SAFETY: the buffer holds `size` bytes; sysctl writes at most that many.
+    let r = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            4,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    // A pid that has gone answers with no bytes.
+    (r == 0 && size > 0).then_some((buf, size))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -339,9 +396,12 @@ fn descend(procs: &[Proc], tree: &mut BTreeSet<i32>) {
     }
 }
 
+/// Whether `pid` exists. One this user may not signal (run as another user, as through `sudo`)
+/// exists too, so a Stop never counts it as ended.
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the process exists and may be signalled.
-    unsafe { libc::kill(pid, 0) == 0 }
+    let signalled = unsafe { libc::kill(pid, 0) } == 0;
+    signalled || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
@@ -354,13 +414,35 @@ fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
     }
 }
 
+/// How many listings in a row may fail before [`freeze`] goes on with what it has found.
+const LISTING_TRIES: u32 = 5;
+
 /// Freeze the tree of the agent spawn tagged `tag` whose root is `root` (the leader of session
-/// `root`): walk and SIGSTOP until a walk finds nothing new. Returns every process in it.
-fn freeze(root: i32, tag: Option<&str>, known: &BTreeSet<i32>) -> BTreeSet<i32> {
+/// `root`): walk and SIGSTOP until a walk finds nothing new. Returns every process in it, and
+/// whether the last walk had a listing to go by. A failed listing is read again a few times: what
+/// is found so far is frozen, so waiting loses nothing, and ending it first could leave a child of
+/// it with nothing that leads to it.
+fn freeze(
+    procs: &dyn Fn() -> Option<Vec<Proc>>,
+    root: i32,
+    tag: Option<&str>,
+    known: &BTreeSet<i32>,
+) -> (BTreeSet<i32>, bool) {
     let mut tree = known.clone();
     tree.insert(root);
+    let mut failed = 0;
     for _ in 0..50 {
-        let next = walk(&snapshot(), root, tag, &tree);
+        let Some(procs) = procs() else {
+            signal(&tree, libc::SIGSTOP);
+            failed += 1;
+            if failed == LISTING_TRIES {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        failed = 0;
+        let next = walk(&procs, root, tag, &tree);
         signal(&next, libc::SIGSTOP);
         let grew = next.len() > tree.len();
         tree = next;
@@ -369,30 +451,44 @@ fn freeze(root: i32, tag: Option<&str>, known: &BTreeSet<i32>) -> BTreeSet<i32> 
         }
     }
     tree.retain(|&p| alive(p));
-    tree
+    (tree, failed == 0)
 }
 
 /// End the agent spawn tagged `tag`, whose root process `root` leads its own session (with no
 /// tag, by its session and descendants alone, reading no environment): SIGTERM to the whole tree
 /// and up to `grace` to exit, then freeze and SIGKILL whatever is left, including anything it
-/// started meanwhile. Whether every process in the tree is gone.
+/// started meanwhile. Whether every process in the tree is gone; false too when the processes
+/// couldn't be listed, since one it never saw may still run. A later call can't find such a one
+/// either once its parent has gone, unless it is in the session or its tag can be read.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
-    let tree = freeze(root, tag, &BTreeSet::new());
+    end_in(&listed, root, tag, grace)
+}
+
+/// [`end`], walking the processes `procs` lists.
+fn end_in(
+    procs: &dyn Fn() -> Option<Vec<Proc>>,
+    root: i32,
+    tag: Option<&str>,
+    grace: Duration,
+) -> bool {
+    let (tree, before) = freeze(procs, root, tag, &BTreeSet::new());
     signal(&tree, libc::SIGTERM);
     signal(&tree, libc::SIGCONT);
     let until = Instant::now() + grace;
     while Instant::now() < until && tree.iter().any(|&p| alive(p)) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut left = freeze(root, tag, &tree);
+    let (mut left, after) = freeze(procs, root, tag, &tree);
     for _ in 0..50 {
         signal(&left, libc::SIGKILL);
         std::thread::sleep(Duration::from_millis(20));
-        left = freeze(root, tag, &left);
+        let listed;
+        (left, listed) = freeze(procs, root, tag, &left);
         // A killed child stays a zombie until its parent reaps it; a zombie runs nothing.
         left.retain(|&p| !zombie(p));
         if left.is_empty() {
-            return true;
+            // A listing that works only now can't show a child whose parent ended before it.
+            return before && after && listed;
         }
     }
     false
@@ -402,26 +498,12 @@ pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
 pub fn zombie(pid: i32) -> bool {
     #[cfg(target_os = "macos")]
     {
-        // proc_pidinfo answers nothing for a zombie, so this asks sysctl for its kinfo_proc,
-        // which libc doesn't declare. Its extern_proc starts with a union of two pointers, then
-        // p_vmspace, p_sigacts and p_flag, so p_stat, a char, is byte 36 (<sys/proc.h>).
+        // proc_pidinfo answers nothing for a zombie, so this asks sysctl for its kinfo_proc.
+        // Its extern_proc starts with a union of two pointers, then p_vmspace, p_sigacts and
+        // p_flag, so p_stat, a char, is byte 36 (<sys/proc.h>).
         const P_STAT: usize = 36;
         const SZOMB: u8 = 5;
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
-        let mut buf = [0u8; 1024];
-        let mut size = buf.len();
-        // SAFETY: the buffer holds `size` bytes; sysctl writes at most that many.
-        let r = unsafe {
-            libc::sysctl(
-                mib.as_mut_ptr(),
-                4,
-                buf.as_mut_ptr().cast(),
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        r == 0 && size > P_STAT && buf[P_STAT] == SZOMB
+        kinfo(pid).is_some_and(|(buf, size)| size > P_STAT && buf[P_STAT] == SZOMB)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -434,18 +516,34 @@ pub fn zombie(pid: i32) -> bool {
 }
 
 /// Whether `pid` was started for an agent, or is in the session or process tree of any agent
-/// whose root is in `roots`.
+/// whose root is in `roots`. True too when that can't be told. It reads only `pid` and what it
+/// descends from, never a listing: the app's own Stop comes through this check, and has to get in
+/// while this Mac's processes can't be listed.
 pub fn in_any(pid: i32, roots: &[i32]) -> bool {
-    if tag_of(pid).is_some() {
-        return true;
-    }
+    tag_of(pid).is_some() || descends(&info, pid, roots)
+}
+
+/// Whether `pid`, or a process it descends from, is in the session one of `roots` leads, as each
+/// root itself is, with each process read by `info`. True too when one of them can't be read.
+fn descends(info: &dyn Fn(i32) -> Option<Proc>, pid: i32, roots: &[i32]) -> bool {
     if roots.is_empty() {
         return false;
     }
-    let procs = snapshot();
-    roots
-        .iter()
-        .any(|&r| walk(&procs, r, None, &BTreeSet::from([r])).contains(&pid))
+    let mut at = pid;
+    // A chain this long is no real one: a pid given out again meanwhile closed a loop.
+    for _ in 0..1000 {
+        let Some(p) = info(at) else {
+            return true;
+        };
+        if roots.contains(&p.sid) {
+            return true;
+        }
+        if p.pid <= 1 || p.ppid <= 0 {
+            return false;
+        }
+        at = p.ppid;
+    }
+    true
 }
 
 /// Whether any process of session `sid` still runs, in `procs`, as the session of a leader that
@@ -664,7 +762,6 @@ int main(int argc, char **argv) {
     #[cfg(target_os = "macos")]
     const GONE: i32 = 999_999;
 
-    #[cfg(target_os = "macos")]
     fn pid_written(file: &std::path::Path) -> i32 {
         let until = Instant::now() + Duration::from_secs(30);
         loop {
@@ -675,6 +772,216 @@ int main(int argc, char **argv) {
             assert!(Instant::now() < until, "nothing wrote {file:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn another_users_process_is_listed_with_its_parent_and_start() {
+        // launchd runs as root, and its parent is the kernel.
+        let launchd = listed().unwrap().into_iter().find(|p| p.pid == 1);
+        let launchd = launchd.expect("the listing leaves out a process of another user");
+        assert_eq!(launchd.ppid, 0);
+        assert!(
+            launchd.start > 0,
+            "no start time for another user's process"
+        );
+        // Read both ways, this test's own process is the same.
+        let me = std::process::id() as i32;
+        let (mine, sid) = (info(me).unwrap(), unsafe { libc::getsid(me) });
+        let across = across_users(me, sid).unwrap();
+        assert_eq!((across.ppid, across.start), (mine.ppid, mine.start));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_this_user_may_not_signal_keeps_the_agent_running() {
+        // launchd, which this user may not signal, listed as of the ended agent's session. The
+        // stand-in listing keeps the walk from the real processes, and nothing signals pid 1.
+        // SAFETY: signal 0 only checks that the process exists and may be signalled.
+        let refused = unsafe { libc::kill(1, 0) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        assert!(refused, "this test needs a pid it may not signal");
+        let listed = || Some(vec![Proc::tagged(1, 0, GONE, 0, None)]);
+        let ended = end_in(&listed, GONE, None, Duration::ZERO);
+        assert!(
+            !ended,
+            "Stop says an agent ended while one of its processes still runs"
+        );
+    }
+
+    #[test]
+    fn a_listing_with_nothing_in_it_is_a_failed_one() {
+        assert_eq!(listing(Vec::new()), None);
+        let one = vec![Proc::tagged(10, 1, 10, 0, None)];
+        assert_eq!(listing(one.clone()), Some(one));
+        assert!(listed().is_some_and(|l| !l.is_empty()));
+    }
+
+    /// A root leading its own session, with a child in a session of its own, so only its parent
+    /// leads to it. Neither has a tag. Ends what is left of both when dropped.
+    struct Family {
+        root: std::process::Child,
+        child: i32,
+        child_start: Option<u64>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Family {
+        fn start() -> Family {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("pid");
+            let script = "if (my $p = fork) { waitpid $p, 0; sleep 60 } else { POSIX::setsid(); \
+                          open my $f, '>', $ARGV[0]; print $f \"$$\\n\"; close $f; sleep 60 }";
+            let args = ["-MPOSIX", "-e", script, file.to_str().unwrap()];
+            let root = tagged_child("/usr/bin/perl".as_ref(), &own_id("t-family"), &args);
+            let child = pid_written(&file);
+            Family {
+                root,
+                child,
+                child_start: started(child),
+                _dir: dir,
+            }
+        }
+
+        fn root(&self) -> i32 {
+            self.root.id() as i32
+        }
+    }
+
+    impl Drop for Family {
+        fn drop(&mut self) {
+            let _ = self.root.kill();
+            let _ = self.root.wait();
+            if started(self.child).is_some_and(|s| Some(s) == self.child_start) {
+                // SAFETY: kill only sends a signal, to the child this test started.
+                unsafe { libc::kill(self.child, libc::SIGKILL) };
+            }
+        }
+    }
+
+    /// The real listing, except that call `n`, counted from 0, fails when `fails(n)`.
+    fn failing(fails: impl Fn(usize) -> bool) -> impl Fn() -> Option<Vec<Proc>> {
+        let calls = std::cell::Cell::new(0);
+        move || {
+            let n = calls.replace(calls.get() + 1);
+            if fails(n) {
+                return None;
+            }
+            listed()
+        }
+    }
+
+    #[test]
+    fn a_stop_whose_every_listing_failed_ends_the_root_and_says_the_rest_may_run() {
+        let f = Family::start();
+        let ended = end_in(&|| None, f.root(), None, Duration::ZERO);
+        assert!(!running(f.root()), "the agent itself was left running");
+        assert!(
+            running(f.child),
+            "this test needs a child the Stop can't see"
+        );
+        assert!(
+            !ended,
+            "Stop says an agent ended while its child still runs"
+        );
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_list_at_any_one_point_doesnt_say_everything_ended() {
+        // The listings before the first signal, those before the kill, and those after it.
+        for fails in [0..5, 1..6, 2..usize::MAX] {
+            let f = Family::start();
+            // No listing shows the child, as when it started meanwhile or its parent has ended.
+            let child = f.child;
+            let listing = failing(|n| fails.contains(&n));
+            let procs = || Some(listing()?.into_iter().filter(|p| p.pid != child).collect());
+            let ended = end_in(&procs, f.root(), None, Duration::ZERO);
+            assert!(!running(f.root()), "{fails:?}: the agent was left running");
+            assert!(
+                running(f.child),
+                "this test needs a child the Stop can't see"
+            );
+            assert!(
+                !ended,
+                "{fails:?}: Stop says an agent ended while its child runs"
+            );
+        }
+    }
+
+    #[test]
+    fn one_failed_listing_is_read_again_before_anything_ends() {
+        // Each listing in turn, from before the first signal to after the kill.
+        for at in 0..4 {
+            let f = Family::start();
+            // Long enough for the root to end when asked to, leaving a child nobody found.
+            let grace = Duration::from_millis(500);
+            let ended = end_in(&failing(|n| n == at), f.root(), None, grace);
+            assert!(
+                ended,
+                "listing {at} failed once, and Stop says so of the agent"
+            );
+            assert!(!running(f.root()), "listing {at}");
+            assert!(!running(f.child), "listing {at} lost the root's child");
+        }
+    }
+
+    #[test]
+    fn the_agent_is_frozen_while_a_failed_listing_is_read_again() {
+        let f = Family::start();
+        let stat = std::cell::RefCell::new(Vec::new());
+        let procs = || {
+            let ps = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &f.root().to_string()])
+                .output()
+                .unwrap();
+            stat.borrow_mut()
+                .push(String::from_utf8_lossy(&ps.stdout).trim().to_string());
+            if stat.borrow().len() == 1 {
+                return None;
+            }
+            listed()
+        };
+        end_in(&procs, f.root(), None, Duration::ZERO);
+        let stat = stat.borrow();
+        assert!(
+            !stat[0].starts_with('T') && stat[1].starts_with('T'),
+            "{stat:?}"
+        );
+    }
+
+    #[test]
+    fn a_caller_is_an_agents_by_what_it_descends_from() {
+        // pid -> (parent, session)
+        let table = std::collections::BTreeMap::from([
+            (1, (0, 1)),
+            (10, (1, 10)),  // the agent
+            (11, (10, 11)), // a child in a session of its own
+            (12, (11, 11)), // ...and its child
+            (13, (1, 10)),  // adopted by launchd, still in the agent's session
+            (14, (13, 14)), // ...and its child
+            (20, (1, 1)),   // the app
+            (21, (20, 21)), // something the app started
+            (30, (99, 30)), // its parent can't be read
+            (40, (41, 40)), // a loop
+            (41, (40, 41)),
+        ]);
+        let info = |p: i32| table.get(&p).map(|&(up, sid)| Proc::new(p, up, sid, 0));
+        for pid in [10, 11, 12, 13, 14, 30, 40, 99] {
+            assert!(descends(&info, pid, &[10]), "{pid} passes for the person's");
+        }
+        for pid in [20, 21] {
+            assert!(!descends(&info, pid, &[10]), "{pid} is refused");
+        }
+        assert!(!descends(&info, 10, &[]));
+    }
+
+    #[test]
+    fn a_real_child_of_an_agent_is_the_agents_and_this_process_isnt() {
+        let f = Family::start();
+        // macOS hides the tag of an Apple program such as this child, so only the walk can tell.
+        assert!(in_any(f.child, &[f.root()]));
+        assert!(descends(&info, f.child, &[f.root()]));
+        assert!(!descends(&info, std::process::id() as i32, &[f.root()]));
     }
 
     #[cfg(target_os = "macos")]

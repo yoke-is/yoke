@@ -17,6 +17,9 @@ async function rosterBridge(access: string, admitted: boolean, send = vi.fn()) {
   const frame = (data: object) => socket.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
   frame({ type: 'hello', host, member: 'me', admitted, access });
   await vi.waitFor(async () => expect(await bridge.invoke('guest_view')).toMatchObject({ admitted, access }));
+  // Once let in, the guest's first frame tells the host it came; the tests count what follows.
+  if (admitted) await vi.waitFor(() => expect(send.mock.calls.map(([t]) => JSON.parse(t).type)).toEqual(['presence']));
+  send.mockClear();
   return { bridge, store, person, room, key, host, frame, send };
 }
 
@@ -422,6 +425,14 @@ describe('projects on the server', () => {
     return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
 
+  it("passes on which of the person's own addresses can't use an invite", async () => {
+    const f = await serverBridge();
+    f.net.list = async () => ({ projects: [], invites: [], uncounted: ['alice@acme.example'] });
+    try {
+      expect(await f.bridge.invoke('web_invites', {})).toEqual({ invites: [], failed: false, uncounted: ['alice@acme.example'] });
+    } finally { f.end(); }
+  });
+
   it('opens a joined project from the answer itself, whatever an older list still says', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const f = await serverBridge();
@@ -449,7 +460,7 @@ describe('projects on the server', () => {
       f.net.list = async () => ({ projects: [], invites: [open] });
       f.net.join = 403;
       f.net.refusal = 'not_at_domain';
-      await expect(f.bridge.invoke('web_accept_invite', { project: garden.project })).rejects.toThrow('This project is for people at ibm.com. Sign in with your ibm.com email.');
+      await expect(f.bridge.invoke('web_accept_invite', { project: garden.project })).rejects.toThrow('This project is for people at ibm.com. Log in with your ibm.com email.');
       f.net.join = 201;
       await f.bridge.invoke('web_accept_invite', { project: garden.project });
       expect(f.net.asked).toEqual([{ id: expect.any(String), domain: 'ibm.com' }, { id: expect.any(String), domain: 'ibm.com' }]);
@@ -477,6 +488,8 @@ describe('projects on the server', () => {
         `PATCH /api/projects/${made}/name {"name":"Garden plans"}`,
       ]);
       expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: made, name: 'Garden plans' }]);
+      // The window names every project it opens, one on the server too.
+      await expect(f.bridge.invoke('set_title', { title: 'Garden plans' })).resolves.toBeUndefined();
     } finally { f.end(); }
   });
 
