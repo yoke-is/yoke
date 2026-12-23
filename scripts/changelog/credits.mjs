@@ -1,0 +1,172 @@
+#!/usr/bin/env node
+// Tells yoke.is which people shipped each changelog entry, by a stable public id: "gh-" and the number of
+// their GitHub account, which stays the same when they rename it. Never an email address.
+//
+//   node scripts/changelog/credits.mjs
+//
+// The evidence rule. A person is credited with a change when GitHub ties one of the commits they wrote for it
+// to an account in PEOPLE, as its author or in a Co-authored-by line. For a change that landed as a PR those
+// are the PR's own commits, up to its first 100: a squash merge names whoever opened the PR as its author, whoever wrote it.
+// Merges inside the PR don't count, since anyone can press Update branch, nor do commits it only carries from
+// a PR that landed on main before it (a stacked branch, or main's commits replayed). A commit pushed without a PR speaks for itself. Everything else is "unknown", said openly:
+//   - SHARED accounts, which many people's agents commit from, so the account proves nothing;
+//   - AGENTS, and commits GitHub ties to no account;
+//   - a PR that was never merged. (Its merge commit isn't compared with the entry's: main's early history was
+//     rewritten, so for older PRs GitHub names a commit that is no longer on main.)
+//   - an account on no list: the run names it, and a person adds it here if it is someone's own.
+// Who merged or opened the PR, who committed it and who is Accountable for the task are never evidence.
+//
+// yoke.is keeps each credit with the id of the rule that gave it and answers with the entries whose credit
+// came from another rule, or that have none. So the first run fills in every past release, a change to the
+// lists or to RULE goes back over all of them, and a run with nothing new makes no GitHub request.
+// Env: CHANGELOG_TOKEN, GH_TOKEN (read access to this public repo), CHANGELOG_URL (default https://yoke.is).
+
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+// GitHub account number -> the account's name when it was added, for whoever reads this list.
+export const PEOPLE = new Map([[177688023, "marksamuelku"], [95421, "srosro"], [771819, "mattdoka"]]);
+export const SHARED = new Map([[838698, "drodio"]]);
+export const AGENTS = new Map([[81847, "claude"]]);
+const LISTS = { people: PEOPLE, shared: SHARED, agents: AGENTS };
+// Raise this with any change to who is credited or which commits count (creditFor, lookup, writtenIn).
+const RULE = 1;
+const BATCH = 40;   // entries in one GitHub request; yoke.is takes at most 100 in one post
+
+export const ruleId = ({ people, shared, agents } = LISTS) =>
+  `${RULE}-${createHash("sha256").update(JSON.stringify([people, shared, agents].map((m) => [...m.keys()].sort((a, b) => a - b)))).digest("hex").slice(0, 12)}`;
+
+// The people to credit for an entry, from the commits written for it, and any account that is on no list.
+export function creditFor(commits, { people, shared, agents } = LISTS) {
+  const unique = [...new Map(usersOf(commits).map((u) => [u.databaseId, u])).values()];
+  return {
+    contributors: unique.filter((u) => people.has(u.databaseId)).map((u) => ({ id: `gh-${u.databaseId}`, login: u.login })),
+    unlisted: unique.filter((u) => ![people, shared, agents].some((l) => l.has(u.databaseId))).map((u) => u.login),
+  };
+}
+
+const USER = "user { login databaseId }";
+// GitHub charges by the lists a query could open: 1 point for 40 entries read with ONE, about 2 for each PR
+// read with ALL. CI has 1,000 points an hour. ALL's message is read for its first line only: it can hold
+// email addresses, which go nowhere from here.
+const ONE = `parents { totalCount } author { ${USER} }`;
+const LANDED = "number mergedAt baseRefName";
+const ALL = `parents { totalCount } authors(first: 10) { nodes { ${USER} } } message associatedPullRequests(first: 5) { nodes { ${LANDED} } }`;
+const commitsOf = (pr, fields) => `pullRequest(number: ${pr}) { number mergedAt commits(first: 100) { nodes { commit { ${fields} } } } }`;
+
+async function ask(fields, token, fetcher) {
+  const res = await fetcher("https://api.github.com/graphql", {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "yoke-changelog-sync" },
+    body: JSON.stringify({ query: `{ repository(owner: "yoke-is", name: "yoke") { ${fields.join(" ")} } }` }), signal: AbortSignal.timeout(60_000),
+  });
+  const body = await res.json().catch(() => ({}));
+  // A number that is no PR's comes back as null with this error; the other answers beside it are good.
+  const failed = (body.errors ?? []).find((e) => e.type !== "NOT_FOUND");
+  if (!res.ok || failed) throw new Error(`GitHub: HTTP ${res.status} ${failed?.message ?? ""}`.trim());
+  return (key) => {
+    const found = body.data?.repository?.[key];
+    if (found === undefined) throw new Error(`GitHub gave no answer for ${key}`);
+    return found;
+  };
+}
+
+const usersOf = (commits) => commits.flatMap((c) => c.authors.nodes.map((a) => a?.user)).filter(Boolean);
+// The PR a squash commit's subject names, as "(#12)" at its end. It can also be an issue's number, or no
+// number GitHub takes: past 9 digits it could fail the whole request.
+const squashOf = (c) => Number(c?.message?.split("\n")[0].match(/\(#(\d{1,9})\)\s*$/)?.[1]) || null;
+// Whether a PR only carries this commit: it is the squash of a PR that landed on main before this one, or was in
+// one. A PR merged into this PR's branch reaches main only here, so its commits count here.
+const carried = (c, pull, named) => [...(c.associatedPullRequests?.nodes ?? []), named.get(squashOf(c))]
+  .some((p) => p && p.number !== pull.number && p.baseRefName === "main" && p.mergedAt && p.mergedAt < pull.mergedAt);
+
+// The commits people wrote for a PR that was merged, each with its authors.
+const writtenIn = (pull, named = new Map()) => (pull?.mergedAt ? pull.commits.nodes.map((n) => n?.commit).filter(Boolean) : [])
+  .filter((c) => c.parents.totalCount < 2 && !carried(c, pull, named)).map((c) => ({ authors: c.authors ?? { nodes: [c.author] } }));
+
+// The commits written for each entry ({ sha, pr }), in the order given; none when GitHub can't show any.
+export async function lookup(asked, token, fetcher = fetch, { shared, agents } = LISTS) {
+  const entries = asked.map(({ sha, pr }) => ({ sha, pr: pr < 1e9 ? pr : null }));   // as in squashOf
+  const first = await ask(entries.flatMap(({ sha, pr }, i) => [
+    `c${i}: object(oid: "${sha}") { ... on Commit { parents { totalCount } authors(first: 50) { nodes { ${USER} } } } }`,
+    ...(pr ? [`p${i}: ${commitsOf(pr, ONE)}`] : []),
+  ]), token, fetcher);
+  // A commit pushed without a PR can end in an issue's number, which is no PR's.
+  const landed = entries.map(({ pr }, i) => Boolean(pr && first(`p${i}`)));
+  const written = entries.map((_, i) => (landed[i] ? writtenIn(first(`p${i}`)) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
+  // Where that, or the commit on main, names anyone but the shared accounts and agents, the PR's commits are read
+  // closely: the commit on main names co-authors and people who only merged or were carried in, all alike.
+  const close = entries.flatMap((_, i) =>
+    (landed[i] && usersOf([first(`c${i}`), ...written[i]].filter(Boolean)).some((u) => ![shared, agents].some((l) => l.has(u.databaseId))) ? [i] : []));
+  for (let at = 0; at < close.length; at += 5) {
+    const part = close.slice(at, at + 5);
+    const second = await ask(part.map((i) => `p${i}: ${commitsOf(entries[i].pr, ALL)}`), token, fetcher);
+    const pulls = part.map((i) => second(`p${i}`));
+    const numbers = [...new Set(pulls.flatMap((p) => p?.commits.nodes.map((c) => squashOf(c?.commit)) ?? []).filter(Boolean))];
+    const third = numbers.length ? await ask(numbers.map((n) => `n${n}: pullRequest(number: ${n}) { ${LANDED} }`), token, fetcher) : null;
+    const named = new Map(numbers.map((n) => [n, third(`n${n}`)]));
+    part.forEach((i, k) => { written[i] = writtenIn(pulls[k], named); });
+  }
+  return written;
+}
+
+export async function syncCredits({ stale, lookup, post, lists = LISTS, log = console.log, warn = (m) => console.log(`::warning::${m}`) }) {
+  const unlisted = new Set();
+  let stored = 0, unknown = 0, failed = 0, why;
+  for (let i = 0; i < stale.length; i += BATCH) {
+    const part = stale.slice(i, i + BATCH);
+    // One batch that keeps failing must not hold up the others, which come in the same order every run.
+    try {
+      const written = await lookup(part);
+      const credits = part.map(({ sha }, n) => {
+        const c = creditFor(written[n], lists);
+        c.unlisted.forEach((login) => unlisted.add(login));
+        return { sha, contributors: c.contributors };
+      });
+      stored += await post(credits);
+      unknown += credits.filter((c) => !c.contributors.length).length;
+    } catch (err) {
+      failed += part.length;
+      why ??= err.message;
+    }
+  }
+  if (unlisted.size) warn(`Not credited, on no list in scripts/changelog/credits.mjs: ${[...unlisted].join(", ")}. Add each to PEOPLE if it is one person's own account.`);
+  log(`Stored who shipped ${stored} entries, ${unknown} of them unknown.`);
+  if (failed) throw new Error(`${failed} entries not credited, tried again next run: ${why}`);
+  return { stored, unknown };
+}
+
+// fetch quotes a header value it can't send in its error, so a malformed token is refused before that.
+function secret(env, name) {
+  const value = env[name]?.trim();
+  if (!value) throw new Error(`${name} is not set`);
+  if (!/^[\x21-\x7e]+$/.test(value)) throw new Error(`${name} has a character a token can't have`);
+  return value;
+}
+
+export async function main({ env = process.env, fetcher = fetch, log = console.log, warn } = {}) {
+  const url = `${(env.CHANGELOG_URL || "https://yoke.is").replace(/\/$/, "")}/api/changelog/credits`;
+  const github = secret(env, "GH_TOKEN");
+  const headers = { authorization: `Bearer ${secret(env, "CHANGELOG_TOKEN")}`, "content-type": "application/json", "user-agent": "yoke-changelog-sync" };
+  const rule = ruleId();
+  const ask = async (address, init) => {
+    const res = await fetcher(address, { ...init, headers, signal: AbortSignal.timeout(60_000) });
+    if (res.status === 404) return null;
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`yoke.is credits: HTTP ${res.status} ${body.error ?? ""}`.trim());
+    return body;
+  };
+  const answer = await ask(`${url}?rule=${rule}`);
+  if (!answer) return log("yoke.is doesn't store contributors yet: nothing sent.");
+  if (!Array.isArray(answer.entries)) throw new Error("yoke.is credits: no entries in the reply");
+  if (!answer.entries.length) return log("Every entry's contributors are up to date.");
+  await syncCredits({
+    stale: answer.entries, log, warn, lookup: (part) => lookup(part, github, fetcher),
+    post: async (credits) => {
+      const body = await ask(url, { method: "POST", body: JSON.stringify({ rule, credits }) });
+      if (!body) throw new Error("yoke.is credits: HTTP 404");
+      return body.stored;
+    },
+  });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch((err) => { console.error(`::error::${err.message}`); process.exit(1); });
