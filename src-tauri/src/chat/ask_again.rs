@@ -114,7 +114,9 @@ impl Threads {
             return;
         };
         for (id, to, retry) in due {
-            if unanswered.contains(&to) || crate::waiting::sends(bridge.store().dir(), &id) {
+            if unanswered.contains(&to)
+                || crate::waiting::ticket_of(bridge.store().dir(), &id).is_some()
+            {
                 continue;
             }
             let key = format!("{thread}/{id}");
@@ -231,20 +233,14 @@ impl Threads {
         }
         let project = bridge.store().get_project(to)?;
         // The latest ticket its words went with, and the agent holding it after any move.
-        let moved = crate::waiting::kept(bridge.store().dir(), message).and_then(|e| {
-            let agent = crate::limit_move::waiting_replacement(bridge.store(), &e)?;
-            Some((agent, e.ticket))
-        });
-        let ticket = (moved.as_ref().map(|(_, ticket)| ticket.clone()))
-            .or_else(|| latest_ticket(events, message))
-            .or(ticket.map(str::to_owned));
+        let ticket = latest_ticket(events, message).or(ticket.map(str::to_owned));
         let route = (ticket.as_deref())
             .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
-        let agent = moved
-            .map(|(agent, _)| agent)
-            .or_else(|| route.as_ref().map(|r| r.cook.clone()))
-            .or(cook.map(str::to_owned))
-            .unwrap_or_else(|| "sous".into());
+        let sent_to = cook.unwrap_or("sous");
+        let agent =
+            crate::limit_move::replacement(bridge.store(), to, sent_to, ticket.as_deref(), at)
+                .or(cook.map(str::to_owned))
+                .unwrap_or_else(|| "sous".into());
         let ticket = route.map(|r| r.ticket).or(ticket);
         // A helper the message was handed to answers it; a retry to its first agent would go
         // to one that no longer holds it.
@@ -703,8 +699,6 @@ mod tests {
                 resent: false,
                 first: false,
                 copy: crate::waiting::Copied::No,
-                moved: false,
-                released: false,
             },
         )
         .unwrap();
@@ -731,8 +725,6 @@ mod tests {
                         resent: false,
                         first: true,
                         copy: crate::waiting::Copied::No,
-                        moved: false,
-                        released: false,
                     },
                 )
                 .unwrap();

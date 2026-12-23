@@ -1359,13 +1359,20 @@ fn agent_now(store: &Store, project: &str, cook: &str, since_ms: u64) -> Result<
     Ok(name)
 }
 
-/// The agent that took over waiting message `e` from the one it was sent to, if one did: the one
-/// its ticket was handed to, or, when that ticket ended before the move, the agent's replacement.
-pub(crate) fn waiting_replacement(store: &Store, e: &crate::waiting::Entry) -> Option<String> {
-    let (agent, at) = ticket_route(store, &e.project, &e.ticket)
-        .map_or_else(|| (e.agent.clone(), e.at), |r| (r.cook, r.at));
-    let now = agent_now(store, &e.project, &agent, at).unwrap_or(agent);
-    (e.moved || now != e.agent).then_some(now)
+/// The agent that took over from `cook` with what it was sent at `since_ms`, if one did: the one
+/// `ticket` was handed to, or, when that ticket ended before the move, `cook`'s replacement.
+pub(crate) fn replacement(
+    store: &Store,
+    project: &str,
+    cook: &str,
+    ticket: Option<&str>,
+    since_ms: u64,
+) -> Option<String> {
+    let (agent, at) = ticket
+        .and_then(|t| ticket_route(store, project, t))
+        .map_or_else(|| (cook.to_string(), since_ms), |r| (r.cook, r.at));
+    let now = agent_now(store, project, &agent, at).unwrap_or(agent);
+    (now != cook).then_some(now)
 }
 
 /// The reported ids of `project`'s tickets that moves have handed to a replacement.

@@ -84,6 +84,8 @@ struct Waiting {
     id: String,
     at: u64,
     to: String,
+    /// The agent it was sent to by name, if any.
+    cook: Option<String>,
     ticket: Option<String>,
     /// The connected session it went to.
     session: Option<String>,
@@ -109,6 +111,7 @@ impl OpenIndex {
                 id: m.id.clone(),
                 at: m.at,
                 to: m.to.clone(),
+                cook: m.cook.clone(),
                 ticket: m.ticket.clone(),
                 session: m.session.clone(),
                 replacement: None,
@@ -431,12 +434,16 @@ impl Threads {
             let Some(mut ticket) = ticket else {
                 continue;
             };
-            m.replacement = crate::waiting::kept(bridge.store().dir(), &m.id)
-                .and_then(|e| crate::limit_move::waiting_replacement(bridge.store(), &e));
+            let sent_to = m.cook.as_deref().unwrap_or("sous");
+            m.replacement = (m.session.is_none())
+                .then(|| {
+                    let store = bridge.store();
+                    crate::limit_move::replacement(store, &m.to, sent_to, Some(&ticket), m.at)
+                })
+                .flatten();
             if let Some(route) = crate::limit_move::ticket_route(bridge.store(), &m.to, &ticket) {
                 ticket = route.ticket;
                 m.at = m.at.max(route.at);
-                m.replacement = Some(route.cook);
             }
             let wait = looks.waits.entry(m.id.clone()).or_insert_with(|| Wait {
                 since: m.at,
@@ -662,17 +669,6 @@ impl Threads {
                     }
                     let _ = waiting::forget(dir, e);
                 }
-                // Only this says which agent has it, for a note, a cancel or Ask again.
-                Next::Release if e.moved && now.saturating_sub(e.at) < POLL_FOR_MS => {
-                    if !e.released {
-                        let released = waiting::Entry {
-                            released: true,
-                            ..e.clone()
-                        };
-                        let _ = waiting::keep(dir, released);
-                    }
-                    continue;
-                }
                 Next::Release => {
                     let _ = waiting::forget(dir, e);
                 }
@@ -699,8 +695,15 @@ impl Threads {
                         );
                         continue;
                     }
-                    let again = crate::limit_move::waiting_replacement(bridge.store(), e)
-                        .map_or_else(|| e.clone(), |agent| e.for_replacement(&agent));
+                    let replacement = crate::limit_move::replacement(
+                        bridge.store(),
+                        &e.project,
+                        &e.agent,
+                        Some(&e.ticket),
+                        e.at,
+                    );
+                    let again = (replacement.as_deref())
+                        .map_or_else(|| e.clone(), |agent| e.for_replacement(agent));
                     let ticket = match bridge.resend_waiting(&project, &again) {
                         Ok(ticket) => ticket,
                         // Not queued: kept as it was, to go again at the next look at its ticket.
@@ -714,7 +717,7 @@ impl Threads {
                                     if let Err(err) = self.say_agent_left(
                                         thread,
                                         &e.id,
-                                        again.moved.then_some(&*again.agent),
+                                        replacement.as_deref(),
                                         now,
                                     ) {
                                         note(e, &format!("its person wasn't told: {err}"));
@@ -2851,7 +2854,19 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(sent.ticket_id().as_deref(), Some("t1"));
         }
-        s.message("m2", "t1");
+        s.add(Event::Sent {
+            id: "m2".into(),
+            at: s.sent,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "eng".into(),
+            cook: Some("eng".into()),
+            context: None,
+            author: Author::default(),
+            ticket: Some("t1".into()),
+            group_id: None,
+            unwatched: false,
+        });
         s.rig.kitchen_cases(
             r#"  ticket) case " $* " in *" -- eng "*) to_eng=1 ;; esac
     if [ -n "$to_eng" ]; then echo "ERR_KITCHEN unknown cook eng; available: eng-2" >&2; exit 1; fi
