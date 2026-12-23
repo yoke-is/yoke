@@ -73,16 +73,29 @@ export function keyCopyCommand(host: string): string | null {
 export const REMOTE_LOGIN_COMMAND = "sudo systemsetup -setremotelogin on";
 /** Where a worker Mac stands before setup can check it (`first_contact.rs`). */
 export interface WorkerContact {
-  step: "ready" | "trust" | "changed" | "login" | "own_key" | "proxied" | "unreachable";
+  step: "ready" | "trust" | "changed" | "revoked" | "login" | "own_key" | "proxied" | "unreachable";
   /** Why Yoke won't use a password for this Mac, at `own_key`. */
   no_password?: "proxied" | "not_own_key" | null;
   address: string;
   fingerprint: string | null;
   key_type: string | null;
+  /** The shown key is already trusted here under another name (`known_as`: a host name, else a
+   *  pattern such as `*.lan`, null when hashed):
+   *  the host trusted under that name answers, which may or may not be the Mac picked. */
+  known_key: boolean;
+  known_as: string | null;
   undo: ("trust" | "authorize")[];
 }
 /** The one-time step a Mac needs before setup goes on, worded for the person; null when none. */
 export function contactStep(c: WorkerContact, mac: string): { title: string; say: string } | null {
+  if (c.step === "trust" && c.known_key) return {
+    title: `Is this your ${mac}?`,
+    say: c.known_as && /[*?]/.test(c.known_as)
+      ? `The key ${mac} (${c.address}) offers is already trusted here for addresses matching ${c.known_as}. To be sure it's this Mac, run the command below on ${mac}: it shows the same key. Then trust it under this name too, once.`
+      : c.known_as
+      ? `The key ${mac} (${c.address}) offers is already trusted here as ${c.known_as}. If ${c.known_as} is this same Mac, trust it under this name too, once. If you're not sure, run the command below on ${mac}: it shows the same key.`
+      : `The key ${mac} (${c.address}) offers is already trusted here, under a name ssh keeps hashed. To be sure it's this Mac, run the command below on ${mac}: it shows the same key. Then trust it under this name too, once.`,
+  };
   if (c.step === "trust") return {
     title: `Is this your ${mac}?`,
     say: `Yoke hasn't connected to ${mac} (${c.address}) before. It offers the key below. To be sure it's your Mac and not another one answering in its name, open Terminal on ${mac} and run the command below: it shows the same key. Then trust it, once.`,
@@ -90,6 +103,10 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
   if (c.step === "changed") return {
     title: `${mac} doesn't match the Mac Yoke knows`,
     say: `The key ${mac} (${c.address}) offers isn't the one saved for it. That happens after reinstalling macOS, or when another machine answers in its name. Yoke won't connect until you check why.`,
+  };
+  if (c.step === "revoked") return {
+    title: `${mac}'s key is revoked on this Mac`,
+    say: `A key ${mac} (${c.address}) offers is marked revoked in this Mac's known_hosts, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys. Find out why it was revoked before you connect it.`,
   };
   if (c.step === "proxied") return {
     title: `Connect to ${mac} once yourself`,
