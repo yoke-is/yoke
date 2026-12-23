@@ -65,7 +65,7 @@ function forgetControls(host: string, row: Row, f: Forget): HTMLElement | null {
   return h(
     "div",
     { class: "mac-forget-ask", role: "group", "aria-label": `Forget ${host}?` },
-    h("p", {}, `Forget ${host}? Yoke stops showing it with your Macs. Its agents keep running there.`),
+    h("p", {}, `Forget ${host}? Yoke stops showing it with your Macs, and deletes the Library and past sketches kept here for it. Its agents keep running there.`),
     yes,
     no,
   );

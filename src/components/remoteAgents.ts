@@ -124,7 +124,7 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   // Renamed here because the sidebar, where projects are renamed, doesn't list it.
   const renaming = host && state.mode.kind === "rename" && state.mode.id === r.id;
   // The sidebar doesn't list it, so forgetting it is here; its question takes a line of its own.
-  const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", async () => { await forgetMac(r); }) : null;
+  const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}? Its Library and past sketches kept here are deleted.`, "Forget", async () => { await forgetMac(r); }) : null;
   const asking = !!forget?.classList.contains("ask-del");
   // Its name shows the lead's live screen, so Open its chat and Rename are in the ⋯ menu, which
   // leaves the name as it is on hover.
