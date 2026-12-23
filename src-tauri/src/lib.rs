@@ -3703,21 +3703,23 @@ async fn agent_thread_post(
     .await
 }
 
-/// Have the window read the channels again when `polled` brings a post that is in one: it read
-/// them before the post was placed, and would show it in General.
-fn show_placed(app: &tauri::AppHandle, b: &KitchenBridge, id: &str, polled: &Polled) {
+/// `run`, then have the window read `id`'s channels again if that put a post in one: it read them
+/// before, and would show the post in General.
+fn placing<T>(app: &tauri::AppHandle, b: &KitchenBridge, id: &str, run: impl FnOnce() -> T) -> T {
     use tauri::Emitter as _;
-    let view = channels::view(b.store().dir(), id);
-    if view.is_ok_and(|view| chat::any_placed(&view, &polled.events)) {
+    let placed = || channels::view(b.store().dir(), id).map_or(0, |v| v.placed.len());
+    let before = placed();
+    let done = run();
+    if placed() != before {
         drop(app.emit("channels-changed", id));
     }
+    done
 }
 
 /// Collect replies to the thread's open messages; returns what was recorded after cursor
 /// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
 async fn chat_poll(
-    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
@@ -3731,11 +3733,8 @@ async fn chat_poll(
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let polled = t
-            .poll_with_activity(b, &id, since, &|| stop.is_stopped())?
-            .refer_images(&id);
-        show_placed(&app, b, &id, &polled);
-        Ok(polled)
+        Ok(t.poll_with_activity(b, &id, since, &|| stop.is_stopped())?
+            .refer_images(&id))
     })
     .await
 }
@@ -3777,20 +3776,25 @@ async fn chat_outbox(
     let (review_threads, review_bridge, review_thread) =
         (Arc::clone(&t), Arc::clone(b.inner()), id.clone());
     let (sweep_bridge, sweep_stop) = (Arc::clone(b.inner()), Arc::clone(&stop));
+    let window = app.clone();
     let result = blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
-        let mut polled = t
-            .outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
-            .refer_images(&id);
+        let deliver = || !stop.is_stopped() && may();
+        let mut polled = placing(&window, b, &id, || {
+            t.outbox_holding(b, &id, !may(), &deliver, since)
+        })?
+        .refer_images(&id);
         polled.errors.extend(t.activity_error(&id));
-        show_placed(&app, b, &id, &polled);
         Ok(polled)
     })
     .await;
     // one-shot: one check of the replies published since the last poll.
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = review_threads.check_ready_replies(&review_bridge, &review_thread) {
+        let checked = placing(&app, &review_bridge, &review_thread, || {
+            review_threads.check_ready_replies(&review_bridge, &review_thread)
+        });
+        if let Err(error) = checked {
             crate::report::record(&format!("checking published replies: {error}"));
         }
     });

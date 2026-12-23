@@ -1,52 +1,80 @@
 //! An outbox post that names the chat channel it goes in: `<!-- yoke:channel NAME -->` among the
 //! markers a plain post starts with, or `"channel":"NAME"` in an agent-chat request.
 
-use crate::channels::{View, GENERAL};
+use crate::channels::View;
 
-const OPEN: &str = "<!--";
+const OPEN: &str = "<!-- yoke:channel ";
 const CLOSE: &str = "-->";
-const NAMES: &str = "yoke:channel";
 
-/// The comments `text` starts with, such as Yoke's own markers, and the rest.
-fn comments(text: &str) -> (&str, &str) {
+/// Where a post goes, as it says itself.
+#[derive(Debug, PartialEq)]
+pub(super) enum Goes {
+    General,
+    To(String),
+    /// Something at its start is meant to name a channel, but isn't the marker.
+    Unreadable,
+}
+
+/// The `<!-- yoke:… -->` markers `text` starts with, each on one line, and the rest.
+fn markers(text: &str) -> (&str, &str) {
     let mut end = 0;
-    while text[end..].trim_start().starts_with(OPEN) {
-        let Some(close) = text[end..].find(CLOSE) else {
-            break;
-        };
-        end += close + CLOSE.len();
+    while text[end..].trim_start().starts_with("<!-- yoke:") {
+        let from = text.len() - text[end..].trim_start().len();
+        let line = text[from..].lines().next().unwrap_or_default();
+        let Some(close) = line.find(CLOSE) else { break };
+        end = from + close + CLOSE.len();
     }
     text.split_at(end)
 }
 
-/// What a `yoke:channel` comment, or one left open, says after those words.
-fn named(comment: &str) -> Option<&str> {
-    let said = comment.trim_start().strip_prefix(OPEN)?.trim_start();
-    let is = said.get(..NAMES.len())?.eq_ignore_ascii_case(NAMES);
-    is.then(|| said[NAMES.len()..].trim_end_matches(CLOSE).trim())
+/// Whether the comments `text` starts with, closed or not, speak of a `yoke:channel`, however it
+/// is spelled.
+fn speaks_of_one(text: &str) -> bool {
+    let lines: usize = text
+        .split_inclusive('\n')
+        .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('<'))
+        .map(str::len)
+        .sum();
+    let mut comments = 0;
+    while text[comments..].trim_start().starts_with("<!") {
+        match text[comments..].find(CLOSE) {
+            Some(close) => comments += close + CLOSE.len(),
+            None => comments = text.len(),
+        }
+    }
+    let start = &text[..lines.max(comments)];
+    let squeezed: String = start.split_whitespace().collect();
+    squeezed.to_lowercase().contains("yoke:channel")
 }
 
-/// The channel a post names, and the post without that marker. A marker Yoke can't read gives a
-/// name no channel has, so its post is never taken for one that names none and shown in General.
-pub(super) fn split(text: &str) -> (Option<String>, String) {
-    let (mut head, body) = comments(text);
-    let mut name = None;
-    let mut kept = String::new();
+/// Where a post goes, and the post without the marker that says so. Only the marker as written
+/// down for agents counts; a start that speaks of a channel any other way is never taken for a
+/// post that names none, which General would show to everyone.
+pub(super) fn split(text: &str) -> (Goes, String) {
+    let (mut head, body) = markers(text);
+    let mut goes = Goes::General;
+    let mut rest = String::new();
     while let Some(close) = head.find(CLOSE) {
-        let (comment, after) = head.split_at(close + CLOSE.len());
-        match named(comment) {
-            Some(channel) => name = name.or_else(|| Some(channel.to_string())),
-            None => kept.push_str(comment),
+        let (marker, after) = head.split_at(close + CLOSE.len());
+        let name = marker
+            .trim_start()
+            .strip_prefix(OPEN)
+            .map(|m| m.trim_end_matches(CLOSE).trim());
+        match name {
+            Some(name) if goes == Goes::General && !name.is_empty() => {
+                goes = Goes::To(name.to_string());
+            }
+            _ => rest.push_str(marker),
         }
         head = after;
     }
-    // Left open, it has no end to read a name up to.
-    if named(body).is_some() {
-        name = Some(String::new());
+    rest.push_str(body);
+    if speaks_of_one(&rest) {
+        return (Goes::Unreadable, text.to_string());
     }
-    match name {
-        Some(name) => (Some(name), (kept + body).trim_start().to_string()),
-        None => (None, text.to_string()),
+    match goes {
+        Goes::To(_) => (goes, rest.trim_start().to_string()),
+        _ => (goes, text.to_string()),
     }
 }
 
@@ -55,10 +83,10 @@ pub(super) fn split(text: &str) -> (Option<String>, String) {
 /// or code block it starts with still draws.
 pub(super) fn plain(channel: &str, from: Option<&str>, text: &str) -> String {
     let channel = channel.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (head, body) = comments(text);
+    let (head, body) = markers(text);
     let by = from.map_or(String::new(), |from| format!("**{from}:**\n\n"));
     let body = body.trim_start();
-    format!("{OPEN} {NAMES} {channel} {CLOSE}\n{head}\n{by}{body}")
+    format!("{OPEN}{channel} {CLOSE}\n{head}\n{by}{body}")
 }
 
 /// The id of the channel a post by `cook` (the project's lead when None) that names `name` goes
@@ -90,11 +118,4 @@ pub(super) fn find<'a>(
         return Err(format!("{who} isn't in the channel \"{name}\""));
     }
     Ok(&channel.id)
-}
-
-/// Whether `events` hold a post kept outside General.
-pub fn any_placed(view: &View, events: &[super::Event]) -> bool {
-    events.iter().any(|e| {
-        matches!(e, super::Event::Posted { id, .. } if view.placed.get(id).is_some_and(|c| c != GENERAL))
-    })
 }

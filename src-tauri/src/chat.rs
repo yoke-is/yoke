@@ -29,7 +29,6 @@ pub(crate) mod agent_limits {
 }
 mod agent_control;
 mod channel_post;
-pub use channel_post::any_placed;
 mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
@@ -2361,8 +2360,8 @@ impl Threads {
                         continue;
                     }
                 }
-                let (channel, text) = channel_post::split(&post.text);
-                if let Some(name) = channel {
+                let (goes, text) = channel_post::split(&post.text);
+                if goes != channel_post::Goes::General {
                     // Without the channels, a private one's post could go to everyone: it waits.
                     let view = match &mut channels {
                         Some(view) => view,
@@ -2374,7 +2373,13 @@ impl Threads {
                             }
                         },
                     };
-                    match channel_post::find(view, &name, from.as_deref()) {
+                    let found = match &goes {
+                        channel_post::Goes::To(name) => {
+                            channel_post::find(view, name, from.as_deref())
+                        }
+                        _ => Err("Yoke can't read the channel it names, which goes on its first line as <!-- yoke:channel NAME -->".into()),
+                    };
+                    match found {
                         Ok(channel) => named.insert(post.file.clone(), channel.to_string()),
                         Err(why) => {
                             // Shown nowhere, as it may be meant for a private channel: only its
@@ -5053,10 +5058,6 @@ exit 5
             fs::remove_file(outbox.join("sent/post.md.msg")).unwrap();
         }
         assert_eq!(posted(&rig, &p, &t).len(), 8);
-        let view = crate::channels::view(rig.bridge.store().dir(), &p.id).unwrap();
-        let events = t.load(&p.id).unwrap();
-        assert!(!any_placed(&view, &events[1..2]), "a post in General");
-        assert!(any_placed(&view, &events[..2]));
     }
 
     #[test]
@@ -5084,13 +5085,22 @@ exit 5
         for unreadable in [
             "<!-- yoke:channel -->",
             "<!-- yoke:channel: plans -->",
+            "<!-- yoke: channel plans -->",
+            "<!--yoke:channel plans-->",
+            "<!-- Yoke:Channel plans -->",
             "<!-- yoke:channel plans",
             "<!-- yoke:channel plans ->",
-            "<!-- Yoke:Channel launch -->",
-            "<!-- a note -->\n<!--yoke:channel launch-->",
+            "<!- yoke:channel plans -->",
+            "<!--\nyoke:channel plans\n-->",
+            "<!-- a note -->\n<!--yoke:channel plans-->",
+            "<!-- yoke:needs-answer ->\n<!-- yoke:channel plans -->",
+            "<!-- yoke:channel product -->\n<!-- yoke:channel plans -->",
         ] {
             let why = poll(&format!("{unreadable}\nThe secret."), true).unwrap();
-            assert!(why.contains("there is no channel"), "{why}");
+            assert!(
+                why.contains("can't read the channel"),
+                "{unreadable}: {why}"
+            );
         }
         let lead =
             "Not posted, and shown to no one: the project's lead isn't in the channel \"bugs\".\n";
