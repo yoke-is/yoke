@@ -6,8 +6,7 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { openRegistry } from "./projectRegistry";
-import { Bell, Check, ChevronDown, FolderGit2, Inbox, LayoutGrid, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { Bell, Check, ChevronDown, Inbox, LayoutGrid, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, menuProjectIds, unlistedAttention, type MenuProject } from "../projectMenuLogic";
 import { noteOpenProject, recentProjects } from "../recentProjects";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
@@ -112,10 +111,6 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
-    selectedProject() && !onServer(state.selected) ? button([icon(FolderGit2), label("Project registry")], () => {
-      const project = selectedProject();
-      if (project) navigate(() => openRegistry(project));
-    }, "add") : null,
     ...(rail ? sections : []),
     accountMenu(),
   );
@@ -225,7 +220,7 @@ function browseProjects(navigate: Navigate, renaming: string | null = null): voi
 function removeButton(p: Project): HTMLElement | null {
   if (isGuestIn(p.id)) return guestLeaveButton(p);
   const preview = p.kitchen.host === "local" ? " Yoke takes down any previews with the account that deployed them. It retries on launch or sign-in." : "";
-  return trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays and its Library is deleted. Links you shared from it stop working.${preview}`, "Forget", () => removeProject(p));
+  return trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays, and its Library and past sketches are deleted. Links you shared from it stop working.${preview}`, "Forget", () => removeProject(p));
 }
 
 /** Adds a project. A guest's goes to setting up this Mac to host, which leaves the joined project

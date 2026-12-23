@@ -25,7 +25,7 @@ try {
   await trash.click();
   await dialog.waitFor();
   assert.equal(await dialog.locator('h2').textContent(), `Forget ${name}?`);
-  assert.match(await dialog.textContent(), /Its folder stays and its Library is deleted\./);
+  assert.match(await dialog.textContent(), /Its folder stays, and its Library and past sketches are deleted\./);
   assert.equal(await row.innerHTML(), before, 'the row stays as it was');
   const box = await dialog.boundingBox();
   assert.ok(Math.abs(box.x + box.width / 2 - 640) < 4 && Math.abs(box.y + box.height / 2 - 400) < 40, `centered: ${JSON.stringify(box)}`);
