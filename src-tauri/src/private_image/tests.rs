@@ -860,6 +860,8 @@ fn a_link_where_an_image_opens_is_refused() {
     assert!(std::fs::write(elsewhere.join("mine.txt"), "x").is_ok());
 }
 
+mod moving;
+
 /// Whether the tests of the real `hdiutil` may run: on CI's Mac, when its step asks, never on a
 /// person's.
 #[cfg(target_os = "macos")]
@@ -909,6 +911,58 @@ mod real {
             if Hdiutil.mounted(&self.0.at) {
                 let _ = Hdiutil.detach(&self.0.at, true);
             }
+        }
+    }
+
+    /// Copies the image's files as they are on the disk at this moment, open or not: what a Mac that
+    /// lost power now would start from, but for what the disk itself hadn't written yet.
+    fn as_cut_off(bundle: &Path, to: &Path) {
+        let done = std::process::Command::new("/bin/cp")
+            .arg("-R")
+            .args([bundle, to])
+            .status();
+        assert!(done.unwrap().success());
+    }
+
+    #[test]
+    #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
+    fn hdiutil_opens_an_image_cut_off_at_any_step_of_copying_files_in() {
+        use super::move_in::{copy_until, Step};
+        asked();
+        let d = tempfile::tempdir().unwrap();
+        let (keys, p) = (FakeKeys::default(), place(d.path()));
+        let _guard = Opened(&p);
+        let sources = moving::originals(d.path());
+        let words = moving::contents(d.path());
+        let cuts = RefCell::new(Vec::new());
+        let copied = copy_until(&p, &keys, &Hdiutil, "p-1", &sources, &|step| {
+            let to = d.path().join(format!("{step:?}.sparsebundle"));
+            as_cut_off(&p.bundle, &to);
+            cuts.borrow_mut().push((step, to));
+            Ok(())
+        });
+        copied.unwrap();
+        close(&p, &Hdiutil, false).unwrap();
+        assert!(!contains(&d.path().join("private"), b"private words"));
+        assert_eq!(moving::contents(d.path()), words, "the originals changed");
+        let key = keys.items.borrow()[&p.id().unwrap()].clone();
+        assert_eq!(cuts.borrow().len(), 5);
+        for (step, bundle) in cuts.into_inner() {
+            let cut = Place {
+                at: bundle.with_extension("open"),
+                bundle,
+                ..place(d.path())
+            };
+            let _guard = Opened(&cut);
+            std::fs::create_dir(&cut.at).unwrap();
+            (Hdiutil.attach(&cut.bundle, &cut.at, &key))
+                .unwrap_or_else(|e| panic!("cut off at {step:?}: {e}"));
+            // Once the copy is said to be flushed, every file is there whole.
+            if !matches!(step, Step::Opened | Step::Cleared) {
+                let kept = cut.at.join("incoming/p-1");
+                assert_eq!(moving::read(&kept), moving::as_copied(&words), "{step:?}");
+            }
+            Hdiutil.detach(&cut.at, true).unwrap();
         }
     }
 

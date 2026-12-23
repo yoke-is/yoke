@@ -1,7 +1,7 @@
 //! Private disk images: encrypted APFS sparse bundles in Yoke's data folder that open only while the
 //! account they belong to is signed in. A moved project has one per account; an account's direct
 //! messages have one of their own, whose key belongs to the account and not to a project, so losing a
-//! project doesn't lose them. Nothing here moves a file into an image or deletes one outside it.
+//! project doesn't lose them. [`move_in`] copies files into them; nothing deletes one outside.
 //!
 //! Each image has a random key, kept in the Keychain. What is in an image may be the only copy, so a
 //! key is deleted only when it is known to be from a making that never finished: an image that can't
@@ -10,6 +10,8 @@
 //! Making one is a fixed series of steps ([`Step`]). A stop at any of them, a kill included, leaves
 //! either nothing or a whole image whose key opens it, once [`settle`] has run, which happens at the
 //! start of every [`make`] and [`open`] and should run at launch.
+
+pub mod move_in;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
