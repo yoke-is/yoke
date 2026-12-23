@@ -214,10 +214,19 @@ fn only_people_by(
         let said = bridge.kitchen_call_within(&k.host, &k.name, &["status"], ROSTER_WAIT)?;
         crate::bridge::parse_status(&said)
     });
+    let mut spoken_to = vec!["Concierge".to_string(), project.chief.clone()];
     if let Ok(status) = roster {
-        agents.extend(status.agents.iter().map(|a| mention_key(&a.name)));
+        spoken_to.extend(status.agents.into_iter().map(|a| a.name));
     }
-    !named.iter().any(|n| agents.contains(n))
+    // And the names they are shown under in this project.
+    match crate::agents::load_aliases(bridge.store()) {
+        Ok(mut all) => spoken_to.extend(
+            (all.projects.remove(&project.id).into_iter()).flat_map(|names| names.into_values()),
+        ),
+        Err(e) => eprintln!("yoke: agents' names, for a message to people: {e}"),
+    }
+    agents.extend(spoken_to.iter().map(|n| mention_key(n)));
+    !named.iter().any(|n| agents.contains(n)) && !spoken_to.iter().any(|n| says_name(text, n))
 }
 
 #[cfg(test)]
@@ -242,7 +251,16 @@ mod tests {
         ]))
         .unwrap();
         crate::room::HostRoom::new(s.rig.bridge.store().dir(), room).unwrap();
+        agents(&s, &["otter"]);
         s
+    }
+
+    fn agents(s: &Swarm, names: &[&str]) {
+        let agents: Vec<_> = (names.iter())
+            .map(|n| serde_json::json!({ "name": n }))
+            .collect();
+        let status = serde_json::json!({"kitchen_id": "i1", "agents": agents});
+        fs::write(s.rig.dir.path().join("status.json"), status.to_string()).unwrap();
     }
 
     fn send(s: &Swarm, author: &Author, text: &str, context: Option<&str>) -> Event {
@@ -306,6 +324,11 @@ mod tests {
             ("@Lee ask @otter", false),
             ("@all ready?", false),
             ("@help @Lee can't join", false),
+            // The same, by plain name: the window sends the lead's with no agent named.
+            ("AP, can you ask @Lee?", false),
+            ("Concierge, file a task for @Lee", false),
+            ("otter, ask @Lee about it", false),
+            ("can you get otter to help @Lee?", false),
         ] {
             let e = send(&s, &guest(), text, None);
             assert_eq!(to_people(&e), people, "{text}");
@@ -315,8 +338,7 @@ mod tests {
     #[test]
     fn an_agent_keeps_the_name_it_shares_with_a_person() {
         let s = shared();
-        let status = serde_json::json!({"kitchen_id": "i1", "agents": [{"name": "lee"}]});
-        fs::write(s.rig.dir.path().join("status.json"), status.to_string()).unwrap();
+        agents(&s, &["lee"]);
         for author in [guest(), Author::default()] {
             assert!(!to_people(&send(&s, &author, "so @Lee, ready?", None)));
             assert!(to_people(&send(&s, &author, "so @Lee-Wong, ready?", None)));
@@ -328,8 +350,6 @@ mod tests {
     #[test]
     fn an_agent_the_person_did_not_name_is_not_waited_on() {
         let s = shared();
-        let status = serde_json::json!({"kitchen_id": "i1", "agents": [{"name": "otter"}]});
-        fs::write(s.rig.dir.path().join("status.json"), status.to_string()).unwrap();
         let store = s.rig.bridge.store();
         crate::agents::set_alias(store, &s.project.id, "otter", "Builder").unwrap();
         for (text, context, people) in [
@@ -357,6 +377,20 @@ mod tests {
                 .unwrap();
             assert_eq!(to_people(&e), people, "{text}");
             assert!(matches!(&e, Event::Sent { cook: Some(c), .. } if c == "otter"));
+        }
+    }
+
+    #[test]
+    fn an_agent_is_known_by_the_name_it_is_shown_under() {
+        let s = shared();
+        let store = s.rig.bridge.store();
+        crate::agents::set_alias(store, &s.project.id, "otter", "Lee").unwrap();
+        for (text, people) in [
+            ("Lee, ask @Dana about it", false),
+            ("so @Lee, ready?", false),
+            ("so @Lee-Wong, ready?", true),
+        ] {
+            assert_eq!(to_people(&send(&s, &guest(), text, None)), people, "{text}");
         }
     }
 

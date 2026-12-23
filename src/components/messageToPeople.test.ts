@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 const app = { call: vi.fn(async () => []), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
@@ -18,9 +18,10 @@ async function view(...events: unknown[]) {
   chat.threads.set("p", events as never);
   return chatView(p as never);
 }
-/** Cancel in the message's menu, opened, on a Mac that joined the project as Lee; null when not offered. */
-async function menu(room: object, ...events: unknown[]) {
-  Object.assign(app.state, { joined: { room: "p", member: "g", name: "Lee", admitted: true, removed: false, access: "collaborator", outbox: [], ...room } });
+/** Cancel or Delete in the message's menu, opened, on a Mac that joined the project as Lee, or with no
+ *  `room` on its owner's; null when neither is offered. */
+async function menu(room: object | null, ...events: unknown[]) {
+  if (room) Object.assign(app.state, { joined: { room: "p", member: "g", name: "Lee", admitted: true, removed: false, access: "collaborator", outbox: [], ...room } });
   try {
     const details = (await view(...events)).querySelector<HTMLDetailsElement>('[data-msg="m1"] details.msg-menu')!;
     details.open = true;
@@ -38,6 +39,7 @@ async function under(...events: unknown[]) {
 }
 
 describe("a message to people waits on no agent", () => {
+  beforeAll(async () => { await import("./chatView"); }, 60_000);
   it("shows no wait, fresh or old", async () => {
     expect(await under(toDana())).toBe("");
     expect(await under(toDana(11 * MINUTES))).toBe("");
@@ -56,6 +58,12 @@ describe("a message to people waits on no agent", () => {
     expect(await under(toDana(), { type: "cancelled", id: "m1", at: Date.now() })).toBe("Cancelled");
   });
 
+  it("lets the project's owner cancel it once an agent has started on it, when Delete is gone", async () => {
+    const started = { ...answer, is_final: false };
+    expect((await menu(null, toDana()))?.textContent).toBe("Delete");
+    expect((await menu(null, toDana(), started))?.textContent).toBe("Cancel this message");
+    expect(await menu(null, toDana(), answer)).toBeNull();
+  });
   it("lets the invited person who sent it take it back, until an agent answers", async () => {
     const mine = toDana(0, { author: { id: "g", name: "Lee", role: "guest" } });
     const cancel = await menu({}, mine);
