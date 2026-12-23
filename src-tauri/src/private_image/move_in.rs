@@ -33,7 +33,7 @@ pub struct Source {
     pub to: PathBuf,
     /// Whether it was there when it was listed. A project needn't have one of each, but one that
     /// comes or goes later, with its disk say, must not pass for one it never had.
-    found: bool,
+    pub(super) found: bool,
 }
 
 /// What belongs to `project` alone and holds its words, for its image. `account` is whose image it

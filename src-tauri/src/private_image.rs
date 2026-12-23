@@ -321,7 +321,7 @@ impl Place {
 
     /// The image that holds the second copy of what is copied into this one, with a key of its own, so
     /// neither losing an image nor losing a key loses both. It opens in a folder of its own, and
-    /// whatever closes this one closes it too.
+    /// [`close`] doesn't reach it from here: whatever closes this one has to close it too.
     pub fn second(&self) -> Self {
         let there = |at: &Path| {
             let below = at.strip_prefix(&self.private).expect("in Yoke's folder");

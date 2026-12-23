@@ -261,19 +261,88 @@ fn a_kept_second_copy_is_never_copied_over() {
     assert_eq!(held(&p.second(), &keys, &disk).len(), 20);
 }
 
+/// Direct messages' image with p-1 and p-2 in both copies, and the days of each since its originals
+/// went. Neither is in use yet.
+fn moved_direct(d: &Path, keys: &FakeKeys, disk: &FakeDisk) -> Place {
+    let direct = Place::direct(d, "https://sign-in", "acct-1").unwrap();
+    let mut sources = originals(d);
+    for (project, day) in [("p-1", 0), ("p-2", 20)] {
+        let both = copy_twice(&direct, keys, disk, project, &sources, &|_, _| Ok(())).unwrap();
+        both.keep_from(days_on(day)).unwrap();
+        for s in &mut sources {
+            s.to = Path::new("of-p-2").join(&s.to);
+        }
+    }
+    direct
+}
+
+fn use_files(p: &Place, project: &str) {
+    let files = p.at.join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    for e in std::fs::read_dir(p.at.join("incoming").join(project)).unwrap() {
+        let e = e.unwrap();
+        std::fs::rename(e.path(), files.join(e.file_name())).unwrap();
+    }
+    std::fs::remove_dir(p.at.join("incoming").join(project)).unwrap();
+}
+
 #[test]
 fn one_image_of_several_projects_is_kept_until_the_last_ones_days_are_over() {
     let (d, keys, disk, _) = stand_ins();
-    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
-    let sources = originals(d.path());
-    for (project, day) in [("p-1", 0), ("p-2", 20)] {
-        let both = copy_twice(&direct, &keys, &disk, project, &sources, &|_, _| Ok(())).unwrap();
-        both.keep_from(days_on(day)).unwrap();
-    }
-    std::fs::rename(direct.at.join("incoming"), direct.at.join("files")).unwrap();
+    let direct = moved_direct(d.path(), &keys, &disk);
+    use_files(&direct, "p-1");
+    use_files(&direct, "p-2");
     assert_eq!(drop_second(&direct, &keys, &disk, days_on(49)), Ok(false));
     assert_eq!(held(&direct.second(), &keys, &disk).len(), 20);
     assert_eq!(drop_second(&direct, &keys, &disk, days_on(50)), Ok(true));
+}
+
+#[test]
+fn one_image_of_several_projects_is_kept_until_the_files_of_each_are_in_use() {
+    let (d, keys, disk, _) = stand_ins();
+    let direct = moved_direct(d.path(), &keys, &disk);
+    let dropped = || drop_second(&direct, &keys, &disk, days_on(99));
+    use_files(&direct, "p-1");
+    // The other's only copy in this image is one the next copy would clear.
+    assert_eq!(dropped(), Ok(false));
+    // Or it is gone, as from an image made again with only p-1 in it.
+    let (waits, aside) = (direct.at.join("incoming/p-2"), d.path().join("aside"));
+    std::fs::rename(&waits, &aside).unwrap();
+    assert_eq!(dropped(), Ok(false));
+    assert_eq!(held(&direct.second(), &keys, &disk).len(), 20);
+    std::fs::rename(&aside, &waits).unwrap();
+    // Taking them into use stopped partway: some are there, and the rest still wait.
+    use_files(&direct, "p-2");
+    std::fs::create_dir_all(waits.join("of-p-2")).unwrap();
+    assert_eq!(dropped(), Ok(false));
+    std::fs::remove_dir_all(&waits).unwrap();
+    // What a person deleted since doesn't keep it.
+    std::fs::remove_dir_all(direct.at.join("files/of-p-2/app/library")).unwrap();
+    assert_eq!(dropped(), Ok(true));
+}
+
+#[test]
+fn days_that_start_just_before_a_copy_holds_the_image_stop_it() {
+    let (d, keys, disk, p) = stand_ins();
+    let sources = originals(d.path());
+    let before = {
+        let both = twice(&p, &keys, &disk, &sources).unwrap();
+        both.keep_from(days_on(0)).unwrap();
+        held(&p.second(), &keys, &disk)
+    };
+    let note = p.second().bundle.with_extension("kept");
+    let days = std::fs::read(&note).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    let done = copy_twice(&p, &keys, &disk, "p-1", &sources, &|w, s| {
+        assert_eq!((w, s), (Which::First, Step::Opened));
+        std::fs::write(&note, &days).unwrap();
+        Ok(())
+    });
+    assert_eq!(
+        done.unwrap_err(),
+        "the second copy is being kept, and can't be made again"
+    );
+    assert_eq!(held(&p.second(), &keys, &disk), before);
 }
 
 #[test]

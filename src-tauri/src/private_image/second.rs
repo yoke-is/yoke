@@ -3,7 +3,7 @@
 //! the other. No readable original may be deleted before both are made and compared. From then on
 //! the second is kept for [`KEPT_DAYS`], and only then deleted.
 
-use super::move_in::{close_unforced, copy_until, differs, Copied, Source, Step, FILES};
+use super::move_in::{close_unforced, copy_until, differs, Copied, Source, Step, FILES, INCOMING};
 use super::{check_mark, close, flush_names, settled, there, unmount, Disk, Keys, Place, State};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,16 @@ pub struct Twice {
     pub second: Copied,
     kept: PathBuf,
     project: String,
+    files: Vec<PathBuf>,
+}
+
+/// A project whose originals went.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    /// When they went, in seconds since 1970.
+    gone: u64,
+    /// What was copied, by its path in [`FILES`] once it is in use.
+    files: Vec<PathBuf>,
 }
 
 impl Twice {
@@ -35,10 +45,11 @@ impl Twice {
     /// it the second is never deleted.
     pub fn keep_from(&self, now: SystemTime) -> Result<(), String> {
         let mut all = kept(&self.kept)?;
-        let now = (now.duration_since(UNIX_EPOCH))
+        let gone = (now.duration_since(UNIX_EPOCH))
             .map_err(|_| "the Mac's clock is wrong".to_string())?
             .as_secs();
-        all.insert(self.project.clone(), now);
+        let files = self.files.clone();
+        all.insert(self.project.clone(), Kept { gone, files });
         write_kept(&self.kept, &all)
     }
 }
@@ -47,8 +58,9 @@ impl Twice {
 /// opened again and compared as [`super::move_in::copy_in`] says. `seen` is told of each step of each
 /// copy, and stops the copying with an error.
 ///
-/// The first image is left as `copy_in` leaves it, and the second closed, also when this fails. A
-/// kill can leave the second open: [`close`] it too, wherever the first is closed.
+/// The first image is left as `copy_in` leaves it. The second is closed once its own copy ends, well
+/// or not; a failure before that leaves it as it was. A kill can leave it open: [`close`] it too,
+/// wherever the first is closed.
 pub fn copy_twice(
     place: &Place,
     keys: &dyn Keys,
@@ -60,11 +72,19 @@ pub fn copy_twice(
     let second = place.second();
     let file = kept_file(&second);
     // Its originals may be gone, and a new copy would start by clearing this one.
-    if kept(&file)?.contains_key(project) {
-        return Err("the second copy is being kept, and can't be made again".into());
-    }
+    let free = || match kept(&file)?.contains_key(project) {
+        true => Err("the second copy is being kept, and can't be made again".to_string()),
+        false => Ok(()),
+    };
+    // Before an image is made for nothing.
+    free()?;
     let one = copy_until(place, keys, disk, project, sources, &|s| {
-        seen(Which::First, s)
+        seen(Which::First, s)?;
+        // Again now that the first image is held: no other `Twice` is left to start its days.
+        match s {
+            Step::Opened => free(),
+            _ => Ok(()),
+        }
     })?;
     let other = copy_until(&second, keys, disk, project, sources, &|s| {
         seen(Which::Second, s)
@@ -86,13 +106,16 @@ pub fn copy_twice(
         second: other,
         kept: file,
         project: project.into(),
+        files: (sources.iter().filter(|s| s.found))
+            .map(|s| s.to.clone())
+            .collect(),
     })
 }
 
 /// Deletes the second image and its key once every project's copy in it was kept for [`KEPT_DAYS`],
-/// and says whether it did. It stays while the first image isn't open with the files in use in it and
-/// its key in the Keychain: until that is seen, the second may be the last. A stop anywhere is
-/// finished by the next call.
+/// and says whether it did. It stays while the first image isn't open with its key in the Keychain and
+/// every such project's files in use in it: until that is seen, the second may be the last. A stop
+/// anywhere is finished by the next call.
 pub fn drop_second(
     place: &Place,
     keys: &dyn Keys,
@@ -107,19 +130,21 @@ pub fn drop_second(
     let _copying = second.hold_as("copying", "files are being copied into the image already")?;
     // Read once no copy can add to it.
     let all = kept(&file)?;
-    let over = |from: &u64| {
-        let end = Duration::from_secs(from.saturating_add(KEPT_DAYS * 24 * 60 * 60));
+    let over = |k: &Kept| {
+        let end = Duration::from_secs(k.gone.saturating_add(KEPT_DAYS * 24 * 60 * 60));
         now.duration_since(UNIX_EPOCH).is_ok_and(|now| now >= end)
     };
     if all.is_empty() || !all.values().all(over) {
         return Ok(false);
     }
     let _first = place.hold()?;
-    let whole = settled(place, keys, disk)? == State::Open
-        && check_mark(place).is_ok()
-        && there(&place.at.join(FILES))?;
-    if !whole {
+    if settled(place, keys, disk)? != State::Open || check_mark(place).is_err() {
         return Ok(false);
+    }
+    for (project, k) in &all {
+        if !in_use(place, project, k)? {
+            return Ok(false);
+        }
     }
 
     let _second = second.hold()?;
@@ -136,13 +161,28 @@ pub fn drop_second(
     Ok(true)
 }
 
-/// The file beside the second image with when each project's originals went, in seconds since 1970.
+/// Whether the project's files in the first image are the ones in use: none still wait where a copy
+/// put them, and what was copied is there. One of its paths is enough, since a person can have
+/// deleted the others since.
+fn in_use(place: &Place, project: &str, kept: &Kept) -> Result<bool, String> {
+    if there(&place.at.join(INCOMING).join(project))? {
+        return Ok(false);
+    }
+    for path in &kept.files {
+        if there(&place.at.join(FILES).join(path))? {
+            return Ok(true);
+        }
+    }
+    Ok(kept.files.is_empty())
+}
+
+/// The file beside the second image with each project whose originals went.
 fn kept_file(second: &Place) -> PathBuf {
     second.bundle.with_extension("kept")
 }
 
 /// One that can't be read is an error, so nothing is deleted or copied over because of it.
-fn kept(file: &Path) -> Result<BTreeMap<String, u64>, String> {
+fn kept(file: &Path) -> Result<BTreeMap<String, Kept>, String> {
     if !there(file)? {
         return Ok(BTreeMap::new());
     }
@@ -151,7 +191,7 @@ fn kept(file: &Path) -> Result<BTreeMap<String, u64>, String> {
     serde_json::from_slice(&bytes).map_err(|e| cant(e.to_string()))
 }
 
-fn write_kept(file: &Path, all: &BTreeMap<String, u64>) -> Result<(), String> {
+fn write_kept(file: &Path, all: &BTreeMap<String, Kept>) -> Result<(), String> {
     use std::io::Write;
     let folder = file.parent().expect("in a folder");
     let failed = |e: std::io::Error| format!("couldn't keep {}: {e}", file.display());
