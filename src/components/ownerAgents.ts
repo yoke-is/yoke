@@ -1,15 +1,17 @@
 // Owners' own agents in a shared project, near the foot of the agents panel: each under its
-// person, as the host approved them. They run on their person's Mac, so none of the host's own
-// controls (live view, ⋯ menu) apply, and their state isn't known yet.
-import { showNotice, state } from "../app";
+// person. They run on their person's Mac, so none of the host's own
+// controls (live view, ⋯ menu) apply, and their state isn't known yet. An Owner's own window
+// lists their agents from this Mac's offers instead, each with where it stands and Withdraw.
+import { call, render, showNotice, state } from "../app";
 import { kindOf } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { ownerAgentGroups, ownerAgentLine, type SharedOwnerAgent } from "../ownerAgentsLogic";
+import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
 import { isGuestIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent } from "../room";
+import { confirmDialog } from "./confirmDialog";
 import { kindIcon } from "./kindIcon";
 
 /** The list: the host's own from the room, an invited person's from what the host shared. */
@@ -19,10 +21,20 @@ function listed(p: Project): SharedOwnerAgent[] {
   return st && typeof st === "object" && "agents" in st ? (st.owner_agents ?? []) : [];
 }
 
+/** This Mac's own agents offered to joined project `p`, and who this person is there; null
+ *  anywhere else, and from a Yoke that doesn't offer them. */
+function mine(p: Project): { member: string; name: string; offers: OwnerOffer[] } | null {
+  const j = state.joined;
+  if (!isGuestIn(p.id) || j?.room !== p.id || !j.offers?.length) return null;
+  return { member: j.member, name: j.name, offers: sortedOffers(j.offers) };
+}
+
 /** Null when no Owner has an agent here. */
 export function ownerAgentsGroup(p: Project): HTMLElement | null {
-  const groups = ownerAgentGroups(listed(p));
-  if (!groups.length) return null;
+  const own = mine(p);
+  // The person's own group comes from their offers, which say more than the host's copy.
+  const groups = ownerAgentGroups(listed(p).filter((a) => a.member !== own?.member));
+  if (!groups.length && !own) return null;
   const host = !isGuestIn(p.id);
   return h(
     "section",
@@ -31,6 +43,12 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
     h(
       "ul",
       { class: "owner-agents" },
+      ...(own
+        ? [
+            h("li", { class: "owner-agents-head own", title: "Your own agents, on this Mac" }, avatar(own.name, null), h("span", { class: "owner-name" }, `${own.name} (you)`)),
+            ...own.offers.map((o) => offerRow(p, o)),
+          ]
+        : []),
       ...groups.flatMap((g) => [
         h("li", { class: "owner-agents-head", title: `${g.name}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, g.name)),
         ...g.agents.map((a) => row(p, a, host)),
@@ -41,16 +59,46 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
 
 function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
   const kind = kindOf(a.runtime);
-  const remove = host && !a.waiting
-    ? withContext(
-        button("Remove", () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)), "btn danger owner-agent-remove"),
-        controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p),
-      )
-    : null;
+  let remove: HTMLElement | null = null;
+  if (host && !a.waiting) {
+    const ask: HTMLButtonElement = button("Remove", () => confirmDialog({
+      ...removeOwnerAgentQuestion(a, p.name),
+      from: ask,
+      act: () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)),
+    }), "btn danger owner-agent-remove");
+    remove = withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p));
+  }
   return h(
     "li",
     { class: `owner-agent${a.waiting ? " waiting" : ""}` },
     h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, a.name), remove),
     h("span", { class: "note" }, ownerAgentLine(a)),
+  );
+}
+
+/** One of the person's own agents: where it stands with the project, with Withdraw or Offer again. */
+function offerRow(p: Project, o: OwnerOffer): HTMLElement {
+  const kind = kindOf(o.runtime);
+  const acts = offerActions(o);
+  const act = (cmd: "guest_withdraw_agent" | "guest_offer_agent", verb: string) => async () => {
+    try {
+      const offers = await call<OwnerOffer[]>(cmd, { id: p.id, name: o.name });
+      if (state.joined?.room === p.id) state.joined.offers = offers;
+      render();
+    } catch (e) {
+      showNotice(`Couldn't ${verb} ${o.name}: ${(e as { message?: string })?.message || "try again."}`);
+    }
+  };
+  const withdraw = acts.withdraw
+    ? withContext(button("Withdraw", () => void act("guest_withdraw_agent", "withdraw")(), "btn danger owner-offer-withdraw"), controlContext(`Withdraw ${o.name}, your agent, from ${p.name}`, p))
+    : null;
+  const again = acts.offerAgain
+    ? withContext(button("Offer again", () => void act("guest_offer_agent", "offer")(), "btn owner-offer-again"), controlContext(`Offer ${o.name}, your agent, to ${p.name} again`, p))
+    : null;
+  return h(
+    "li",
+    { class: `owner-agent owner-offer ${o.state}` },
+    h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, o.name), h("span", { class: "owner-offer-actions" }, withdraw, again)),
+    h("span", { class: "note" }, offerLine(o)),
   );
 }

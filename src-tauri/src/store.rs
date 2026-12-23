@@ -199,10 +199,19 @@ pub struct Config {
     /// username and the key set by their own action. Cleared when the switch is turned off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder_index_consented_at: Option<i64>,
+    /// Which disclosure that consent was given under ([`crate::builder_index::CONSENT_TERMS`]):
+    /// `None`, for consent saved before this was recorded, is the one that said each report
+    /// covers the last 7 days. Cleared with the consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_consent_terms: Option<u32>,
     /// This Mac's id at the Builder Index for the saved username, pinned once derived so the
     /// days it already reported keep merging; cleared with the username.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder_index_client_id: Option<String>,
+    /// The id whose one-time backfill of the last 180 days the Builder Index stored; until it
+    /// matches the pinned id, each report covers those 180 days instead of the last week.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_backfilled: Option<String>,
 }
 
 impl Config {
@@ -584,20 +593,12 @@ impl Store {
     ) -> crate::bridge::Result<()> {
         let _guard = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
-        let project = file
-            .projects
-            .iter()
-            .find(|p| p.id == id)
-            .ok_or_else(|| not_found(id))?;
+        if !file.projects.iter().any(|p| p.id == id) {
+            return Err(not_found(id).into());
+        }
         let old = file.storage.get(id).copied().unwrap_or_default();
         let plan = select(old)?;
         let (from, to) = (old.tasks, plan.tasks);
-        if project.improving && to != crate::storage::Tasks::Beads {
-            return Err(crate::bridge::BridgeError::Refused(
-                "Turn off Keep improving before changing trackers. Its schedule needs Beads."
-                    .into(),
-            ));
-        }
         if plan == Default::default() {
             file.storage.remove(id);
         } else {
@@ -818,6 +819,8 @@ impl Store {
         if plan.is_some_and(|p| p.remote()) {
             crate::storage::disconnect(id);
         }
+        // Its agents' output stops going to the server now, not once its room is closed.
+        crate::node_server::follow_later(self.dir.clone());
         Ok(())
     }
 
@@ -1091,6 +1094,23 @@ mod tests {
             host: LOCAL.into(),
             name: name.into(),
         }
+    }
+
+    #[test]
+    fn every_way_a_project_leaves_the_list_tells_the_node_at_once() {
+        let (_d, s) = store();
+        let told = || crate::node_server::told(s.dir());
+        let a = s.add_project("A", "/a", local("a")).unwrap();
+        let b = s.add_project("B", "/b", local("b")).unwrap();
+        assert_eq!(told(), 0);
+        s.remove_project(&a.id).unwrap();
+        assert_eq!(told(), 1, "as Undo of an add, or a worker's disconnect");
+        s.remove_project_with_preview_cleanup(&b.id, "https://relay.example")
+            .unwrap();
+        assert_eq!(told(), 2, "as Remove");
+        // One that isn't there changes nothing, so there is nothing to tell.
+        assert!(s.remove_project("gone").is_err());
+        assert_eq!(told(), 2);
     }
 
     #[test]

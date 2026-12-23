@@ -4,7 +4,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
-import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft } from "./inlineSketch";
+import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
@@ -14,7 +14,7 @@ import { button, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
-import { currentChannel, wroteIn } from "./channelsPanel";
+import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
@@ -34,6 +34,12 @@ const attached = (id: string) => files.get(id) ?? [];
  *  as, so a message sent before that paste still clears it. */
 const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
 const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
+/** Attached sketches whose channel nobody knows: an older kept draft, or one from the history. */
+const unplaced = new WeakSet<DraftAttachment>();
+const unplacedTracker = {
+  attached: (id: string) => attached(id).some((f) => unplaced.has(first(f))),
+  place: (id: string) => attached(id).forEach((f) => unplaced.delete(first(f))),
+};
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string): Outgoing {
@@ -69,18 +75,19 @@ export function dropAttachments(keep: Set<string>) {
 /** Attach `path` to the project's next message; throws when it can't be. In a joined project
  *  the picture goes inside the message, as a pasted one does. `channel` is the one on screen when
  *  the person asked for it: attaching takes a while, and the chat can show another by then. */
-async function attach(p: Project, path: string, channel: string, name?: string, onPasteChain = false) {
+async function attach(p: Project, path: string, channel: string, name?: string, onPasteChain = false, unknownChannel = false) {
   const a = await call<Attachment>("chat_attach", { id: p.id, path });
-  if (isGuestIn(p.id)) return keepInRoom(p, a, name ?? a.name, channel, onPasteChain);
+  if (isGuestIn(p.id)) return keepInRoom(p, a, name ?? a.name, channel, onPasteChain, unknownChannel);
   keepAttachment(p, name ? { ...a, name } : a, channel);
 }
 
 /** Attach `a`'s picture as it travels in a joined project's room: inside the message, fitted with
  *  the others to one room message, as a pasted one is. Nothing is attached once the project is
  *  gone or this window no longer joins it. */
-async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, channel: string, onPasteChain = false) {
+async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, channel: string, onPasteChain = false, unknownChannel = false) {
   if (!a.image) throw new Error("Only pictures can be attached in a project you joined.");
   const picture = { name, thumb: "", image: "", source: a.image };
+  if (unknownChannel) unplaced.add(picture);
   const still = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id);
   // Pictures from a paste and from here are fitted one batch at a time, on the paste chain; a call
   // already running on it fits now, as waiting on the chain would wait on itself.
@@ -227,6 +234,8 @@ async function capture(p: Project, channel: string) {
   }
 }
 
+/** A sketch's draft as this Mac keeps it, with the chat channel it was drawn in. */
+type KeptDraft = SketchDraft & { channel?: string };
 /** The channel each project's open sketch was started in. */
 const sketchedIn = new Map<string, string>();
 /** What a sketch is called, attached or kept in the Library. */
@@ -251,7 +260,14 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
   if (document.querySelector(".composer-wrap")) {
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
     let frozen: { key: string; path: string; image?: Attachment } | null = null;
-    const load = () => call<SketchDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
+    // Told on the canvas's first use: only a sketch reopened here can be one whose channel nobody knows.
+    trackUnplaced(unplacedTracker);
+    const load = () => call<KeptDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
+    // A draft reopened from this Mac is for the channel it was drawn in, wherever the chat is now.
+    const reopen = () => load().then((saved) => {
+      if (draftInProgress(saved)) sketchedIn.set(p.id, saved!.channel ?? UNPLACED);
+      return saved;
+    });
     // A sketch already under way stays the channel's it was started in.
     if (!sketchInProgress(p.id) || !sketchedIn.has(p.id)) sketchedIn.set(p.id, channel);
     let seed: SketchDraft | null = null;
@@ -264,9 +280,20 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       else seed = { scene: start, note: "" };
     }
     openInlineSketch(p.id, {
-      load: () => (seed ? Promise.resolve(seed) : load()),
+      load: () => (seed ? Promise.resolve(seed) : reopen()),
       seeded: !!seed,
-      save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
+      save: draft => {
+        const drawnIn = sketchedIn.get(p.id);
+        const kept: KeptDraft | null = draft && drawnIn && drawnIn !== UNPLACED ? { ...draft, channel: drawnIn } : draft;
+        return call("sketch_draft", { id: p.id, draft: kept, clear: draft === null });
+      },
+      history: {
+        list: () => call<SketchHistoryItem[]>("sketch_history", { id: p.id }),
+        keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id: p.id, keep, thumb: await blobToBase64(thumb) }),
+        scene: entry => call<string>("sketch_history_scene", { id: p.id, entry }),
+      },
+      // The history doesn't say which channel a past sketch was drawn in.
+      reopened: () => sketchedIn.set(p.id, UNPLACED),
       snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,
@@ -277,13 +304,19 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
         if (!connectionsRunning()) throw new Error("stopped");
         // A joined project takes the picture alone, inside the message; the editable sketch stays on this Mac.
-        if (isGuestIn(p.id)) return await attach(p, frozen.path, sketchedIn.get(p.id) ?? channel, sketchName(draft));
+        const drawnIn = sketchedIn.get(p.id) ?? channel;
+        const unknown = drawnIn === UNPLACED;
+        // One whose channel nobody knows counts as written in the channel on screen as it is
+        // attached, and Send asks where it goes.
+        const writtenIn = () => (unknown ? currentChannel(p.id) : drawnIn);
+        if (isGuestIn(p.id)) return await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
-        wroteIn(p.id, sketchedIn.get(p.id) ?? channel);
+        if (unknown) [image, editable].forEach((f) => unplaced.add(f));
+        wroteIn(p.id, writtenIn());
         files.set(p.id, adding(adding(attached(p.id), image), editable));
         notes.delete(p.id);
         render();

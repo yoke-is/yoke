@@ -6,7 +6,7 @@
 //! the node holds its agents' connections, so a restart would end them. Until then the older one
 //! keeps working, and takes new agents.
 
-use crate::yoked::agents::Agent;
+use crate::yoked::agents::{self, Agent};
 use crate::yoked::contract::{self, Message};
 use crate::yoked::server::VERSION;
 use serde_json::{json, Map, Value};
@@ -227,13 +227,19 @@ fn idle(dir: &Path) -> bool {
     let idle = ask(dir, "agent.list", json!({}))
         .ok()
         .and_then(|mut b| serde_json::from_value::<Vec<Agent>>(b.remove("agents")?).ok())
-        .is_some_and(|agents| {
-            let procs = crate::yoked::tree::snapshot();
-            !agents.iter().any(|a| a.may_run(&procs))
-        });
+        .is_some_and(|agents| agents::none_may_run(&agents, listed));
     // The node has the last word, as a start from another Mac may have just come; it refuses
     // them from here on. One too old to know `node.replace` goes by its list.
     idle && replaceable(dir)
+}
+
+/// This Mac's processes, as [`idle`] reads them.
+fn listed() -> Option<Vec<crate::yoked::tree::Proc>> {
+    #[cfg(test)]
+    if let Some(listed) = tests::LISTING.get() {
+        return listed();
+    }
+    crate::yoked::tree::listed()
 }
 
 /// The node's launchd agent file.
@@ -660,7 +666,11 @@ pub fn stop_agent(home: &Path, agent: &str) -> Result<String, String> {
     let body = ask(&contract::dir(home), "agent.stop", json!({"agent": agent})).map_err(|e| {
         // Processes that outlived the stop are the agent's state, not a fault of the node.
         match e.strip_prefix(REFUSED) {
-            Some(why) if why == contract::STILL_RUNNING => why.to_string(),
+            Some(why)
+                if [contract::STILL_RUNNING, contract::STILL_RUNNING_BEFORE].contains(&why) =>
+            {
+                why.to_string()
+            }
             _ => e,
         }
     })?;
@@ -684,6 +694,33 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
         Err(e) if e == NOT_RUNNING => Ok(Vec::new()),
         Err(e) => Err(e),
     }
+}
+
+/// This Mac's own agents that may still run, across its projects: each one's name and kind,
+/// once per name. A Concierge stays with its own project. A node that isn't running, or doesn't
+/// answer, runs none that can be offered.
+pub fn own_agents(home: &Path) -> Vec<(String, String)> {
+    match ask(&contract::dir(home), "agent.list", json!({})) {
+        Ok(body) => own_of(&body["agents"]),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn own_of(agents: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for a in agents.as_array().into_iter().flatten() {
+        let ended = matches!(a["life"].as_str(), Some("exited" | "stopped"));
+        if ended || a["role"] == "concierge" {
+            continue;
+        }
+        let (Some(name), Some(runtime)) = (a["name"].as_str(), a["runtime"].as_str()) else {
+            continue;
+        };
+        if !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            out.push((name.into(), runtime.into()));
+        }
+    }
+    out
 }
 
 fn shown(agents: &Value, project: &str) -> Vec<Value> {
@@ -768,7 +805,7 @@ impl Follower {
 }
 
 /// Which socket file the node in `dir` serves on, if any.
-fn socket_of(dir: &Path) -> Option<(u64, u64)> {
+pub(crate) fn socket_of(dir: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(dir.join(contract::CALL_SOCKET)).ok()?;
     Some((m.dev(), m.ino()))
@@ -994,14 +1031,22 @@ mod tests {
 
     #[test]
     fn a_stop_that_leaves_processes_running_says_so_in_a_plain_sentence() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(contract::dir(d.path())).unwrap();
-        stand_in(&contract::dir(d.path()), |id| {
-            Message::error(id, contract::STILL_RUNNING)
-        });
-        let e = stop_agent(d.path(), "a1").unwrap_err();
+        let said = |answer: fn(&str) -> Message| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(contract::dir(d.path())).unwrap();
+            stand_in(&contract::dir(d.path()), answer);
+            format!(
+                "Atlas didn't stop: {}",
+                stop_agent(d.path(), "a1").unwrap_err()
+            )
+        };
         assert_eq!(
-            format!("Atlas didn't stop: {e}"),
+            said(|id| Message::error(id, contract::STILL_RUNNING)),
+            "Atlas didn't stop: some of its processes may still be running."
+        );
+        // A node from an older Yoke stays while agents run on it.
+        assert_eq!(
+            said(|id| Message::error(id, "some of its processes are still running.")),
             "Atlas didn't stop: some of its processes are still running."
         );
 
@@ -1270,6 +1315,40 @@ mod tests {
 
     const REPLACED: &str = "bootout\nbootstrap\n";
 
+    /// A reading of this Mac's processes, None when they can't be listed.
+    type Listing = fn() -> Option<Vec<crate::yoked::tree::Proc>>;
+
+    thread_local! {
+        /// What `idle` reads this Mac's processes from on this test's thread, when set.
+        pub(super) static LISTING: std::cell::Cell<Option<Listing>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn an_older_node_isnt_replaced_while_its_processes_cant_tell_a_running_agent_ended() {
+        let running = json!([agent("running", Some(999_999))]);
+        let unlisted: fn() -> _ = || None;
+        let listed_empty: fn() -> _ = || Some(Vec::new());
+        // One whose spawn the node never confirmed may run too, as what carries its tag.
+        for agents in [running.clone(), json!([agent("unconfirmed", None)])] {
+            for listing in [unlisted, listed_empty] {
+                LISTING.set(Some(listing));
+                let mac = Mac::running("0.1.2", agents.clone());
+                assert!(!mac.update(), "{agents}");
+                assert_eq!(mac.did(), (String::new(), false));
+                assert_eq!(mac.asked(), "", "the node was asked to be replaced");
+            }
+        }
+        // A listing that holds nothing of it: the agent ended, so the node is replaced.
+        LISTING.set(Some(|| {
+            Some(vec![crate::yoked::tree::Proc::new(1, 0, 1, 0)])
+        }));
+        let mac = Mac::running("0.1.2", running);
+        assert!(mac.update());
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+        LISTING.set(None);
+    }
+
     #[test]
     fn an_older_node_no_agent_runs_on_is_replaced_at_launch_or_by_a_start() {
         let ended = json!([agent("exited", Some(1)), agent("unconfirmed", None)]);
@@ -1323,6 +1402,32 @@ mod tests {
         mac.set_replace(Value::Null);
         assert!(mac.update());
         assert_eq!(mac.did(), (REPLACED.into(), true));
+    }
+
+    #[test]
+    fn an_update_waits_while_a_start_holds_the_node() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_path_buf();
+        let (open, gate) = std::sync::mpsc::channel();
+        // It says it is the app's own version, so an update that went ahead would find nothing
+        // to replace and say it is done.
+        let (seen, _) = node_without_count(&h, gate, "not_found");
+        let at_home = h.clone();
+        // one-shot: a test's start, joined below.
+        let started = std::thread::spawn(move || start_on(&at_home, &|| true));
+        until(|| seen.lock().unwrap().len() == 1);
+        assert!(!update(&h), "an update ran while a start held the node");
+        open.send(()).unwrap();
+        started.join().unwrap().unwrap();
+        // Other tests' starts hold the same lock now and then, so it is asked until it is free.
+        let done = std::cell::Cell::new(false);
+        until(|| {
+            done.set(update(&h));
+            done.get()
+        });
+        assert!(done.get(), "an update with nothing to replace isn't done");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
     }
 
     #[test]
@@ -1388,6 +1493,27 @@ mod tests {
         assert!(e.starts_with("couldn't copy the node"), "{e}");
         assert_eq!(mac.asked(), "replace\ncancel\n");
         assert_eq!(mac.did(), (String::new(), false));
+    }
+
+    #[test]
+    fn own_agents_are_those_that_may_run_once_per_name_without_a_concierge() {
+        let agents = json!([
+            {"name": "scout", "runtime": "claude", "life": "running", "project": "a"},
+            {"name": "Scout", "runtime": "claude", "life": "running", "project": "b"},
+            {"name": "probe", "runtime": "codex", "life": "starting", "project": "a"},
+            {"name": "old", "runtime": "claude", "life": "exited", "project": "a"},
+            {"name": "gone", "runtime": "claude", "life": "stopped", "project": "a"},
+            {"name": "AD", "runtime": "claude", "life": "running", "role": "concierge", "project": "a"},
+            {"name": "odd", "life": "running", "project": "a"}
+        ]);
+        assert_eq!(
+            own_of(&agents),
+            [
+                ("scout".to_string(), "claude".to_string()),
+                ("probe".to_string(), "codex".to_string())
+            ]
+        );
+        assert!(own_of(&json!(null)).is_empty());
     }
 
     #[test]

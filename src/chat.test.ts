@@ -278,6 +278,31 @@ describe("sendMessage", () => {
     }
   });
 
+  it("lets a researcher be spoken to by plain name only in a channel the Concierge isn't in", async () => {
+    const { agents } = await import("./agents");
+    const { sendMessage } = await import("./chat");
+    const { channelsOf } = await import("./components/channelsPanel");
+    setupFanout();
+    agents.frontDesks = {};
+    Object.assign(app.state, { status: new Map([[fanHome.id, { agents: [{ name: "dragon", role: "eng" }, { name: "researcher-1", role: "researcher" }] }]]) });
+    const cooks: (string | undefined)[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["dragon", "researcher-1"] }], placed: {} };
+      if (cmd === "chat_send") cooks.push(args.cook);
+      return null;
+    });
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      const text = "researcher-1, can you look?";
+      await sendMessage(fanHome as never, text, undefined, false, undefined, [], "c1");
+      await sendMessage(fanHome as never, text, undefined, false);
+      expect(cooks).toEqual(["researcher-1", undefined]);
+    } finally {
+      app.call.mockReset();
+    }
+  });
+
   it("refuses a message to a Plow chat said in another channel when the chat shows General by the time settings are read", async () => {
     const { chat, sendMessage } = await import("./chat");
     const { channelsOf, choose } = await import("./components/channelsPanel");
@@ -419,6 +444,80 @@ describe("sendMessage", () => {
     } finally { app.call.mockReset(); }
   });
 
+  it("shows a message from the press until the thread has it, once, and in the channel it was said in", async () => {
+    const { chat, sendMessage, stillSending } = await import("./chat");
+    setupFanout();
+    chat.threads.delete(fanHome.id);
+    let answer!: () => void;
+    const event = { type: "sent" as const, id: "01MSGONTHEWAY", at: 1, text: "Water the garden", to: fanHome.id, label: "AP" };
+    app.call.mockImplementation((cmd: string) => (cmd === "chat_send" ? new Promise((r) => (answer = () => r(event))) : Promise.resolve(null)));
+    const shown = () => stillSending(fanHome as never).map((m) => [m.id, m.text, m.channel]);
+    const drawn: unknown[] = [];
+    app.render.mockImplementation(() => void drawn.push([shown().length, chat.threads.get(fanHome.id)?.length ?? 0]));
+    try {
+      const going = sendMessage(fanHome as never, "Water the garden", undefined, true, "Water the garden", [], false, "01MSGONTHEWAY");
+      expect(shown()).toEqual([["01MSGONTHEWAY", "Water the garden", "general"]]);
+      expect(drawn).toEqual([[1, 0]]);
+      await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+      // A poll can read it from the thread before the send answers.
+      chat.threads.set(fanHome.id, [event]);
+      expect(shown()).toEqual([]);
+      chat.threads.delete(fanHome.id);
+      drawn.length = 0;
+      answer();
+      expect(await going).toBe(true);
+      expect(drawn[0]).toEqual([0, 1]);
+      expect(chat.sending.has(fanHome.id)).toBe(false);
+    } finally { app.call.mockReset(); app.render.mockReset(); }
+  });
+
+  it("takes a message that couldn't be sent out of the chat, and says why", async () => {
+    const { chat, sendMessage, stillSending } = await import("./chat");
+    setupFanout();
+    chat.threads.delete(fanHome.id);
+    app.call.mockImplementation(async (cmd: string) => { if (cmd === "chat_send") throw { message: "The swarm isn't open." }; return null; });
+    try {
+      expect(await sendMessage(fanHome as never, "Water the garden", undefined, true, "Water the garden", [], false, "01MSGREFUSED")).toBe(false);
+      expect(stillSending(fanHome as never)).toEqual([]);
+      expect(chat.sendError.get(fanHome.id)).toBe("The swarm isn't open.");
+    } finally { app.call.mockReset(); chat.sendError.delete(fanHome.id); }
+  });
+
+  it.each([["one agent", "Look at this"], ["several agents", "@Dragon and @AP, look at this"]])("shows the whole message on its way to %s, with what is attached", async (_, typed) => {
+    const { chat, sendMessage, stillSending } = await import("./chat");
+    setupFanout();
+    chat.threads.delete(fanHome.id);
+    const whole = `${typed}\n\nAttached:\n- /tmp/yoke/shot.png`;
+    const during: string[][] = [];
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd !== "chat_send") return null;
+      during.push(stillSending(fanHome as never).map((m) => m.text));
+      return { type: "sent", id: a.message ?? `whole-${during.length}`, at: 1, text: a.text, to: a.to, label: "AP", group_id: a.groupId };
+    });
+    try {
+      expect(await sendMessage(fanHome as never, whole, undefined, true, typed, [], false, "01MSGWHOLE")).toBe(true);
+      expect(during[0]).toEqual([whole]);
+    } finally { app.call.mockReset(); }
+  });
+
+  it("shows a message to several agents once while it goes to each", async () => {
+    const { chat, sendMessage, stillSending } = await import("./chat");
+    setupFanout();
+    chat.threads.delete(fanHome.id);
+    const during: number[] = [];
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd !== "chat_send") return null;
+      during.push(stillSending(fanHome as never).length);
+      return { type: "sent", id: `several-${during.length}`, at: 1, text: a.text, to: a.to, label: "AP", group_id: a.groupId };
+    });
+    try {
+      expect(await sendMessage(fanHome as never, "@Dragon and @AP, can you check?")).toBe(true);
+      // Once the first delivery is in the thread, that is the message.
+      expect(during).toEqual([1, 0]);
+      expect(stillSending(fanHome as never)).toEqual([]);
+    } finally { app.call.mockReset(); }
+  });
+
   it("keeps fan-out on owned projects when this Mac has also joined a room", async () => {
     const { sendMessage } = await import("./chat");
     const room = { id: "fan-room", name: "Gamma", folder: "", kitchen: { host: "gamma-mac", name: "gamma" }, chief: "Kim" };
@@ -461,6 +560,21 @@ describe("sendMessage", () => {
       expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-ap"]);
       expect(chat.sendError.get(fanHome.id)).toContain("dragon");
       expect(chat.sendError.get(fanHome.id)).toContain("Agent unavailable.");
+    } finally { app.call.mockReset(); }
+  });
+
+  it("shows one message and no error when a second copy to the same agent was dropped", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    setupFanout();
+    const first = { type: "sent", id: "fan-one", at: 1, text: "hi", to: fanHome.id, cook: "dragon", label: "dragon" };
+    try {
+      // The core answers a dropped copy with the message that already went.
+      chat.threads.delete(fanHome.id);
+      app.call.mockImplementation(async (cmd: string) => (cmd === "chat_send" ? first : null));
+      expect(await sendMessage(fanHome as never, "@Dragon and @AP, can you check?")).toBe(true);
+      expect(app.call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(2);
+      expect(chat.sendError.get(fanHome.id)).toBeUndefined();
+      expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-one"]);
     } finally { app.call.mockReset(); }
   });
 
