@@ -10,13 +10,12 @@
 //! cancelled, its agent is interrupted, or the retries run out about an hour after it was sent.
 //! On its own it only reminds an agent that has the message, paused or held ones included, or
 //! sends the words again when the swarm says their delivery failed to an agent that is free to
-//! take them. A retry waits until its agent is free when the agent was paused or held during the
-//! delivery, after a failed one, or, for the lead, before it replied (the lead's ticket completes
-//! as its turn starts, so it doesn't show the turn went on). Nothing goes when the ticket was
-//! interrupted, ended by a pause or is gone, its agent left, the swarm can't be read, or a helper
-//! has the message; while that lasts, only a person's Ask again does. A retry whose own send fails
-//! or can't be confirmed ends this process's retries of that message (known limit: until Yoke
-//! restarts).
+//! take them. An agent that replied, with a progress note even, has the message; otherwise
+//! [`pickup::holding`] says, and nothing goes while it can't tell. That includes a turn that was
+//! interrupted or ended by a pause, and the lead while it is paused or held after its turn started
+//! (its ticket completes as the turn starts). Nothing goes while a helper has the message either.
+//! A retry whose own send fails or can't be confirmed ends this process's retries of that message
+//! (known limit: until Yoke restarts).
 
 use super::*;
 
