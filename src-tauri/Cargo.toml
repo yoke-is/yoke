@@ -117,6 +117,8 @@ getrandom = "0.2"
 # Host setup: checking kitchen's signed and bd's checksummed releases.
 sha2 = "0.10"
 minisign-verify = "0.3"
+# Deploys leave out what a site's `.assetsignore` names (site_deploy.rs).
+ignore = "0.4"
 portable-pty = "0.9"
 tempfile = "3"
 toml = "1"

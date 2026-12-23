@@ -37,6 +37,52 @@ it("keeps an answered turn's elements across redraws that change nothing it show
   expect(msg("a")).toBe(msg("a"));
 });
 
+it("puts another invited person's photo on their message in an invited Owner's window, in a chat first drawn when the list couldn't be read", async () => {
+  const { msg } = await setup([{ ...asked("a", 1, "Is French next?"), author: { id: "kim", name: "Kim Lee", role: "guest" } }, answer("a", 2, "Yes")]);
+  const photo = "data:image/png;base64,a2lt";
+  let fails = true;
+  const asks = () => (app.call.mock.calls as unknown[][]).filter(([cmd]) => cmd === "guest_members").length;
+  app.call.mockClear();
+  app.call.mockImplementation((async (cmd: string) => {
+    if (cmd === "person_photo") return photo;
+    if (cmd !== "guest_members") return null;
+    if (fails) throw { message: "The project owner's Yoke didn't answer." };
+    return [{ id: "kim", name: "Kim Lee", admitted: true, role: "viewer", photo: "https://img.clerk.com/kim" }];
+  }) as never);
+  const face = () => msg("a")!.querySelector(".who .member-avatar")!;
+  const joined = app.state.joined;
+  const owner = { room: "p", member: "me", name: "Sam", connected: true, host_online: false, admitted: true, access: "owner", outbox: [] };
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    app.state.role = "guest";
+    app.state.joined = owner;
+    expect(face().textContent).toBe("KL");
+    expect(asks()).toBe(0);
+    // The owner's Yoke comes online, and the first ask fails.
+    app.state.joined = Object.assign({}, owner, { host_online: true });
+    face();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asks()).toBe(1);
+    face();
+    expect(asks()).toBe(1);
+    // A minute on, the window redraws by itself, and the list and then the photo arrive.
+    fails = false;
+    app.render.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(app.render).toHaveBeenCalled();
+    for (let i = 0; i < 3; i++) {
+      face();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(asks()).toBe(2);
+    expect(face().querySelector("img")?.getAttribute("src")).toBe(photo);
+  } finally {
+    vi.useRealTimers();
+    app.state.joined = joined;
+    app.call.mockImplementation(async () => null);
+  }
+});
+
 it("puts the host's photo on their messages to a guest, also on ones drawn before it loaded", async () => {
   const { chat, msg } = await setup([
     { ...asked("a", 1, "Ship it"), author: { name: "DROdio", role: "host" } }, answer("a", 2, "Shipped"),
