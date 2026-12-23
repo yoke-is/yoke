@@ -175,7 +175,7 @@ fn direct_messages_and_an_unsent_sketch_go_in_the_accounts_own_image() {
     // One image for every project: a second one's copy leaves the first's.
     for project in ["p-1", "p-2"] {
         let sources = with_roots(d.path(), |r| direct_sources(r, project)).unwrap();
-        copy_in(&direct, &keys, &disk, project, &sources).unwrap();
+        drop(copy_in(&direct, &keys, &disk, project, &sources).unwrap());
     }
     let held: Vec<_> = read(&direct.at.join("incoming")).into_keys().collect();
     let want = [
@@ -255,7 +255,7 @@ fn an_original_that_changed_meanwhile_or_a_copy_that_came_out_wrong_fails_by_nam
 fn a_file_in_use_in_the_image_is_never_copied_over() {
     let (d, keys, disk, p) = stand_ins();
     let sources = originals(d.path());
-    copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
+    drop(copy_in(&p, &keys, &disk, "p-1", &sources).unwrap());
     std::fs::rename(p.at.join("incoming/p-1"), p.at.join("files")).unwrap();
     let held = read(&p.at);
     let why = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap_err();
@@ -347,7 +347,7 @@ fn a_projects_folder_that_is_itself_a_link_is_followed_and_a_broken_one_refused(
     std::fs::rename(&code, &disk2).unwrap();
     std::os::unix::fs::symlink(&disk2, &code).unwrap();
     let sources = || with_roots(d.path(), |r| project_sources(r, "p-1", "acct-1", None));
-    copy_in(&p, &keys, &disk, "p-1", &sources().unwrap()).unwrap();
+    drop(copy_in(&p, &keys, &disk, "p-1", &sources().unwrap()).unwrap());
     let canvas = "incoming/p-1/folder/.yoke/canvas/b-1/c.excalidraw";
     assert!(p.at.join(canvas).exists());
     std::fs::rename(&disk2, d.path().join("unplugged")).unwrap();
@@ -365,7 +365,7 @@ fn files_that_vanish_after_they_were_listed_fail_the_copy_and_keep_an_earlier_on
     ] {
         let (d, keys, disk, p) = stand_ins();
         let sources = originals(d.path());
-        copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
+        drop(copy_in(&p, &keys, &disk, "p-1", &sources).unwrap());
         let earlier = read(&p.at.join("incoming/p-1"));
         let (code, away) = (d.path().join("mac/code"), d.path().join("unplugged"));
         let unplug = |s: Option<Step>| {
@@ -391,6 +391,22 @@ fn files_that_vanish_after_they_were_listed_fail_the_copy_and_keep_an_earlier_on
 }
 
 #[test]
+fn a_file_that_comes_after_they_were_listed_fails_the_copy() {
+    let (d, keys, disk, p) = stand_ins();
+    originals(d.path());
+    let late = d.path().join("mac/data/item-rooms/p-1.json");
+    std::fs::remove_file(&late).unwrap();
+    let sources = listed(d.path());
+    std::fs::write(&late, "late").unwrap();
+    let why = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap_err();
+    let want = format!(
+        "{} came or went after the files were listed",
+        late.display()
+    );
+    assert_eq!(why, want);
+}
+
+#[test]
 fn no_second_copy_starts_in_an_image_while_a_first_is_vouched_for() {
     let (d, keys, disk, p) = stand_ins();
     let sources = originals(d.path());
@@ -404,7 +420,7 @@ fn no_second_copy_starts_in_an_image_while_a_first_is_vouched_for() {
     close(&p, &disk, false).unwrap();
     open(&p, &keys, &disk).unwrap();
     drop(first);
-    copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
+    drop(copy_in(&p, &keys, &disk, "p-1", &sources).unwrap());
 }
 
 #[test]
@@ -421,6 +437,14 @@ fn a_file_locked_in_finder_doesnt_stop_the_next_copy() {
         assert!(done.unwrap().success());
     };
     flags("uchg");
+    // A kill can leave a copy with the lock still on it.
+    drop(copy_in(&p, &keys, &disk, "p-1", &sources).unwrap());
+    let left = p.at.join("incoming/p-1/app/library/p-1/files/a.pdf");
+    let done = std::process::Command::new("/usr/bin/chflags")
+        .arg("uchg")
+        .arg(left)
+        .status();
+    assert!(done.unwrap().success());
     let twice = [(); 2].map(|_| copy_in(&p, &keys, &disk, "p-1", &sources).map(|c| c.files));
     // Still locked itself.
     let kept = std::fs::write(&locked, "x").is_err();

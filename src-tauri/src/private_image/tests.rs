@@ -1044,7 +1044,7 @@ mod real {
             cuts.borrow_mut().push((step, to));
             Ok(())
         });
-        copied.unwrap();
+        drop(copied.unwrap());
         close(&p, &Hdiutil, false).unwrap();
         assert!(!contains(&d.path().join("private"), b"private words"));
         assert_eq!(moving::contents(d.path()), words, "the originals changed");

@@ -155,6 +155,7 @@ pub enum Step {
 /// How much was copied and found the same. While this is kept, no other copy starts in the image, so
 /// what it vouches for stays there: keep it until the files are in use.
 #[derive(Debug)]
+#[must_use = "dropping it lets another copy replace what it vouches for"]
 pub struct Copied {
     pub files: usize,
     pub bytes: u64,
@@ -208,8 +209,7 @@ pub(super) fn copy_until(
     unmoved(sources)?;
     let incoming = place.at.join(INCOMING).join(project);
     if there(&incoming)? {
-        std::fs::remove_dir_all(&incoming)
-            .map_err(|e| format!("couldn't clear an earlier copy: {e}"))?;
+        clear(&incoming).map_err(|e| format!("couldn't clear an earlier copy: {e}"))?;
     }
     stop(Step::Cleared)?;
 
@@ -285,6 +285,18 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
     } else {
         Err(format!("{} isn't a file or a folder", from.display()))
     }
+}
+
+/// Deletes a copy, one a kill left before its lock was taken off included.
+fn clear(copy: &Path) -> std::io::Result<()> {
+    if !std::fs::symlink_metadata(copy)?.is_dir() {
+        unlock(copy)?;
+        return std::fs::remove_file(copy);
+    }
+    for e in std::fs::read_dir(copy)? {
+        clear(&e?.path())?;
+    }
+    std::fs::remove_dir(copy)
 }
 
 /// Takes off a lock set in Finder, which is copied with the file and would keep the copy from being
