@@ -1,5 +1,7 @@
 // Headless check that a redraw between mouse press and release doesn't swallow the click, in
-// Chromium and WebKit: press a sidebar button, redraw, release, and the click still lands.
+// Chromium and WebKit: press a sidebar button, redraw, release, and the click still lands. Project
+// details, pressed the same way, open and then close: the held redraw comes before the browser's
+// toggle event, so it must not put them back.
 //   python3 scripts/check-ui.py -- node dev/pressRedraw.check.mjs
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
@@ -26,6 +28,21 @@ for (const engine of [chromium, webkit]) {
   await page.mouse.up();
   await page.waitForFunction(() => window.__draws > 0, null, { timeout: 2000 });
   assert.equal(held, 0, 'no redraw while the button is down');
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
+  const facts = page.locator('main.chat details.project-facts');
+  const first = await facts.evaluate((d) => d.open);
+  for (const open of [!first, first]) {
+    // Playwright's hover waits for the summary to stay put; the press is then by hand.
+    await facts.locator('summary').hover();
+    await page.mouse.down();
+    await page.evaluate(async () => { window.__draws = 0; (await import('/src/app.ts')).render(); });
+    await page.mouse.up();
+    await page.waitForFunction(() => window.__draws > 0, null, { timeout: 2000 });
+    // Past the toggle event, and a redraw after it.
+    await page.waitForTimeout(200);
+    await page.evaluate(async () => (await import('/src/app.ts')).render());
+    assert.equal(await facts.evaluate((d) => d.open), open, `${engine.name()}: Project details stay ${open ? 'open' : 'closed'} after the press`);
+  }
   console.log(`${engine.name()}: the click landed through a redraw, and the held redraw ran after release`);
   await browser.close();
 }

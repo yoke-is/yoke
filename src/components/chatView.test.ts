@@ -726,6 +726,26 @@ it("keeps task-tracking errors visible instead of folding them", async () => {
   expect(view.querySelector(".facts")!.textContent).toContain("can't check: Permission refused");
 });
 
+it("keeps project facts as the click left them when a redraw comes before the browser's toggle", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const project = { ...p, id: "facts-click" };
+  app.state.projects = [project]; app.state.role = "host"; app.state.beads.set(project.id, true);
+  chat.threads.set(project.id, []);
+  let view = chatView(project as never); document.body.append(view);
+  // Browsers send toggle in a later task than the click, by when the redraw has replaced the fold.
+  const late = (e: Event) => e.stopImmediatePropagation();
+  document.addEventListener("toggle", late, true);
+  try {
+    for (const open of [true, false]) {
+      view.querySelector<HTMLElement>(".project-facts > summary")!.click();
+      const next = chatView(project as never);
+      view.replaceWith(next); view = next;
+      expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(open);
+    }
+  } finally { document.removeEventListener("toggle", late, true); view.remove(); }
+});
+
 describe("a project with an empty chat", () => {
   it("offers the host only Invite people, and until the relay answers says when it will", async () => {
     const { chat } = await import("../chat");
