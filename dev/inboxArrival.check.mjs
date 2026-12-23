@@ -12,6 +12,10 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 620 }, deviceScaleFactor: 2 });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
+    // One message in the other project's chat, to open a thread under.
+    await page.addInitScript(() => localStorage.setItem('yoke-mock-thread-01SEEDSHARED', JSON.stringify([
+      { type: 'sent', id: 'a', at: Date.now() - 3_600_000, to: '01SEEDSHARED', label: 'Concierge', text: 'Can we ship the pricing page this week?' },
+    ])));
     await page.goto(`${process.env.YOKE_MOCK_URL}?shared&drodio=needs&needs=30&signedin=1&silent=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     // A project's tasks are read once it has been opened (or a minute after launch): open the other, then the first.
@@ -52,6 +56,24 @@ try {
     await page.locator('main.chat').waitFor();
     assert.equal(await bar.locator('strong').textContent(), 'DROdio', 'it stays over the chat');
     await page.screenshot({ path: `${out}/${width}-3-chat${tag}.png` });
+    await page.locator('main.chat [data-msg="a"]').waitFor();
+    // A thread opens over the chat's right, under the strip, so Back stays in reach.
+    await page.evaluate(async () => {
+      const app = await import('/src/app.ts');
+      (await import('/src/components/chatView.ts')).openThreadOf(app.selectedProject(), 'a');
+      app.render();
+    });
+    const reply = page.locator('.window > .thread-panel');
+    await reply.waitFor();
+    await page.screenshot({ path: `${out}/${width}-3-thread${tag}.png` });
+    const edge = await page.evaluate(() => {
+      const b = document.querySelector('.inbox-arrival-back').getBoundingClientRect();
+      return {
+        gap: document.querySelector('.window > .thread-panel').getBoundingClientRect().top - document.querySelector('.inbox-arrival').getBoundingClientRect().bottom,
+        back: !!document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest('.inbox-arrival-back'),
+      };
+    });
+    assert.deepEqual(edge, { gap: 0, back: true }, 'an open thread starts under the strip');
     await bar.getByRole('button', { name: 'Back to Inbox' }).click();
     await list.waitFor();
     await page.waitForTimeout(500);

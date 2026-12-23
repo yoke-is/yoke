@@ -14,6 +14,9 @@
 # (scripts/cargo-warm.py). After a build, a build folder over its size limit loses the object files
 # of builds since replaced (scripts/cargo-prune.py).
 #
+# `test` runs without the person's global git config, so the repos the tests make don't run their hooks;
+# set GIT_CONFIG_GLOBAL to give it one.
+#
 # Settings:
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)
 #   YOKE_CARGO_SLOT_DIR  where the cargo slots live (default ~/.cache/yoke/cargo-slots)
@@ -99,10 +102,13 @@ if [ "${1:-}" = --holding-slot ]; then
   case "${1:-}" in
     build|check|clippy|test) warmed=$(python3 "$here/cargo-warm.py" fill "$cargo") ;;
   esac
+  sub="${1:-}"; case "$sub" in +*) sub="${2:-}" ;; esac
+  # The tests make throwaway git repos, and a global core.hooksPath would run this person's own
+  # commit hooks in each one. A repo's own settings still apply.
+  case "$sub" in test|t) export GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:-/dev/null}" ;; esac
   "$cargo" "$@"
   status=$?
   [ -z "$warmed" ] || python3 "$here/cargo-warm.py" save "$warmed"
-  sub="${1:-}"; case "$sub" in +*) sub="${2:-}" ;; esac
   case "$sub" in
     build|b|check|c|clippy|test|t|run|r|bench) python3 "$here/cargo-prune.py" "$cargo" "$@" ;;
   esac

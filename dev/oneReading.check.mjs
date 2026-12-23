@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? 'evidence/one-reading';
 await mkdir(out, { recursive: true });
@@ -18,6 +19,8 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
 
   const cards = page.locator('.reading-card');
+  // One is an answer, in its question's thread; the other was posted in the channel.
+  await openReplies(page, 'These two asks pull');
   await cards.nth(1).waitFor();
   assert.equal(await cards.count(), 2, 'one card per marker');
 

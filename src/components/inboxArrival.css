@@ -3,6 +3,7 @@
 .window:has(> .inbox-arrival) > .side { grid-row: 1 / 4; }
 .window:has(> .inbox-arrival) > .pane-handle.for-panel { top: calc(var(--bar-h) + var(--arrival-h)); }
 .window:has(> .inbox-arrival) > .board-view.task-panel { top: calc(var(--bar-h) + var(--arrival-h)); }
+.window:not(.compact-guest):has(> .inbox-arrival) > .side-panel.thread-panel { top: calc(var(--bar-h) + var(--arrival-h)); }
 .inbox-arrival { grid-column: 2 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 12px 0 20px; background: var(--side-sel); border-bottom: 1px solid var(--rule); color: var(--ink); }
 .inbox-arrival-at { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .inbox-arrival-at strong { font: 700 20px/1.3 var(--display); }
