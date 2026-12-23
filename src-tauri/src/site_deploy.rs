@@ -1201,8 +1201,9 @@ pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/rollback")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let Ok(token) = token() else {
-        return refused("Log in to Yoke to roll the preview back.");
+    let token = match token() {
+        Ok(token) => token,
+        Err(e) => return not_rolled_back(e),
     };
     match agent()
         .post(&url)
@@ -1240,18 +1241,40 @@ pub struct Who {
     pub product: Option<Named>,
 }
 
-const OTHER_ACCOUNT: &str = "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now.";
+/// `DeployAccount`'s error once another account signed in; the two below word it for the person.
+const OTHER_ACCOUNT: &str = "someone else signed in";
 
 /// Why a deploy without a token to send isn't sent. Only someone signed out is told to log in.
-fn no_token(e: String) -> String {
+pub(crate) fn no_token(e: String) -> String {
+    use crate::auth::NoToken;
     if e == OTHER_ACCOUNT {
-        e
-    } else if e == crate::auth::SIGNED_OUT {
-        "Sign up or log in to Yoke to deploy.".into()
-    } else {
-        "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.".into()
+        return "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now.".into();
     }
+    match crate::auth::no_token(&e) {
+        NoToken::SignedOut => "Sign up or log in to Yoke to deploy.",
+        NoToken::NotSetUp => "This copy of Yoke isn't set up for signing in, so it can't deploy.",
+        NoToken::Keychain => "Yoke couldn't use the sign-in in your Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks.",
+        NoToken::Unchecked => "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.",
+    }
+    .into()
 }
+
+/// `no_token` for Roll back.
+pub(crate) fn not_rolled_back(e: String) -> Outcome {
+    use crate::auth::NoToken;
+    if e == OTHER_ACCOUNT {
+        return refused("Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Press it again to roll back from the account signed in now.");
+    }
+    refused(match crate::auth::no_token(&e) {
+        NoToken::SignedOut => "Log in to Yoke to roll the preview back.",
+        NoToken::NotSetUp => "This copy of Yoke isn't set up for signing in, so it can't roll the preview back.",
+        NoToken::Keychain => "Yoke couldn't use the sign-in in your Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks.",
+        NoToken::Unchecked => "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again.",
+    })
+}
+
+/// Who is signed in, as their id and the name the log shows.
+pub(crate) type SignedIn = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
 
 /// The account one change to a preview is made with. Every request takes a current token, since a
 /// build can outlast the one before it, and only a token of the account that began the change: the
@@ -1262,15 +1285,20 @@ pub(crate) struct DeployAccount {
     source: Token,
     /// Who this Mac knows is signed in, without asking anyone.
     known: fn() -> Option<String>,
+    person: SignedIn,
 }
 
 impl Default for DeployAccount {
     fn default() -> Self {
         let source = Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
-        Self::asking(source, || match crate::auth::local_user() {
+        let known = || match crate::auth::local_user() {
             crate::auth::LocalUser::Known(user) => Some(user),
             _ => None,
-        })
+        };
+        Self {
+            person: Arc::new(crate::signed_in),
+            ..Self::asking(source, known)
+        }
     }
 }
 
@@ -1280,18 +1308,31 @@ impl DeployAccount {
             began: Arc::default(),
             source,
             known,
+            person: Arc::new(|| None),
         }
     }
 
-    /// Settle now whose change this is, or say why nobody can be named: left open, it would be
-    /// whoever is signed in by the first request.
+    #[cfg(test)]
+    pub(crate) fn named(self, person: SignedIn) -> Self {
+        Self { person, ..self }
+    }
+
+    /// The settled account's name for the log: nobody's, if someone else is signed in by now.
+    pub(crate) fn by(&self) -> Option<String> {
+        let began = self.began.get()?;
+        let (user, name) = (self.person)()?;
+        began.as_ref().is_none_or(|b| *b == user).then_some(name)
+    }
+
+    /// Settle now whose change this is, or give the error that kept anyone from being named: left
+    /// open, it would be whoever is signed in by the first request.
     pub(crate) fn settle(&self) -> Result<(), String> {
         match (self.known)() {
             Some(user) => {
                 self.began.get_or_init(|| Some(user));
                 Ok(())
             }
-            None => self.token()().map(drop).map_err(no_token),
+            None => self.token()().map(drop),
         }
     }
 
@@ -1836,6 +1877,28 @@ pub(crate) mod tests {
         for folder in [site.path(), worker.path()] {
             let said = deploy_at("http://127.0.0.1:9", &unchecked, "01P", folder, &|| false);
             assert_eq!(said, words, "{folder:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_sign_in_is_told_apart_from_a_bad_connection() {
+        use crate::auth::AuthError;
+        let not_set_up = AuthError::NotConfigured("write /Users/x/clerk.json".into()).to_string();
+        let keychain = AuthError::Failed("Keychain read failed (-128)".into()).to_string();
+        for (error, deploy, roll_back) in [
+            (
+                not_set_up,
+                "This copy of Yoke isn't set up for signing in, so it can't deploy.",
+                "This copy of Yoke isn't set up for signing in, so it can't roll the preview back.",
+            ),
+            (
+                keychain,
+                "Yoke couldn't use the sign-in in your Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks.",
+                "Yoke couldn't use the sign-in in your Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks.",
+            ),
+        ] {
+            assert_eq!(no_token(error.clone()), deploy);
+            assert_eq!(not_rolled_back(error), refused(roll_back));
         }
     }
 

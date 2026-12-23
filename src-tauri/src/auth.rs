@@ -39,6 +39,32 @@ pub enum LocalUser {
 
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
+const NOT_SET_UP: &str = "Yoke sign-in isn't set up";
+
+/// Why there is no access token, as far as what the person can do about it differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoToken {
+    SignedOut,
+    /// This build has no sign-in settings.
+    NotSetUp,
+    /// macOS didn't let Yoke read or save the sign-in.
+    Keychain,
+    /// Clerk couldn't be reached, or gave no usable answer.
+    Unchecked,
+}
+
+/// Which `NoToken` an `access_token` error's words say.
+pub fn no_token(error: &str) -> NoToken {
+    if error == SIGNED_OUT {
+        NoToken::SignedOut
+    } else if error.starts_with(NOT_SET_UP) {
+        NoToken::NotSetUp
+    } else if error.contains("Keychain") {
+        NoToken::Keychain
+    } else {
+        NoToken::Unchecked
+    }
+}
 /// Sign out when the Keychain won't let go of the saved sign-in.
 pub const SIGN_OUT_KEPT: &str =
     "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
@@ -59,7 +85,7 @@ pub enum AuthError {
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AuthError::NotConfigured(why) => write!(f, "Yoke sign-in isn't set up: {why}"),
+            AuthError::NotConfigured(why) => write!(f, "{NOT_SET_UP}: {why}"),
             AuthError::SignedOut => f.write_str(SIGNED_OUT),
             AuthError::Refused(why) => write!(f, "sign-in refused: {why}"),
             AuthError::Cancelled => write!(f, "sign-in cancelled"),
