@@ -611,8 +611,9 @@ impl Threads {
                 // Stop may have been pressed while its ticket was looked up.
                 if crate::remote_recovery::running(bridge).is_ok() {
                     bridge.copy_waiting(&k, e);
-                } else {
-                    // Due again at once after Resume.
+                }
+                // Or while the copy was written: due again at once after Resume.
+                if crate::remote_recovery::running(bridge).is_err() {
                     looks.asked.remove(&key);
                 }
             } else if clears {
@@ -2781,6 +2782,25 @@ pub(crate) mod tests {
         // Held at m0's ticket, with m1's still to be looked up.
         while_settling_at(&s, now + LOOK_MS, "true", || cancel_refused(&s));
         settle(&s, now + LOOK_MS + 4_000);
+        assert!(waiting_file_of(&s, "m1").exists());
+    }
+
+    #[test]
+    fn a_copy_that_stop_cut_short_is_written_right_after_resume() {
+        let s = Swarm::on("box");
+        first_sent(&s, "m1", "queued");
+        let stop = s.rig.bridge.store().dir().join(crate::stop::FILE);
+        // A file where the folder goes, so the write fails.
+        let folder = crate::waiting::folder(&s.project.id, "sous");
+        let folder = s.rig.dir.path().join(folder);
+        fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        fs::write(&folder, "").unwrap();
+        let now = now_ms();
+        while_settling_at(&s, now, WRITES, || fs::write(&stop, "").unwrap());
+        assert!(!waiting_file_of(&s, "m1").exists());
+        fs::remove_file(&folder).unwrap();
+        fs::remove_file(stop).unwrap();
+        settle(&s, now + 4_000);
         assert!(waiting_file_of(&s, "m1").exists());
     }
 
