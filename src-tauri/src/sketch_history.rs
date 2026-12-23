@@ -197,16 +197,6 @@ pub fn kept_in(root: &Path, project: &str) -> PathBuf {
         .join(crate::canvas::scene_sha(project))
 }
 
-/// Delete a forgotten project's sketch history. A project with none is fine.
-pub fn forget_project(root: &Path, project: &str) -> Result<()> {
-    let dir = kept_in(root, project);
-    let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
-    match fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
-}
-
 /// Whether `project`'s history lists a sketch or has a drawing in its folder, so forgetting the
 /// project would leave the only copy where nothing opens it. Makes no folder.
 pub fn held(root: &Path, project: &str) -> Result<bool> {
@@ -222,6 +212,16 @@ pub fn held(root: &Path, project: &str) -> Result<bool> {
         }
     }
     Ok(!read_index(&dir)?.is_empty())
+}
+
+/// Delete a forgotten project's sketch history. A project with none is fine.
+pub fn forget_project(root: &Path, project: &str) -> Result<()> {
+    let dir = kept_in(root, project);
+    let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// `project`'s history, newest first. An entry whose thumbnail can't be read is listed without one.
