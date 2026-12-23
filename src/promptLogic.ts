@@ -42,13 +42,6 @@ export function answerPressed(name: string, option: string): string {
   return `Pressed \u201c${option}\u201d on ${name}'s terminal.`;
 }
 
-/** The line left where real prompts were when they closed on their own, by the shown names of their agents. */
-export function closedOnItsOwn(names: string[]): string {
-  if (names.length < 2) return `${names[0] ?? ""}'s question closed without an answer from here: it was answered in its terminal, or is no longer needed.`;
-  const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return `${list}'s questions closed without an answer from here: they were answered in their terminals, or are no longer needed.`;
-}
-
 /**
  * Whose screens to read: agents kitchen holds (it says "blocked, needs approval"),
  * and the Concierge while it works, since a prompt stops it mid-ticket.

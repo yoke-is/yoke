@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, answerPressed, closedOnItsOwn, pressedTooLate, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
+import { answerFailed, answerPressed, pressedTooLate, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -25,9 +25,22 @@ export const prompts = {
   pressed: new Map<string, { agent: string; text: string }>(),
   /** Real prompts the last read of their project didn't show, by id: one more miss closes them. */
   missed: new Set<string>(),
+  /** Each project's real prompts that left their screen with no answer from here, for `CLOSED_MS`. */
+  closed: new Map<string, AgentPrompt[]>(),
+  /** The order the prompts now shown were first read in, by id: a card keeps its place when
+   *  another closes. */
+  order: new Map<string, number>(),
   /** Each prompt just answered, by id: when, and on which project's agent. */
   answered: new Map<string, { at: number; project: string; agent: string }>(),
 };
+
+let firstSeen = 0;
+
+/** `list` in the order its prompts were first read. */
+export function inOrder(list: AgentPrompt[]): AgentPrompt[] {
+  const at = (x: AgentPrompt) => prompts.order.get(x.id) ?? Infinity;
+  return [...list].sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)));
+}
 
 /** Bumped by each read and each answer: a read that comes back after either is stale. */
 const seq = new Map<string, number>();
@@ -38,6 +51,13 @@ const bump = (id: string) => {
 };
 /** How long a prompt just answered stays hidden: the agent's screen may not have redrawn yet. */
 export const ANSWERED_MS = 10_000;
+/** How long a prompt that closed on its own stays on the thread, without its buttons. */
+const CLOSED_MS = 60_000;
+
+function setClosed(id: string, list: AgentPrompt[]) {
+  if (list.length) prompts.closed.set(id, list);
+  else prompts.closed.delete(id);
+}
 
 /** Projects whose read is still out: a slow host skips its next read instead of stacking them. */
 const reading = new Map<string, Promise<void>>();
@@ -93,19 +113,35 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   for (const x of closed) prompts.missed.delete(x.id);
   for (const x of gone) if (!closed.includes(x)) prompts.missed.add(x.id);
   found = [...found, ...kept, ...gone.filter((x) => !closed.includes(x))];
+  // An agent's next question takes the place of its last one, so the cards below stay below it.
+  const before = [...(prompts.closed.get(p.id) ?? []), ...closed];
+  for (const x of found) {
+    if (prompts.order.has(x.id)) continue;
+    const last = before.find((b) => b.agent === x.agent);
+    prompts.order.set(x.id, (last && prompts.order.get(last.id)) ?? ++firstSeen);
+  }
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
   // A miss counts only toward the next read of a prompt still shown, in any project.
   const shown = new Set([...prompts.open.values()].flat().map((x) => x.id));
   for (const id of [...prompts.missed]) if (!shown.has(id)) prompts.missed.delete(id);
   if (ids(was) !== ids(found)) {
-    // What the last answer said was about prompts that have moved on.
-    const kept = late === undefined ? undefined : prompts.note.get(p.id);
-    if (!kept) prompts.note.delete(p.id);
-    const agents = [...new Set(closed.map((x) => x.agent))].filter((a) => !kept || a !== late);
-    if (agents.length) say(p, kept ? [...new Set([...(prompts.about.get(p.id) ?? []), ...agents])] : agents, [kept, closedOnItsOwn(agents.map((a) => shownName(p, a)))].filter(Boolean).join(" "));
+    // What the last answer said was about prompts that have moved on,
+    // unless it says nothing was pressed and that agent's next question isn't read yet.
+    if (late === undefined) prompts.note.delete(p.id);
+    const open = new Set(found.map((x) => x.agent));
+    // The note about a press that came too late already says that agent's question went.
+    setClosed(p.id, before.filter((x) => !open.has(x.agent) && !(x.agent === late && closed.includes(x))));
+    if (closed.length) setTimeout(() => {
+      const left = (prompts.closed.get(p.id) ?? []).filter((x) => !closed.includes(x));
+      if (left.length === (prompts.closed.get(p.id) ?? []).length) return;
+      setClosed(p.id, left);
+      render();
+    }, CLOSED_MS);
     render();
   }
+  const placed = new Set([...prompts.open.values(), ...prompts.closed.values()].flat().map((x) => x.id));
+  for (const id of [...prompts.order.keys()]) if (!placed.has(id)) prompts.order.delete(id);
 }
 
 /** Read a project's prompts now, after any read still out. */
@@ -126,6 +162,12 @@ const ids = (ps: AgentPrompt[]) => ps.map((x) => x.id).sort().join(" ");
 /** The prompts that wait on the person: every one on the project's screens but optional offers. */
 export function realPrompts(id: string): AgentPrompt[] {
   return (prompts.open.get(id) ?? []).filter((x) => !x.optional);
+}
+
+/** Whether the Inbox and a person's panel list the project's prompts: one waits on the person, or
+ *  just closed and still holds its place. */
+export function listsPrompts(id: string): boolean {
+  return realPrompts(id).length > 0 || prompts.closed.has(id);
 }
 
 /** The kitchen names of the project's agents waiting at a prompt. */

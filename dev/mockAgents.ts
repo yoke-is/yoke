@@ -265,8 +265,9 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return a.text.includes("FAILPRESS") ? { sent: false, detail: "can't reach imac: ssh: connection closed", kind: "unreachable" } : { sent: true, detail: null, kind: null };
     case "agent_prompts": {
       const cooks = a.cooks as unknown as string[];
-      if (promptChanged && conciergeAtPrompt() && cooks.includes("sous")) return { prompts: [{ ...NEXT, project: a.id }], unread: [] };
-      return { prompts: conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}), ...(params.get("prompt") === "offer" ? OFFER : {}) }] : [], unread: [] };
+      const second = params.get("prompt") === "two" && cooks.includes("ops") ? [{ ...PROMPT, agent: "ops", id: "pmock2", project: a.id, subject: "Bash command\nnpm test\nRun the tests\nDo you want to proceed?" }] : [];
+      if (promptChanged && conciergeAtPrompt() && cooks.includes("sous")) return { prompts: [{ ...NEXT, project: a.id }, ...second], unread: [] };
+      return { prompts: [...(conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}), ...(params.get("prompt") === "offer" ? OFFER : {}) }] : []), ...second], unread: [] };
     }
     case "agent_answer":
       if (!conciergeAtPrompt() || a.ask !== (promptChanged ? NEXT.id : "pmock1")) return "gone";
