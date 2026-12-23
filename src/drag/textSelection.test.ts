@@ -17,10 +17,10 @@ beforeEach(() => {
   off = installTextSelection(makeAsk);
 });
 afterEach(() => { off(); document.body.replaceChildren(); window.getSelection()?.removeAllRanges(); vi.restoreAllMocks(); });
-function drag(text = "chosen words", distance = 60) {
+function drag(text = "chosen words", distance = 60, into: HTMLElement = document.body) {
   const p = document.createElement("p");
   p.textContent = text;
-  document.body.append(p);
+  into.append(p);
   p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 20, clientY: 25 }));
   const range = document.createRange();
   range.selectNodeContents(p);
@@ -45,6 +45,19 @@ it("keeps the selection, never asks automatically, and does not copy an ordinary
   button.click();
   expect(asked).toHaveBeenCalledOnce();
   expect(document.querySelector(".yk-copy")).toBeNull();
+});
+
+it("shows its bar and reply button inside an open dialog, where they can be pressed", async () => {
+  off();
+  off = installTextSelection(makeAsk, () => () => {});
+  const dialog = document.createElement("dialog");
+  document.body.append(dialog);
+  dialog.showModal();
+  drag("words in a dialog", 60, dialog);
+  await vi.waitFor(() => expect(status()).toBe("Copied"));
+  expect(document.querySelector(".yk-copy")?.parentElement).toBe(dialog);
+  expect(document.querySelector(".yk-quote-reply")?.parentElement).toBe(dialog);
+  dialog.close();
 });
 
 it("shows copy failure honestly and allows retry without sending the selection", async () => {

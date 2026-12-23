@@ -205,6 +205,34 @@ it("never names the host by an email address in anyone's list", async () => {
   for (const who of [vic, ada]) expect(JSON.stringify(await list(who))).not.toContain(mail(p.host));
 });
 
+it("keeps a member's device chain through a leave, and ends it at a removal", async () => {
+  const p = await project();
+  const row = (who: Someone) => ({ member: who.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null });
+  const count = () => runInDurableObject(p.stub, (_, state) =>
+    [state.storage.sql.exec("SELECT count(*) AS c FROM device_chain").one().c, state.storage.sql.exec("SELECT count(*) AS c FROM chain_revocations").one().c]);
+  const ada = await p.member("ada"), bo = await p.member("bo");
+  for (const who of [ada, bo]) {
+    expect((await p.rooms("PUT", "/chain", { rows: [row(who)] })).status).toBe(204);
+    expect((await call(who, "PUT", `/api/rooms/${p.room}/chain`, { rows: [{ ...row(who), revoked: "R".repeat(200) }] })).status).toBe(204);
+  }
+  expect(await count()).toEqual([2, 2]);
+  // A leave keeps Ada's chain and what waits on it (K7); a Remove ends Bo's.
+  expect((await p.api(ada, "POST", "/leave")).status).toBe(204);
+  expect(await count()).toEqual([2, 2]);
+  expect((await p.rooms("DELETE", `/members/${bo.user}`)).status).toBe(204);
+  expect(await count()).toEqual([1, 1]);
+  // While she is away the host confirms her revocation, and writes nothing else for her.
+  expect((await p.rooms("PUT", "/chain", { rows: [{ ...row(ada), statement: "U".repeat(300) }] })).status).toBe(409);
+  expect((await p.rooms("PUT", "/chain", { rows: [{ ...row(ada), device: `dev${"1".repeat(19)}`, revoked: "R".repeat(200) }] })).status).toBe(409);
+  expect((await p.rooms("PUT", "/chain", { rows: [{ ...row(ada), revoked: "R".repeat(200) }] })).status).toBe(204);
+  // Back in, Ada finds her chain; a Remove after a leave ends it too.
+  await p.join(ada, "collaborator");
+  expect((await call(ada, "GET", `/api/rooms/${p.room}/chain`)).body.rows.map((r: Msg) => [r.revoked, r.pending])).toEqual([["R".repeat(200), []]]);
+  expect((await p.api(ada, "POST", "/leave")).status).toBe(204);
+  await p.rooms("DELETE", `/members/${ada.user}`);
+  expect(await count()).toEqual([0, 0]);
+});
+
 it("lets a member leave, and the creator not", async () => {
   const p = await project();
   const ada = await p.member("ada");

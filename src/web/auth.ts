@@ -10,6 +10,9 @@ import type { UiError } from "../logic";
 export const SCOPES = "openid profile email offline_access user:org:read";
 const SIGNED_OUT = "signed out; sign in again";
 const PROJECTS_CHANGED = "Your projects changed since this opened, so nothing was deleted. Look at the list again, then confirm.";
+/** The relay's refusals that left the account as it was; any other server error may have come part-way. */
+const NOT_BEGUN: unknown[] = ["account_deletion_unavailable", "projects_unavailable", "memory_purge_failed"];
+const UNFINISHED = "Yoke started deleting your account but couldn't finish, and some of it may already be gone. Try again to finish.";
 const ACCOUNT_CHANGED = "A different account is signed in now. Close this and try again.";
 /** sessionStorage keys: the sign-in in flight, and the refresh token. */
 const PENDING = "yoke.pkce";
@@ -276,7 +279,10 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     await mustBe(expected);
     const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}`, "content-type": "application/json" }, body: JSON.stringify({ erases }) });
     if (r.status === 409) throw fail("account", PROJECTS_CHANGED);
-    if (!r.ok) throw fail("account", "Your account couldn't be deleted. Try again.");
+    if (!r.ok) {
+      const refused = (await r.json().catch(() => null)) as { error?: unknown } | null;
+      throw fail("account", r.status >= 500 && !NOT_BEGUN.includes(refused?.error) ? UNFINISHED : "Your account couldn't be deleted. Try again.");
+    }
     // Clerk deleted the user and its grants with it, so there is nothing left to revoke.
     await ended();
   }
