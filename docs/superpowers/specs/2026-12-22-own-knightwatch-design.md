@@ -46,8 +46,13 @@ once Yoke finds its own copy installed and setup complete, it queues **every** o
 
 ## Which model account pays
 The Mac's own sign-ins: Codex for every review step, Claude Code for the lead. Both must be
-subscriptions, never billed per use. Checked before each run, in the shell that starts it:
-- `codex login status` says ChatGPT, and `OPENAI_API_KEY` isn't set.
+subscriptions, never billed per use. The review's swarm can give its agents another environment or
+account folder than the shell that starts it. So before each run, open a swarm the same way, start
+one Codex and one Claude Code agent in it, have each report the following from where it runs (names
+and yes or no, never a value), and close it:
+- The account folder in use (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or the default) is the one we mean.
+- `codex login status` says ChatGPT. Neither `OPENAI_API_KEY` nor `CODEX_API_KEY` is set, and Codex's
+  config names no `model_provider`.
 - `claude auth status --json` says `authMethod: claude.ai`, `apiProvider: firstParty` and a
   `subscriptionType`. None of `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK` or
   `CLAUDE_CODE_USE_VERTEX` is set, there or in Claude Code's settings, and those name no `apiKeyHelper`.
@@ -58,19 +63,21 @@ account meanwhile, since their use is in the number too. Any wider use is decide
 that runs out of usage ends without a verdict and posts nothing.
 
 ## How the verdict ties to the commit
-1. Read the pull request's head, SHA `H`, its base branch and `isCrossRepository`, which must be false.
+1. Read the pull request's head, SHA `H`, its base branch's name
+   (`baseRefName`) and `isCrossRepository`, which must be false.
 2. Run `knightwatch review pr URL --no-post`. The CLI checks out the head it finds, and gives no
-   verdict if the head or the base branch changed before it finished.
+   verdict if the head or that name changed before it finished.
 3. Check that its JSON says `head_sha: H`. Read the review's `comment.md`, which names the commit:
    this repository is public, so nothing private to the Mac may be in it.
-4. Check that the head and the base branch are still the same, then post that file:
-   `gh pr comment URL --body-file comment.md`.
+4. Check that the head and the base branch's name are still the same, then post that file by its full
+   path: `gh pr comment URL --body-file REVIEW_FOLDER/comment.md`.
 
-The CLI never posts by itself. Without `--no-post` it would start a new review, and post it unread, if
+The CLI is never left to post. Without `--no-post` it would start a new review, and post it unread, if
 the head had just moved. A push right after step 4's check does no harm: the comment names `H`. If the
-head or the base branch changed earlier, nothing is posted and the review is run again.
+head or the base branch's name changed earlier, nothing is posted and the review is run again.
 
 A verdict counts for `H` and no other commit. A push, a merge of main included, needs a new one.
+Main moving on by itself doesn't: the merge queue tests the pull request on top of the newest main.
 
 ## What it may review
 Pull requests from branches of yoke-is/yoke, never from a fork: step 1 above refuses those. The CLI
@@ -99,7 +106,7 @@ AGENTS.md still decides.
 
 ## Steps
 1. **One review by hand** (yoke-f8m9o.1). If Yoke's own copy of the CLI is installed on that Mac, set
-   the project's reviews to Off first. Pick a small, open, low-risk pull request that waits for
+   the project's reviews to Off first, and back to what they were once usage is measured. Pick a small, open, low-risk pull request that waits for
    nothing. Follow the steps above, then record on the task: the pull request, `H`, the verdict, how
    long it took, usage before and after, and which findings were right. Undo: delete the comment, that
    review's folder under `~/.knightwatch/repos/` and `~/.knightwatch/bin/v0.1.0-8/`. Other saved
