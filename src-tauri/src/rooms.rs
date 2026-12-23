@@ -259,6 +259,9 @@ pub struct RoomView {
     /// hasn't opened the project since it was updated. None while the relay can't carry it.
     pub channel_readers: Option<Vec<String>>,
     pub held: Vec<Held>,
+    /// New agents added on the host's Approve within the last minute.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<room::AddedHire>,
     /// Owners' own agents, each under its person: those the host approved, and those waiting
     /// for Approve.
     pub owner_agents: Vec<room::SharedOwnerAgent>,
@@ -1082,6 +1085,7 @@ impl Rooms {
             member_names: h.room.member_names.clone(),
             channel_readers: h.channel_readers(),
             held: h.room.held.iter().map(Held::for_window).collect(),
+            added: h.added_hires(),
             owner_agents: h.shared_owner_agents(true),
             left_domain: h.room.left_domain.clone(),
             requests: shown_requests(&h)

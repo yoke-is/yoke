@@ -3,7 +3,7 @@
 
 import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
-import { approveTip, denyTip, heldTo, heldSince } from "./heldLogic";
+import { approveLabel, approveTip, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
@@ -52,14 +52,19 @@ export interface Held {
   context?: string;
   cook?: string;
   /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
-  hire?: { name: string; backend: string };
+  hire?: { name: string; backend: string; start?: { state: "starting" } | { state: "failed"; error: string } };
   /** An Owner's own agent, on their Mac, offered to the project: the host approves its first join. */
   offer?: { name: string; runtime: string };
   /** When the host's app held it (ms); absent for one an older Yoke held. */
   held_at?: number;
   /** Why it waits though its agent would take it: that agent took its day's requests from other people. */
   capped?: string;
+  /** The host's Approve that stands until the request can go: for a new agent, its turn to start. */
+  approved?: unknown;
 }
+
+/** An Owner's new agent added on the host's Approve. */
+export interface AddedHire { member: string; id: string; name: string; at: number }
 
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
 export interface JoinRequest {
@@ -86,6 +91,8 @@ export interface RoomView {
   /** The members whose Yoke has said it can read private channels; null while the relay can't carry it. */
   channel_readers?: string[] | null;
   held: Held[];
+  /** New agents added on the host's Approve just now. */
+  added?: AddedHire[];
   /** Owners' own agents: those the host approved, and those waiting for Approve. */
   owner_agents?: SharedOwnerAgent[];
   requests?: JoinRequest[];
@@ -93,6 +100,8 @@ export interface RoomView {
   left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
 }
 
+/** How long the window says that a new agent was added. */
+const ADDED_SHOWN_MS = 60_000;
 /** Each project's room; null when it has none. */
 const rooms = new Map<string, RoomView | null>();
 /** Record a project's room. When it has none (closed, or sharing stopped in Settings), what was
@@ -100,6 +109,11 @@ const rooms = new Map<string, RoomView | null>();
  *  starts empty. */
 function setRoom(id: string, view: RoomView | null) {
   rooms.set(id, view);
+  // Each Added line goes by itself.
+  for (const a of view?.added ?? []) {
+    const left = a.at + ADDED_SHOWN_MS - Date.now();
+    if (left > 0) setTimeout(render, left + 50);
+  }
   // Any change to the room may be someone joining, leaving or being removed, or an Owner making
   // or revoking a link: the invites are read again the next time Share draws (only it reads them).
   staleInvites.add(id);
@@ -942,7 +956,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         )
       : null,
     inviteHistory(p, r.members),
-    r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
+    r.held.some(needsHost) ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
       const recipient = x.cook || x.hire || x.offer ? heldTo(x) : null;
       return h(
@@ -953,13 +967,19 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        ...heldSinceParts(x),
-        admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
-        " · ",
-        tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
+        ...(needsHost(x)
+          ? [
+              ...heldSinceParts(x),
+              admitted(x.member) ? tag(button(approveLabel(x), () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
+              " · ",
+            ]
+          : []),
+        hireStep(x) === "starting" ? null : tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
+        hireNote(x) ? h("p", { class: "room-hire-note", role: "status" }, hireNote(x)) : null,
         x.capped ? h("p", { class: "room-held-capped muted" }, x.capped) : null,
       );
     }),
+    ...justAdded(r).map((a) => h("div", { class: "room-hire-added", role: "status" }, h("b", {}, `${nameOf(a.member)} → `), `Added ${a.name}.`)),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
   );
   if (waiting) {
@@ -1092,6 +1112,16 @@ export function heldRequests(projects: readonly Project[]): HeldRequest[] {
       const m = r.members.find((x) => x.id === held.member);
       return { project: p, held, who: m?.name || "Someone who joined", admitted: !!m?.admitted };
     });
+  });
+}
+
+const justAdded = (r: RoomView): AddedHire[] => (r.added ?? []).filter((a) => a.at + ADDED_SHOWN_MS > Date.now());
+
+/** The new agents added on the host's Approve in the last minute, in `projects`. */
+export function addedHires(projects: readonly Project[]): { project: Project; who: string; added: AddedHire }[] {
+  return projects.flatMap((p) => {
+    const r = isGuestIn(p.id) ? null : rooms.get(p.id);
+    return r ? justAdded(r).map((added) => ({ project: p, who: r.members.find((m) => m.id === added.member)?.name || "Someone who joined", added })) : [];
   });
 }
 

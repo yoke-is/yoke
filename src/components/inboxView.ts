@@ -23,8 +23,8 @@ import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
-import { answerHeld, heldRequests, type HeldRequest } from "../room";
-import { approveTip, denyTip, heldTo, heldSince } from "../heldLogic";
+import { addedHires, answerHeld, heldRequests, type HeldRequest } from "../room";
+import { approveLabel, approveTip, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
 import { priorityLabel } from "../boardLogic";
@@ -229,7 +229,7 @@ const nameKnown = () => !!myName;
 
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount() + projectsNeedingYou().length;
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + handsCount() + tasksNeedingYou().length + requestsForHost().length + orphanCount() + projectsNeedingYou().length;
 }
 
 /** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
@@ -320,7 +320,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
  *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + requests().length;
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + requestsForHost().length;
 }
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
@@ -359,6 +359,9 @@ function requests(): HeldRequest[] {
   return heldRequests(ownProjects().filter((p) => !isRemoteAgent(p)));
 }
 
+/** Those that wait for the host to press something: not a new agent already queued or starting. */
+const requestsForHost = () => requests().filter((x) => needsHost(x.held));
+
 /** Why an Approve or Deny didn't go, by project and message, until the next press. */
 const requestErrors = new Map<string, string>();
 /** Answers on their way, so a second press can't send one twice. */
@@ -381,24 +384,28 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
   // A request has no priority to filter by and waits on the host's Approve, so only the project
   // filter applies: a priority filter never hides one.
   const items = ordered(all, { ...f, priorities: [] }, (x) => x.project.id, () => null).map((x) => x.item);
-  if (!items.length) return null;
+  const added = addedHires(ownProjects().filter((p) => !isRemoteAgent(p))).filter((x) => keeps({ ...f, priorities: [] }, x.project.id, null));
+  if (!items.length && !added.length) return null;
+  const count = items.filter((x) => needsHost(x.held)).length;
   const title = "Requests to your agents";
   return h(
     "section",
     { class: "inbox-section", "aria-label": title },
-    h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
+    h("h2", {}, title, count ? h("span", { class: "inbox-count" }, String(count)) : null),
     h("ul", { class: "inbox-items" }, ...items.map((x) => {
       const key = `${x.project.id} ${x.held.member} ${x.held.id}`;
       // The who column is cut short, so a new agent's name goes with the request's words.
       const to = x.held.hire ? "a new agent" : x.held.offer ? "their own agent" : heldTo(x.held);
       const busy = answering.has(key);
-      const approve = button("Approve", () => answerRequest(x, true), "btn primary");
+      const waits = needsHost(x.held);
+      const approve = button(approveLabel(x.held), () => answerRequest(x, true), "btn primary");
       approve.title = `${approveTip(x.held)}, in ${x.project.name}`;
       approve.disabled = busy || !x.admitted;
       const deny = button("Deny", () => answerRequest(x, false), "btn");
       deny.title = denyTip(x.held, x.who);
       deny.disabled = busy;
       const why = requestErrors.get(key);
+      const step = hireNote(x.held);
       const since = heldSince(x.held);
       return h(
         "li",
@@ -408,10 +415,19 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         h("span", { class: "inbox-project" }, x.project.name),
         h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
         h("span", { class: "inbox-request-text" }, x.held.hire ? `${x.held.text}. It would run on your Mac and your agent login.` : x.held.offer ? `${x.held.text}. It runs on their Mac, on their login.` : x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
-        h("span", { class: "inbox-request-actions" }, since ? h("span", { class: "inbox-held-since muted", "data-held-at": String(x.held.held_at) }, since) : null, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
+        h("span", { class: "inbox-request-actions" }, since && waits ? h("span", { class: "inbox-held-since muted", "data-held-at": String(x.held.held_at) }, since) : null, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), waits ? approve : null, hireStep(x.held) === "starting" ? null : deny),
+        step ? h("p", { class: "inbox-hire-note", role: "status" }, step) : null,
         why ? h("p", { class: "room-note", role: "alert" }, why) : x.held.capped ? h("p", { class: "room-note inbox-held-capped" }, x.held.capped) : null,
       );
-    })),
+    }), ...added.map((x) => h(
+      "li",
+      { class: "inbox-request" },
+      inboxKindIcon("chat"),
+      priorityIcon(null),
+      h("span", { class: "inbox-project" }, x.project.name),
+      h("span", { class: "inbox-who" }, `${x.who} → a new agent`),
+      h("span", { class: "inbox-request-text inbox-hire-added", role: "status" }, `Added ${x.added.name}.`),
+    ))),
   );
 }
 
@@ -720,7 +736,7 @@ export function inboxView(): HTMLElement {
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
-  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + requestsForHost().length + dms.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
   const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",

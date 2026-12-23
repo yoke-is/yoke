@@ -1747,7 +1747,8 @@ fn session(
                     changed();
                 }
                 let released = lock().release_passing(sous);
-                if !released.is_empty() {
+                let hires = lock().take_hires_changed();
+                if !released.is_empty() || hires {
                     out.queue.extend(released);
                     changed();
                 }

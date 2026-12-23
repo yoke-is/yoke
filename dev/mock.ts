@@ -68,7 +68,9 @@
 //   held                with members: an admitted member's message to @AD waits for the host's Approve.
 //                       With mode=guest, the messages Sam sends wait for it instead, and with
 //                       access=owner so do the agents Sam adds
-//   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
+//   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve.
+//                       heldhire=busy: another agent is starting, so Approve queues it, and
+//                       __hire("starting" | "added" | "a failure's words") moves it on
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
@@ -319,6 +321,29 @@ if (params.has("members") && params.has("held"))
 // `&heldhire`: an admitted Owner's new agent waits for the host's Approve.
 if (params.has("members") && params.has("heldhire"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-hire-1", text: "Add a Codex agent called Finch", hire: { name: "Finch", backend: "codex" } });
+// `&heldhire=busy`: what the host's app says of Finch after an Approve, as HostRoom::hired settles it.
+type MockHire = { member: string; id: string; hire?: { name: string; start?: { state: string; error?: string } }; approved?: unknown };
+const hireQueues = params.get("heldhire") === "busy";
+if (hireQueues) (window as unknown as { __hire: (to: string) => void }).__hire = (to) => {
+  const room = rooms.get("01SEEDLOCAL") as { held: MockHire[]; added?: unknown[] };
+  const x = room.held.find((m) => m.hire);
+  if (!x?.hire) throw new Error("no new agent is held");
+  delete x.approved;
+  if (to === "added") {
+    room.held = room.held.filter((m) => m !== x);
+    room.added = [{ member: x.member, id: x.id, name: x.hire.name, at: Date.now() }];
+  } else x.hire.start = to === "starting" ? { state: "starting" } : { state: "failed", error: to };
+  void emit("room-changed", "01SEEDLOCAL");
+};
+/** Approve on a new agent while another starts: kept as approved. False for anything else. */
+function queuesHire(a: Record<string, string>): boolean {
+  const room = rooms.get(a.id) as { held: MockHire[] } | undefined;
+  const x = hireQueues && a.act === "approve" ? room?.held.find((m) => m.hire && m.member === a.member && m.id === a.msg) : undefined;
+  if (!x?.hire) return false;
+  delete x.hire.start;
+  x.approved = { state: "approved_by", name: "DROdio" };
+  return true;
+}
 // `&heldoffer`: an admitted Owner's own agent, on their Mac, waits for the host's Approve of its first join.
 if (params.has("members") && params.has("heldoffer"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-offer-1", text: "Let scout, a Gemini agent on their Mac, join", offer: { name: "scout", runtime: "gemini" }, held_at: Date.now() - 5 * 60_000 });
@@ -1565,7 +1590,7 @@ mockIPC(async (cmd, args) => {
   const a = (args ?? {}) as Record<string, string>;
   // Held messages, as the host's app treats them with Hold off: Send and Discard take one,
   // Admit sends the member's, Remove drops them. The switch below answers the act itself.
-  if (cmd === "room_act" && ["approve", "discard", "admit", "revoke"].includes(a.act)) {
+  if (cmd === "room_act" && ["approve", "discard", "admit", "revoke"].includes(a.act) && !queuesHire(a)) {
     const r = rooms.get(a.id) as { held: { member: string; id: string }[] } | undefined;
     if (r) r.held = r.held.filter((x) => x.member !== a.member || (a.msg !== undefined && x.id !== a.msg));
   }
@@ -2880,7 +2905,7 @@ mockIPC(async (cmd, args) => {
       if (r && a.act === "revoke") r.members = r.members.filter((m) => m.id !== a.member);
       // Approve and Deny answer a held request, which then stops waiting.
       const held = r as { held?: { member: string; id: string }[] } | undefined;
-      if (held?.held && (a.act === "approve" || a.act === "discard")) held.held = held.held.filter((m) => !(m.member === a.member && m.id === a.msg));
+      if (held?.held && (a.act === "approve" || a.act === "discard") && !queuesHire(a)) held.held = held.held.filter((m) => !(m.member === a.member && m.id === a.msg));
       // As HostRoom::remove_agent: the host's Remove of an Owner's approved agent.
       const owned = r as { owner_agents?: { member: string; name: string; waiting?: boolean }[] } | undefined;
       if (a.act === "remove_agent") {

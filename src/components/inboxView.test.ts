@@ -41,13 +41,14 @@ vi.mock("./inboxCard", () => card);
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p }));
 const room = vi.hoisted(() => ({
-  held: [] as { project: { id: string; name: string }; held: { member: string; id: string; text: string; cook?: string }; who: string; admitted: boolean }[],
+  held: [] as { project: { id: string; name: string }; held: { member: string; id: string; text: string; cook?: string; hire?: unknown; approved?: unknown; held_at?: number }; who: string; admitted: boolean }[],
+  added: [] as { project: { id: string; name: string }; who: string; added: { member: string; id: string; name: string; at: number } }[],
   answerHeld: vi.fn(async (_x: unknown, _approve: boolean): Promise<string | null> => null),
 }));
 const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 const wholeLights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 vi.mock("../statusLights", () => ({ lightOf: (p: { id: string }) => wholeLights.get(p.id) ?? null, lightBesidesInbox: (p: { id: string }) => lights.get(p.id) ?? null }));
-vi.mock("../room", () => ({ heldRequests: () => room.held, answerHeld: room.answerHeld }));
+vi.mock("../room", () => ({ heldRequests: () => room.held, addedHires: () => room.added, answerHeld: room.answerHeld }));
 
 const events: ChatEvent[] = [
   { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" },
@@ -59,6 +60,7 @@ beforeEach(async () => {
   // The filter is kept in the module across draws, so each test starts with none.
   (await import("./inboxView")).clearInboxFilter();
   room.held = [];
+  room.added = [];
   room.answerHeld.mockReset();
   room.answerHeld.mockImplementation(async () => null);
   localStorage.clear();
@@ -752,6 +754,32 @@ it("an Owner's new agent waits under Requests to your agents as the agent to add
   expect(press("Deny").title).toBe("Don't add it; Mark is told you declined it");
   press("Approve").click();
   expect(room.answerHeld.mock.calls).toEqual([[mark, true]]);
+});
+
+it("an approved agent says it is queued, starting, failed or added, and only one that needs the host is counted", async () => {
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const before = [inboxBadge(), inboxUnreadCount()];
+  const show = (more: { approved?: unknown; start?: unknown }) => {
+    const hire = { name: "eng2", backend: "codex", ...(more.start ? { start: more.start } : {}) };
+    room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire, approved: more.approved, held_at: Date.now() }, who: "Mark", admitted: true }];
+    const el = inboxView().querySelector<HTMLElement>("section[aria-label='Requests to your agents']")!;
+    return {
+      note: el.querySelector(".inbox-hire-note")?.textContent ?? null,
+      buttons: [...el.querySelectorAll("button")].map((b) => b.textContent),
+      count: el.querySelector(".inbox-count")?.textContent ?? null,
+      counted: [inboxBadge() - before[0], inboxUnreadCount() - before[1]],
+    };
+  };
+  expect(show({})).toEqual({ note: null, buttons: ["Approve", "Deny"], count: "1", counted: [1, 1] });
+  expect(show({ approved: { state: "approved_by", name: "Dan" } })).toEqual({
+    note: "Queued. New agents start one at a time, and this one starts by itself when it's its turn.", buttons: ["Deny"], count: null, counted: [0, 0],
+  });
+  expect(show({ start: { state: "starting" } })).toEqual({ note: "Starting eng2…", buttons: [], count: null, counted: [0, 0] });
+  expect(show({ start: { state: "failed", error: "This Mac has no room." } })).toEqual({ note: "Failed: This Mac has no room.", buttons: ["Retry", "Deny"], count: "1", counted: [1, 1] });
+  room.held = [];
+  room.added = [{ project: { id: "p", name: "Yoke" }, who: "Mark", added: { member: "m1", id: "a1", name: "eng2", at: Date.now() } }];
+  const done = inboxView().querySelector("section[aria-label='Requests to your agents']")!;
+  expect([done.querySelector(".inbox-hire-added")!.textContent, done.querySelector(".inbox-count"), inboxBadge() - before[0]]).toEqual(["Added eng2.", null, 0]);
 });
 
 it("counts and lists a held request beside what only you can do and the tasks that need you", async () => {
