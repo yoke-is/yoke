@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { memoryId } from "../memoryIdLogic";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "../logic";
 
 const calls: [string, Record<string, unknown> | undefined][] = [];
@@ -25,6 +25,9 @@ let saved: { key: string; text: string; priority: number | null; said: Said }[] 
 ];
 /** Who signedInPerson() says is signed in, by user id; null is signed out. */
 let account: string | null = "ana";
+/** What an earlier launch read of the saved memories, and what a new read of them waits for. */
+let kept: typeof saved | null = null;
+let holdList: Promise<void> | null = null;
 /** When set, memory_read waits for it, then answers what `memory` was when the read began. */
 let holdRead: Promise<void> | null = null;
 /** Each account's own Memory, as the core keeps one file per user id; `memory` for any other. */
@@ -60,7 +63,9 @@ vi.mock("../app", () => ({
       current.feedback = a?.dismissed ? [{ action: 1, moment: a.moment, dismissed: true, actor: "Ada", at: 1000 }] : [];
       return current.feedback;
     }
+    if (cmd === "memories_last") return kept;
     if (cmd === "memories_list") {
+      if (holdList) await holdList;
       if (listFails) throw { kind: "failed", message: "bd is busy" };
       return saved;
     }
@@ -513,6 +518,44 @@ describe("the Memory view", () => {
     expect(el.querySelectorAll(".mem-timeline .mem-row.saved")).toHaveLength(2);
     answer();
     await flush();
+  });
+
+  describe("the first read after Yoke opens", () => {
+    let answer = () => {};
+    beforeEach(() => {
+      kept = [{ key: "crawl-cap", text: "Cap it at 9x", priority: 2, said: null }];
+      holdList = new Promise<void>((done) => { answer = done; });
+    });
+    afterEach(() => { answer(); kept = holdList = null; });
+    const row = () => memoryView(p).querySelector('[data-id="mem:crawl-cap"]')!;
+    const button = (name: string) => row().querySelector<HTMLButtonElement>(name)!;
+
+    it("shows what was last read at once, and lets it be changed once it is read again", async () => {
+      await drawn();
+      expect(row().textContent).toContain("Cap it at 9x");
+      expect(memoryView(p).textContent).toContain("These are from the last time Yoke read them.");
+      expect([button(".mem-edit-open").disabled, button(".mem-delete").disabled]).toEqual([true, true]);
+      button(".mem-open").click();
+      expect(memoryView(p).querySelector(".mem-edit")).toBeNull();
+      answer();
+      await flush();
+      expect(row().textContent).not.toContain("Cap it at 9x");
+      expect(memoryView(p).textContent).not.toContain("These are from the last time");
+      expect([button(".mem-edit-open").disabled, button(".mem-delete").disabled]).toEqual([false, false]);
+      expect(memoryView(p).querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe(saved[0].text);
+    });
+
+    it("keeps showing it, and says why, when the new read fails", async () => {
+      listFails = true;
+      try {
+        await drawn();
+        answer();
+        await flush();
+        expect(row().textContent).toContain("Cap it at 9x");
+        expect(memoryView(p).textContent).toContain("Couldn't refresh saved memories: bd is busy");
+        expect(button(".mem-delete").disabled).toBe(true);
+      } finally { listFails = false; }
+    });
   });
 
   it("keeps the caret where the person is typing when Sparkle's part lands", async () => {

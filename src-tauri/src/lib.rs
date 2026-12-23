@@ -115,6 +115,7 @@ pub mod rooms;
 pub mod roundtrip;
 pub mod rule_check;
 pub mod said;
+mod saved_last;
 pub mod seal;
 mod secrets;
 mod selection_image;
@@ -439,6 +440,7 @@ const HOST_ONLY: &[&str] = &[
     "allow_memory_agents",
     "library_make_memories",
     "library_memory_available",
+    "memories_last",
     "memories_list",
     "memory_feedback",
     "memory_forget",
@@ -5661,9 +5663,18 @@ async fn library_make_memories(
 #[tauri::command]
 async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMemory>> {
     blocking(&b, move |b| {
-        Ok(beads::memories(b, &b.store().get_project(&id)?)?)
+        let provider = b.store().storage(&id)?.memories;
+        let saved = beads::memories(b, &b.store().get_project(&id)?)?;
+        saved_last::keep(b.store(), &id, provider, &saved);
+        Ok(saved)
     })
     .await
+}
+
+/// The project's saved memories as last read, to show while `memories_list` reads them again.
+#[tauri::command]
+async fn memories_last(b: State<'_, Bridge>, id: String) -> R<Option<Vec<beads::SavedMemory>>> {
+    blocking(&b, move |b| Ok(saved_last::last(b.store(), &id))).await
 }
 
 /// Save a memory's text and priority in the project's beads, under the host's name; it keeps
@@ -9627,6 +9638,7 @@ pub fn run() {
             library_make_memories,
             memory_read,
             room_memory,
+            memories_last,
             memories_list,
             memory_save,
             memory_forget,

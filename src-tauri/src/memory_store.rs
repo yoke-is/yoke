@@ -121,6 +121,7 @@ fn remove_person(store: &Path, user: &str) -> Result<Result<(), PathBuf>, String
 /// Forget one project's kept Memory for everyone on this Mac (when it is opted out or
 /// removed): the project's switch is this Mac's, not one person's.
 pub fn forget_everywhere(store: &Path, project: &str) {
+    crate::saved_last::forget(store, project);
     crate::sparkle::forget(store, project);
     let Ok(people) = std::fs::read_dir(store.join(PEOPLE)) else {
         return;

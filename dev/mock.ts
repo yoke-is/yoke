@@ -3049,7 +3049,11 @@ mockIPC(async (cmd, args) => {
       saveSparkle({ ...sparkle(), has_key: !!key });
       return null;
     }
+    // ?slowmemories: a first read of saved memories that takes 20 seconds, with an earlier copy kept.
+    case "memories_last":
+      return params.has("slowmemories") ? memories().slice(1) : null;
     case "memories_list":
+      if (params.has("slowmemories")) await new Promise((r) => setTimeout(r, 20_000));
       return [...memories()].sort((x, y) => (x.priority ?? 9) - (y.priority ?? 9) || x.key.localeCompare(y.key));
     case "memory_save": {
       const text = String(a.text).replace(/^\[P[0-4]\]\s*/, "").trim();

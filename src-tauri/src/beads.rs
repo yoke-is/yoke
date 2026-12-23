@@ -1503,7 +1503,7 @@ pub fn memories(b: &KitchenBridge, project: &Project) -> Result<Vec<SavedMemory>
     if let Some(items) = storage::read_memories(b.store(), &project.id)? {
         return parse_memories(&serde_json::to_string(&items).map_err(std::io::Error::other)?);
     }
-    parse_memories(&bd(b, project, &["memories", "--json"])?)
+    parse_memories(&bd_read(b, project, &["memories", "--json"])?)
 }
 
 /// Save memory `key` (new or replacing its text) from Yoke's Memory view, as `host`. A memory
