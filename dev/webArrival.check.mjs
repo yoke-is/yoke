@@ -499,10 +499,8 @@ async function check(name, browser, viewport) {
         assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, 'the link is taken from the tab once read');
         kept(seen, when);
         // A second invite opened in the same tab, signed in from the start.
-        await page.waitForLoadState('networkidle'); // leaving mid-request is an error in WebKit
         await page.goto(app);
         await signedIn(page);
-        await page.waitForLoadState('networkidle');
         await page.goto(invite);
         await signedIn(page);
         await holds(page, `${when}, signed in already`);
