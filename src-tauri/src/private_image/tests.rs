@@ -610,25 +610,54 @@ fn a_copy_of_another_id_that_comes_while_an_image_is_made_is_left_as_it_is() {
 }
 
 #[test]
-fn a_damaged_copy_is_never_taken_for_an_id_and_is_mended_from_a_good_one() {
+fn a_damaged_copy_is_never_taken_for_an_id_nor_written_over() {
     let (d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
     let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
     let good = std::fs::read(&id).unwrap();
-    std::fs::write(&copy, "cut sh").unwrap();
-    std::fs::remove_file(&id).unwrap();
-    let why = open(&p, &keys, &disk).unwrap_err();
-    assert!(why.contains("can't be read as an id"), "{why}");
-    assert!(!id.exists());
-    std::fs::write(&id, &good).unwrap();
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
-    make(&direct, &keys, &disk).unwrap();
-    assert_eq!(std::fs::read(&copy).unwrap(), good);
-    // Nor is one that isn't text.
-    std::fs::write(&copy, [0xff; 32]).unwrap();
-    let another = Place::project(d.path(), "p-2", "https://sign-in", "acct-1").unwrap();
-    make(&another, &keys, &disk).unwrap();
-    assert_eq!(std::fs::read(&copy).unwrap(), good);
+    // The last still holds the right id, after the byte-order mark an editor added.
+    let marked = [b"\xef\xbb\xbf", &good[..]].concat();
+    for damaged in [b"cut sh".to_vec(), vec![0xff; 32], marked] {
+        std::fs::write(&copy, &damaged).unwrap();
+        std::fs::remove_file(&id).unwrap();
+        let why = open(&p, &keys, &disk).unwrap_err();
+        assert!(why.contains("can't be read as an id"), "{why}");
+        assert!(!id.exists());
+        for held in [b"0123456789abcdef0123456789abcdef", &good[..]] {
+            std::fs::write(&id, held).unwrap();
+            let why = make(&direct, &keys, &disk).unwrap_err();
+            let may = format!("The right id may still be in {}", copy.display());
+            assert!(why.contains(&may), "{why}");
+            assert_eq!(std::fs::read(&copy).unwrap(), damaged);
+        }
+    }
+    std::fs::write(&copy, &good).unwrap();
+    assert_eq!(make(&direct, &keys, &disk), Ok(State::Closed));
+}
+
+#[test]
+fn an_unfinished_image_is_kept_while_the_id_is_not_the_one_its_copy_holds() {
+    for at in [Step::KeyKept, Step::Noted] {
+        let (d, keys, disk, p) = stand_ins();
+        // Another image, so the id has its copy before this one's making reaches it.
+        let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+        make(&direct, &keys, &disk).unwrap();
+        settle(&p, &keys, &disk).unwrap();
+        steps(&p, &keys, &disk, &killed_at(at)).unwrap_err();
+        let id = d.path().join("private/id");
+        let (first, saved) = (std::fs::read(&id).unwrap(), keys.items.borrow().clone());
+        std::fs::write(&id, "0123456789abcdef0123456789abcdef").unwrap();
+        let why = settle(&p, &keys, &disk).unwrap_err();
+        assert!(why.contains("names different keys"), "{at:?}: {why}");
+        assert!(p.making().exists(), "{at:?}");
+        assert_eq!(*keys.items.borrow(), saved, "{at:?}");
+        // With the right id back, what was left is cleared and the image can be made.
+        std::fs::write(&id, &first).unwrap();
+        assert_eq!(make(&p, &keys, &disk), Ok(State::Closed), "{at:?}");
+        assert_eq!(keys.items.borrow().len(), 2, "{at:?}");
+        open(&p, &keys, &disk).unwrap();
+    }
 }
 
 #[test]
@@ -652,11 +681,13 @@ fn a_link_in_place_of_the_ids_copy_is_replaced_not_written_through() {
     let (d, keys, disk, p) = stand_ins();
     settle(&p, &keys, &disk).unwrap();
     let theirs = d.path().join("theirs.txt");
-    std::fs::write(&theirs, "theirs").unwrap();
+    // The right id, with a line break that writing through the link would drop.
+    let held = std::fs::read_to_string(d.path().join("private/id")).unwrap() + "\n";
+    std::fs::write(&theirs, &held).unwrap();
     let copy = d.path().join("private/made");
     std::os::unix::fs::symlink(&theirs, &copy).unwrap();
     make(&p, &keys, &disk).unwrap();
-    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), held);
     assert!(copy.symlink_metadata().unwrap().is_file());
 }
 
