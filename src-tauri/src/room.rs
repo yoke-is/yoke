@@ -13918,6 +13918,98 @@ pub(crate) mod tests {
         );
     }
 
+    /// Sam's canvas on the way to the Concierge, whose limit of 1 it took, with the host's window
+    /// still to answer: approved from Hold, or let through at once.
+    fn canvas_at_the_limit(dir: &Path, sous: &FakeSous, hold: bool) -> HostRoom {
+        let mut h = with_board(dir, sous);
+        limit_of(dir, 1, 0);
+        h.room.auto_approve = !hold;
+        h.on_frame(ask(&h, 1, "a1", "b-1"), sous, &sam());
+        if hold {
+            h.approve("m1", "a1", sous).1.unwrap();
+        }
+        assert_eq!(h.take_canvas().asks.len(), 1);
+        assert!(concierge_full(dir), "it took the day's one request");
+        h
+    }
+
+    fn concierge_full(dir: &Path) -> bool {
+        crate::request_cap::full(dir, "P", "sous", "2026-12-20")
+    }
+
+    #[test]
+    fn a_canvas_send_that_never_went_gives_back_its_place_in_the_day() {
+        type Stop = fn(&mut HostRoom, &FakeSous);
+        let saved = || Ok(("sends/S-1".to_string(), false));
+        let cases: [(&str, Stop, Result<(String, bool), String>); 3] = [
+            ("no snapshot", |_, _| {}, Err("nothing on it".into())),
+            (
+                "a Viewer now",
+                |h, _| h.room.members[0].role = RoomRole::Viewer,
+                saved(),
+            ),
+            ("moved", |_, sous| sous.moved.set(true), saved()),
+        ];
+        for (name, stop, answer) in cases {
+            for (hold, restart) in [(false, false), (true, false), (false, true), (true, true)] {
+                let d = tempfile::tempdir().unwrap();
+                let sous = FakeSous::default();
+                let mut h = canvas_at_the_limit(d.path(), &sous, hold);
+                if restart {
+                    h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+                }
+                stop(&mut h, &sous);
+                let (out, _) = h.canvas_answered("m1", "a1", answer.clone(), &sous);
+                assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { .. }]));
+                assert!(sous.sent.borrow().is_empty());
+                assert!(
+                    !concierge_full(d.path()),
+                    "{name}, hold {hold}, restart {restart}: nothing went, so the day's one request is left"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_that_went_or_may_have_stays_counted() {
+        for fail in [None, Some("kitchen is down".to_string())] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = canvas_at_the_limit(d.path(), &sous, false);
+            *sous.fail.borrow_mut() = fail.clone();
+            let (out, _) = h.canvas_answered("m1", "a1", Ok(("s".into(), false)), &sous);
+            match &acks(&h, &out)[..] {
+                [Ack::Sent { .. }] => assert!(fail.is_none()),
+                [Ack::Failed { .. }] => assert!(fail.is_some()),
+                other => panic!("{other:?}"),
+            }
+            assert!(concierge_full(d.path()), "{fail:?}");
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_dropped_with_its_sender_gives_back_its_place_in_the_day() {
+        type Drop = fn(&mut HostRoom);
+        let ways: [(&str, Drop); 2] = [
+            ("removed", |h| h.revoke("m1", &sam()).unwrap()),
+            ("left", |h| h.drop_member("m1")),
+        ];
+        for (name, drop) in ways {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = canvas_at_the_limit(d.path(), &sous, false);
+            // Someone else's, still with the window, stays there.
+            h.room.asking.push(Held {
+                member: "m2".into(),
+                ..h.room.asking[0].clone()
+            });
+            drop(&mut h);
+            let left: Vec<_> = h.room.asking.iter().map(|a| a.member.as_str()).collect();
+            assert_eq!(left, ["m2"], "{name}");
+            assert!(!concierge_full(d.path()), "{name}: nothing went");
+        }
+    }
+
     #[test]
     fn a_canvas_send_waiting_for_the_window_survives_a_restart_and_goes_with_a_removed_guest() {
         let d = tempfile::tempdir().unwrap();
