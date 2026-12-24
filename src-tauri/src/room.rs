@@ -13956,39 +13956,46 @@ pub(crate) mod tests {
         );
     }
 
-    /// Sam's canvas on the way to the Concierge, whose limit of 1 it took, with the host's window
-    /// still to answer: approved from Hold, or let through at once.
+    /// Sam's canvas on the way to the Concierge, with the host's window still to answer: approved
+    /// from Hold, or let through at once. It took the last of the day's two places.
     fn canvas_at_the_limit(dir: &Path, sous: &FakeSous, hold: bool) -> HostRoom {
         let mut h = with_board(dir, sous);
-        limit_of(dir, 1, 0);
+        limit_of(dir, 2, 0);
+        assert_eq!(take_one(dir, "2026-12-20"), crate::request_cap::Take::Go);
         h.room.auto_approve = !hold;
         h.on_frame(ask(&h, 1, "a1", "b-1"), sous, &sam());
         if hold {
             h.approve("m1", "a1", sous).1.unwrap();
         }
         assert_eq!(h.take_canvas().asks.len(), 1);
-        assert!(concierge_full(dir), "it took the day's one request");
+        assert_eq!(places_left(dir), 0);
         h
     }
 
-    fn concierge_full(dir: &Path) -> bool {
-        crate::request_cap::full(dir, "P", "sous", "2026-12-20")
+    /// One more request to the Concierge on `day`.
+    fn take_one(dir: &Path, day: &str) -> crate::request_cap::Take {
+        crate::request_cap::take(dir, "P", "sous", day).unwrap()
+    }
+
+    /// How many of the Concierge's places for the day are left, by taking them.
+    fn places_left(dir: &Path) -> usize {
+        let day = "2026-12-20";
+        (0..9)
+            .take_while(|_| take_one(dir, day) == crate::request_cap::Take::Go)
+            .count()
     }
 
     #[test]
     fn a_canvas_send_that_never_went_gives_back_its_place_in_the_day() {
         type Stop = fn(&mut HostRoom, &FakeSous);
-        let saved = || Ok(("sends/S-1".to_string(), false));
-        let cases: [(&str, Stop, Result<(String, bool), String>); 3] = [
-            ("no snapshot", |_, _| {}, Err("nothing on it".into())),
-            (
-                "a Viewer now",
-                |h, _| h.room.members[0].role = RoomRole::Viewer,
-                saved(),
-            ),
-            ("moved", |_, sous| sous.moved.set(true), saved()),
+        let cases: [(&str, Stop); 3] = [
+            ("no snapshot", |_, _| {}),
+            ("a Viewer now", |h, _| {
+                h.room.members[0].role = RoomRole::Viewer
+            }),
+            ("moved", |_, sous| sous.moved.set(true)),
         ];
-        for (name, stop, answer) in cases {
+        for (name, stop) in cases {
             for (hold, restart) in [(false, false), (true, false), (false, true), (true, true)] {
                 let d = tempfile::tempdir().unwrap();
                 let sous = FakeSous::default();
@@ -13997,12 +14004,17 @@ pub(crate) mod tests {
                     h = HostRoom::load(d.path(), "P").unwrap().unwrap();
                 }
                 stop(&mut h, &sous);
-                let (out, _) = h.canvas_answered("m1", "a1", answer.clone(), &sous);
+                let answer = match name {
+                    "no snapshot" => Err("nothing on it".into()),
+                    _ => Ok(("sends/S-1".into(), false)),
+                };
+                let (out, _) = h.canvas_answered("m1", "a1", answer, &sous);
                 assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { .. }]));
                 assert!(sous.sent.borrow().is_empty());
-                assert!(
-                    !concierge_full(d.path()),
-                    "{name}, hold {hold}, restart {restart}: nothing went, so the day's one request is left"
+                assert_eq!(
+                    places_left(d.path()),
+                    1,
+                    "{name}, hold {hold}, restart {restart}: nothing went, so its place is back"
                 );
             }
         }
@@ -14021,8 +14033,37 @@ pub(crate) mod tests {
                 [Ack::Failed { .. }] => assert!(fail.is_some()),
                 other => panic!("{other:?}"),
             }
-            assert!(concierge_full(d.path()), "{fail:?}");
+            assert_eq!(places_left(d.path()), 0, "{fail:?}");
         }
+    }
+
+    #[test]
+    fn a_canvas_send_gives_back_only_what_it_took_itself() {
+        // Counted one day and answered the next, when someone else has taken a place.
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = canvas_at_the_limit(d.path(), &sous, false);
+        let next = "2026-12-21";
+        *sous.day.borrow_mut() = Some(next.into());
+        for _ in 0..2 {
+            take_one(d.path(), next);
+        }
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert!(crate::request_cap::full(d.path(), "P", "sous", next));
+
+        // Sent with no limit set, so never counted, and answered once there is one.
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        limit_of(d.path(), 1, 0);
+        take_one(d.path(), "2026-12-20");
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert_eq!(places_left(d.path()), 0);
     }
 
     #[test]
@@ -14044,7 +14085,8 @@ pub(crate) mod tests {
             drop(&mut h);
             let left: Vec<_> = h.room.asking.iter().map(|a| a.member.as_str()).collect();
             assert_eq!(left, ["m2"], "{name}");
-            assert!(!concierge_full(d.path()), "{name}: nothing went");
+            // Sam's place alone.
+            assert_eq!(places_left(d.path()), 1, "{name}");
         }
     }
 
