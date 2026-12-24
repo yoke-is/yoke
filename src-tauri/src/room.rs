@@ -5486,8 +5486,9 @@ impl HostRoom {
                             // The move can finish between the check above and this.
                             Undelivered::NotSent(why) if why == CHAT_MOVED => HELD_MOVED.into(),
                             Undelivered::NotSent(why) if h.id.starts_with(PAGE_REPLY_ID) => format!(
-                                "{}'s message wasn't sent ({why}). The page they wrote it on can't tell them",
-                                m.name
+                                "{}'s message wasn't sent ({}). The page they wrote it on can't tell them",
+                                m.name,
+                                why.trim_end_matches('.')
                             ),
                             Undelivered::NotSent(why) => {
                                 format!("{}'s message wasn't sent. They'll be told: {why}", m.name)
@@ -6648,6 +6649,7 @@ impl AppSous<'_> {
         author: &Author,
         message: Option<String>,
     ) -> Result<Event, Undelivered> {
+        use crate::bridge::BridgeError;
         let report_failure = |detail: String| {
             eprintln!("yoke: room message failed: {detail}");
             "The host's Yoke couldn't send this message. Try again.".to_string()
@@ -6668,11 +6670,12 @@ impl AppSous<'_> {
             message,
         );
         sent.map_err(|error| match error {
-            // Both come only before the message is queued.
-            crate::bridge::BridgeError::Refused(detail) => Undelivered::NotSent(detail),
-            crate::bridge::BridgeError::NotDelivered(detail) => {
-                Undelivered::NotSent(report_failure(detail))
-            }
+            BridgeError::Refused(detail) => Undelivered::NotSent(detail),
+            // These too come only before the message is queued: once `kitchen ticket` has run,
+            // `queue_message` returns `Failed` only for kitchen's refusal to queue it.
+            e @ (BridgeError::NotDelivered(_)
+            | BridgeError::Invalid(_)
+            | BridgeError::Failed(_)) => Undelivered::NotSent(report_failure(e.to_string())),
             other => Undelivered::Unsure(report_failure(other.to_string())),
         })
     }
@@ -9366,6 +9369,17 @@ pub(crate) mod tests {
             "Sam's message wasn't sent (Viewers can only look). The page they wrote it on can't tell them"
         );
         assert!(sous.sent.borrow().is_empty());
+
+        // A reason that ends its own sentence doesn't leave a period inside the brackets.
+        h.room.members[0].role = RoomRole::Collaborator;
+        let id = format!("{PAGE_REPLY_ID}2");
+        let ghost = serde_json::json!({"text": "@ghost hi", "cook": "ghost"});
+        h.on_frame(send(&h, 2, "m1", &id, ghost), &sous, &sam());
+        let (_, told) = h.approve("m1", &id, &sous);
+        assert_eq!(
+            told.unwrap_err(),
+            "Sam's message wasn't sent (ghost isn't an agent in P any more). The page they wrote it on can't tell them"
+        );
     }
 
     #[test]
@@ -11257,11 +11271,50 @@ pub(crate) mod tests {
                 None,
             )
             .unwrap_err();
-        assert_eq!(
-            error.why(),
-            "The host's Yoke couldn't send this message. Try again."
+        // The agents couldn't be listed, so it was never sent on.
+        assert!(
+            matches!(&error, Undelivered::NotSent(why) if why == "The host's Yoke couldn't send this message. Try again."),
+            "{error:?}"
         );
         assert!(threads.load(&p.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_room_send_is_not_sent_only_when_nothing_can_have_gone() {
+        let rig = crate::bridge::tests::Rig::new();
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let ask = |project: &str| {
+            let sous = AppSous {
+                bridge: &rig.bridge,
+                threads: &threads,
+                project: project.into(),
+                tickets: Default::default(),
+                read: Default::default(),
+                shared: None,
+            };
+            let guest = Author::guest("m1", "Sam");
+            sous.send("Please check the chart.", None, &guest, None)
+                .unwrap_err()
+        };
+        let why = "The host's Yoke couldn't send this message. Try again.";
+        let not_sent = |e: Undelivered| matches!(&e, Undelivered::NotSent(w) if w == why);
+        let unsure = |e: Undelivered| matches!(&e, Undelivered::Unsure(w) if w == why);
+
+        assert!(not_sent(ask("no-such-project")));
+
+        // The connection failed at the ticket itself, which may have been queued before it did.
+        let down = rig.project("down", "chef", "/work/chef");
+        assert!(unsure(ask(&down.id)));
+
+        // Kitchen's own refusals come before it queues.
+        let here = rig.project(crate::store::LOCAL, "chef", "/work/here");
+        for refusal in [
+            "ERR_KITCHEN unknown kitchen: chef; run kitchen open from that project folder first",
+            "ERR_KITCHEN unknown cook sous; available: eng1. Use kitchen hire NAME --role ROLE",
+        ] {
+            std::fs::write(rig.dir.path().join("ticket-refused"), refusal).unwrap();
+            assert!(not_sent(ask(&here.id)), "{refusal}");
+        }
     }
 
     #[test]
