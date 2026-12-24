@@ -1228,12 +1228,14 @@ impl GuestRoom {
             let o = &self.j.offers[at];
             let there = matches!(o.state, OfferState::Approved | OfferState::Waiting);
             let here = (mine.iter()).find(|(n, _)| n.eq_ignore_ascii_case(name));
-            // The host has it, but it was known here only from its list: from this Add on it is
-            // the one on this Mac. In any other state it is offered afresh, below.
-            if let Some((_, runtime)) = here.filter(|_| there && !o.chosen && self.may_offer()) {
-                self.j.offers[at].chosen = true;
+            // Known here only from the host's list: from this Add on it is the one on this Mac.
+            if let Some((_, runtime)) = here.filter(|_| !o.chosen && self.may_offer()) {
                 self.j.offers[at].runtime = runtime.clone();
-                self.log_offer("offer", name, runtime);
+                // In any other state it is offered afresh, below, which marks and logs it.
+                if there {
+                    self.j.offers[at].chosen = true;
+                    self.log_offer("offer", name, runtime);
+                }
                 self.persist();
             }
             return self.offer_again(name);

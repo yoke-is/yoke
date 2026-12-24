@@ -551,6 +551,32 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
 }
 
 #[test]
+fn adding_an_agent_the_hosts_list_named_takes_this_macs_kind_and_needs_an_owner() {
+    let t = Two::new();
+    let mut g = t.g.lock().unwrap();
+    let mine = [("scout".to_string(), "codex".to_string())];
+    let log = || std::fs::read_to_string(t.d.path().join("guest/agent-offers.jsonl")).unwrap();
+    let lines = log().lines().count();
+    g.j.offers[0].chosen = false;
+    g.j.access = Collaborator;
+    g.offer("scout", &mine).unwrap();
+    assert!(!g.j.offers[0].chosen, "no longer an Owner");
+    assert_eq!(log().lines().count(), lines);
+
+    // One the host removed is offered afresh, once, as the kind it is here.
+    g.j.access = Owner;
+    g.j.offers[0].state = OfferState::Removed;
+    let offers = g.offer("scout", &mine).unwrap();
+    assert_eq!(offers[0].state, OfferState::Asking);
+    assert_eq!(offers[0].runtime, "codex");
+    assert!(g.j.offers[0].chosen);
+    let all = log();
+    let new: Vec<&str> = all.lines().skip(lines).collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(new[0].contains("offer_again") && new[0].contains("codex"));
+}
+
+#[test]
 fn a_message_whose_sender_was_removed_ends_wherever_it_got_to() {
     let mut t = Two::new();
     let node = FakeNode::new(true);
