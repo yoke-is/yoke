@@ -125,6 +125,12 @@ let cancelTry: (() => void) | null = null;
 let stopMacs: (() => void) | null = null;
 let stopRoomList: (() => void) | null = null;
 
+/** Saves not yet read back, one begun in a Settings left since included. */
+let saves = 0;
+const saving = () => saves > 0;
+/** Reads the open Settings again. */
+let reload: (() => void) | null = null;
+
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
 let focusSearch: (() => boolean) | null = null;
@@ -243,11 +249,18 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let opened = false;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
+  let reads = 0;
   const load = async (beforeDraw?: () => void) => {
+    const read = ++reads;
     try {
-      data = await call<SettingsData>("get_settings");
-      instructionsSaved = data.instructions;
-      for (const box of boxes) box.loaded();
+      const now = await call<SettingsData>("get_settings");
+      // An older read may come back last.
+      if (read === reads) {
+        data = now;
+        instructionsSaved = data.instructions;
+        for (const box of boxes) box.loaded();
+        if (data.autonomy_instructions?.length) setInstructionDrafts(instructionDrafts);
+      }
     } catch (e) {
       status = `Can't load settings: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;
     }
@@ -257,6 +270,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   };
 
   const save = async (fn: () => Promise<unknown>, done: string, beforeDraw?: () => void) => {
+    saves++;
     try {
       await fn();
       status = done;
@@ -264,19 +278,22 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't save that." });
     }
     await load(beforeDraw);
+    saves--;
+    if (!saving()) for (const box of boxes) box.loaded();
+    if (view !== el) reload?.();
   };
 
   // Inputs that keep their text across redraws.
   const builderUser = h("input", { name: "builder_index_username", "aria-label": "Builder Index username", autocomplete: "off", spellcheck: "false" });
   const builderKey = h("input", { type: "password", name: "builder_index_key", "aria-label": "Builder Index API key", autocomplete: "off", spellcheck: "false" });
-  const builderUserKept = keptBox("builder-username", builderUser, () => data ? data.builder_index_username ?? "" : undefined);
+  const builderUserKept = keptBox("builder-username", builderUser, () => data ? data.builder_index_username ?? "" : undefined, saving);
   const home = h("input", { name: "plow_home", placeholder: "default (~/.plow)", "aria-label": "Plow home", spellcheck: "false" });
   const toolInputs = Object.fromEntries(TOOLS.map((t) => [t, h("input", { name: t, "aria-label": `${t} path`, spellcheck: "false" })])) as Record<
     (typeof TOOLS)[number],
     HTMLInputElement
   >;
-  const homeKept = keptBox("plow-home", home, () => data ? data.bots.plow_home ?? "" : undefined);
-  const toolsKept = Object.fromEntries(TOOLS.map((t) => [t, keptBox(`tool-${t}`, toolInputs[t], () => data ? data.tools[t] ?? "" : undefined)])) as Record<(typeof TOOLS)[number], ReturnType<typeof keptBox>>;
+  const homeKept = keptBox("plow-home", home, () => data ? data.bots.plow_home ?? "" : undefined, saving);
+  const toolsKept = Object.fromEntries(TOOLS.map((t) => [t, keptBox(`tool-${t}`, toolInputs[t], () => data ? data.tools[t] ?? "" : undefined, saving)])) as Record<(typeof TOOLS)[number], ReturnType<typeof keptBox>>;
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const tryKept = keptEntry("try-bot", tryText);
@@ -300,13 +317,13 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const pushToTalk = talkKeySection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
-  const guidelinesKept = keptBox("guidelines", guidelines, () => data?.guidelines);
+  const guidelinesKept = keptBox("guidelines", guidelines, () => data?.guidelines, saving);
   // What new agents start with as last read: an accepted update changes it without a full read.
   let instructionsSaved: string | undefined;
-  const instructionsKept = keptBox("instructions", instructions, () => instructionsSaved);
+  const instructionsKept = keptBox("instructions", instructions, () => instructionsSaved, saving);
   const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
   const riskInputs = Object.entries(riskNames).map(([key, name]) => ({ key: key as keyof typeof riskNames, name, input: h("textarea", { name: `risk-${key}`, rows: "3", maxlength: "8000", "aria-label": `${name} risk definition` }) }))
-    .map((r) => ({ ...r, kept: keptBox(`risk-${r.key}`, r.input, () => data?.risk_levels?.[r.key]) }));
+    .map((r) => ({ ...r, kept: keptBox(`risk-${r.key}`, r.input, () => data?.risk_levels?.[r.key], saving) }));
   const boxes = [builderUserKept, homeKept, ...Object.values(toolsKept), guidelinesKept, instructionsKept, ...riskInputs.map((r) => r.kept)];
   const mergeThreshold = h("select", { "aria-label": "Ask before merging at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   let risksSaving = false;
@@ -905,6 +922,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   }
 
   draw();
+  reload = () => void load();
   load();
   return el;
 }
@@ -924,5 +942,6 @@ export function closeSettings() {
   removeScrollListener?.();
   removeScrollListener = null;
   view = null;
+  reload = null;
   bindSettingsDetails(null);
 }

@@ -54,30 +54,39 @@ export function unsavedNote(discard: () => void): { el: HTMLElement; show: (what
 }
 
 /** Keeps what is typed in `box`, whose saved words `saved` gives once they are read. `loaded` goes
- *  after each read: it fills the box, unless the person has changed it. */
-export function keptBox(name: string, box: Box, saved: () => string | undefined): { note: HTMLElement; loaded: () => void } {
+ *  after each read: it fills the box, unless the person has changed it. While `saving`, `saved` may be
+ *  about to change, so words put back to it are a change too. */
+export function keptBox(name: string, box: Box, saved: () => string | undefined, saving: () => boolean): { note: HTMLElement; loaded: () => void } {
   // Saving trims, so space at the ends is no edit.
   const same = (a: string, b: string) => a.trim() === b.trim();
   let shown: string | null = null;
+  let edited = false;
   const note = unsavedNote(() => {
     box.value = saved() ?? "";
-    check();
+    typed();
     box.focus();
   });
   const check = () => {
     const now = saved();
     const unsaved = now === undefined || !same(box.value, now);
-    keepSettingsDraft(name, unsaved ? box.value : null);
+    if (!saving()) edited = unsaved;
+    keepSettingsDraft(name, unsaved || edited ? box.value : null);
     note.show(unsaved && now !== undefined ? "Not saved yet." : null);
   };
-  box.addEventListener("input", check);
+  const typed = () => {
+    edited = true;
+    check();
+  };
+  box.addEventListener("input", typed);
   return {
     note: note.el,
     loaded: () => {
       const now = saved();
       if (now === undefined) return;
-      if (shown === null) box.value = settingsDraft(name) ?? now;
-      else if (same(box.value, shown) && !same(box.value, now)) box.value = now;
+      if (shown === null) {
+        edited = settingsDraft(name) !== undefined;
+        box.value = settingsDraft(name) ?? now;
+      } else if (!edited && same(box.value, shown) && !same(box.value, now)) box.value = now;
       shown = now;
       check();
     },

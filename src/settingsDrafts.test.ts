@@ -136,6 +136,80 @@ it("words typed while a save is under way stay, unsaved, whether it goes through
   }
 });
 
+/** Settings with a save of "Sent to save" over "Short." held until `done`. */
+async function saving() {
+  const s = await open();
+  let done!: () => void;
+  const gate = new Promise<void>((r) => (done = r));
+  const base = call.getMockImplementation()!;
+  call.mockImplementation(async (cmd, args) => { if (cmd === "set_guidelines") await gate; return base(cmd, args); });
+  s.type("guidelines", "Sent to save");
+  await s.press("Save", s.box("guidelines").closest("section")!);
+  return { s, done: async () => { done(); await settle(); call.mockImplementation(base); } };
+}
+
+it("words put back to the old ones while others are being saved stay, unsaved, once the save lands", async () => {
+  const { s, done } = await saving();
+  s.type("guidelines", "Short.");
+  // Another section's save is read back first.
+  await s.press("Save", s.box("plow_home").closest("section")!);
+  expect(s.box("guidelines").value).toBe("Short.");
+  await done();
+  expect(data.guidelines).toBe("Sent to save\n");
+  expect([s.box("guidelines").value, s.notes()]).toEqual(["Short.", ["Not saved yet."]]);
+  await leave();
+  const back = await open(true);
+  expect([back.box("guidelines").value, back.notes()]).toEqual(["Short.", ["Not saved yet."]]);
+});
+
+it("Discard while a save is under way brings back the old words, which the save doesn't replace", async () => {
+  const { s, done } = await saving();
+  await s.press("Discard", s.el.querySelector(".unsaved:not([hidden])")!);
+  await done();
+  expect([s.box("guidelines").value.trim(), s.notes()]).toEqual(["Short.", ["Not saved yet."]]);
+});
+
+it("words put back during a save stay when Settings is left, or left and opened again, before it lands", async () => {
+  for (const reopens of [false, true]) {
+    data.guidelines = "Short.\n";
+    const { s, done } = await saving();
+    s.type("guidelines", "Short.");
+    await leave();
+    const again = reopens ? await open() : null;
+    await done();
+    if (again) expect([again.box("guidelines").value, again.notes()]).toEqual(["Short.", ["Not saved yet."]]);
+    await leave();
+    const back = await open();
+    expect([back.box("guidelines").value, back.notes()]).toEqual(["Short.", ["Not saved yet."]]);
+    await leave();
+    store.clear();
+    vi.resetModules();
+  }
+});
+
+it("a box saved here follows what is saved elsewhere afterwards", async () => {
+  const { s, done } = await saving();
+  await done();
+  data.guidelines = "From elsewhere.";
+  await s.press("Save", s.box("plow_home").closest("section")!);
+  expect([s.box("guidelines").value, s.notes()]).toEqual(["From elsewhere.", []]);
+});
+
+it("a read that comes back late doesn't bring back older words", async () => {
+  const s = await open();
+  const base = call.getMockImplementation()!;
+  let late!: () => void;
+  const gate = new Promise<void>((r) => (late = r));
+  call.mockImplementationOnce(base).mockImplementationOnce(async (cmd, args) => { const read = await base(cmd, args); await gate; return read; });
+  const plow = s.box("plow_home").closest("section")!;
+  await s.press("Save", plow);
+  data.guidelines = "Newer.";
+  await s.press("Save", plow);
+  late();
+  await settle();
+  expect([s.box("guidelines").value, s.notes()]).toEqual(["Newer.", []]);
+});
+
 it("saves the wording of a level the slider isn't on, which the note names", async () => {
   const s = await open();
   s.type("How autonomous should Yoke be?", "4");
