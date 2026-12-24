@@ -714,7 +714,7 @@ export async function goOn(p: Project, to: string, cook: string): Promise<boolea
  */
 export async function startHelp(p: Project | undefined): Promise<boolean> {
   if (!p || !conciergeUp(p, roleIn(p.id), state.status.get(p.id))) return (openReport(), true);
-  const id = `help${Date.now()}`;
+  const id = newMessageId();
   if (!(await record(p, { type: "bot", id, at: Date.now(), alias: "help", role: "me", from: "me", text: "@help" }))) return false;
   const saved = await record(p, helpLine(id, GREETING));
   if (state.selected === p.id && state.mode.kind === "view" && state.view === "chat") bringIntoView(p.id, `${id}#0`);
@@ -760,7 +760,7 @@ export async function react(p: Project, target: string, emoji: string, on: boole
 
 /** Send to a Plow-chat bot and record the exchange in `p`'s thread as it happens. */
 async function sendBot(p: Project, alias: string, body: string, text: string): Promise<boolean> {
-  const id = `bot${Date.now()}`;
+  const id = newMessageId();
   const line = (role: "me" | "bot" | "note", from: string, t: string): ChatEvent => ({ type: "bot", id, at: Date.now(), alias, role, from, text: t });
   if (!(await record(p, line("me", "me", text)))) return false;
   chat.live.add(id);
