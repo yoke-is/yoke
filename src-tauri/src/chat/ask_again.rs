@@ -69,8 +69,8 @@ pub(super) struct Held {
     looked: u64,
     /// When its agent was last seen at work on it.
     worked: u64,
-    /// The ticket the lead agent took it up with, and when it was seen done with that turn.
-    ended: Option<(String, u64)>,
+    /// The tickets the lead agent took it up with, and when it was seen done with each one's turn.
+    ended: HashMap<String, u64>,
 }
 
 /// The host's unanswered messages in a thread that Yoke goes on asking about by itself.
@@ -175,11 +175,13 @@ impl Threads {
             .maybe_sent = true;
     }
 
-    /// Keeps whether Yoke can go on asking about `message` by itself, as seen at `now`.
+    /// Keeps whether Yoke can go on asking about `message` by itself, as seen at `now`. That its
+    /// agent is at work on it stands until a look says otherwise: another poll can read it meanwhile.
     fn set_stuck(&self, thread: &str, message: &str, stuck: bool, now: u64) {
         let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
         let held = all.entry(format!("{thread}/{message}")).or_default();
-        (held.stuck, held.prompt, held.working, held.looked) = (stuck, false, false, now);
+        (held.stuck, held.prompt, held.looked) = (stuck, false, now);
+        held.working &= !stuck;
     }
 
     /// Keeps that `message` waits for its agent's prompt to be answered, as seen at `now`.
@@ -213,15 +215,19 @@ impl Threads {
             if turn.named {
                 return turn.busy;
             }
+            // Taking up a later ticket, or being idle, it is done with the turns before.
+            let done = turn.ticket + usize::from(turn.busy);
+            for (before, _) in &tickets[done..] {
+                held.ended.insert(before.clone(), now);
+            }
             if !turn.busy {
-                held.ended = Some((ticket.clone(), now));
                 return false;
             }
             let word = last_word(events, message).max(*asked);
-            let ended = (held.ended.as_ref()).is_some_and(|(t, at)| t == ticket && *at >= word);
+            let ended = held.ended.get(ticket).is_some_and(|at| *at >= word);
             !ended
                 && now.saturating_sub(word) < LEAD_TURN_MS
-                && !answered_later(events, message, *asked)
+                && !answered_later(events, message, *asked, word)
         });
         if held.working {
             held.worked = now;
@@ -532,14 +538,13 @@ impl Threads {
                     return Ok(None);
                 }
             }
+            let mut tickets = Vec::new();
             if has {
-                let reminder = latest_reminder(bridge, &project, events, message);
-                let tickets: Vec<_> = (reminder.into_iter())
-                    .chain(ticket.map(|t| (t, words_went(events, message, at))))
-                    .collect();
-                if self.at_work(bridge, thread, &project, events, message, &tickets, now) {
-                    return Ok(None);
-                }
+                tickets.extend(latest_reminder(bridge, &project, events, message));
+                tickets.extend(ticket.map(|t| (t, words_went(events, message, at))));
+            }
+            if self.at_work(bridge, thread, &project, events, message, &tickets, now) {
+                return Ok(None);
             }
             if retry.is_some_and(|n| !self.quiet_long_enough(thread, message, n, now))
                 || has && reminder_waits(bridge, &project, events, message)
@@ -689,8 +694,9 @@ fn last_word(events: &[Event], message: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether the agent of `message`, asked at `asked`, has given its answer to one sent to it after.
-fn answered_later(events: &[Event], message: &str, asked: u64) -> bool {
+/// Whether the agent of `message`, asked at `asked`, has answered one sent to it after, and that
+/// since `word`, its last word on `message`.
+fn answered_later(events: &[Event], message: &str, asked: u64, word: u64) -> bool {
     let to = |wanted: &str| {
         events.iter().find_map(|e| match e {
             Event::Sent { id, to, cook, .. } if id == wanted => Some((to, cook)),
@@ -707,7 +713,7 @@ fn answered_later(events: &[Event], message: &str, asked: u64) -> bool {
         })
         .collect();
     (events.iter()).any(
-        |e| matches!(e, Event::Reply { id, is_final: true, .. } if later.contains(id.as_str())),
+        |e| matches!(e, Event::Reply { id, at, is_final: true, .. } if *at > word && later.contains(id.as_str())),
     )
 }
 
@@ -1152,6 +1158,21 @@ mod tests {
     }
 
     #[test]
+    fn a_poll_in_the_middle_of_a_look_still_hears_that_the_agent_is_at_work() {
+        let s = Swarm::on(LOCAL);
+        to_basil(&s);
+        s.says(&[("basil", on("t0"))], &[("t0", "basil", "delivered")]);
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        // What a look notes first, before it has read whose turn it is.
+        (s.threads).set_stuck(&s.project.id, "m1", false, s.sent + 40_000);
+        assert_eq!(at_work(&s, 40), ["m1"]);
+        // Its delivery failed after all: the look that sees that says so.
+        s.says(&[("basil", idle())], &[("t0", "basil", "failed")]);
+        assert_eq!(went(&s, [41]), vec![41]);
+        assert!(at_work(&s, 41).is_empty());
+    }
+
+    #[test]
     fn a_long_gap_counts_from_when_the_agent_was_last_seen_at_work() {
         let s = Swarm::on(LOCAL);
         to_basil(&s);
@@ -1193,6 +1214,25 @@ mod tests {
         );
         assert_eq!(went(&s, [70]), Vec::<u64>::new());
         assert_eq!(at_work(&s, 70), ["m1"], "it took the reminder up");
+        // Done with that one too, then busy with something else while a second reminder waits.
+        let twice = |agent, t2: &[(&str, &str, &str)]| {
+            let mut tickets = vec![("t0", "sous", "completed"), ("t1", "sous", "completed")];
+            tickets.extend(t2);
+            s.says(&[("sous", agent)], &tickets);
+        };
+        twice(idle(), &[]);
+        assert_eq!(went(&s, [85]), Vec::<u64>::new());
+        s.add(Event::AskedAgain {
+            id: "m1".into(),
+            at: s.sent + 100_000,
+            resent: false,
+            ticket: Some("t2".into()),
+            retry: Some(2),
+            author: yoke(),
+        });
+        twice(busy(), &[("t2", "sous", "queued")]);
+        assert_eq!(went(&s, [130, 160]), Vec::<u64>::new());
+        assert!(at_work(&s, 160).is_empty(), "the second reminder waits");
 
         // It has answered a message sent after this one.
         let s = Swarm::on(LOCAL);
@@ -1215,6 +1255,11 @@ mod tests {
         assert_eq!(retries(&s, 70, 100), Vec::<u64>::new());
         reply(&s, "m2", 100, true);
         assert_eq!(retries(&s, 110, 140), vec![130]);
+
+        // A word on this one since then: it is back at work on it.
+        reply(&s, "m1", 131, false);
+        assert_eq!(retries(&s, 140, 400), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 400), ["m1"]);
 
         // It has said nothing on it for an hour; a word on it starts that hour over.
         let s = Swarm::on(LOCAL);
