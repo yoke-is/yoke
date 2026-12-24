@@ -78,8 +78,8 @@ fn read_index(dir: &Path) -> Result<Vec<Entry>> {
     Ok(crate::store::read_json(&dir.join("index.json"))?.unwrap_or_default())
 }
 
-/// What `path` holds, if that is at most `cap` bytes: never through a link, and never waiting on
-/// a pipe.
+/// What `path` holds, if that is at most `cap` bytes: never when `path` itself is a link,
+/// and never waiting on a pipe.
 pub(crate) fn read_capped(path: &Path, cap: usize) -> std::io::Result<Vec<u8>> {
     let file = fs::OpenOptions::new()
         .read(true)

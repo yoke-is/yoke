@@ -127,8 +127,9 @@ fn quoted(text: &str, most: usize, space: char) -> String {
     let text: String = text.nfc().collect();
     let (mut out, mut shown, mut before) = (String::from("\u{201c}"), 0, ' ');
     for word in text.split_inclusive([' ', '/']) {
-        // Beside a letter of another script, or a digit, one of these can pass for one of those.
-        // What `script` doesn't know counts too: it is written out, and the letter stays beside it.
+        // In a word of more than one kind, a letter that isn't Latin can pass for one that is, a
+        // digit or a slash (`a\u{30ce}b`). What `script` doesn't know counts as a kind too: it is
+        // written out, and the letter stays beside it.
         let mut kinds: Vec<_> = word.trim_end_matches(' ').chars().map(script).collect();
         kinds.retain(|s| *s != Some(Script::Punctuation));
         let mixed = kinds.windows(2).any(|two| two[0] != two[1]);
@@ -138,9 +139,9 @@ fn quoted(text: &str, most: usize, space: char) -> String {
                 && matches!(before, '\'' | '\u{2019}' | 'ď' | 'Ľ' | 'ľ' | 'ť');
             let plain = match script(c) {
                 None => false,
-                Some(Script::Greek | Script::Cyrillic) => !mixed,
+                Some(Script::Latin | Script::Digit) => true,
                 Some(Script::Punctuation) => !twice,
-                Some(_) => true,
+                Some(Script::Greek | Script::Cyrillic | Script::EastAsian) => !mixed,
             };
             let written = match c {
                 ' ' => space.to_string(),

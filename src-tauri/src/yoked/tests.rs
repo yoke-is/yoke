@@ -4767,8 +4767,8 @@ fn the_start_prompt_writes_out_what_could_be_taken_for_something_else() {
         assert_eq!(shown.matches(&written).count(), 2, "{said:?}");
         assert_eq!(said.matches(['“', '”']).count(), 4, "{said:?}");
     }
-    // Greek and Cyrillic letters in a word with others, where one would pass for a Latin letter
-    // or a digit.
+    // In a word with others, a letter that would pass for a Latin letter, a digit, a slash or the
+    // mark for a space.
     for (folder, shown) in [
         ("/x/gаrden", "/x/g\\u{430}rden"),
         ("/x/Αtlas", "/x/\\u{391}tlas"),
@@ -4776,12 +4776,15 @@ fn the_start_prompt_writes_out_what_could_be_taken_for_something_else() {
         ("/x/Сад/Αθήνα/a b", "/x/Сад/Αθήνα/a␣b"),
         ("/x/my Сад", "/x/my␣Сад"),
         ("/x/202З", "/x/202\\u{417}"),
-        ("/x/版本З", "/x/版本\\u{417}"),
+        ("/x/版本З", "/x/\\u{7248}\\u{672c}\\u{417}"),
         ("/x/🚀З", "/x/\\u{1f680}\\u{417}"),
         ("/x/קЗ", "/x/\\u{5e7}\\u{417}"),
-        ("/x/ガーデンΑ", "/x/ガーデン\\u{391}"),
-        ("/x/정원-В", "/x/정원-\\u{412}"),
-        ("/x/Сад-Б/版本3", "/x/Сад-Б/版本3"),
+        ("/x/ンΑ", "/x/\\u{30f3}\\u{391}"),
+        ("/x/원-В", "/x/\\u{c6d0}-\\u{412}"),
+        ("/x/projectsノyoke", "/x/projects\\u{30ce}yoke"),
+        ("/x/2026ノ12", "/x/2026\\u{30ce}12"),
+        ("/x/a凵b", "/x/a\\u{51f5}b"),
+        ("/x/Сад-Б/ガーデン 版本 3", "/x/Сад-Б/ガーデン␣版本␣3"),
         ("/x/2023 Сад", "/x/2023␣Сад"),
     ] {
         let said = start_prompt("agent", None, "p1", folder, "yolo");
