@@ -20,6 +20,8 @@ Give each person an autonomy dial: an explicit choice of how much agents may do 
 
 Colour carries status, not decoration; use words or icons too. There are four exceptions. Two are the Memory map, whose groups may use distinct accessible colours to tell categories apart, and the ARCI letters in chat (A purple, R blue, C green, I yellow), which always show their letter and name their role on hover. The third, which the host asked for (msg-01MADQTHXVTZV6469905F58PJ6) and chose the colour of (msg-01MADZS17JACS242XWNH85HRWD), is an epic's card on the Board: a mist blue, so it reads apart from the white task cards beside it. There the blue means an epic, not an @-mention; the card's EPIC line says the same in words, and its status is in its own badge. The fourth, which the host asked for (msg-01MAG2D9FAAR7C48XMH7F40F6Z), is the open tab of Discuss | Build | Ship | Use in the header, filled amber: there amber means where you are, not a wait, and a count of waiting tasks on that tab is ink. Navigation motion settles and respects reduced motion. Keep counts consistent. Queued and done are different states. Never hide something a person must act on behind a “+N more” count.
 
+Yoke has a light and a dark theme with the same meanings. A rule names a colour token, never a colour (`src/theme.css`, checked by `src/theme.test.ts`); a new token gets a dark value. Look at a changed screen in both (`dev/theme.check.mjs`).
+
 An ask that names a new shape for a mark that already exists (a red dot where a red bar is) adds the new shape and keeps the old one, unless the ask says to drop it. Say in the PR which reading you took.
 
 ## References are controls

@@ -42,7 +42,9 @@
 .settings button { background: var(--ink); color: var(--white); border: 1px solid var(--ink); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
 .settings button:disabled { opacity: 0.55; }
 .settings button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; }
-.settings button.primary { background: var(--amber); color: var(--ink); border-color: var(--amber); }
+.settings .theme-choices button { background: none; color: var(--muted); border: 0; padding: 4px 14px; border-radius: var(--radius-chip); }
+.settings .theme-choices button[aria-checked="true"] { background: var(--white); color: var(--ink); }
+.settings button.primary { background: var(--amber); color: var(--on-light); border-color: var(--amber); }
 .settings .field { display: flex; flex-direction: column; gap: 4px; color: var(--ink-2); margin: 10px 0 0; }
 .settings .aliases { list-style: none; margin: 0 0 10px; padding: 0; }
 .settings .aliases li { display: flex; gap: 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
@@ -51,7 +53,7 @@
 .settings .try-log li { padding: 7px 10px; border-radius: 8px; background: var(--side); }
 .settings .try-log li.me { background: var(--ink); color: var(--paper); align-self: flex-end; }
 .settings .try-log li.note { background: none; color: var(--ink-2); padding: 0 2px; }
-.settings .try-log li.error { background: #fdecea; color: var(--danger); }
+.settings .try-log li.error { background: var(--bad-wash); color: var(--danger); }
 .settings label.check { display: flex; align-items: center; gap: 8px; font-weight: 500; }
 .settings .retire-in { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px 24px; }
 .settings .account-list { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -76,7 +78,7 @@
 .settings table.replacements td:last-child { width: 1%; padding-right: 0; }
 .settings table.replacements input { box-sizing: border-box; width: 100%; }
 .settings .phone-pair { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.settings .phone-qr { width: 220px; height: 220px; background: #fff; border-radius: 4px; }
+.settings .phone-qr { width: 220px; height: 220px; background: var(--sheet); border-radius: 4px; }
 .settings .phone-paired { margin-top: 20px; }
 .settings .phone-paired .help { margin: 0 0 8px; }
 .settings .phone-list { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -117,7 +119,7 @@
 .settings-more { margin: 6px 0 10px; }
 .settings-more > summary { cursor: pointer; color: var(--ink-2); }
 .settings-more[open] > summary { margin-bottom: 8px; }
-.settings .knightwatch .setup { display: inline-block; margin: 0 0 8px; padding: 1px 8px; border-radius: 6px; background: var(--amber); font-weight: 600; }
+.settings .knightwatch .setup { display: inline-block; margin: 0 0 8px; padding: 1px 8px; border-radius: 6px; background: var(--amber); color: var(--on-light); font-weight: 600; }
 .settings .knightwatch .warn { color: var(--danger); }
 .settings .knightwatch-mode { flex-direction: row; align-items: center; justify-content: space-between; max-width: 28em; }
 .fleet-macs { list-style: none; margin: 8px 0 0; padding: 0; }

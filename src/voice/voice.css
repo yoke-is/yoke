@@ -1,9 +1,9 @@
 /* Voice composer, after mockup A: listening bar resting on the composer's top edge. */
 .vc {
   --vc-ink: var(--ink, #15140f);
-  --vc-muted: #55534b;
+  --vc-muted: var(--muted);
   --vc-amber: var(--amber, #ffb200);
-  --vc-rule: #d9d7d0;
+  --vc-rule: var(--rule-mid);
   --vc-danger: var(--danger, #b3261e);
   display: flex;
   flex-direction: column;
@@ -22,7 +22,7 @@
 .vc-listen[data-notice] { height: auto; min-height: 22px; }
 .vc-listen[data-notice] .vc-state { white-space: normal; }
 .vc-listen[data-notice] .vc-level { display: none; }
-.vc-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; box-shadow: inset 0 0 0 1.5px #a9a69c; }
+.vc-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; box-shadow: inset 0 0 0 1.5px var(--idle); }
 .vc-listen[data-tone="live"] .vc-state,
 .vc-listen[data-tone="hearing"] .vc-state { color: var(--vc-ink); }
 .vc-listen[data-tone="live"] .vc-dot { box-shadow: inset 0 0 0 1.5px var(--vc-amber); }
@@ -42,7 +42,7 @@
 .vc-ghost-draft { color: transparent; }
 /* Code between backticks, in the box and in the ghost's copy of it alike: only the box colours it. */
 .vc-code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.93em; }
-.vc-text .vc-code { border-radius: 4px; color: var(--code-ink, #a3122b); background: rgb(21 20 15 / 0.045); box-shadow: inset 0 0 0 1px rgb(21 20 15 / 0.1); }
+.vc-text .vc-code { border-radius: 4px; color: var(--code-ink, #a3122b); background: rgb(var(--tint) / 0.045); box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.1); }
 .vc-text .vc-tick { color: var(--vc-muted); }
 /* A quote's lines, in the box and the ghost alike, set in by its bar: each wrapped line takes the
    padding, and only the box draws the bar (DESIGN.md, No left-edge accent bars). */
@@ -74,7 +74,7 @@
 .vc-link { background: none; border: 0; padding: 0; color: var(--vc-ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 
 /* A container for the narrow-composer rule below; it is a block that fills its column, so containment doesn't shrink it. */
-.vc-box { container-type: inline-size; border: 1px solid var(--vc-rule); border-radius: 12px; background: #fff; box-shadow: 0 1px 2px rgba(21, 20, 15, 0.04); }
+.vc-box { container-type: inline-size; border: 1px solid var(--vc-rule); border-radius: 12px; background: var(--white); box-shadow: 0 1px 2px rgb(var(--shade) / 0.04); }
 .vc-text { position: relative; display: block; box-sizing: border-box; width: 100%; max-height: 200px; overflow-y: auto; border: 0; outline: 0; background: transparent; padding: 12px 14px 6px; font: inherit; font-size: 14px; line-height: 1.5; min-height: 52px; color: var(--vc-ink); white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-gutter: stable; cursor: text; }
 .vc-text[aria-disabled="true"] { cursor: default; }
 /* In a narrow window the row wraps: the hands-free switch and Send go under the mode buttons. */
@@ -83,26 +83,26 @@
 .vc button { font: inherit; cursor: pointer; }
 .vc button:disabled { cursor: default; }
 
-.vc-modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control, 6px); background: rgba(21, 20, 15, 0.06); }
+.vc-modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control, 6px); background: rgb(var(--tint) / 0.06); }
 .vc-modes button { white-space: nowrap; padding: 4px 11px; border-radius: var(--radius-chip, 4px); font-weight: 500; color: var(--vc-muted); background: none; border: 0; }
 /* The three modes alone are wider than the narrowest composer (a 760px window with the agents panel). */
 @container (max-width: 300px) {
   .vc-row { column-gap: 8px; }
   .vc-modes button { padding: 4px 6px; font-size: 12px; }
 }
-.vc-modes button[aria-pressed="true"] { background: #fff; color: var(--vc-ink); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
+.vc-modes button[aria-pressed="true"] { background: var(--white); color: var(--vc-ink); box-shadow: 0 0.5px 2px rgb(var(--shade) / 0.22); }
 .vc-modes button:disabled { opacity: 0.45; }
 .vc-modes button[data-mode="ptt"] { touch-action: none; }
-.vc-modes button[data-mic="live"] { background: var(--vc-amber); color: var(--vc-ink); }
+.vc-modes button[data-mic="live"] { background: var(--vc-amber); color: var(--on-light); }
 .vc-modes button[data-mic="error"] { color: var(--vc-danger); box-shadow: inset 0 0 0 1.5px var(--vc-danger); }
 
 .vc-toggle { white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; color: var(--vc-muted); background: none; border: 0; padding: 0; }
-.vc-sw { width: 26px; height: 15px; border-radius: 4px; background: #d7d5cf; position: relative; box-shadow: inset 0 0 0 1px #77756c; }
-.vc-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 2px; background: #fff; box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.3); transition: left 120ms; }
-.vc-toggle[aria-checked="true"] .vc-sw { background: #fff; }
-.vc-toggle[aria-checked="true"] .vc-sw::after { left: 13px; background: #77756c; }
+.vc-sw { width: 26px; height: 15px; border-radius: 4px; background: var(--rule-mid); position: relative; box-shadow: inset 0 0 0 1px var(--idle); }
+.vc-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 2px; background: var(--white); box-shadow: 0 0.5px 1.5px rgb(var(--shade) / 0.3); transition: left 120ms; }
+.vc-toggle[aria-checked="true"] .vc-sw { background: var(--white); }
+.vc-toggle[aria-checked="true"] .vc-sw::after { left: 13px; background: var(--idle); }
 
-.vc-send { background: var(--vc-ink); color: #fff; font-weight: 600; padding: 6px 14px; border-radius: var(--radius-control, 6px); border: 0; }
+.vc-send { background: var(--vc-ink); color: var(--white); font-weight: 600; padding: 6px 14px; border-radius: var(--radius-control, 6px); border: 0; }
 .vc-send:disabled { opacity: 0.4; }
 
 .vc-listen[data-tone="responding"] .vc-state { color: var(--vc-ink); }

@@ -13,6 +13,7 @@ import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner,
 import { waitingRoom } from "./components/waitingRoom";
 import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
+import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -421,6 +422,7 @@ function startHosting(loaded: Promise<unknown>) {
 }
 
 async function boot() {
+  startTheme(browserGuest ? undefined : (theme) => void call("set_theme", { theme }).catch((e) => console.warn("couldn't set the window's theme", e)));
   const m = await call<{ mode: "host" | "guest" | "fresh"; room: GuestView | null }>("app_mode");
   // A guest whose room couldn't be opened chooses again.
   state.role = m.mode === "guest" ? "fresh" : m.mode;
