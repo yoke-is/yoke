@@ -84,12 +84,23 @@ async function run(engine, width, mode) {
     }, [ID, ['ask', 'note']]);
     await page.waitForTimeout(700);
     await look('channel', '.thread', ['note']);
+    // A notice above the message box keeps to the messages' column. One stands in for the app's own.
+    const notice = await page.evaluate(() => {
+      const wrap = document.querySelector('main.chat > .composer-wrap');
+      const el = Object.assign(document.createElement('div'), { className: 'notice', textContent: 'Can’t reach this project.' });
+      wrap.before(el);
+      const [n, c] = [el, document.querySelector('.thread > .col')].map((e) => e.getBoundingClientRect());
+      el.remove();
+      return [n.left - c.left, n.right - c.right].map(Math.round);
+    });
+    if (process.env.SHOT_TAG !== 'before') assert.ok(notice.every((x) => Math.abs(x) <= 1), `${name}: a notice's edges are ${notice}px from the messages'`);
     // An open sketch may take more room than the messages have, never less, but for the few pixels
     // its own margins take in a narrow window.
     const boxWidth = () => page.locator('main.chat .composer-wrap .vc-row').evaluate((row) => row.getBoundingClientRect().width);
     const closed = await boxWidth();
     await page.locator('main.chat [aria-label="Draw on a canvas"]').click();
-    await page.locator('main.chat .composer-wrap.sketching .inline-sketch').waitFor();
+    // Keep draft works only once the canvas is up.
+    await page.waitForFunction(() => document.querySelector('main.chat .inline-sketch .excalidraw canvas') && document.querySelector('main.chat .inline-sketch [role="status"]')?.textContent !== 'Opening your sketch…');
     const open = await boxWidth();
     if (out) await page.screenshot({ path: `${out}/sketch-${name}${tag}.png` });
     if (process.env.SHOT_TAG !== 'before') assert.ok(open >= closed - 8, `${name}: opening a sketch narrows the message box from ${closed}px to ${open}px`);
