@@ -1107,7 +1107,8 @@ const record = (id: string, e: ChatEvent) => {
   const held = heldThreads.get(id);
   if (held) held.push(e);
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
-  if (!params.has("nopush")) void emit("thread-changed", id);
+  // Nothing answers an event until mockIPC below, and a line seeded before it is in the app's first read.
+  if (!params.has("nopush") && "__TAURI_INTERNALS__" in window) void emit("thread-changed", id);
 };
 // window.__agentMentions(project, text, channel?): Sam asks something and the agent Dragon answers with
 // `text`, which can @-mention the host, as a check of mention banners needs. With `channel`, both
