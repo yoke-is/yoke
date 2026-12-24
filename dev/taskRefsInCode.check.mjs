@@ -14,11 +14,12 @@ try {
   for (const [who, query] of [['host', ''], ['guest', '&mode=guest']]) {
     await page.goto(`${process.env.YOKE_MOCK_URL}?taskrefs&nopush&silent&update=none${query}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    const reply = page.locator('[data-msg="01TASKREFS#0"]');
+    await page.locator('.thread .thread-bar[data-thread="01TASKREFS"]').click();
+    const reply = page.locator('.thread-panel [data-msg="01TASKREFS#0"]');
     await reply.waitFor();
     await page.waitForTimeout(2500);
     await reply.scrollIntoViewIfNeeded();
-    await page.locator('.thread').screenshot({ path: `${out}/${tag}-${who}.png` });
+    await page.locator('.thread-panel').screenshot({ path: `${out}/${tag}-${who}.png` });
     const pills = await reply.locator('.bead-pill').evaluateAll((ps) => ps.map((p) => p.textContent.replace(/\s+/g, ' ').trim()));
     console.log(who, JSON.stringify(pills));
     assert.deepEqual(pills.map((p) => p.split(' ')[0]), ['task-7k2.4', 'epic-7k2', 'task-7k2.6', 'task-7k2.5']);

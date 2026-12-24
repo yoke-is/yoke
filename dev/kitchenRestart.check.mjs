@@ -37,10 +37,19 @@ try {
   await panel(failed).screenshot({ path: `${out}/restart-failed.png`, animations: 'disabled' });
   await box.locator('.restart-details summary').click();
   assert.ok((await box.locator('.restart-details p').innerText()).includes('Claude is not logged in'));
+  // A redraw leaves Details open, and says nothing again.
+  const said = failed.locator('.restart-live p');
+  assert.deepEqual(await said.allTextContents(), ["Yoke couldn't start this project's agents again."]);
+  const [oldBox, oldSaid] = [await box.elementHandle(), await said.elementHandle()];
+  await failed.evaluate(async () => (await import('/src/app.ts')).render());
+  assert.deepEqual([await oldBox.evaluate((x) => x.isConnected), await oldSaid.evaluate((x) => x.isConnected)], [false, true]);
+  assert.equal(await box.locator('.restart-details p').isVisible(), true);
+  assert.equal(await box.getAttribute('role'), null);
   await panel(failed).screenshot({ path: `${out}/restart-failed-details.png`, animations: 'disabled' });
 
   await box.locator('button.restart-retry').click();
   await failed.locator('.restart-failed').waitFor({ state: 'detached' });
+  assert.equal(await said.count(), 0);
   await failed.locator('.agents li, ul.agents').first().waitFor();
   await failed.screenshot({ path: `${out}/restart-retried.png`, animations: 'disabled' });
 
