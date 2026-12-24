@@ -11,9 +11,10 @@
 // a PR that landed on main before it (a stacked branch, or main's commits replayed). A commit pushed without a PR speaks for itself.
 // A person and the agents they bring count as one. An agent that commits from its person's account is that person
 // already; a commit by an account in AGENTS counts for the people it names as co-authors, or else for whoever opened the PR.
+// A co-author GitHub ties to no account doesn't count as named: it can as well be another agent.
 // Everything else is "unknown", said openly:
 //   - SHARED accounts, which prove nothing about who wrote a change. None is listed now;
-//   - an agent's commit that names nobody, pushed without a PR or in one that no person's account opened;
+//   - an agent's commit that names no person's account, pushed without a PR or in one that no person's account opened;
 //   - commits GitHub ties to no account;
 //   - a PR that was never merged. (Its merge commit isn't compared with the entry's: main's early history was
 //     rewritten, so for older PRs GitHub names a commit that is no longer on main.)
@@ -91,7 +92,7 @@ const carried = (c, pull, named) => [...(c.associatedPullRequests?.nodes ?? []),
   .some((p) => p && p.number !== pull.number && p.baseRefName === "main" && p.mergedAt && p.mergedAt < pull.mergedAt);
 
 // The commits written for a PR that was merged, each with its authors. One by an agent's own account
-// that names no person is taken for the opener's agent's, and has the opener too.
+// that names no person's account is taken for the opener's agent's, and has the opener too.
 const writtenIn = (pull, agents, named = new Map()) => (pull?.mergedAt ? pull.commits.nodes.map((n) => n?.commit).filter(Boolean) : [])
   .filter((c) => c.parents.totalCount < 2 && !carried(c, pull, named)).map((c) => c.authors?.nodes ?? [c.author])
   .map((nodes) => ({ authors: { nodes: pull.author?.databaseId && agents.has(nodes[0]?.user?.databaseId) && nodes.every((a) => !a?.user || agents.has(a.user.databaseId)) ? [{ user: pull.author }, ...nodes] : nodes } }));

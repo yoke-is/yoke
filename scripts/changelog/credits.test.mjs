@@ -75,6 +75,9 @@ describe("lookup", () => {
     expect(await by(person, [commit(agent), commit(other)]), "beside another person's").toEqual(["gh-11", "gh-12"]);
     expect(await by(person, [commit(agent, [other])]), "not when the agent names whose it is").toEqual(["gh-12"]);
     expect(await by(person, [commit(agent, [agent])]), "but when it names only an agent").toEqual(["gh-11"]);
+    const unlinked = commit(agent, [other]);
+    unlinked.authors.nodes[1].user = null;
+    expect(await by(person, [unlinked]), "or somebody whose address GitHub ties to no account").toEqual(["gh-11"]);
     expect(await by(person, [commit(other, [agent])]), "an agent that only helped somebody else").toEqual(["gh-12"]);
     expect(await by(person, [commit(shared), commit(agent, [], 2)]), "a merge the agent made").toEqual([]);
     expect(await by(shared, [commit(agent)]), "opened by a shared account").toEqual([]);
