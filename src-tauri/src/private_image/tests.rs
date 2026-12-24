@@ -892,7 +892,16 @@ mod real {
         Hdiutil::run(&unlock, &[&p.bundle], &[], Some(&key)).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
-        close(&p, &Hdiutil, false).unwrap();
+        // macOS can be using a disk for a moment after it is attached, so busy is asked again.
+        let mut closed = close(&p, &Hdiutil, false);
+        for _ in 0..50 {
+            if closed != Err(Closing::Busy) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            closed = close(&p, &Hdiutil, false);
+        }
+        assert_eq!(closed, Ok(()));
         assert_eq!(Hdiutil::attached(&p.bundle), Ok(None));
     }
 
