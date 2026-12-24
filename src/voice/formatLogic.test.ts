@@ -360,8 +360,12 @@ describe("lists", () => {
     expect(enter("|- one")).toBeNull();
     expect(enter("```\n- one|")).toBeNull();
     expect(enter("one|\n\ntwo")).toBeNull();
-    // The marker would run on from the name, or go around a quote's own.
-    expect(enter("_ask @app| to check_")).toBeNull();
+    // A marker right beside the name would lose whom the message goes to.
+    for (const was of ["**ask |@app to check**", "- **ask| @app**", "_ask @app| to check_", "**run `npm i|` @app to check**", "***ask|* @app to check**", "_**ask |@app**, to check_"]) {
+      expect(enter(was), was).toBeNull();
+    }
+    expect(enter("- **ask @app| to check**")).toBe("- **ask @app**\n- **|to check**");
+    // Or go around a quote's own.
     expect(enter("> **one|\n> two**")).toBeNull();
     expect(enter("> **one\n> |two**")).toBeNull();
   });
@@ -377,12 +381,6 @@ describe("lists", () => {
     ["- **|docs**", "- \n- **|docs**"],
     ["- a\n- **|**", "- a\n|"],
     ["~~|~~", "\n|"],
-    // A name after the break stays one: nothing goes right before its @.
-    ["**ask |@app to check**", "**ask**\n|@app **to check**"],
-    ["- **ask| @app, @sam to check**", "- **ask**\n- |@app, @sam **to check**"],
-    ["- **ask |@app**", "- **ask**\n- |@app"],
-    ["***ask |@app* to check**", "***ask***\n|@app **to check**"],
-    ["`npm i |@types/node --save`", "`npm i`\n`|@types/node --save`"],
     ["**one|**", "**one**\n|"],
     ["**one|two**", "**one**\n**|two**"],
     ["**one\n|two**", "**one**\n\n**|two**"],
