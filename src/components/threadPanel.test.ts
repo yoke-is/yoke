@@ -64,6 +64,26 @@ describe("the thread panel", () => {
     document.body.replaceChildren();
   });
 
+  it("leaves the email someone is typing for a Help ticket in place, with its focus, as messages come in", async () => {
+    const { chat, to } = await start();
+    const { keepingFocus } = await import("../dom");
+    const { threadPanel } = await import("./threadPanel");
+    const help = [sent("h", 6, "@help it says offline"), answer("h", 7, "A bug.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: It says offline.\n-->")];
+    chat.threads.set("p", [...events, ...help] as never);
+    await to("h");
+    const email = document.querySelector<HTMLInputElement>(".thread-panel .help-card input[name=email]")!;
+    expect(document.querySelector(".chat .help-card")).toBeNull();
+    email.focus();
+    email.value = "pat@exa";
+    const more = sent("i", 8, "@help still offline", { context: encodeReply({ id: "h", source: "message|h", from: "You", text: "x" }) });
+    chat.threads.set("p", [...events, ...help, more] as never);
+    keepingFocus(() => void threadPanel(p as never, ""));
+    expect(inPanel()).toEqual(["h", "h#0", "i"]);
+    expect(document.querySelector(".thread-panel .help-card input[name=email]")).toBe(email);
+    expect(document.activeElement).toBe(email);
+    expect(email.value).toBe("pat@exa");
+  });
+
   it("opens from the line under a message, with the whole thread in it and none of it in the channel", async () => {
     await start();
     const line = document.querySelector<HTMLButtonElement>(".thread .thread-bar")!;

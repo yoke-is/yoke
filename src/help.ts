@@ -77,14 +77,8 @@ export function pendingTicket(t: Turn): Ticket | null {
   return last ? ticketIn(last.text) : null;
 }
 
-/**
- * The text to send: right after Help's "How can I help?", a message without a leading @mention goes to Help.
- * Only that one: once Help has answered, the next goes to the Concierge unless it starts with @help.
- */
-export function continueHelp(text: string, thread: Turn[]): string {
-  const open = thread.at(-1)?.bot === "help";
-  return open && !/^\s*@/.test(text) ? `@help ${text.trimStart()}` : text;
-}
+/** The text to send: written in a thread that Help started (`inHelp`), a message without a leading @mention goes to Help. */
+export const continueHelp = (text: string, inHelp: boolean): string => (inHelp && !/^\s*@/.test(text) ? `@help ${text.trimStart()}` : text);
 
 /** Help needs the project's Concierge: a host whose kitchen reports a sous. */
 export function conciergeUp(p: Project | undefined, role: string, status: unknown): boolean {

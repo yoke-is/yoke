@@ -1118,34 +1118,6 @@ describe("after a slow redraw", () => {
     expect(lands()).toBe(true);
   });
 
-  it("leaves the email someone is typing for a Help ticket in place, with its focus", async () => {
-    const { chat } = await import("../chat");
-    const { keepingFocus } = await import("../dom");
-    const { chatView } = await import("./chatView");
-    const { lands } = await shown();
-    const help = [
-      { type: "sent" as const, id: "help", at: 80_000, text: "@help it says offline", to: "w", label: "Concierge" },
-      { type: "reply" as const, id: "help", at: 80_001, file: "help.md", seq: null, is_final: true, text: "A bug.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: It says offline.\n-->" },
-    ];
-    const draw = (events: ChatEvent[]) => {
-      chat.threads.set("w", events);
-      keepingFocus(() => void chatView(p as never));
-    };
-    draw([...thread(5), ...help]);
-    await Promise.resolve();
-    pass(50);
-    const email = document.querySelector<HTMLInputElement>(".help-card input[name=email]")!;
-    email.focus();
-    draw([...thread(5), ...help, { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
-    await Promise.resolve();
-    expect(lands()).toBe(false);
-    expect(document.activeElement).toBe(email);
-    pass(50);
-    expect(lands()).toBe(true);
-    expect(document.querySelector(".help-card input[name=email]")).toBe(email);
-    expect(document.activeElement).toBe(email);
-  });
-
   it("keeps why a reading was refused beside its Listen button", async () => {
     app.call.mockImplementation((async (cmd: string) =>
       cmd === "ai_status" ? { enabled: true, active: true, balance_units: 100, units_per_credit: 1, problem: null }

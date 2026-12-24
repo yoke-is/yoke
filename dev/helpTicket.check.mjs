@@ -1,4 +1,4 @@
-// Headless check: filing a ticket from Help's card leaves only "Filed." in the chat, and the ticket's
+// Headless check: filing a ticket from Help's card leaves only "Filed." in its thread, and the ticket's
 // link under it, which is still there after a reload.
 //   python3 scripts/check-ui.py -- node dev/helpTicket.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
@@ -21,6 +21,7 @@ try {
       for (const e of thread) if (e.type === 'sent') e.to = app.selectedProject().id;
       const { chat } = await import('/src/chat.ts');
       chat.threads.set(app.selectedProject().id, thread);
+      (await import('/src/threadOpen.ts')).setThread(app.selectedProject().id, 'help-check');
       app.render();
     }, thread);
   };

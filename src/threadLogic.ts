@@ -2,7 +2,7 @@
 // quote of it (replyLogic.ts), so nothing else is stored: an older quoted reply is in a thread too.
 import { decodeReply } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
-import { isHelpTurn } from "./help";
+import { HELP, isHelpTurn } from "./help";
 import { mentionsAny } from "./peopleMentionLogic";
 import { isMine, type Author, type ChatEvent, type Turn } from "./thread";
 
@@ -46,11 +46,9 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
     const first = firstId.get(id) ?? id;
     return roots.get(first) ?? first;
   };
-  // Help is a talk in the channel itself, so nothing hangs from it.
   const parentOf = (context: string | undefined) => {
     const ref = decodeReply(context);
-    const above = ref && at.get(firstId.get(ref.id) ?? ref.id);
-    return above && !isHelpTurn(above) ? above : null;
+    return (ref && at.get(firstId.get(ref.id) ?? ref.id)) || null;
   };
   for (const group of groups) {
     const [first] = group;
@@ -67,8 +65,16 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
   return { top, under, goesTo: (context) => { const above = parentOf(context); return above ? top(above.id) : null; } };
 }
 
-/** Whether what answers `t` goes in its thread: not Help's, nor the one reply a posted message is. */
-export const answersInThread = (t: Turn): boolean => !t.posted && !isHelpTurn(t);
+/** Whether what answers `t` goes in its thread: not the one reply a posted message is. */
+export const answersInThread = (t: Turn): boolean => !t.posted;
+
+/** Whether a message with this context is written in a thread that starts with a message to Help. */
+export function inHelpThread(turns: readonly Turn[], context: string | undefined): boolean {
+  if (!decodeReply(context)) return false;
+  const { groups, firstId } = groupTurns([...turns]);
+  const root = threadsIn(groups, firstId).goesTo(context);
+  return groups.some(([first]) => first.id === root && isHelpTurn(first));
+}
 
 export type Participant = { person: Author } | { agent: string; turn: Turn };
 export interface ThreadSummary {
@@ -97,8 +103,10 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
         sum.progress = true;
         continue;
       }
-      const agent = r.from || t.cook || "";
-      said.push({ at: r.at, key: `a|${t.to}|${agent || t.label}`, by: { agent, turn: t }, own: false, text: r.text });
+      // Help's own lines, and the Concierge answering as Help, are one.
+      const help = isHelpTurn(t);
+      const agent = help ? HELP : r.from || t.cook || "";
+      said.push({ at: r.at, key: help ? "help" : `a|${t.to}|${agent || t.label}`, by: { agent, turn: t }, own: false, text: r.text });
     }
   }
   if (!said.length && !sum.progress) return null;
@@ -136,7 +144,7 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
     const { top, under } = threadsIn(groups, firstId);
     for (const group of groups) {
       const [root] = group;
-      if (top(root.id) !== root.id || isHelpTurn(root)) continue;
+      if (top(root.id) !== root.id) continue;
       const replies = under.get(root.id) ?? [];
       const sum = summarize(group, replies, mine);
       const turns = [group, ...replies].flat();

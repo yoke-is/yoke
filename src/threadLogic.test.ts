@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
-import { groupTurns, repliesLabel, summarize, threadsIn } from "./threadLogic";
+import { groupTurns, inHelpThread, repliesLabel, summarize, threadsIn } from "./threadLogic";
 
 const sam = { role: "guest" as const, id: "m1", name: "Sam" };
 const sent = (id: string, at: number, over: object = {}) => ({ type: "sent", id, at, text: id, to: "p", label: "AD", ...over });
@@ -36,6 +36,24 @@ describe("threads", () => {
   it("answers any copy of a message sent to several agents in one thread", () => {
     const t = threads(sent("a", 1, { group_id: "g", cook: "x" }), sent("b", 1, { group_id: "g", cook: "y" }), sent("c", 2, of("b")));
     expect(under(t)).toEqual({ a: ["c"] });
+  });
+
+  it("keeps Help's greeting and all that follows in one thread, and goes on with Help there, however far down", () => {
+    const greeted = [
+      { type: "bot", id: "h", at: 1, alias: "help", role: "me", from: "me", text: "@help" },
+      { type: "bot", id: "h", at: 2, alias: "help", role: "bot", from: "Help", text: "How can I help?" },
+      sent("q", 3, { text: "@help it's offline", ...of("h") }), said("q", 4),
+    ];
+    const events = [...greeted, sent("a", 5)];
+    const t = threads(...events);
+    expect(under(t)).toEqual({ h: ["q"] });
+    const all = turns(events as ChatEvent[]);
+    expect([of("h"), of("q"), of("a")].map(({ context }) => inHelpThread(all, context))).toEqual([true, true, false]);
+    expect([undefined, "[Selected in Yoke]\nx"].map((context) => inHelpThread(all, context))).toEqual([false, false]);
+    // Help's greeting and the Concierge answering as Help are one face.
+    const sum = summarize(t.groups[0], t.under.get("h")!, () => true)!;
+    expect(sum.count).toBe(3);
+    expect(sum.who.map((w) => ("agent" in w ? w.agent : w.person.role))).toEqual(["Help", "host"]);
   });
 });
 

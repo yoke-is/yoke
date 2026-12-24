@@ -48,7 +48,7 @@ import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
 import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
-import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
+import { helpCard, helpFace, helpOffers, isGreeting } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
@@ -315,12 +315,11 @@ function channelThreads(p: Project, turns = mainTurns(p)) {
 /** How the channel draws the message a thread hangs from: a posted one is its first reply. */
 const topKey = (turns: readonly Turn[], id: string) => (turns.find((t) => t.id === id)?.posted ? `${id}#0` : id);
 
-/** Open the thread message `id` is in beside the chat. False when it has none: Help's, or a message
- *  that isn't in the channel on screen. */
+/** Open the thread message `id` is in beside the chat. False for a message that isn't in the channel on screen. */
 export function openThreadOf(p: Project, id: string, show?: string): boolean {
   const { groups, threads } = channelThreads(p);
   const root = groups.find(([first]) => first.id === threads.top(id))?.[0];
-  if (!root || isHelpTurn(root)) return false;
+  if (!root) return false;
   setThread(p.id, root.id, show);
   return true;
 }
@@ -375,7 +374,7 @@ export function chatView(p: Project): HTMLElement {
     if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
       setThread(p.id, root, jump.key);
       jump.key = topKey(turns, root);
-    } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
+    } else if (t && jump.thread) setThread(p.id, root);
     else if (t && openThread(p.id)?.root !== root) dropThread();
   }
   const reading = openThread(p.id);
@@ -426,7 +425,6 @@ export function chatView(p: Project): HTMLElement {
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
     mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
-    placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
     s.grown?.disconnect();
@@ -753,6 +751,7 @@ function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLEle
     el.title = name;
     return el;
   }
+  if (who.agent === HELP && isHelpTurn(who.turn)) return h("span", { class: "thread-agent", title: HELP }, helpFace());
   const agent = agentFor(state.projects.find((x) => x.id === who.turn.to) ?? p, who.turn, who.agent || undefined);
   const name = agent?.name ?? (who.agent || who.turn.label);
   const kind = kindOf(agent?.backend);
@@ -1498,7 +1497,6 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     project: p.id,
     events: () => chat.threads.get(p.id) ?? [],
     choose: (ref) => replyTo(p, ref),
-    thread: !isHelpTurn(t),
     show: (key) => showInChat(p.id, key),
   };
   // A posted message has no asker: it is this project's Concierge speaking.
@@ -1618,9 +1616,13 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   }
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
-  if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
+  const offered = ticket && !isGuestIn(p.id) && !filedUnsaid(t) ? helpCard(p, t, ticket) : null;
   const filedTicket = isGuestIn(p.id) ? null : helpTicket(t);
-  if (filedTicket) f.append(filedTicket);
+  // Both go under the answer they are about, which is in the thread.
+  for (const node of [offered, filedTicket]) if (node) {
+    inThread.add(node);
+    f.append(node);
+  }
   // Beads that cite this message but that no reply names: shown under the answer, so filed work is tied to its ask.
   const filed = help ? [] : (chat.filedFor.get(t.to)?.get(t.id) ?? []);
   const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);

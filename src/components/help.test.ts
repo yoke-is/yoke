@@ -45,7 +45,7 @@ const TICKET_REPLY = "Yoke can't reach the kitchen; that's a bug on our side.\n\
 
 async function load() {
   const chat = await import("../chat");
-  const view = await import("./chatView");
+  const view = await import("./threadTestHelpers");
   const version = await import("./versionLabel");
   const report = await import("./reportProblem");
   const draw = () => view.chatView(p as never);
@@ -164,7 +164,7 @@ describe("@help in chat", () => {
     expect(app.setView).toHaveBeenCalledWith("chat");
   });
 
-  it("only the message right after Help's greeting goes to Help unasked; after Help answers, the Concierge gets the next", async () => {
+  it("what is written in the channel after Help answered goes to the Concierge", async () => {
     const m = await load();
     m.chat.threads.set("p", [
       { type: "sent", id: "m1", at: 1, text: "@help my project says offline", to: "p", label: "Concierge" },
@@ -174,14 +174,20 @@ describe("@help in chat", () => {
     expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "add a retry to the sync" });
   });
 
-  it("typing @help by hand does the same, and what the user says next goes to Help", async () => {
+  it("typing @help by hand does the same, and what the user says in its thread goes to Help; in the channel, to the Concierge", async () => {
     const m = await load();
     m.chat.threads.set("p", []);
     expect(await m.sendMessage(p as never, "@help")).toBe(true);
     expect(recorded().map((e) => e.text)).toEqual(["@help", "How can I help?"]);
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
-    await m.sendMessage(p as never, "my project says offline");
-    expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@help my project says offline" });
+    const { threadReply } = await import("./chatView");
+    const { encodeReply } = await import("../replyLogic");
+    const root = m.chat.threads.get("p")![0].id;
+    const context = encodeReply(threadReply(p as never, root)!);
+    await m.sendMessage(p as never, "my project says offline", context);
+    expect(call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ to: "p", text: "@help my project says offline", context }));
+    await m.sendMessage(p as never, "add a retry to the sync");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "add a retry to the sync" });
   });
 
   it("with no Concierge running, Help opens 'Report a problem' instead", async () => {
@@ -331,6 +337,6 @@ describe("ticket blocks", () => {
     expect(ticketIn("<!-- yoke:ticket\nsubject: x\n-->")).toBeNull();
     expect(ticketIn("<!-- yoke:ticket\nsubject: Offline\nsummary: It shows offline.\nError: kitchen unreachable\nSteps: restart\n-->")).toEqual({ subject: "Offline", summary: "It shows offline.\nError: kitchen unreachable\nSteps: restart" });
     expect(withoutTicket(TICKET_REPLY)).toBe("Yoke can't reach the kitchen; that's a bug on our side.");
-    expect(continueHelp("@AP hi", [{ id: "h", at: 1, text: "@help", to: "", label: "@help", replies: [], answered: true, bot: "help", author: { name: "", role: "host" } }])).toBe("@AP hi");
+    expect(continueHelp("@AP hi", true)).toBe("@AP hi");
   });
 });

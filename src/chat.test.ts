@@ -339,7 +339,7 @@ describe("sendMessage", () => {
     const { encodeReply } = await import("./replyLogic");
     const { channelsOf, choose } = await import("./components/channelsPanel");
     setupFanout();
-    const calls: { cook?: string; channel?: string }[] = [];
+    const calls: { cook?: string; channel?: string; text?: string }[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
       if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
       if (cmd === "chat_send") calls.push(args);
@@ -366,6 +366,10 @@ describe("sendMessage", () => {
       await sendMessage(fanHome as never, "Go on.", quote("reply|q1|q1.md"), true, "Go on.", [], true);
       await sendMessage(fanHome as never, "Go on.", quote("message|q1"), true, "Go on.", [], true);
       expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+      // In Help's thread too: Help is the Concierge's, whom this channel doesn't hold.
+      chat.threads.set(fanHome.id, [{ type: "bot", id: "q1", at: 1, alias: "help", role: "me", from: "me", text: "@help" }]);
+      await sendMessage(fanHome as never, "Go on.", quote("message|q1"), true, "Go on.", [], true);
+      expect(calls.at(-1)).toMatchObject({ cook: "dragon", text: "Go on." });
     } finally {
       choose(fanHome.id, "general");
       chat.threads.delete(fanHome.id);
@@ -379,7 +383,7 @@ describe("sendMessage", () => {
     const { choose } = await import("./components/channelsPanel");
     setupFanout();
     const p = fanHome as never;
-    const calls: { cook?: string; channel?: string }[] = [];
+    const calls: { cook?: string; channel?: string; text?: string }[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
       if (cmd === "chat_send") calls.push(args);
       return null;
@@ -412,6 +416,10 @@ describe("sendMessage", () => {
       await typed("Go on.", quote("reply|q1|q1.md"));
       await typed("Go on.", quote("message|q1"));
       expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+      // In Help's thread too: Help is the Concierge's, whom this channel doesn't hold.
+      chat.threads.set(fanHome.id, [{ type: "bot", id: "q1", at: 1, alias: "help", role: "me", from: "me", text: "@help" }]);
+      await sendMessage(fanHome as never, "Go on.", quote("message|q1"), true, "Go on.", [], true);
+      expect(calls.at(-1)).toMatchObject({ cook: "dragon", text: "Go on." });
     } finally {
       choose(fanHome.id, "general");
       chat.threads.delete(fanHome.id);
@@ -634,7 +642,7 @@ describe("sendMessage", () => {
     app.call.mockReset();
   });
 
-  it("honors explicit recipients while Help is open, and leaves a plain follow-up with Help", async () => {
+  it("honors explicit recipients while Help is open, and sends a plain message in its thread to Help", async () => {
     const { chat, sendMessage } = await import("./chat");
     setupFanout();
     const help = { type: "bot" as const, id: "fan-help", at: 1, alias: "help", role: "me" as const, from: "", text: "@help" };
@@ -650,11 +658,15 @@ describe("sendMessage", () => {
       expect(await sendMessage(fanHome as never, addressed)).toBe(true);
       expect(sent.map(({ to, cook, text }) => [to, cook, text])).toEqual([[fanHome.id, undefined, addressed], [fanHome.id, "dragon", addressed]]);
       chat.threads.set(fanHome.id, [help]);
-      await sendMessage(fanHome as never, "Where are my settings?");
+      const { encodeReply } = await import("./replyLogic");
+      const inThread = encodeReply({ id: "fan-help", source: "message|fan-help", from: "You", text: "@help" });
+      await sendMessage(fanHome as never, "Where are my settings?", inThread);
       await sendMessage(fanHome as never, "@help How do I add @Dragon?");
+      await sendMessage(fanHome as never, "@Dragon look at this", inThread);
       expect(sent.slice(2).map(({ to, cook, text }) => [to, cook, text])).toEqual([
         [fanHome.id, undefined, "@help Where are my settings?"],
         [fanHome.id, undefined, "@help How do I add @Dragon?"],
+        [fanHome.id, "dragon", "@Dragon look at this"],
       ]);
     } finally { app.call.mockReset(); }
   });
