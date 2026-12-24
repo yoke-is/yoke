@@ -52,15 +52,12 @@ const OWN: [(&str, &str); 20] = [
         "data/saved-memories/p-1/KEY.md",
         "app/saved-memories/p-1/KEY.md",
     ),
-    (
-        "data/reply-review-pending/p-1/a.json",
-        "app/reply-review-pending/p-1/a.json",
-    ),
     ("data/rooms/p-1.json", "app/rooms/p-1.json"),
     ("data/item-rooms/p-1.json", "app/item-rooms/p-1.json"),
     ("data/channels/p-1.json", "app/channels/p-1.json"),
     ("data/channels/p-1.jsonl", "app/channels/p-1.jsonl"),
     ("data/audit/p-1.jsonl", "app/audit/p-1.jsonl"),
+    ("data/ideas/p-1.jsonl", "app/ideas/p-1.jsonl"),
     ("yoke/outbox/p-1/sent/a.md", "yoke/outbox/p-1/sent/a.md"),
     (
         "yoke/sessions/p-1/ann/inbox/a.json",
@@ -77,8 +74,9 @@ const OWN: [(&str, &str); 20] = [
     ),
 ];
 
-/// Files that must not go with it: another project's, another account's, code, and a person's own.
-const OTHERS: [&str; 7] = [
+/// Files that must not go with it: another project's, another account's, code, a person's own, and
+/// the queue of reply checks that Yoke now deletes.
+const OTHERS: [&str; 8] = [
     "data/threads/p-2.jsonl",
     "data/library/p-2/items.json",
     "data/memory-accounts/acct-2/memory/p-1.json",
@@ -86,6 +84,7 @@ const OTHERS: [&str; 7] = [
     "data/dm/p-2/bo.jsonl",
     "yoke/outbox/p-2/a.md",
     "code/src/main.rs",
+    "data/reply-review-pending/p-1/a.json",
 ];
 
 fn roots(dir: &Path) -> [PathBuf; 3] {
