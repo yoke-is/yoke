@@ -1,6 +1,7 @@
 // The camera bubble of one screen video: over the recorded area from before the first frame until
 // the recording ends. The recorded area stays put on the screen, so the bubble moves in the page
 // when the window moves.
+import type { RecordingOutline } from "./recordingOutline";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { h } from "../dom";
 import { CAMERA_DENIED, type CameraBubble, cameraToggle, showCameraBubble } from "./cameraBubble";
@@ -27,7 +28,7 @@ export interface RecordingCamera {
   /** Settles once the camera shows or won't, so the video doesn't open on an empty bubble. */
   ready: Promise<void>;
   /** The recording started with the page's top left at `from` on the screen: keep the bubble in
-   *  its area as the window moves. */
+   *  its area as the window moves, and the outline around it. */
   follow(from: Point): Promise<void>;
   /** Stop was pressed or the video ended: from here the camera can only go off. */
   lock(): void;
@@ -35,7 +36,7 @@ export interface RecordingCamera {
   close(): void;
 }
 
-export function recordingCamera(area: Area): RecordingCamera {
+export function recordingCamera(area: Area, outline: RecordingOutline): RecordingCamera {
   let bubble: CameraBubble | null = null;
   let at = area;
   let closed = false;
@@ -63,12 +64,17 @@ export function recordingCamera(area: Area): RecordingCamera {
     ready: show(),
     async follow(from) {
       let asked = 0;
-      const moved = async () => {
+      const find = async () => {
         const mine = ++asked;
         const now = await pageAt();
         if (!now || closed || mine !== asked) return;
         at = { ...area, left: area.left + from.x - now.x, top: area.top + from.y - now.y };
         bubble?.place(at);
+        outline.place(at);
+      };
+      const moved = () => {
+        outline.moving();
+        return find();
       };
       // A resize from the top or left edge moves the page too, with no move event.
       window.addEventListener("resize", moved);
@@ -81,7 +87,7 @@ export function recordingCamera(area: Area): RecordingCamera {
         off = await getCurrentWindow().onMoved(moved);
         if (closed) off();
         // It may have moved while the recording started.
-        else await moved();
+        else await find();
       } catch {
         /* without move events the bubble stays where it is in the window */
       }

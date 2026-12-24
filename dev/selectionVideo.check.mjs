@@ -1,23 +1,64 @@
-// python3 scripts/check-ui.py -- node dev/selectionVideo.check.mjs OUT_DIR
+// python3 scripts/check-ui.py -- node dev/selectionVideo.check.mjs OUT_DIR   (ENGINE=webkit for WebKit)
 // A dragged selection's Video button closes the viewer and records that area: a bar with the
 // time and Stop shows while it records, and Stop ends it with the saved file and Show in Finder.
+// While it records a line surrounds the area, outside it, since what is inside is in the video.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 
 const out = process.argv[2] ?? ".";
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : "";
 mkdirSync(out, { recursive: true });
 const url = new URL(process.env.YOKE_MOCK_URL);
 url.searchParams.set("update", "none");
-const browser = await chromium.launch({ headless: true });
+const browser = await (process.env.ENGINE === "webkit" ? webkit : chromium).launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1024, height: 900 }, deviceScaleFactor: 2 });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.recorded = [];
+    // No camera here: headless WebKit would leave the request unanswered.
+    MediaDevices.prototype.getUserMedia = async () => { throw new DOMException("", "NotAllowedError"); };
+    let internals;
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      get: () => internals,
+      set(v) {
+        internals = v;
+        let invoke = v.invoke;
+        Object.defineProperty(v, "invoke", {
+          configurable: true,
+          get: () => (cmd, args, ...rest) => {
+            if (cmd === "screen_video_start") window.recorded.push(args.rect);
+            return invoke(cmd, args, ...rest);
+          },
+          set: (next) => { invoke = next; },
+        });
+      },
+    });
+  });
+  const outline = page.locator(".recording-outline");
+  // The line is 2 px wide and starts 1 px clear of what the Mac is told to record.
+  const surrounds = async () => {
+    const rect = await page.evaluate(() => window.recorded.at(-1));
+    assert(rect, "the recording's area was seen");
+    const box = await outline.boundingBox();
+    const near = (a, b, what) => assert(Math.abs(a - b) < 0.1, `${what}: ${a}, not ${b}`);
+    near(box.x, rect.left - 3, "left");
+    near(box.y, rect.top - 3, "top");
+    near(box.x + box.width, rect.right + 3, "right");
+    near(box.y + box.height, rect.bottom + 3, "bottom");
+    assert.deepEqual(await outline.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return [s.borderTopWidth, s.borderLeftWidth, s.backgroundColor, s.boxShadow, s.pointerEvents];
+    }), ["2px", "2px", "rgba(0, 0, 0, 0)", "none", "none"]);
+    return box;
+  };
   await page.goto(url.href);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   const target = page.getByRole("img", { name: "Yoke", exact: true });
+  await target.waitFor();
   const { x, y, width, height } = await target.boundingBox();
   await page.mouse.move(x + 2, y + 2);
   await page.mouse.down();
@@ -38,14 +79,34 @@ try {
   await bar.getByText("Yoke couldn't use the camera.", { exact: false }).waitFor();
   assert.equal(await page.locator(".camera-bubble").count(), 0);
   assert.match(await bar.locator(".screen-video-time").textContent(), /^0:0\d of 3:00$/);
+  await surrounds();
   await page.screenshot({ path: `${out}/selection-video-recording${tag}.png` });
 
   await bar.getByRole("button", { name: "Stop", exact: true }).click();
+  await outline.waitFor({ state: "detached" });
   await bar.getByRole("button", { name: "Show in Finder", exact: true }).waitFor();
   assert.match(await bar.textContent(), /Video saved: Yoke-video-\d+\.mp4/);
   await bar.screenshot({ path: `${out}/selection-video-saved${tag}.png` });
   await bar.getByRole("button", { name: "Close", exact: true }).click();
   await bar.waitFor({ state: "detached" });
+
+  // Part of the window, then all of it: every side of the line stays in view, in both themes.
+  for (const colorScheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme });
+    for (const [name, rect] of [["part", { left: 300, top: 120, right: 900, bottom: 620 }], ["whole", { left: 0, top: 0, right: 1024, bottom: 900 }]]) {
+      await page.evaluate(async (rect) => {
+        const { startSelectionVideo } = await import("/src/components/selectionVideo.ts");
+        await startSelectionVideo((cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args), rect, () => {});
+      }, rect);
+      const box = await surrounds();
+      assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= 1024 && box.y + box.height <= 900, `${name}: all in view`);
+      await page.screenshot({ path: `${out}/selection-video-${name}-${colorScheme}${tag}.png` });
+      await bar.getByRole("button", { name: "Stop", exact: true }).click();
+      await outline.waitFor({ state: "detached" });
+      await bar.getByRole("button", { name: "Close", exact: true }).click();
+      await bar.waitFor({ state: "detached" });
+    }
+  }
   assert.deepEqual(errors, []);
   console.log(`Screenshots in ${out}`);
 } finally {

@@ -1,0 +1,3 @@
+/* Over the app and its scrims, under the camera bubble and the bar with Stop. */
+.recording-outline { position: fixed; z-index: 10000; box-sizing: border-box; border: 2px solid var(--danger); pointer-events: none; }
+.recording-outline[hidden] { display: none; }
