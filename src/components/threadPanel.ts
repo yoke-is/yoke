@@ -50,7 +50,10 @@ function close() {
   dropThread();
   render();
   // Back to the line that opened it.
-  if (root) document.querySelector<HTMLElement>(`.thread [data-focus-key="${CSS.escape(`thread:${root}`)}"]`)?.focus({ preventScroll: true });
+  if (!root) return;
+  const line = document.querySelector<HTMLElement>(`.thread [data-focus-key="${CSS.escape(`thread:${root}`)}"]`)
+    ?? document.querySelector<HTMLElement>(`.thread [data-focus-key^="${CSS.escape(`more:${root}`)}"]`);
+  line?.focus({ preventScroll: true });
 }
 
 function make(key: string, beside: string): Drawn {
@@ -121,7 +124,8 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     }
     const fold = el.closest<HTMLDetailsElement>(".chat-fold");
     if (fold) fold.open = true;
-    el.scrollIntoView({ block: "center" });
+    // One taller than the list shows from its start.
+    el.scrollIntoView({ block: el.offsetHeight > d.list.clientHeight ? "start" : "center" });
     el.classList.add("shown");
     setTimeout(() => el.classList.remove("shown"), SHOWN_MS);
   });

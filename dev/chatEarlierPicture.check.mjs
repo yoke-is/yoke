@@ -69,7 +69,7 @@ async function run(engine) {
     }, [ID]);
     console.log(`${name}: ${JSON.stringify(r)}`);
     assert.ok(r.more > 50, `${name}: earlier messages were drawn (${r.more})`);
-    assert.ok(r.below > 0 && r.seen.includes('stand-in 200px') && r.seen.includes('picture 200px'), `${name}: the picture came below the message being read`);
+    assert.ok(r.below > 0 && r.seen.includes('stand-in 104px') && r.seen.includes('picture 104px'), `${name}: the picture came below the message being read`);
     assert.ok(r.worst <= 1, `${name}: the message being read moved ${r.worst.toFixed(1)}px`);
     assert.deepEqual(errors, [], `${name}: no page errors`);
   } finally {

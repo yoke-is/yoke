@@ -683,7 +683,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .msg.me { display: flex; justify-content: flex-end; }
 .msg.me .bubble, .msg.them .bubble { background: #f4f3ef; border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
-.bubble > :last-child, .bubble > :has(+ .copy) { margin-bottom: 0; }
+.bubble > :last-child, .bubble > :has(+ .copy), .bubble .clamp-words > :last-child { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
 /* Other people speak loudest: a 34 px face, their name in bold and their words a size up. */
 :is(.thread, .thread-list) .msg.them > .who { align-items: center; gap: 10px; }
@@ -769,6 +769,25 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .msg .message-reply::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--reply-icon) center / contain no-repeat; mask: var(--reply-icon) center / contain no-repeat; }
 .secret-link-button::before { content: ""; display: block; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--secret-link-icon) center / contain no-repeat; mask: var(--secret-link-icon) center / contain no-repeat; }
 .msg .reply-body { display: contents; }
+/* A tall message in the channel shows about eight lines, a fade and Read more; its thread shows it whole. */
+.clamp-more { display: none; }
+.thread .clamp { --tall: 176px; --fade: 64px; --room: 28px; --behind: var(--white); max-height: calc(var(--tall) + var(--room)); overflow-y: clip; padding-top: var(--room); margin-top: calc(-1 * var(--room)); pointer-events: none; box-sizing: border-box; }
+/* `--room` keeps what opens above the first line, such as a code block's Copy hint. */
+.thread .clamp-body { position: relative; pointer-events: auto; }
+.thread .bubble .clamp { --behind: #f4f3ef; }
+/* Else its line goes by the last words, cut off or not, and leaves room for them. */
+.thread .msg.them .bubble:has(> .clamp) { vertical-align: top; }
+.thread .msg.shown:not(.me) .clamp { --behind: #fff4db; }
+.thread .msg.shown.them .bubble .clamp { --behind: #f4f3ef; }
+/* As tall as the fade when the words are taller than `--tall`, else nothing. */
+.thread .clamp-more { display: block; position: absolute; left: 0; right: 0; top: calc(var(--tall) - var(--fade)); height: clamp(0px, (100% - var(--tall)) * 999, var(--fade)); container: clamp-more / size; background: linear-gradient(transparent, var(--behind) 65%); pointer-events: none; }
+.thread .clamp-more > button { position: absolute; left: 0; bottom: 0; padding: 0; white-space: nowrap; pointer-events: auto; }
+@container clamp-more (max-height: 1px) { .thread .clamp-more > button { display: none; } }
+/* A picture is made to fit rather than cut across. */
+.thread .clamp .message-image img { max-height: 104px; }
+/* Read aloud, or reached by the keyboard, the words show whole. */
+.thread .msg:has(> .who .listen-button.on) .clamp, .thread .clamp:has(.clamp-words :focus-visible) { max-height: none; overflow-y: visible; }
+.thread .msg:has(> .who .listen-button.on) .clamp-more, .thread .clamp:has(.clamp-words :focus-visible) .clamp-more { display: none; }
 .msg .listen-button { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .listen-button::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--listen-icon) center / contain no-repeat; mask: var(--listen-icon) center / contain no-repeat; }
 .msg .listen-button.on::before { -webkit-mask-image: var(--listen-stop-icon); mask-image: var(--listen-stop-icon); }

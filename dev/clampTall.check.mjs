@@ -1,0 +1,131 @@
+// python3 scripts/check-ui.py --timeout 240 -- node dev/clampTall.check.mjs [OUT_DIR]
+// A tall message in the channel shows about eight lines, a fade and Read more, which opens the whole
+// message in its thread. Short ones, one picture and an open question show whole. Chromium and WebKit.
+import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+import { chromium, webkit } from 'playwright-core';
+
+assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
+const out = process.argv[2];
+const tag = process.env.SHOT_TAG ?? 'after';
+if (out) mkdirSync(out, { recursive: true });
+const ID = '01SEEDLOCAL';
+const now = Date.now() - 3_600_000;
+const lines = (n, what) => Array.from({ length: n }, (_, i) => `${what} ${i + 1}.`).join('\n');
+const svgPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const post = (id, min, text) => ({ type: 'posted', id, at: now + min * 60_000, file: `${id}.md`, text });
+const ask = (id, min, text, more = {}) => ({ type: 'sent', id, at: now + min * 60_000, to: ID, label: 'Concierge', text, ...more });
+const sam = { role: 'guest', id: 'm1', name: 'Sam Lee' };
+const events = [
+  post('eight', 0, lines(7, 'A short update, line')),
+  post('long', 1, `${lines(20, 'What changed in the release, point')}\n\nThe very last words.`),
+  post('code', 2, `Here is the script:\n\n\`\`\`\n${lines(24, 'echo step')}\n\`\`\``),
+  post('picture', 3, `Here is the chart:\n\n![A chart](${svgPng})`),
+  post('mixed', 4, `${lines(4, 'Before the picture')}\n\n![A chart](${svgPng})\n\n${lines(4, 'After the picture')}`),
+  post('question', 5, `<!-- yoke:needs-answer -->\n${lines(14, 'Some background')}\n\nShould I ship it?`),
+  ask('mine', 6, lines(14, 'My long message')),
+  ask('theirs', 7, lines(14, 'Their long message'), { author: sam }),
+  ask('filed', 8, 'Look at this, please.\n\nAttached:\n- /tmp/yoke/shot.png'),
+  ask('last', 9, 'Thanks!'),
+];
+const TALL = ['long#0', 'code#0', 'mixed#0', 'mine', 'theirs'];
+const WHOLE = ['eight#0', 'picture#0', 'question#0', 'filed', 'last'];
+
+async function run(engine) {
+  const name = engine.name();
+  const browser = await engine.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const errors = [];
+    page.on('pageerror', (e) => { if (!/access control/.test(e.message)) errors.push(e.message); });
+    await page.addInitScript(([id, events, png]) => {
+      // A picture 600 x 400, as a screenshot is, drawn here to keep the fixture small.
+      const c = document.createElement('canvas');
+      c.width = 600; c.height = 400;
+      const g = c.getContext('2d');
+      g.fillStyle = '#3b82f6'; g.fillRect(0, 0, 600, 400);
+      g.fillStyle = '#fbbf24'; g.fillRect(60, 60, 200, 280);
+      localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events).replaceAll(png, c.toDataURL('image/png')));
+    }, [ID, events, svgPng]);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.evaluate(async (id) => { const app = await import('/src/app.ts'); app.select(id); await app.setView('chat'); }, ID);
+    const channel = page.locator('.thread');
+    const msg = (key) => channel.locator(`[data-msg="${key}"]`);
+    const more = (key) => msg(key).getByRole('button', { name: 'Read more' });
+    await msg('last').waitFor();
+    const shot = async (n) => { if (out) await page.screenshot({ path: `${out}/${n}-${name}-${tag}.png` }); };
+    await shot('end');
+    await msg('eight#0').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await shot('top');
+    await msg('mixed#0').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await shot('middle');
+
+    for (const key of TALL) {
+      assert.equal(await more(key).count(), 1, `${name}: ${key} offers Read more`);
+      const box = await msg(key).locator('.clamp').evaluate((el) => ({ shown: el.clientHeight - parseFloat(getComputedStyle(el).paddingTop), all: el.querySelector('.clamp-words').offsetHeight }));
+      assert.equal(box.shown, 176, `${name}: ${key} shows about eight lines`);
+      assert.ok(box.all > 176, `${name}: ${key} is taller`);
+    }
+    for (const key of WHOLE) assert.equal(await more(key).count(), 0, `${name}: ${key} has no Read more`);
+    const fits = (key) => msg(key).evaluate((el) => {
+      const words = el.querySelector('.clamp-words');
+      return !words || words.offsetHeight <= 176;
+    });
+    for (const key of WHOLE) assert.ok(await fits(key), `${name}: ${key} shows whole`);
+    // The end of the thread is its last message, not words cut off above it.
+    const spare = await channel.evaluate((el) => el.scrollHeight - Math.max(...[...el.querySelectorAll('.col > *')].map((n) => n.getBoundingClientRect().bottom)) + el.getBoundingClientRect().top - el.scrollTop);
+    assert.ok(spare < 80, `${name}: ${spare}px below the last message`);
+
+    const under = await msg('theirs').evaluate((el) => el.getBoundingClientRect().bottom - el.querySelector('.bubble').getBoundingClientRect().bottom);
+    assert.equal(await msg('filed').locator('.clamp .attach-strip').count(), 0, `${name}: attached files are never cut off`);
+    assert.ok(under < 12, `${name}: ${under}px left empty under a cut message`);
+    // Reached by the keyboard, or read aloud, the words show whole, so none is reached unseen.
+    const shown = (key) => msg(key).locator('.clamp').evaluate((el) => el.offsetHeight >= el.querySelector('.clamp-words').offsetHeight);
+    assert.equal(await shown('code#0'), false);
+    await msg('code#0').locator('.code-copy').first().focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await shown('code#0'), true, `${name}: a control in the words has the keyboard`);
+    await page.evaluate(() => document.activeElement.blur());
+    assert.equal(await shown('code#0'), false, `${name}: cut again once it leaves`);
+    await msg('long#0').locator('.listen-button').evaluate((el) => el.classList.add('on'));
+    assert.equal(await shown('long#0'), true, `${name}: whole while it is read aloud`);
+    await msg('long#0').locator('.listen-button').evaluate((el) => el.classList.remove('on'));
+    await more('long#0').click();
+    const panel = page.locator('.thread-panel');
+    const whole = panel.locator('[data-msg="long#0"]');
+    await whole.waitFor();
+    assert.equal(await whole.getByRole('button', { name: 'Read more' }).count(), 0, `${name}: the thread shows it whole`);
+    await page.waitForTimeout(300);
+    await shot('thread');
+    const at = await whole.evaluate((el) => {
+      const list = el.closest('.thread-list').getBoundingClientRect();
+      const words = [...el.querySelectorAll('p')].at(-1).getBoundingClientRect();
+      return { top: el.getBoundingClientRect().top - list.top, last: list.bottom - words.bottom };
+    });
+    assert.ok(at.top >= -1, `${name}: opened at its start (${at.top})`);
+    assert.ok(at.last >= 0, `${name}: its last words are on screen (${at.last})`);
+    assert.equal(await more('long#0').count(), 1, `${name}: the channel still cuts it`);
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'detached' });
+    await more('mine').click();
+    await panel.locator('[data-msg="mine"]').waitFor();
+    assert.match(await panel.locator('[data-msg="mine"]').innerText(), /My long message 14\./);
+    // By keyboard: Enter on Read more, and closing gives the focus back to it.
+    await panel.getByRole('button', { name: 'Close' }).first().click();
+    await panel.waitFor({ state: 'detached' });
+    await more('theirs').focus();
+    await page.keyboard.press('Enter');
+    await panel.locator('[data-msg="theirs"]').waitFor();
+    await panel.getByRole('button', { name: 'Close' }).first().click();
+    await panel.waitFor({ state: 'detached' });
+    assert.equal(await more('theirs').evaluate((el) => el === document.activeElement), true, `${name}: closing goes back to Read more`);
+    assert.deepEqual(errors, []);
+    console.log(`${name}: ok`);
+  } finally {
+    await browser.close();
+  }
+}
+for (const engine of [chromium, webkit]) await run(engine);
