@@ -229,6 +229,25 @@ describe("copy logs", () => {
     expect(on()).toContain("copy-logs-make-link");
   });
 
+  it("keeps focus on Delete link until the link is gone, then puts it on the log, where Enter does nothing", async () => {
+    saved = [LINK];
+    const mod = await copied();
+    const on = () => document.activeElement?.className ?? "";
+    await vi.waitFor(() => expect(find(mod, "button.copy-logs-link-delete")).not.toBeNull());
+    for (const answer of ["reject", "resolve"] as const) {
+      find(mod, "button.copy-logs-link-delete")!.focus();
+      (document.activeElement as HTMLElement).click();
+      expect(on()).toContain("copy-logs-link-delete");
+      pending.log_link_delete.at(-1)![answer](answer === "reject" ? "Couldn't reach yoke.is" : "deleted");
+      if (answer === "reject") {
+        await vi.waitFor(() => expect(text(mod)).toContain("Couldn't reach yoke.is"));
+        expect(on()).toContain("copy-logs-link-delete");
+      }
+    }
+    await vi.waitFor(() => expect(find(mod, "button.copy-logs-link-delete")).toBeNull());
+    expect(on()).toContain("copy-logs-text");
+  });
+
   it("signed out, asks to sign in and uploads nothing until then, once", async () => {
     person = false;
     const mod = await copied();

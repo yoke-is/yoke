@@ -261,7 +261,9 @@ function refocus(box: HTMLElement, was: string | null) {
   const [sel, url] = was.split("|");
   const scope = url ? [...box.querySelectorAll<HTMLElement>("[data-url]")].find((r) => r.dataset.url === url) : box;
   const el = scope?.querySelector<HTMLElement>(sel.toLowerCase().replace(/\.$/, ""));
-  const target = el && !(el as HTMLButtonElement).disabled ? el : box.querySelector<HTMLElement>("button:not(:disabled)");
+  // A deleted link takes its buttons with it: the log takes focus, since the X would close the dialog on Enter.
+  const gone = url && !scope ? box.querySelector<HTMLElement>("pre.copy-logs-text") : null;
+  const target = el && !(el as HTMLButtonElement).disabled ? el : (gone ?? box.querySelector<HTMLElement>("button:not(:disabled)"));
   target?.focus();
 }
 
