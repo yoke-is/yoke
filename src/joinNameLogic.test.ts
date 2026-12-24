@@ -58,6 +58,7 @@ describe("how someone with no name came in, for the project's creator", () => {
 
   it("gives only the day when the way in wasn't recorded", () => {
     expect(joinedLine({ at })).toBe("Joined on Dec 3");
+    expect(joinedLine({ by: "link", at: 0 }), "no day when the relay gave none").toBe("Joined by secret link");
     expect(joinedLine({ by: "domain", at })).toBe("Joined on Dec 3");
     expect(joinedLine({ by: "something new", at })).toBe("Joined on Dec 3");
   });

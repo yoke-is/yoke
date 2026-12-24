@@ -163,13 +163,13 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       if ((e as UiError).message === SIGNED_OUT) return null;
       throw e;
     }
-    type Info = { name?: string; given_name?: string; family_name?: string; email?: string };
+    type Info = { name?: string; preferred_username?: string; given_name?: string; family_name?: string; email?: string };
     let i: Info = {};
     try {
       const r = await reach(`${cfg.issuer}/oauth/userinfo`, { headers: { authorization: `Bearer ${token}` } });
       if (r.ok) {
         const value = await r.json();
-        if (value && typeof value === "object") for (const field of ["name", "given_name", "family_name", "email"] as const) {
+        if (value && typeof value === "object") for (const field of ["name", "preferred_username", "given_name", "family_name", "email"] as const) {
           if (typeof value[field] === "string") i[field] = value[field];
         }
       }
@@ -178,7 +178,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     if (epoch !== started) return null;
     const sub = claims(token)?.sub;
     if (typeof sub !== "string") throw fail("auth", "unreadable sign-in");
-    return (person = { user_id: sub, name, email: i.email ?? "", ...org(token) });
+    return (person = { user_id: sub, name, ...(i.preferred_username && { username: i.preferred_username }), email: i.email ?? "", ...org(token) });
   }
 
   /** Start a sign-in: the tab leaves for the relay's hosted page and comes back to the callback.

@@ -617,14 +617,21 @@ describe("opening a shared project with no name on the account", () => {
     });
     const { loadPerson } = await import("./signin");
     await loadPerson();
-    Object.assign(app.state, { role: "guest", joined: view({ room: "r" }) });
+    Object.assign(app.state, { role: "guest", joined: view({ room: "r" }), selected: "r" });
     return (await import("./guest")).askNameOnOpen;
   }
-  const opened = async (id: string) => (await import("./guest")).projectOpened(id);
+  /** Another project, then "r" again, each drawn. */
+  const openedAgain = (ask: () => Promise<void>) => {
+    app.state.selected = "other";
+    void ask();
+    app.state.selected = "r";
+    void ask();
+  };
 
   it("asks each time, and Not now leaves them in the project", async () => {
     const askNameOnOpen = await signIn(nameless);
-    void askNameOnOpen("r");
+    app.render.mockClear();
+    void askNameOnOpen();
     const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
     expect(dialog.querySelector("h2")!.textContent).toBe("Add your name");
     expect(dialog.textContent).toContain("can't tell who you are");
@@ -633,29 +640,33 @@ describe("opening a shared project with no name on the account", () => {
     await new Promise((r) => setTimeout(r));
     expect(document.querySelector("dialog.join-name")).toBeNull();
     expect(app.call.mock.calls.some(([cmd]) => cmd === "guest_leave")).toBe(false);
-    void opened("r");
+    // What waited for the ask, such as What's new, shows at this draw.
+    expect(app.render).toHaveBeenCalled();
+    openedAgain(askNameOnOpen);
     await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
   });
 
   it("asks about the project open at launch once what it waits on arrives, and once only until it is opened again", async () => {
     const askNameOnOpen = await signIn(nameless);
-    app.state.selected = "r";
-    // The room, the account or the project list arriving says so; whichever comes last asks.
-    window.dispatchEvent(new Event("yoke:ask-name"));
+    // Drawn before the joined project has been read, and again once it has.
+    app.state.joined = null;
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    app.state.joined = view({ room: "r" });
+    void askNameOnOpen();
     await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
     document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
     await new Promise((r) => setTimeout(r));
-    window.dispatchEvent(new Event("yoke:ask-name"));
-    void askNameOnOpen("r");
+    void askNameOnOpen();
     await new Promise((r) => setTimeout(r));
     expect(document.querySelector("dialog.join-name")).toBeNull();
-    void opened("r");
+    openedAgain(askNameOnOpen);
     await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
   });
 
   it("keeps the name they type on their account", async () => {
     const askNameOnOpen = await signIn(nameless);
-    const saved = askNameOnOpen("r");
+    const saved = askNameOnOpen();
     const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
     expect(dialog.querySelector(".join-name-save")!.textContent).toBe("Save");
     dialog.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam Rivera";
@@ -667,11 +678,12 @@ describe("opening a shared project with no name on the account", () => {
 
   it("asks nobody with a name, and nothing about a project shared with no one", async () => {
     let askNameOnOpen = await signIn({ ...nameless, name: "Sam" });
-    void askNameOnOpen("r");
+    void askNameOnOpen();
     expect(document.querySelector("dialog.join-name")).toBeNull();
     askNameOnOpen = await signIn(nameless);
     Object.assign(app.state, { role: "host", joined: null });
-    void askNameOnOpen("mine");
+    app.state.selected = "mine";
+    void askNameOnOpen();
     expect(document.querySelector("dialog.join-name")).toBeNull();
   });
 
@@ -679,25 +691,24 @@ describe("opening a shared project with no name on the account", () => {
     const askNameOnOpen = await signIn(nameless);
     const person = (id: string) => ({ id, name: "", photo: null, role: "owner", admitted: true, online: true });
     app.state.joined = view({ room: "r", server: { requests: {}, mine: true, people: [person("u1")] } });
-    void askNameOnOpen("r");
+    void askNameOnOpen();
     expect(document.querySelector("dialog.join-name")).toBeNull();
     app.state.joined = view({ room: "r", removed: true });
-    void askNameOnOpen("r");
+    void askNameOnOpen();
     expect(document.querySelector("dialog.join-name")).toBeNull();
     app.state.joined = view({ room: "r", server: { requests: {}, mine: true, people: [person("u1"), person("u2")] } });
-    void askNameOnOpen("r");
+    void askNameOnOpen();
     expect(document.querySelector("dialog.join-name")).not.toBeNull();
   });
 
-  it("waits for another dialog to close, and asks at the next chance", async () => {
+  it("waits for another dialog to close, though nothing is drawn then", async () => {
     const askNameOnOpen = await signIn(nameless);
     const other = document.body.appendChild(document.createElement("dialog"));
     other.showModal();
-    void askNameOnOpen("r");
+    void askNameOnOpen();
     expect(document.querySelectorAll("dialog").length).toBe(1);
     other.remove();
-    void askNameOnOpen("r");
-    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+    await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
   });
 
   it("asks over a dialog that leaves the window usable, such as a live page", async () => {
@@ -705,7 +716,7 @@ describe("opening a shared project with no name on the account", () => {
     const page = document.body.appendChild(document.createElement("dialog"));
     page.setAttribute("aria-modal", "false");
     page.show();
-    void askNameOnOpen("r");
+    void askNameOnOpen();
     expect(document.querySelector("dialog.join-name")).not.toBeNull();
   });
 });

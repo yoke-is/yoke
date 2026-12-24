@@ -23,7 +23,7 @@ import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
-import { ASK_NAME_EVENT, needsName, seenByOthers } from "./joinNameLogic";
+import { needsName, seenByOthers } from "./joinNameLogic";
 import { ALREADY_IN, askJoinName, askingName, type NameWords } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
@@ -56,8 +56,6 @@ export const canvasOf = (link: string) => fragmentField(link, "c", /^[0-9a-z][0-
  *  pause (D10). */
 export function becomeGuest(v: GuestView) {
   state.joined = v;
-  // Asking is optional: a failure here must not stop the join that called it.
-  void askNameOnOpen().catch((e) => console.warn("Yoke: asking for a name:", e));
   wasViewer = v.access === "viewer";
   void import("./canvas/live").then((m) => m.guestViewer(wasViewer));
   if (state.role === "host") return;
@@ -283,28 +281,27 @@ async function redeemNamed(invite: string): Promise<GuestView | null> {
   }
 }
 
-/** The project this open of it already asked about, so a later read of its room doesn't ask again. */
+/** The open project, once this open of it has asked. */
 let askedOn: string | null = null;
+/** Another look, while a dialog is in the way: some close without a redraw. */
+let askAgain: ReturnType<typeof setTimeout> | undefined;
 
-/** Someone whose account has no name opened project `id`, where others know them by it: ask for one,
- *  once each time they open it, and let them go on without it. Also called when what this depends on
- *  arrives (the room, the joined project, the account), since the project open at launch can come
- *  first; one that can't ask yet, behind another dialog or a join, asks at the next. */
-export async function askNameOnOpen(id: string | null = state.selected): Promise<void> {
+/** Someone whose account has no name has a project open where others know them by it: ask for one,
+ *  once each time they open it, and let them go on without it. Called after every draw, since what
+ *  it depends on (the room, the joined project, the account) can arrive after the project opens. */
+export async function askNameOnOpen(): Promise<void> {
+  const id = state.selected;
+  if (askedOn !== id) askedOn = null;
   const person = signedInPerson();
-  if (!id || askedOn === id || busy || askingName() || !person || !needsName(person)) return;
+  if (!id || askedOn || busy || askingName() || !person || !needsName(person)) return;
   if (!seenByOthers(state.joined, id, person.user_id)) return;
-  if (document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) return;
+  clearTimeout(askAgain);
+  if (document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) {
+    askAgain = setTimeout(() => void askNameOnOpen(), 500);
+    return;
+  }
   askedOn = id;
   await askForName(ALREADY_IN);
-}
-
-window.addEventListener(ASK_NAME_EVENT, () => void askNameOnOpen().catch((e) => console.warn("Yoke: asking for a name:", e)));
-
-/** The person opened project `id`: it may ask again. */
-export function projectOpened(id: string): Promise<void> {
-  askedOn = null;
-  return askNameOnOpen(id);
 }
 
 async function joinRoom(invite: string, joined: () => void, failed: (error: UiError) => void) {

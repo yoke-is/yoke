@@ -14,6 +14,15 @@ await mkdir(out, { recursive: true });
 const tag = process.env.SHOT_TAG ?? 'after';
 const browser = await chromium.launch({ headless: true });
 
+/** Leave the open project and open it again, each drawn, as opening another in between does. */
+const reopen = (page) => page.evaluate(async () => {
+  const { render, select, state } = await import('/src/app.ts');
+  const here = state.selected;
+  state.selected = null;
+  render();
+  select(here);
+});
+
 async function mock(flags, before) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
   if (before) await page.addInitScript(before);
@@ -57,10 +66,6 @@ try {
   // The guest: their only project is open at launch and asks once its room and their account are read.
   {
     const { page, errors, dialog } = await mock([['mode', 'guest']]);
-    const reopen = () => page.evaluate(async () => {
-      const { state } = await import('/src/app.ts');
-      void (await import('/src/guest.ts')).projectOpened(state.selected);
-    });
     await dialog.waitFor();
     assert.equal(await dialog.locator('h2').textContent(), 'Add your name');
     await dialog.screenshot({ path: `${out}/${tag}-asked.png` });
@@ -68,19 +73,19 @@ try {
     await dialog.waitFor({ state: 'detached' });
     await page.waitForTimeout(800);
     assert.equal(await dialog.count(), 0, 'asked once for this open');
-    await reopen();
+    await reopen(page);
     await dialog.waitFor();
     await dialog.locator('input[name=name]').fill('Dana Reyes');
     await dialog.getByRole('button', { name: 'Save' }).click();
     await dialog.waitFor({ state: 'detached' });
-    await reopen();
+    await reopen(page);
     await page.waitForTimeout(300);
     assert.equal(await dialog.count(), 0, 'not asked again once there is a name');
     assert.deepEqual(errors, []);
     await page.close();
   }
   // The first launch after an update brings What's new too: one shows at a time, whichever came first.
-  for (const how of ['X', 'Escape', 'outside']) {
+  for (const how of ['X', 'Escape', 'outside', 'a selection dragged out']) {
     const { page, errors, dialog } = await mock([['mode', 'guest'], ['updated', '1']], () => {
       window.both = 0;
       const look = () => {
@@ -99,18 +104,61 @@ try {
       await notes.waitFor();
     }
     // Opening the project again while What's new shows: the ask waits for it to close.
-    await page.evaluate(async () => {
-      const { state } = await import('/src/app.ts');
-      void (await import('/src/guest.ts')).projectOpened(state.selected);
-    });
+    await reopen(page);
     await page.waitForTimeout(300);
     assert.equal(await dialog.count(), 0, "the ask waits for What's new");
     if (how === 'X') await notes.getByRole('button', { name: 'Close', exact: true }).first().click();
     else if (how === 'Escape') await page.keyboard.press('Escape');
-    else await page.mouse.click(5, 855);
+    else if (how === 'outside') await page.mouse.click(5, 855);
+    else {
+      // The press on the words holds the redraw that takes the window away until it ends.
+      const words = await notes.locator('h2').boundingBox();
+      await page.mouse.move(words.x + 20, words.y + words.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(5, 855, { steps: 8 });
+      await page.mouse.up();
+    }
     await dialog.waitFor();
     assert.equal(await notes.count(), 0, how);
     assert.equal(await page.evaluate(() => window.both), 0, 'never both at once');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  // A Mac with projects of its own that joined one: asked when that one is opened, by its row.
+  {
+    const { page, errors, dialog } = await mock([['joined', '']]);
+    await page.waitForTimeout(800);
+    assert.equal(await dialog.count(), 0, 'not in a project of their own');
+    const go = (joined) => page.evaluate(async (joined) => {
+      const { select, state } = await import('/src/app.ts');
+      select(joined ? state.joined.room : state.projects.find((p) => p.id !== state.joined.room).id);
+    }, joined);
+    for (const time of ['first', 'second']) {
+      await go(true);
+      await dialog.waitFor();
+      await dialog.getByRole('button', { name: 'Not now' }).click();
+      await dialog.waitFor({ state: 'detached' });
+      await go(false);
+      await page.waitForTimeout(300);
+      assert.equal(await dialog.count(), 0, `${time}: not in their own`);
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  // Offline at launch, the account is read late; the command palette, open meanwhile, holds the ask.
+  {
+    const { page, errors, dialog } = await mock([['mode', 'guest'], ['signincheck', 'late']]);
+    await page.waitForTimeout(800);
+    assert.equal(await dialog.count(), 0, 'nobody is known to be signed in');
+    await page.keyboard.press('Meta+k');
+    const palette = page.locator('.command-palette');
+    await palette.waitFor();
+    await page.evaluate(() => { window.mockSignInReached = true; window.dispatchEvent(new Event('online')); });
+    await page.waitForTimeout(800);
+    assert.equal(await dialog.count(), 0, 'not over the command palette');
+    await page.keyboard.press('Escape');
+    await palette.waitFor({ state: 'detached' });
+    await dialog.waitFor();
     assert.deepEqual(errors, []);
     await page.close();
   }
@@ -119,21 +167,17 @@ try {
     const { page, errors, dialog } = await mock([['mode', 'guest']]);
     await dialog.waitFor();
     await dialog.getByRole('button', { name: 'Not now' }).click();
-    const reopen = () => page.evaluate(async () => {
-      const { state } = await import('/src/app.ts');
-      void (await import('/src/guest.ts')).projectOpened(state.selected);
-    });
     await page.evaluate(() => {
       const live = document.createElement('dialog');
       live.id = 'live';
       document.body.append(live);
       live.showModal();
     });
-    await reopen();
+    await reopen(page);
     await page.waitForTimeout(300);
     assert.equal(await dialog.count(), 0, 'not over a modal dialog');
     await page.evaluate(() => { const live = document.getElementById('live'); live.close(); live.show(); live.setAttribute('aria-modal', 'false'); });
-    await reopen();
+    await reopen(page);
     await dialog.waitFor();
     assert.deepEqual(errors, []);
   }

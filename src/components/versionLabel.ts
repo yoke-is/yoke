@@ -11,7 +11,6 @@ import { reviewAutonomyAfterUpdate } from "./autonomyReview";
 import { Check } from "lucide";
 import { icon } from "./icons";
 import { menuFocusKey } from "./menuFocus";
-import { ASK_NAME_EVENT } from "../joinNameLogic";
 import { askingName } from "./joinName";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
@@ -150,8 +149,6 @@ function closeWhatsNew() {
   closeDemo();
   updates.whatsNew = null;
   render();
-  // The ask for a missing name waits while this is open.
-  window.dispatchEvent(new Event(ASK_NAME_EVENT));
   void call("whats_new_seen", { version: shown.version }).catch(() => {});
 }
 

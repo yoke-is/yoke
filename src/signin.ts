@@ -5,7 +5,6 @@
 import { call, render, showNotice } from "./app";
 import { button, focusAgain, focusKeyed, h } from "./dom";
 import type { UiError } from "./logic";
-import { ASK_NAME_EVENT } from "./joinNameLogic";
 import { closeX } from "./components/closeX";
 import { modal } from "./components/modal";
 import { lostProjects, lostWith, readLost, type Lost } from "./components/lostProjects";
@@ -71,8 +70,6 @@ export function loadPerson(): Promise<void> {
   return (loading = (async () => {
     await readPerson();
     render();
-    // The project open at launch can be shared and wait on knowing who is signed in.
-    window.dispatchEvent(new Event(ASK_NAME_EVENT));
   })());
 }
 

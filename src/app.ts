@@ -5,7 +5,6 @@ import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
-import { ASK_NAME_EVENT } from "./joinNameLogic";
 import { ensureBeadIds, loadThreads } from "./chat";
 import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
@@ -319,8 +318,6 @@ export async function loadProjects() {
   state.preparingSwarms = false;
   state.loaded = true;
   render();
-  // The project open at launch is chosen here, not by `select`.
-  window.dispatchEvent(new Event(ASK_NAME_EVENT));
   void loadThreads(state.projects);
   if (state.selected) refreshProject(state.selected);
 }
@@ -366,7 +363,6 @@ export async function refreshProject(id: string, draw = true) {
 }
 
 export function select(id: string) {
-  const opened = state.selected !== id;
   state.selected = id;
   state.mode = { kind: "view" };
   state.notice = null;
@@ -377,7 +373,6 @@ export function select(id: string) {
   // After the draw: it holds the task list as empty until it's read, and a draw then would call
   // every answered ask not filed yet.
   ensureBeadIds(id);
-  if (opened) void import("./guest").then((g) => g.projectOpened(id)).catch((e) => console.warn("Yoke: asking for a name:", e));
 }
 
 export async function renameProject(id: string, name: string, subtitle: string, folder?: string) {

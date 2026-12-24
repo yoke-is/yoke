@@ -29,9 +29,11 @@ export interface Came {
 
 /** "Joined by email invite on Dec 3": what tells the project's creator who someone with no name is. */
 export function joinedLine(c: Came): string {
+  const how = c.by === "link" || c.by === "reusable" ? "by secret link " : c.by === "address" ? "by email invite " : c.by === "domain" && c.domain ? `through ${c.domain} ` : "";
+  // The relay didn't say when.
+  if (!c.at) return `Joined ${how}`.trim();
   const when = new Date(c.at);
   const day = when.toLocaleDateString([], { month: "short", day: "numeric", ...(when.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
-  const how = c.by === "link" || c.by === "reusable" ? "by secret link " : c.by === "address" ? "by email invite " : c.by === "domain" && c.domain ? `through ${c.domain} ` : "";
   return `Joined ${how}on ${day}`;
 }
 
@@ -54,7 +56,3 @@ export function seenByOthers(joined: JoinedView | null | undefined, id: string, 
   if (joined.removed || joined.deleted || joined.left_org || joined.not_let_in || joined.other_account) return false;
   return joined.server ? joined.server.people.some((p) => p.id !== me) : true;
 }
-
-/** Fired on `window` when something the ask for a name waits on arrives (the room, the account, the
- *  project list); `guest.ts` listens. An event, not an import, so the senders add no import cycle. */
-export const ASK_NAME_EVENT = "yoke:ask-name";

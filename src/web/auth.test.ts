@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { challenge, createWebAuth, SCOPES, type WebAuthEnv } from "./auth";
+import { needsName } from "../joinNameLogic";
 
 const cfg = { issuer: "https://clerk.test", clientId: "cid", relay: "https://relay.test", redirect: "https://app.test/oauth/callback" };
 
@@ -378,6 +379,15 @@ describe("auth_set_name", () => {
     await expect(s.auth.answer("auth_set_name", { expectedUser: "user_2", name: "Ana" })).rejects.toMatchObject({ kind: "account" });
     expect(s.c.fetch.mock.calls.some(([u]) => u === "https://relay.test/api/account")).toBe(false);
   });
+});
+
+it('carries the username, which others see when the account has no name', async () => {
+  const c = clerk();
+  const info = { sub: 'user_1', preferred_username: 'sam_r', email: 'sam@x.test' };
+  const s = setup({ fetch: (async (url, init) => String(url).endsWith('/oauth/userinfo') ? new Response(JSON.stringify(info)) : c.fetch(String(url), init)) as typeof fetch });
+  const person = await signIn(s);
+  expect(person).toMatchObject({ username: 'sam_r', email: 'sam@x.test' });
+  expect(needsName(person as { name: string; username?: string })).toBe(false);
 });
 
 it('keeps sign-in successful when userinfo cannot be read', async () => {

@@ -87,19 +87,6 @@ describe("what's new", () => {
     expect(whatsNewModal()).not.toBe(first);
   });
 
-  it("lets what waited for it ask once it has closed", async () => {
-    backend.whats_new = () => notes;
-    const { whatsNewModal } = await launch();
-    const open: boolean[] = [];
-    const heard = () => open.push(whatsNewModal() !== null);
-    window.addEventListener("yoke:ask-name", heard);
-    const x = whatsNewModal()!.querySelector<HTMLElement>("[aria-label=Close]")!;
-    expect(open).toEqual([]);
-    x.click();
-    window.removeEventListener("yoke:ask-name", heard);
-    expect(open).toEqual([false]);
-  });
-
   it("waits while the ask for a missing name is open, and Escape there leaves it unseen", async () => {
     backend.whats_new = () => notes;
     const { whatsNewModal, escapeWhatsNew } = await launch();
