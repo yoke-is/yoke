@@ -175,8 +175,10 @@ const KINDS_KEY = "yoke.board.kinds.";
 const FACETS_KEY = "yoke.board.facets.";
 /** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 /** How wide an open card's panel is before its properties sit beside its description: a panel at
- *  its usual half of a 1280 px window. */
+ *  its usual half of a 1280 px window. In a window shorter than this they would leave ARCI out of view,
+ *  so it keeps the narrow layout. */
 const WIDE_PANEL_PX = 620;
+const WIDE_WINDOW_HEIGHT_PX = 720;
 const PREVIEW_PX = 480;
 /** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
 const RANK_MENU_MAX = 320;
@@ -1638,7 +1640,7 @@ class Board {
     const side = drawer?.querySelector<HTMLElement>(".task-side");
     if (!drawer || !top || !state || !side) return drawer?.removeAttribute("data-wide");
     const place = () => {
-      const wide = drawer.clientWidth >= WIDE_PANEL_PX;
+      const wide = drawer.clientWidth >= WIDE_PANEL_PX && window.innerHeight >= WIDE_WINDOW_HEIGHT_PX;
       drawer.toggleAttribute("data-wide", wide);
       if (state.parentElement === (wide ? side : top)) return;
       const active = document.activeElement;
