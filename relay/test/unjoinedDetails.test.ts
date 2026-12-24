@@ -369,6 +369,30 @@ it("a member who connects once their account is deleted is taken out, and one wh
   s.ws.close();
 });
 
+it("a deleted member's other addresses are asked of the Clerk instance that knew them", async () => {
+  const p = await team();
+  const ann = await onTeam("ann");
+  await p.join(ann, "viewer");
+  await sql(p, "UPDATE people SET addresses = '[]', issuer = 'https://next.clerk.test' WHERE id = ?", ann.user);
+  expect((await p.invite("ann@work.test")).status).toBe(201);
+  await directory(ann).markDeleted();
+  await runInDurableObject(directory(ann), (_, ctx) => ctx.storage.put("account_deleted", true));
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (!String(input instanceof Request ? input.url : input).includes(`/v1/users/${ann.user}`)) return answer(input, init);
+    if (new Headers(init?.headers).get("authorization") !== "Bearer sk_test_next_fake") return new Response(null, { status: 404 });
+    return Response.json({ id: ann.user, first_name: "Ann", primary_email_address_id: "w", email_addresses: [{ id: "w", email_address: "ann@work.test", verification: { status: "verified", strategy: "email_code" } }] });
+  });
+  await runInDurableObject(p.stub, async (room) => {
+    const it = room as unknown as { env: typeof env; listFor(user: string): Promise<boolean> };
+    const was = it.env;
+    it.env = { ...was, CLERK_ALT_ISSUER: "https://next.clerk.test", CLERK_ALT_AUDIENCE: "yoke-next", CLERK_ALT_SECRET_KEY: "sk_test_next_fake", CLERK_ALT_JWT_KEY: "unused" } as typeof env;
+    expect(await it.listFor(ann.user)).toBe(false);
+    it.env = was;
+  });
+  expect(await sql(p, "SELECT address FROM address_invites")).toEqual([]);
+});
+
 it("two asks at once are each told whether their own was taken", async () => {
   const p = await team();
   const ann = await onTeam("ann");
