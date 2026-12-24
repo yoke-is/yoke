@@ -11684,7 +11684,7 @@ pub(crate) mod tests {
     }
 
     /// A host message `id` saying `text`, as the thread records it.
-    fn said(id: &str, text: &str) -> Event {
+    pub(crate) fn said(id: &str, text: &str) -> Event {
         Event::Sent {
             source: None,
             id: id.into(),
@@ -11703,7 +11703,7 @@ pub(crate) mod tests {
 
     /// A host on a relay that carries private channels, with Sam (`m1`, the guest here) and Bo
     /// (`m2`) let in, and a private channel for `people`.
-    fn private_channel(d: &Path, people: &[&str]) -> (HostRoom, GuestRoom, String) {
+    pub(crate) fn private_channel(d: &Path, people: &[&str]) -> (HostRoom, GuestRoom, String) {
         let (mut h, mut g) = pair(d);
         let sous = FakeSous::default();
         h.on_frame(
@@ -11730,7 +11730,7 @@ pub(crate) mod tests {
     }
 
     /// What the relay delivers to `member` of the host's `frames`: a routed one only to them.
-    fn delivered_to(frames: Vec<Frame>, member: &str, seq: &mut u64) -> Vec<Frame> {
+    pub(crate) fn delivered_to(frames: Vec<Frame>, member: &str, seq: &mut u64) -> Vec<Frame> {
         let mine = (frames.into_iter())
             .filter(|f| f.to.as_deref().is_none_or(|to| to == member))
             .collect();
@@ -11788,6 +11788,32 @@ pub(crate) mod tests {
         assert!(g.j.channel_keys.is_empty());
         assert_eq!(g.j.last_seq, seq, "passed over, not waited on");
         assert_eq!(g.problem, None);
+    }
+
+    #[test]
+    fn what_an_agent_posts_in_a_private_channel_reaches_only_its_people() {
+        for (people, read) in [(["m2"], 0), (["m1"], 1)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &people);
+            crate::channels::place(&d.path().join("host"), "P", "p1", &plans).unwrap();
+            let out = h.broadcast(&[Event::Posted {
+                id: "p1".into(),
+                at: 1,
+                file: "a.md".into(),
+                text: "the launch slips a week".into(),
+                by_concierge: true,
+            }]);
+            assert!(
+                !out.iter().any(|f| f.kind == "event"),
+                "never as everyone's"
+            );
+            for f in delivered_to(out, "m1", &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            let posts = g.thread().into_iter();
+            let posts = posts.filter(|e| matches!(e, Event::Posted { .. }));
+            assert_eq!(posts.count(), read, "{people:?}");
+        }
     }
 
     /// The names of the channels `g`'s window lists.

@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
-import { jsonWithin } from "./body";
+import { bytesExactly, jsonWithin } from "./body";
 import {
   DEVICE_CHAIN_TABLE, EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, chainRows, declineRevocation, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch,
   readChainRows, readEpochs, readKeyRows, writeChainRows, writeKeyRows,
@@ -15,6 +15,7 @@ import { domainAt, invitedAt } from "./projects";
 import { DOMAINS_MAX, sharingDomain } from "./emailDomain";
 import { webAppForRelay } from "./join";
 import { changeStream, createStream, endAllStreams, endStream, listStreams, type StreamAnswer } from "./streams";
+import { VIDEO_LINKS_TABLE, VIDEO_MAX, VideoLinks, chunkCount, chunkSize } from "./videoLinks";
 export { cleanName };
 import {
   LINK_ORIGINS,
@@ -217,6 +218,8 @@ interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
   DEPLOY_LOGIN_ORIGIN?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
   ROOMS: DurableObjectNamespace<Room>;
+  /** Where video links' sealed chunks are kept. Without it no video link can be made. */
+  VIDEOS?: R2Bucket;
 }
 
 /** Invites to an address, one each, until someone Clerk says owns it joins. No link lets anyone use one. */
@@ -310,6 +313,13 @@ export class Room extends DurableObject<RoomEnv> {
   private deleting?: Promise<void>;
   /** How many deletions have started, failed ones too. */
   private deletions = 0;
+  private videos = new VideoLinks(
+    this.ctx.storage.sql,
+    this.env.VIDEOS,
+    () => this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)),
+    () => this.meta("kind") === "project",
+    this.ctx.id.toString(),
+  );
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -348,6 +358,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.has("SELECT level FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN level TEXT");
     if (!this.has("SELECT full_sealed FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN full_sealed TEXT");
     if (!this.has("SELECT half FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN half TEXT");
+    this.sql.exec(VIDEO_LINKS_TABLE);
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
@@ -474,6 +485,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
       ${ITEM_SHARES_TABLE};
+      ${VIDEO_LINKS_TABLE};
       ${JOIN_REQUESTS_TABLE};
       ${ROOM_KEYS_TABLE};
       ${EPOCHS_TABLE};
@@ -578,12 +590,14 @@ export class Room extends DurableObject<RoomEnv> {
     if (ended) await this.schedule();
   }
 
-  /** Account deletion: every item `owner` shared from this room stops being readable, and none can
-   *  be shared again, as their access token may outlive the account. */
+  /** Account deletion: every item and video `owner` shared from this room stops being readable, and none
+   *  can be shared again, as their access token may outlive the account. Throws while a video's chunks
+   *  are still to delete, so the deletion is tried again; the alarm keeps at it meanwhile. */
   async closeItemShares(owner: string): Promise<void> {
     if (this.meta("owner") !== owner) return;
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL, full_sealed = NULL, half = NULL");
+      this.videos.end(null);
       this.setMeta("shares_closed", "1");
       endAllStreams(this.sql);
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
@@ -596,6 +610,14 @@ export class Room extends DurableObject<RoomEnv> {
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).log) shut(ws, CLOSE_DELETED, "room deleted");
     }
+    if (!await this.endVideos()) throw new Error("some videos are still to delete");
+  }
+
+  /** Deletes the chunks of the video links ended here; false when some are left, for the alarm. */
+  private async endVideos(): Promise<boolean> {
+    const done = await this.videos.sweep(true);
+    if (!done) await this.schedule();
+    return done;
   }
 
   /** Whether the owner deleted their account; the first time this room sees it, its shared items close. */
@@ -700,18 +722,35 @@ export class Room extends DurableObject<RoomEnv> {
     ).toArray()[0];
   }
 
-  private async readItemShare(request: Request, id: string): Promise<Response> {
-    const share = this.itemShare(id);
-    if (!share?.sealed) return error("not_found", 404);
-    if (share.visibility === "anyone" && !request.headers.has("authorization")) return json({ sealed: share.sealed });
+  /** Whether this request may read a link that `visibility` says who can open now, null when it is
+   *  gone: anyone, or the host and admitted members, checked on every read. `still` asks again, for
+   *  a read that waits on something more before it answers. */
+  private async linkReader(request: Request, visibility: () => ShareVisibility | null | undefined): Promise<{ member: boolean; still: () => boolean } | Response> {
+    const anyone = { member: false, still: () => visibility() === "anyone" };
+    const before = visibility();
+    if (!before) return error("not_found", 404);
+    if (before === "anyone" && !request.headers.has("authorization")) return anyone;
     const actor = await this.shareActor(request, true);
-    // A host may revoke the item or remove this member while Clerk answers.
+    // A host may revoke the link or remove this member while Clerk answers.
     if (this.meta("kind") !== "project") return error("not_found", 404);
-    const current = this.itemShare(id);
-    if (!current?.sealed) return error("not_found", 404);
-    if (!(actor instanceof Response) && this.shareMember(actor)) return json({ sealed: current.sealed, member: true });
-    if (current.visibility === "anyone") return json({ sealed: current.sealed });
+    const current = visibility();
+    if (!current) return error("not_found", 404);
+    if (!(actor instanceof Response) && this.shareMember(actor)) {
+      return { member: true, still: () => anyone.still() || (!!visibility() && this.shareMember(actor)) };
+    }
+    if (current === "anyone") return anyone;
     return actor instanceof Response ? actor : error("not_member", 403);
+  }
+
+  private async readItemShare(request: Request, id: string): Promise<Response> {
+    const live = () => {
+      const share = this.itemShare(id);
+      return share?.sealed ? share : null;
+    };
+    const reader = await this.linkReader(request, () => live()?.visibility);
+    if (reader instanceof Response) return reader;
+    const share = live();
+    return share ? json({ sealed: share.sealed, ...(reader.member && { member: true }) }) : error("not_found", 404);
   }
 
   private async sharedItem(request: Request, id: string): Promise<Response> {
@@ -773,6 +812,104 @@ export class Room extends DurableObject<RoomEnv> {
       id, visibility, sealed, preview && JSON.stringify(preview), level,
     ).rowsWritten;
     return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
+  }
+
+  /** A video link: the host makes it, uploads its sealed chunks, changes who can open it and revokes
+   *  it; whoever may open it reads it once every chunk is here. The relay holds no key to any of it.
+   *  `part`: the chunk asked for, or `upload` for the chunks still missing. */
+  private async videoLink(request: Request, id: string, part: number | "upload" | null): Promise<Response> {
+    if (this.meta("kind") !== "project" || await this.ownerDeleted()) return error("not_found", 404);
+    const method = request.method;
+    const allowed = part === null ? ["GET", "POST", "PATCH", "DELETE"] : part === "upload" ? ["GET"] : ["GET", "PUT"];
+    if (!allowed.includes(method)) return error("method_not_allowed", 405);
+    // Without the bucket none can be made or read; one made before can still be revoked.
+    if (!this.env.VIDEOS && method !== "DELETE") return error("videos_unavailable", 503);
+    if (method === "GET" && part !== "upload") return this.readVideo(request, id, part);
+    const actor = await this.shareActor(request, false);
+    if (actor instanceof Response) return actor;
+    // Asked again after each await: the room may be deleted, or its host's account, meanwhile.
+    const closed = () => this.meta("kind") !== "project" || !!this.meta("shares_closed") || !!this.deleting;
+    if (method === "DELETE") {
+      if (closed()) return error("not_found", 404);
+      this.videos.end(id);
+      // It can't be read from here. A chunk the bucket won't delete now is tried again by the alarm.
+      await this.endVideos();
+      return new Response(null, { status: 204 });
+    }
+    if (typeof part === "number") {
+      const taking = () => {
+        const video = closed() ? undefined : this.videos.get(id);
+        return video && (video.state === "uploading" || video.state === "live") && part < chunkCount(video.bytes) ? video : null;
+      };
+      let video = taking();
+      // A chunk is written once: one sent again after a lost answer is already here.
+      if (video && video.have[part] !== "1") {
+        const sealed = await bytesExactly(request, chunkSize(video.bytes, part));
+        if (!sealed) return error("bad_chunk", 400);
+        video = taking();
+        if (video && video.have[part] !== "1") {
+          if (!await this.videos.put(id, part, sealed)) return error("not_found", 404);
+          await this.schedule();
+        }
+      }
+      return video ? new Response(null, { status: 204 }) : error("not_found", 404);
+    }
+    if (part === "upload") {
+      const video = closed() ? undefined : this.videos.get(id);
+      if (!video || (video.state !== "uploading" && video.state !== "live")) return error("not_found", 404);
+      return json({ missing: [...video.have].flatMap((held, n) => held === "1" ? [] : [n]) });
+    }
+    const read = await jsonWithin<{ visibility?: unknown; sealed?: unknown; bytes?: unknown }>(request);
+    if (read instanceof Response) return read;
+    if (closed()) return error("not_found", 404);
+    const body = read.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return error("bad_video", 400);
+    const { visibility, sealed, bytes } = body;
+    const fields = Object.keys(body).length;
+    if (!shareVisibility(visibility)) return error("bad_video", 400);
+    if (method === "PATCH") {
+      if (fields !== 1) return error("bad_video", 400);
+      const state = this.videos.get(id)?.state;
+      if (state !== "uploading" && state !== "live") return error("not_found", 404);
+      this.videos.setVisibility(id, visibility);
+      return new Response(null, { status: 204 });
+    }
+    if (fields !== 3 || !sealedItem(sealed) || !Number.isSafeInteger(bytes) || (bytes as number) < 1) return error("bad_video", 400);
+    if ((bytes as number) > VIDEO_MAX) return error("video_too_large", 413);
+    // Scheduled even when the directory doesn't answer: the alarm gives back what it may have claimed.
+    const made = await this.videos.create(id, visibility, sealed, bytes as number).finally(() => this.schedule());
+    if (made === "used") return error("share_id_used", 409);
+    if (made === "full") return error("video_quota", 403);
+    if (made === "ended") return error("not_found", 404);
+    return new Response(null, { status: 201 });
+  }
+
+  /** What the link's page shows (`part` null) or one sealed chunk, access checked on each. */
+  private async readVideo(request: Request, id: string, part: number | null): Promise<Response> {
+    const live = () => {
+      const video = this.videos.get(id);
+      return video?.state === "live" ? video : null;
+    };
+    const ask = () => this.linkReader(request, () => live()?.visibility);
+    const reader = await ask();
+    if (reader instanceof Response) return reader;
+    const video = live();
+    if (!video) return error("not_found", 404);
+    if (part === null) {
+      this.videos.opened(id);
+      return json({ sealed: video.sealed, bytes: video.bytes });
+    }
+    if (part >= chunkCount(video.bytes)) return error("not_found", 404);
+    const chunk = await this.videos.read(id, part);
+    if (!chunk) return error("not_found", 404);
+    // The link may have been narrowed or revoked, or this member removed, while the bucket answered:
+    // asked again, the page hears which, and offers a sign-in where one would help.
+    const now = reader.still() ? reader : await ask();
+    if (now instanceof Response) {
+      void chunk.body.cancel().catch(() => {});
+      return now;
+    }
+    return new Response(chunk.body, { headers: { "content-type": "application/octet-stream", "content-length": String(chunk.size) } });
   }
 
   /** The full copy of a link for anyone that hides sensitive data. Its key is made from the link's
@@ -964,6 +1101,14 @@ export class Room extends DurableObject<RoomEnv> {
         : sub === "/full" ? await this.fullCopy(request, id)
         : sub === "/reply" ? await this.shareReply(request, id)
         : await this.sharedItem(request, id);
+      response.headers.set("cache-control", "no-store");
+      return response;
+    }
+    if (pathname.startsWith("/videos/")) {
+      const [, id, sub, chunk] = /^\/videos\/([0-9a-f]{32})(\/upload|\/chunks\/(\d{1,3}))?$/.exec(pathname) ?? [];
+      const response = id
+        ? await this.videoLink(request, id, chunk ? Number(chunk) : sub ? "upload" : null)
+        : error("not_found", 404);
       response.headers.set("cache-control", "no-store");
       return response;
     }
@@ -1940,6 +2085,9 @@ export class Room extends DurableObject<RoomEnv> {
     const owner = this.meta("owner")!;
     const room = this.meta("room")!;
     const followers = this.nodeFollowers();
+    // First, while the room can still say which chunks are its: a failure here leaves it to be deleted again.
+    this.videos.end(null);
+    if (!await this.endVideos()) throw new Error("some videos are still to delete");
     // If this fails part way, the next call to the project puts the room back on its creator's list.
     this.sql.exec("DELETE FROM meta WHERE k = 'listed'");
     await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(room);
@@ -2199,7 +2347,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again, stored data to prune. */
   private async schedule() {
     const now = Date.now();
-    let next = this.exists() ? Math.min(this.cleanupDue(), this.openLog()?.due() ?? Infinity) : Infinity;
+    let next = this.exists() ? Math.min(this.cleanupDue(), this.videos.due(), this.openLog()?.due() ?? Infinity) : Infinity;
     for (const ws of this.ctx.getWebSockets()) {
       // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -2232,6 +2380,7 @@ export class Room extends DurableObject<RoomEnv> {
     // After the sockets, so a slow directory never holds them up; before anything below can throw,
     // as a retried alarm finds the invites already gone.
     await this.unnote(ranOut);
+    if (this.exists()) await this.videos.sweep();
     for (const [user, issuer] of recheck) {
       // Told to try again unless they are out: they may be let in with another sign-in.
       let end: [number, string] = [4004, "not a member"];
