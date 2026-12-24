@@ -797,19 +797,20 @@ impl Threads {
         })
     }
 
-    /// Whether a person's message kept for `cook` of `project`'s swarm ([`crate::waiting`]) still
-    /// waits for its answer, sent from this project or another that shares the swarm. The swarm
-    /// shows no ticket for one that joined another, so an agent it calls idle can hold one. Asked
-    /// after the swarm says the agent is idle: a message joins only a queued ticket, so none can
-    /// join after that. What is kept can outlast the wait, since only a poll clears it, so the
-    /// thread says whether it is over; so does its age, once Yoke no longer looks for a reply.
+    /// Whether a person's message kept for `cook` of `project`'s swarm ([`crate::waiting`]), or for
+    /// the agent it replaced, still waits for its answer, sent from this project or another that
+    /// shares the swarm. The swarm shows no ticket for one that joined another, so an agent it
+    /// calls idle can hold one. Asked after the swarm says the agent is idle: a message joins only
+    /// a queued ticket, so none can join after that. What is kept can outlast the wait, since only
+    /// a poll clears it, so the thread says whether it is over; so does its age, once Yoke no
+    /// longer looks for a reply.
     pub(crate) fn holds_message(
         &self,
         bridge: &KitchenBridge,
         project: &Project,
         cook: &str,
     ) -> bool {
-        let kept = match crate::waiting::for_agent(bridge.store().dir(), cook) {
+        let kept = match crate::waiting::all(bridge.store().dir()) {
             Ok(kept) => kept,
             Err(e) => {
                 // Every look at an idle agent comes here, so it is said once.
@@ -831,7 +832,13 @@ impl Threads {
             })
             .unwrap_or(true)
         };
-        (kept.iter()).any(|e| waits(e) && in_swarm_of(bridge, project, &e.project))
+        // Until it is sent again, one whose agent was replaced is kept under the old name.
+        let has = |e: &crate::waiting::Entry| {
+            let (store, ticket) = (bridge.store(), Some(e.ticket.as_str()));
+            crate::limit_move::replacement(store, &e.project, &e.agent, ticket, e.at)
+                .map_or(e.agent == cook, |agent| agent == cook)
+        };
+        (kept.iter()).any(|e| has(e) && waits(e) && in_swarm_of(bridge, project, &e.project))
     }
 
     /// Adds the note that message `m` isn't known to be picked up, for the person to act on.
@@ -3047,6 +3054,29 @@ pub(crate) mod tests {
         let calls = s.rig.calls();
         let notice = calls.last().unwrap().last().unwrap();
         assert!(notice.contains("to your cook eng-2"), "{notice}");
+    }
+
+    #[test]
+    fn a_replacement_holds_the_message_that_waited_for_the_agent_it_replaced() {
+        let s = Swarm::on(LOCAL);
+        sent_to_eng(&s);
+        let holds = |cook| s.threads.holds_message(&s.rig.bridge, &s.project, cook);
+        assert!(holds("eng") && !holds("eng-2"));
+        eng_moved(&s);
+        assert!(holds("eng-2") && !holds("eng"));
+        // Each message holds it until answered.
+        for (id, still) in [("m1", true), ("m2", false)] {
+            s.add(Event::Reply {
+                id: id.into(),
+                at: now_ms(),
+                file: format!("{id}.md"),
+                seq: None,
+                is_final: true,
+                from: None,
+                text: "Done".into(),
+            });
+            assert_eq!(holds("eng-2"), still, "{id}");
+        }
     }
 
     #[test]
