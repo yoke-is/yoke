@@ -162,7 +162,7 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
     const on = caret.pairs.find((s) => s.kind === f) ?? caret.spans.find((s) => s.kind === f);
     if (on) return asEdit(text, takeOff(text, { ...on, end: on.end - 1 }), sel);
   }
-  const spans = formatSpans(text);
+  const spans = caret?.pairs.length ? caret.spans : formatSpans(text);
   // Code shows its words as written: another format's markers would show there too.
   if (start === end && spans.some((s) => s.kind === "fence" && s.start <= start && start <= s.end)) return null;
   if (f !== "code" && spans.some((s) => s.kind === "code" && covers(inside(s), sel))) return null;

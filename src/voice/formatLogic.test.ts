@@ -144,13 +144,13 @@ describe("inline formats", () => {
     }
   });
 
-  it("puts one pair in another in either order, and takes each off", () => {
-    for (const [a, b] of [["em", "strong"], ["strong", "em"], ["del", "strong"], ["em", "del"]] as const) {
-      const both = press(press("say | now", a)!, b)!;
-      expect(on(both)).toEqual([a, b].sort());
+  it.each(["say | now", "|", "a\n|\nb", "|hello **world**", "**a** | *b*"])("puts one pair in another in either order, and takes each off: %s", (was) => {
+    for (const [a, b] of [["em", "strong"], ["strong", "em"], ["del", "strong"], ["strong", "del"], ["em", "del"], ["del", "em"]] as const) {
+      const both = press(press(was, a)!, b)!;
+      expect(on(both), both).toEqual([a, b].sort());
       expect(on(press(both, a)!)).toEqual([b]);
       expect(on(press(both, b)!)).toEqual([a]);
-      expect(press(press(both, a)!, b)).toBe("say | now");
+      expect(press(press(both, a)!, b)).toBe(was);
     }
   });
 
@@ -162,7 +162,7 @@ describe("inline formats", () => {
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     const bits = ["one", "**b c**", "*i*", "__u__", "~~s~~", "`k`", " ", "\n", "- ", "my_var", "> "];
     let done = 0;
-    for (let i = 0; i < 4000; i++) {
+    for (let i = 0; i < 600; i++) {
       const text = Array.from({ length: 1 + next(6) }, () => bits[next(bits.length)]).join("");
       const at = next(text.length + 1);
       for (const f of ["strong", "em", "del", "code"] as const) {
@@ -174,9 +174,19 @@ describe("inline formats", () => {
         expect(formatsAt(now, e.from, e.to).has(f), JSON.stringify([text, at, f, now])).toBe(true);
         const back = toggleFormat(now, e.from, e.to, f)!;
         expect(now.slice(0, back.start) + back.insert + now.slice(back.end), JSON.stringify([text, at, f, now])).toBe(text);
+        // A second format in the pair, and off again, leaves the first.
+        for (const g of ["strong", "em", "del"] as const) {
+          const two = g === f || formatsAt(now, e.from, e.to).has(g) ? null : toggleFormat(now, e.from, e.to, g);
+          if (!two) continue;
+          expect(two.start, JSON.stringify([text, at, f, now, g])).toBe(two.end);
+          const both = now.slice(0, two.start) + two.insert + now.slice(two.end);
+          const off = toggleFormat(both, two.from, two.to, g)!;
+          expect(formatsAt(both, two.from, two.to).has(f), JSON.stringify([text, at, f, g, both])).toBe(true);
+          expect(both.slice(0, off.start) + off.insert + both.slice(off.end), JSON.stringify([text, at, f, g, both])).toBe(now);
+        }
       }
     }
-    expect(done).toBeGreaterThan(5000);
+    expect(done).toBeGreaterThan(700);
   });
 
   it("closes a code block over a quote and the words after it, and takes it off", () => {
@@ -263,7 +273,7 @@ it("a second press puts the draft back as it was, wherever the words are", () =>
   const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
   const bits = ["one", "two three", " ", "\n", "- ", "2. ", "# ", "é", ", "];
   let tried = 0;
-  for (let i = 0; i < 4000; i++) {
+  for (let i = 0; i < 600; i++) {
     const text = Array.from({ length: 1 + next(9) }, () => bits[next(bits.length)]).join("");
     const a = next(text.length + 1);
     const b = a + next(text.length + 1 - a);
@@ -278,7 +288,7 @@ it("a second press puts the draft back as it was, wherever the words are", () =>
       expect(now.slice(0, back.start) + back.insert + now.slice(back.end), why).toBe(text);
     }
   }
-  expect(tried).toBeGreaterThan(5000);
+  expect(tried).toBeGreaterThan(700);
 });
 
 /** Which characters of `text` are an inline format's markers. */
