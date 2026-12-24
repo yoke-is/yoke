@@ -845,6 +845,18 @@ it("checks the pull request a step names, though nothing speaks of merging: a me
   await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual(["Open PR #901", ""]));
 });
 
+it("holds the lead's place as wide as the button that may follow", async () => {
+  const pending = () => new Promise(() => {});
+  for (const [note, wide] of [
+    ["Review PR #901 now.", "Open PR #901"],
+    ["Review PR #901 and say whether to merge it.", "Open PR #901"],
+    ["Approve merging PR #901.", "Approve merge #901"],
+  ]) {
+    await openWithPrs(note, pending);
+    expect(buttonNamed(await shown(), "Checking…")!.dataset.holds).toBe(wide);
+  }
+});
+
 it("an answer about a step's pull request that comes after another card opened doesn't touch that one", async () => {
   const answers: ((x: unknown) => void)[] = [];
   await openWithPrs("Review PR #901.", () => new Promise((r) => answers.push(r)));

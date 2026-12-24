@@ -456,7 +456,7 @@ async function openPr(projectId: string, pr: { repo: string | null; number: numb
 }
 
 /** Where a card that Approve doesn't settle sends the person. `wait` while that isn't known yet. */
-type Lead = { kind: "wait" } | { kind: "chat"; key?: string } | { kind: "pr"; repo: string | null; number: number } | { kind: "place" };
+type Lead = { kind: "wait"; number?: number } | { kind: "chat"; key?: string } | { kind: "pr"; repo: string | null; number: number } | { kind: "place" };
 
 function leadOf(source: CardSource, card: InboxCard | null): Lead {
   if (source.kind === "ask") return { kind: "place" };
@@ -481,7 +481,7 @@ function leadOf(source: CardSource, card: InboxCard | null): Lead {
   if (step?.kind === "message") return { kind: "chat", key: step.id };
   if (step?.kind !== "pr" || !reachable(id, step)) return { kind: "place" };
   const check = mergeCheckOf(card, step) ?? stepCheck;
-  if (check?.status === "checking") return { kind: "wait" };
+  if (check?.status === "checking") return { kind: "wait", number: step.number };
   return check?.status === "confirmed" && check.state !== "open" ? { kind: "place" } : step;
 }
 
@@ -537,7 +537,7 @@ export function inboxCardOverlay(): HTMLElement | null {
     const leads = !approveButton && !done;
     // Held in the lead's place until it is known, as wide as what may follow, so no button turns
     // into Approve under a press.
-    const waited = card?.approve ? (Array.isArray(merge) && merge.length === 1 ? `Approve merge #${merge[0].number}` : "Approve") : stepCheck ? `Open PR #${stepCheck.number}` : "";
+    const waited = card?.approve ? (Array.isArray(merge) && merge.length === 1 ? `Approve merge #${merge[0].number}` : "Approve") : lead.kind === "wait" && lead.number ? `Open PR #${lead.number}` : "";
     const step = !leads || inOtherCard(source) ? null
       : lead.kind === "wait" ? h("button", { type: "button", disabled: "", "data-holds": waited }, "Checking…")
       : lead.kind === "chat" ? button("Show in the chat", () => openChat(id, lead.key))
