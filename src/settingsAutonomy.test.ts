@@ -43,10 +43,10 @@ it("saves YOLO with deployment override, shows YOLO-ish and restores it on reloa
  expect(fresh.querySelector<HTMLInputElement>('input[aria-label="Automatic deploys"]')!.checked).toBe(false);
  expect(fresh.querySelector<HTMLInputElement>('input[aria-label="How autonomous should Yoke be?"]')!.style.getPropertyValue('--at')).toBe('1');
 });
-it("lets Owners' requests merge only at YOLO, on by default there, and keeps it off once turned off",async()=>{
+it("lets Admins' requests merge only at YOLO, on by default there, and keeps it off once turned off",async()=>{
  const f=fixture(),el=f.open();
  await vi.waitFor(()=>expect(el.querySelector('.autonomy-title')?.textContent).toBe('Teammate'));
- const box=(root:HTMLElement)=>root.querySelector<HTMLInputElement>('input[aria-label="Merge what Owners ask for without asking me"]')!;
+ const box=(root:HTMLElement)=>root.querySelector<HTMLInputElement>('input[aria-label="Merge what Admins ask for without asking me"]')!;
  const slider=el.querySelector<HTMLInputElement>('input[aria-label="How autonomous should Yoke be?"]')!;
  const save=async(n:number)=>{const before=f.call.mock.calls.filter(c=>c[0]==='set_risk_levels').length;el.querySelector<HTMLButtonElement>('.save-autonomy')!.click();await vi.waitFor(()=>expect(f.call.mock.calls.filter(c=>c[0]==='set_risk_levels').length).toBe(before+1));await vi.waitFor(()=>expect(slider.disabled).toBe(false));expect(slider.value).toBe(String(n))};
  expect([box(el).checked,box(el).disabled]).toEqual([false,true]);
@@ -56,7 +56,7 @@ it("lets Owners' requests merge only at YOLO, on by default there, and keeps it 
  expect(f.saved().owner_merges).toBeNull();
  expect(el.querySelector('.autonomy-title')?.textContent).toBe('YOLO');
  box(el).checked=false;box(el).dispatchEvent(new Event('change'));
- expect(el.querySelector('.autonomy-overrides')?.textContent).toContain('Merges Owners ask for: wait for you');
+ expect(el.querySelector('.autonomy-overrides')?.textContent).toContain('Merges Admins ask for: wait for you');
  await save(4);
  expect(f.saved().owner_merges).toBe(false);
  closeSettings();el.remove();const fresh=f.open();

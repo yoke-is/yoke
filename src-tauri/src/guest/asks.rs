@@ -533,7 +533,7 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
                 done.troubled = true;
             } else {
                 let why = if here {
-                    "the host's app ended it"
+                    "the owner's app ended it"
                 } else {
                     "the agent left the project"
                 };

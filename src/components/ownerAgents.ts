@@ -39,7 +39,7 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
   return h(
     "section",
     { class: "owner-agents-group" },
-    h("h2", {}, "Owners' agents"),
+    h("h2", {}, "Admins' agents"),
     h(
       "ul",
       { class: "owner-agents" },
@@ -76,8 +76,8 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
     actions = h(
       "span",
       { class: "owner-offer-actions" },
-      withContext(halt, controlContext(`Stop ${a.name}, ${a.owner || "an Owner"}'s agent, in ${p.name}`, p)),
-      withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p)),
+      withContext(halt, controlContext(`Stop ${a.name}, ${a.owner || "an Admin"}'s agent, in ${p.name}`, p)),
+      withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Admin"}'s agent, from ${p.name}`, p)),
     );
   }
   return h(

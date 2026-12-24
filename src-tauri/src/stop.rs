@@ -1166,6 +1166,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
     ("guest_answer_agent_ask", "answer a message for your agent"),
+    ("guest_channel_join", "join or leave a channel"),
     ("guest_hire", "add an agent"),
     ("guest_invite", "invite someone"),
     ("guest_join", "join a project"),
@@ -1202,6 +1203,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     // Renewing a link that ran out lets people in again.
     ("room_link_lasts", "invite someone"),
     ("room_move", "move a project's sharing"),
+    ("screen_video_prepare", "record a video"),
     ("screen_video_reveal", "show a video in Finder"),
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),

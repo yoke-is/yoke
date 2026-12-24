@@ -606,7 +606,7 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
     g.lock().unwrap().j.access = Collaborator;
     assert_eq!(
         add(Ok(None)).unwrap_err(),
-        "Only an Owner who has been let in can bring their own agents."
+        "Only an Admin who has been let in can bring their own agents."
     );
     g.lock().unwrap().j.access = Owner;
     assert!(!shown());
@@ -679,7 +679,7 @@ fn adding_an_agent_the_hosts_list_named_takes_this_macs_kind_and_needs_an_owner(
     let refused = g.offer("scout", &mine).unwrap_err();
     assert_eq!(
         refused,
-        "Only an Owner who has been let in can bring their own agents."
+        "Only an Admin who has been let in can bring their own agents."
     );
     assert!(!g.j.offers[0].chosen, "no longer an Owner");
     assert_eq!(log().lines().count(), lines);
@@ -843,7 +843,7 @@ fn only_someone_who_may_ask_reaches_the_agent_and_never_past_a_channel_its_perso
     t.h.refresh(&people(Owner, Collaborator)).unwrap();
     let refused = send(&mut t, "v2");
     assert!(
-        matches!(&refused, Ack::Refused { error } if error == "Wait for the host to let you in first."),
+        matches!(&refused, Ack::Refused { error } if error == "Wait for the owner to let you in first."),
         "{refused:?}"
     );
     t.h.admit("m2", &t.sous, &t.relay).1.unwrap();

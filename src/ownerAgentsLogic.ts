@@ -110,14 +110,14 @@ const unclaimed = (o: OwnerOffer) => o.chosen === false && (o.state === "approve
 export function offerLine(o: OwnerOffer): string {
   if (o.state === "approved" && unclaimed(o)) return "In this project, but it can't take messages until you add it from this Mac.";
   switch (o.state) {
-    case "asking": return "Offering it to the host…";
-    case "waiting": return "Waiting for the host's Approve";
+    case "asking": return "Offering it to the owner…";
+    case "waiting": return "Waiting for the owner's Approve";
     case "approved": return "In this project. Yoke can't see what it's doing yet.";
-    case "declined": return "The host declined it";
-    case "refused": return o.error?.trim() || "The host's Yoke didn't take it";
-    case "withdrawing": return "Withdrawing it: waiting for the host's Yoke to take it out";
+    case "declined": return "The owner declined it";
+    case "refused": return o.error?.trim() || "The owner's Yoke didn't take it";
+    case "withdrawing": return "Withdrawing it: waiting for the owner's Yoke to take it out";
     case "withdrawn": return "You withdrew it from this project";
-    case "removed": return "The host removed it from this project";
+    case "removed": return "The owner removed it from this project";
   }
 }
 
