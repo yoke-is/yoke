@@ -7168,13 +7168,10 @@ async fn room_delete(
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     let videos = Arc::clone(&shares.videos);
     on_rooms(r, move |r| {
-        let ended = r.delete(&room, &relay)?;
+        let ended = r.delete_with_videos(&room, &relay, &videos)?;
         for room in ended.rooms {
             // The relay deleted the room's streams with it; ending them here forgets their keys.
             end_streams(&streams, &stop, streams.end_in_room(&room));
-            if let Err(e) = videos.room_ended(&room) {
-                eprintln!("yoke: forgetting a deleted room's shared videos: {e}");
-            }
         }
         Ok(ended.still_shared)
     })

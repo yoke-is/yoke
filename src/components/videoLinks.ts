@@ -13,12 +13,13 @@ const lists = new Map<string, VideoLink[]>();
 /** Projects whose list couldn't be read; the next open of Share asks again. */
 const unread = new Set<string>();
 const reading = new Set<string>();
-/** Projects that changed while a read was under way: that read may have missed it. */
-const again = new Set<string>();
+/** Projects to read again after the read under way, which may have missed a change, and whether
+ *  to ask the server then too. */
+const again = new Map<string, boolean>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 async function read(id: string, check = false) {
-  if (reading.has(id)) return void again.add(id);
+  if (reading.has(id)) return void again.set(id, check || !!again.get(id));
   clearTimeout(timers.get(id));
   timers.delete(id);
   reading.add(id);
@@ -32,7 +33,8 @@ async function read(id: string, check = false) {
     reading.delete(id);
   }
   render();
-  if (again.delete(id)) void read(id);
+  const next = again.get(id);
+  if (again.delete(id)) void read(id, next);
 }
 
 const changed = (e: Event) => void read((e as CustomEvent<string>).detail);
@@ -41,7 +43,8 @@ const changed = (e: Event) => void read((e as CustomEvent<string>).detail);
  *  links still open. */
 export function openedVideoLinks(id: string): void {
   unread.delete(id);
-  void read(id).then(() => lists.get(id)?.some((l) => l.status === "live") ? read(id, true) : undefined);
+  void read(id);
+  void read(id, true);
 }
 
 /** How a shared video stands, in a few words. */

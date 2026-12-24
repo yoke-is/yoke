@@ -681,7 +681,7 @@ fn a_link_that_ran_out_is_no_longer_offered() {
 }
 
 #[test]
-fn opening_share_forgets_every_link_that_ran_out_and_asks_once_while_the_relay_is_away() {
+fn opening_share_forgets_every_link_that_ran_out_past_one_it_cant_ask_about() {
     let (dir, relay) = (tempfile::tempdir().unwrap(), Relay::new());
     let links = launch(dir.path());
     for name in ["1", "2"] {
@@ -694,18 +694,41 @@ fn opening_share_forgets_every_link_that_ran_out_and_asks_once_while_the_relay_i
     }
     let check = || links.check(PROJECT, None, &relay.base, &token(), &|| true);
     relay.rule(|_, _| Some(None));
-    let asked = relay.asked().len();
     assert!(check().is_err());
     assert_eq!(links.list(PROJECT).unwrap().len(), 2, "nothing was learned");
-    let after = relay.asked().split_off(asked);
-    let tries = after.iter().filter(|a| a.starts_with("GET"));
-    assert!(tries.count() <= 2, "one link asked about, retried at most");
     relay.plain();
+    // The first is on a server Yoke no longer uses.
+    let mut saved = links.load().unwrap();
+    saved[0].relay = "https://old.example".into();
+    links.save(&saved).unwrap();
     for held in relay.fake.lock().unwrap().links.values_mut() {
         held.ended = true;
     }
-    check().unwrap();
-    assert!(links.list(PROJECT).unwrap().is_empty());
+    assert!(check().is_err());
+    let left = links.load().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, saved[0].id);
+}
+
+#[test]
+fn a_link_revoked_since_the_look_began_keeps_its_record_until_the_relay_confirms() {
+    let (dir, relay) = (tempfile::tempdir().unwrap(), Relay::new());
+    let links = launch(dir.path());
+    let path = recorded(dir.path(), "1", &film(5));
+    share(&links, &relay, &path);
+    live(&links);
+    let seen = links.load().unwrap().remove(0);
+    // The relay ends it, but its answer is lost.
+    for held in relay.fake.lock().unwrap().links.values_mut() {
+        held.ended = true;
+    }
+    relay.rule(|_, _| Some(None));
+    assert!(links.revoke(PROJECT, &path, &relay.base, &token()).is_err());
+    relay.plain();
+    links
+        .check_one(&seen, &relay.base, &token(), &|| true)
+        .unwrap();
+    assert_eq!(only(&links).status, Status::Revoking);
 }
 
 #[test]

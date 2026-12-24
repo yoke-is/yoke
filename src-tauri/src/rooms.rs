@@ -854,6 +854,22 @@ impl Rooms {
         })
     }
 
+    /// [`Self::delete`], and forget the shared videos the relay deleted with each room.
+    pub fn delete_with_videos(
+        &self,
+        room: &str,
+        server: &str,
+        videos: &crate::video_links::VideoLinks,
+    ) -> Result<Ended, String> {
+        let ended = self.delete(room, server)?;
+        for room in &ended.rooms {
+            if let Err(e) = videos.room_ended(room) {
+                eprintln!("yoke: forgetting a deleted room's shared videos: {e}");
+            }
+        }
+        Ok(ended)
+    }
+
     /// Stop sharing through the host's room `room` on `server` for good (its guests are cut off
     /// and its links stop working), then forget it here: its project can open a new room. For a
     /// moved project, either of its rooms ends both, the old one first, so nothing still lets
@@ -4153,7 +4169,8 @@ mod tests {
             })
         };
         let saved = serde_json::json!([video("P", id), video("other", &id.replace('0', "9"))]);
-        std::fs::write(d.path().join("video-links.json"), saved.to_string()).unwrap();
+        let file = d.path().join("video-links.json");
+        std::fs::write(&file, saved.to_string()).unwrap();
         let shares = shares(d.path());
         r.close("P", false, &shares).unwrap();
         let asked: Vec<String> = requests.try_iter().collect();
@@ -4166,6 +4183,13 @@ mod tests {
         let (lines, _) = link_log(d.path());
         let revoked = lines.iter().find(|l| l["action"] == "video_revoke");
         assert_eq!(revoked.unwrap()["undo"], "share the video again");
+
+        // Deleted from Settings, the room takes its videos with it.
+        let ended = r.delete_with_videos(ROOM, &base, &shares.videos).unwrap();
+        assert_eq!(ended.rooms, [ROOM]);
+        let asked: Vec<String> = requests.try_iter().collect();
+        assert_eq!(asked, [format!("DELETE /api/rooms/{ROOM} HTTP/1.1")]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "[]");
     }
 
     #[test]

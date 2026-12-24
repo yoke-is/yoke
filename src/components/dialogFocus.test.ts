@@ -4,6 +4,8 @@ import { onRender, state } from "../app";
 import { button, focusKeyed } from "../dom";
 import { closeDialog, dialogOverlay, openDialog } from "./dialogs";
 
+const videos = vi.hoisted(() => ({ openedVideoLinks: vi.fn() }));
+vi.mock("./videoLinks", () => videos);
 vi.mock("../room", () => ({ prepareInvite: vi.fn(), roomFacts: () => document.createElement("div") }));
 
 /** Like the window's render: every redraw builds a new toolbar button, keyed so focus can find it again. */
@@ -33,6 +35,15 @@ it("gives focus back to the button that opened the dialog, though a redraw repla
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(document.activeElement).toBe(shown());
+});
+
+it("reads the project's shared videos again each time Share opens", () => {
+  videos.openedVideoLinks.mockClear();
+  for (const _ of [1, 2]) {
+    shown().click();
+    closeDialog();
+  }
+  expect(videos.openedVideoLinks.mock.calls).toEqual([["p"], ["p"]]);
 });
 
 it("leaves focus alone when what closed the dialog moved it on purpose", () => {

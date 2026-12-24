@@ -17,7 +17,7 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FILE: &str = "video-links.json";
 /// A video is sealed and sent in parts of this many of its bytes; the last holds what is left.
@@ -28,6 +28,8 @@ const MAX_TITLE: usize = 200;
 /// How long after a failed try the next one comes, doubling up to the longest.
 const FIRST_WAIT: u32 = 5;
 const LONGEST_WAIT: u32 = 600;
+/// How long a look at which links still open goes on to the next one.
+const CHECK_TIME: Duration = Duration::from_secs(10);
 
 const LOCAL_READ: &str = "Yoke couldn't read the video links saved on this Mac.";
 const LOCAL_WRITE: &str = "Yoke couldn't save the video link on this Mac.";
@@ -628,8 +630,9 @@ impl VideoLinks {
     }
 
     /// Ask the relay whether the links of `project`'s videos still open, or only that of the one at
-    /// `path`; one that ran out is forgotten. The first it can't ask about ends the look, so a
-    /// relay out of reach is waited for once.
+    /// `path`; one that ran out is forgotten. One it can't ask about doesn't keep it from the rest,
+    /// but the look takes no new one up once it has gone on for [`CHECK_TIME`], as with a relay out
+    /// of reach.
     pub fn check(
         &self,
         project: &str,
@@ -648,17 +651,37 @@ impl VideoLinks {
                 && l.state == State::Live
                 && video.as_ref().is_none_or(|v| *v == l.video)
         });
+        let started = Instant::now();
+        let mut first = Ok(());
         for link in asked {
-            // Not while a change to it is on its way; the change says what became of it.
-            let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
-            let api = link.api(base, token)?;
-            match api.missing_video_chunks(&link.id, may_send) {
-                Ok(_) => {}
-                Err(VideoError::Gone) => self.drop_record(&link)?,
-                Err(error) => return Err(words(error)),
+            if started.elapsed() > CHECK_TIME {
+                break;
             }
+            first = first.and(self.check_one(&link, base, token, may_send));
         }
-        Ok(())
+        first
+    }
+
+    fn check_one(
+        &self,
+        link: &Saved,
+        base: &str,
+        token: &Token,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        // Not while a change to it is on its way, and not once one revoked it: that is logged there.
+        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let live = (self.find(&link.project, &link.video, State::Live)?)
+            .is_some_and(|now| now.id == link.id);
+        if !live {
+            return Ok(());
+        }
+        let api = link.api(base, token)?;
+        match api.missing_video_chunks(&link.id, may_send) {
+            Ok(_) => Ok(()),
+            Err(VideoError::Gone) => self.drop_record(link),
+            Err(error) => Err(words(error)),
+        }
     }
 
     /// The relay deleted `room`, and every video link in it: forget them here, uploads too.

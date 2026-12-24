@@ -269,12 +269,12 @@ it("Share this Project reads again after a failed read, and drops a link that ha
   does.video_links = () => { throw { kind: "failed", message: "no" }; };
   openedVideoLinks("p");
   await settle();
-  expect(calls("video_links")).toHaveLength(1);
+  expect(calls("video_links")).toHaveLength(2);
   expect(videoLinkRows(p)).toBeNull();
   does.video_links = (a) => a.check ? [] : [video()];
   openedVideoLinks("p");
   await settle();
-  expect(calls("video_links").slice(1)).toEqual([{ id: "p" }, { id: "p", check: true }]);
+  expect(calls("video_links").slice(2)).toEqual([{ id: "p" }, { id: "p", check: true }]);
   expect(videoLinkRows(p)).toBeNull();
   app.render.mockReset();
 });
