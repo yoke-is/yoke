@@ -152,7 +152,7 @@ async function check(name, type, viewport, host, visitor) {
     assert.equal(await page.getByText('Hello from a browser').count(), 0);
     await fits(); await shot('3-channel');
 
-    await page.getByRole('button', { name: 'Board', exact: true }).first().click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     await page.getByText('Order the seeds').first().waitFor();
     await api(host, 'POST', `${p.at}/tasks`, { title: 'Water the lawn' });
     await page.getByText('Water the lawn').first().waitFor();

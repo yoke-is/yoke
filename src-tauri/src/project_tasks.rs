@@ -78,13 +78,23 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    /// Whether the server may have done what was asked all the same: no answer came, or none Yoke
-    /// could read.
+    /// Whether the server answered a write with something Yoke couldn't read, so it has settled
+    /// the write one way or the other and nobody here knows which.
+    pub(crate) fn unread(&self) -> bool {
+        self.code.is_none() && self.why == UNREAD_WRITE
+    }
+
+    /// Whether the server answered and may have done what was asked all the same. A write that got
+    /// no answer at all may have been made too; that one still counts as not made here.
     pub(crate) fn maybe_done(&self) -> bool {
-        self.code.is_none()
-            && [NO_ANSWER, UNSURE, UNREAD_WRITE]
-                .iter()
-                .any(|s| self.why.starts_with(s))
+        self.unread()
+    }
+
+    /// Whether the server may have taken what was sent: no answer came, or none Yoke could read.
+    /// For an add, which a second try would make twice.
+    pub(crate) fn maybe_taken(&self) -> bool {
+        self.unread()
+            || self.code.is_none() && [NO_ANSWER, UNSURE].iter().any(|s| self.why.starts_with(s))
     }
 }
 
@@ -104,10 +114,6 @@ const NO_ANSWER: &str = "Yoke can't reach the project server";
 /// How a refusal starts when an answer came that doesn't say whether an earlier send was taken.
 const UNSURE: &str = "The project server may have done that already";
 
-/// The refusal of a write whose answer couldn't be read.
-const UNREAD_WRITE: &str =
-    "Yoke couldn't read the project server's answer, so it can't tell whether that change was made.";
-
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
     url: String,
@@ -123,9 +129,12 @@ impl Project {
     }
 }
 
+/// Said when the server answered a write and its answer couldn't be read.
+pub(crate) const UNREAD_WRITE: &str =
+    "Yoke couldn't read the project server's answer, so it can't tell whether that change was made.";
+
 /// What the person is told when the server answered and its answer couldn't be read. A write may
-/// have been made, so these words don't say it failed; a caller that shows them may put its own
-/// words first (the Board's "Couldn't change …").
+/// have been made, so these words don't say it failed ([`Refusal::maybe_done`]).
 fn unreadable(method: &str) -> &'static str {
     if method == "GET" {
         "Yoke couldn't read the project server's answer. Try again in a moment."
