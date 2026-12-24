@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import functools
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 import tempfile
+import unicodedata
 
 DAY = 24 * 60 * 60
 ARTIFACTS = ("src-tauri/target", "node_modules")
@@ -128,7 +130,15 @@ def merged_pr(snapshot, tree):
                  (tree["branch"] is None or pr.get("headRefName") == tree["branch"])), None)
 
 
+@functools.lru_cache(maxsize=None)
+def spelled(path):
+    """A path as a Mac's disk compares names: neither letter case nor how an accent is written counts.
+    On a disk that does tell them apart this only keeps more."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
+
+
 def under(path, parent):
+    path, parent = spelled(path), spelled(parent)
     return path == parent or path.startswith(parent + os.sep)
 
 
@@ -155,7 +165,7 @@ class Reader:
             name, separator, issue = str(binding).rpartition("=")
             if not separator or not name or not re.fullmatch(r"[\w.-]+", issue):
                 raise ValueError("retired worktree requires PATH=ISSUE")
-            path = str((root / name).resolve())
+            path = spelled(str((root / name).resolve()))
             if path in self.retired and self.retired[path] != issue:
                 raise ValueError("conflicting retirement task bindings")
             self.retired[path] = issue
@@ -384,7 +394,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
         return "active or queued ticket"
     matches = [key for key in snapshot["issues"] if path.name == key or path.name.startswith(key + "-")]
     owners = [max(matches, key=len)] if matches else []
-    bound = reader.retired.get(str(path))
+    bound = reader.retired.get(spelled(str(path)))
     if bound is not None:
         owners.append(bound)
     owners += reader.cited(snapshot, tree)
@@ -482,7 +492,7 @@ def anchored(parent):
 def remove_artifact(path, expected, still_retired, marker):
     if not shutil.rmtree.avoids_symlink_attacks:
         raise RuntimeError("this Python cannot safely remove directory trees")
-    with anchored(path.parent):
+    with anchored(path.parent), HOLD:
         info = os.lstat(path.name)
         if (info.st_dev, info.st_ino) != tuple(expected):
             raise Kept("artifact changed since inspection")
@@ -498,11 +508,15 @@ def remove_artifact(path, expected, still_retired, marker):
             info = os.lstat(quarantine)
             if (info.st_dev, info.st_ino) != tuple(expected) or stat.S_ISLNK(info.st_mode):
                 raise Kept("artifact replaced during claim")
-            if not still_retired(path.parent / quarantine):
+            with HOLD.lifted():
+                kept = not still_retired(path.parent / quarantine)
+            if kept:
                 raise Kept("worktree became active; artifact restored")
+            HOLD.end_if_told()
             removing = True
             try:
-                shutil.rmtree(quarantine)
+                with HOLD.lifted():
+                    shutil.rmtree(quarantine)
             except SystemExit as told:
                 raise Partway(told.code) from None
         finally:
@@ -685,13 +699,53 @@ def alone():
 ENDING = threading.Event()
 
 
+class Hold:
+    """While a folder is set aside, being told to end waits for the steps that put it back, whatever
+    they follow. It is let through where it can take long: the last check and the removal itself."""
+    on = told = False
+
+    def end_if_told(self):
+        if self.told:
+            self.told = False
+            ENDING.set()
+            raise SystemExit(1)
+
+    def __enter__(self):
+        self.on = True
+
+    def __exit__(self, _kind, error, _trace):
+        self.on = False
+        if self.told and error is not None and not isinstance(error, ValueError):
+            self.told = False
+            ENDING.set()
+            raise Partway(1)  # the removal had failed by then
+        self.end_if_told()
+
+    @contextlib.contextmanager
+    def lifted(self):
+        self.on = False
+        try:
+            self.end_if_told()
+            yield
+        finally:
+            self.on = True
+
+
+HOLD = Hold()
+
+
 def end_cleanly():
     """Told to end, unwind as after any error, which puts a claimed folder back under its name."""
     ENDING.clear()
+    HOLD.on = HOLD.told = False
     def told(*_):
-        if not ENDING.is_set():
-            ENDING.set()
-            sys.exit(1)
+        if ENDING.is_set():
+            return
+        if HOLD.on:
+            HOLD.told = True
+            return
+        ENDING.set()
+        sys.exit(1)
     for one in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(one, told)
 

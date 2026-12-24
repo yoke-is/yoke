@@ -261,7 +261,7 @@ class CleanupTest(unittest.TestCase):
     def test_retirement_attestation_only_unlocks_unmapped_ownership_not_a_live_claim(self):
         self.reader.data["issues"] = {}
         self.assertEqual(self.actions(True)[0]["action"], "skip")
-        self.reader.retired = {str(self.path): "actual-owner"}
+        self.reader.retired = {cleanup.spelled(str(self.path)): "actual-owner"}
         self.reader.data["issues"]["actual-owner"] = {"status": "closed", "issue_type": "task"}
         self.assertEqual(self.actions()[0]["action"], "would-remove")
         self.reader.data["paths"] = [str(self.path / "source.ts")]
@@ -272,7 +272,7 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(self.artifact.exists())
 
     def test_bound_legacy_task_must_still_be_closed_and_available(self):
-        self.reader.retired = {str(self.path): "actual-owner"}
+        self.reader.retired = {cleanup.spelled(str(self.path)): "actual-owner"}
         for state in ("open", "in_progress", "blocked", None):
             with self.subTest(state=state):
                 self.artifact.mkdir(exist_ok=True)
@@ -282,7 +282,7 @@ class CleanupTest(unittest.TestCase):
                 self.assertTrue(self.artifact.exists())
 
     def test_reopened_legacy_owner_before_or_after_claim_preserves_artifact(self):
-        self.reader.retired = {str(self.path): "actual-owner"}
+        self.reader.retired = {cleanup.spelled(str(self.path)): "actual-owner"}
         for boundary in (2, 3):
             with self.subTest(boundary=boundary):
                 self.artifact.mkdir(exist_ok=True)
@@ -1336,6 +1336,35 @@ class ProjectTest(unittest.TestCase):
         self.open_paths = [str(path / "src")]
         self.assertEqual(self.reasons()["done"], "live process cwd or open file")
 
+    def test_a_path_spelled_in_another_case_is_the_same_folder(self):
+        # A Mac's disk takes any spelling, and a process or agent keeps the one it was started with.
+        path = self.worktree("done", "app-a1b")
+        accented = self.worktree("caf\u00e9", "app-a1b")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        for seen in (str(path).upper() + "/SRC", str(path).replace("/wt/done", "/WT/Done")):
+            self.open_paths = [seen]
+            self.assertEqual(self.reasons()["done"], "live process cwd or open file", seen)
+        self.open_paths = [str(accented).replace("caf\u00e9", "CAFE\u0301")]
+        self.assertEqual(self.reasons()[accented.name], "live process cwd or open file")
+        self.open_paths = [str(path) + "-2/src"]
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.agents.append({"agent": {"name": "b", "cwd": str(path).replace("/wt/done", "/wt/DONE")}})
+        self.assertEqual(self.reasons()["done"], "an agent's folder is in it")
+
+    def test_a_removal_sees_a_process_that_came_under_another_spelling(self):
+        path = self.worktree("done", "app-a1b")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.open_paths = [str(path).replace("/wt/done", "/WT/DONE") + "/src-tauri/target/big"]
+        report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(self.reasons(report)["done"], "live process cwd or open file")
+        self.assertTrue((path / "src-tauri" / "target" / "big").exists())
+
+    def test_a_link_to_it_under_another_spelling_keeps_it(self):
+        path, other = self.worktree("done", "app-a1b"), self.worktree("other", "app-open")
+        shutil.rmtree(other / "src-tauri" / "target")
+        (other / "src-tauri" / "target").symlink_to(str(path / "src-tauri" / "target").replace("/wt/done", "/WT/DONE"))
+        self.assertEqual(self.reasons()["done"], "another worktree uses it")
+
     def test_removing_takes_only_the_one_worktree_named_and_measures_its_disk(self):
         one, two = self.worktree("one", "app-a1b"), self.worktree("two", "app-a1b")
         manifest = self.home / "m.jsonl"
@@ -1383,6 +1412,40 @@ class ProjectTest(unittest.TestCase):
             report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
         self.assertEqual(renamed.call_count, 2)
         self.assertEqual(self.ended(path, report), [("skip", "stopped before anything in it was removed")])
+
+    def test_a_first_stop_while_a_kept_folder_goes_back_waits_until_it_is_back(self):
+        path = self.worktree("done", "app-a1b")
+        for one in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, one, signal.getsignal(one))
+        cleanup.end_cleanly()
+        rename = os.rename
+        def told(old, new, *rest, **more):
+            if str(new).startswith(".yoke-cleanup-"):
+                rename(old, new, *rest, **more)
+                self.open_paths = [str(path / "src")]  # so the last check keeps it
+            else:
+                os.kill(os.getpid(), signal.SIGTERM)
+                rename(old, new, *rest, **more)
+        with patch.object(cleanup.os, "rename", side_effect=told):
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(self.ended(path, report), [("skip", "stopped before anything in it was removed")])
+
+    def test_a_stop_while_what_a_failed_removal_left_goes_back_says_part_may_be_gone(self):
+        path = self.worktree("done", "app-a1b")
+        for one in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, one, signal.getsignal(one))
+        cleanup.end_cleanly()
+        rename = os.rename
+        def told(old, new, *rest, **more):
+            if not str(new).startswith(".yoke-cleanup-"):
+                os.kill(os.getpid(), signal.SIGTERM)
+            rename(old, new, *rest, **more)
+        def fails(_path):
+            raise OSError("disk")
+        fails.avoids_symlink_attacks = True
+        with patch.object(cleanup.os, "rename", side_effect=told), patch.object(cleanup.shutil, "rmtree", fails):
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(self.ended(path, report), [("error", "stopped partway: part of it may be gone")])
 
     def test_a_stop_that_came_before_the_run_began_still_ends_it(self):
         path = self.worktree("done", "app-a1b")

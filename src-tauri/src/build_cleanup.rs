@@ -25,6 +25,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
+use unicode_normalization::UnicodeNormalization;
 
 /// How often the app asks whether a Mac is due.
 pub const EVERY: Duration = Duration::from_secs(600);
@@ -103,6 +104,13 @@ enum Line {
         project: String,
         host: String,
         folders: Vec<Cleared>,
+        /// Names the file that ends it.
+        #[serde(default)]
+        id: String,
+    },
+    /// The removal with that id is over, or was told to end.
+    Ended {
+        id: String,
     },
     Run(Run),
 }
@@ -131,6 +139,8 @@ pub fn pause(stopped: bool, dir: &Path) -> Option<Pause> {
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Shown {
     pub pause: Option<Pause>,
+    /// How many folders qualify.
+    pub folders: usize,
     /// Whether a run is under way.
     pub running: bool,
     /// The latest run of each folder that still has a project.
@@ -142,6 +152,7 @@ pub fn shown(busy: &Busy, stopped: bool, dir: &Path, targets: &[Target]) -> Resu
     let mut runs = latest(dir)?;
     Ok(Shown {
         pause: pause(stopped, dir),
+        folders: targets.len(),
         running: busy.running.load(Ordering::SeqCst),
         runs: targets
             .iter()
@@ -166,6 +177,16 @@ pub trait World {
 
 /// The latest run of each folder, by its Mac and path. A line cut off by a crash is passed over.
 fn latest(dir: &Path) -> Result<BTreeMap<(String, String), Run>> {
+    Ok(lines(dir)?
+        .into_iter()
+        .filter_map(|l| match l {
+            Line::Run(run) => Some(((run.host.clone(), run.folder.clone()), run)),
+            _ => None,
+        })
+        .collect())
+}
+
+fn lines(dir: &Path) -> Result<Vec<Line>> {
     let text = match std::fs::read(dir.join(LOG)) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -173,11 +194,39 @@ fn latest(dir: &Path) -> Result<BTreeMap<(String, String), Run>> {
     };
     Ok(text
         .lines()
-        .filter_map(|l| match serde_json::from_str(l) {
-            Ok(Line::Run(run)) => Some(((run.host.clone(), run.folder.clone()), run)),
-            _ => None,
-        })
+        .filter_map(|l| serde_json::from_str(l).ok())
         .collect())
+}
+
+/// Removals that were under way when Yoke last quit. Read it before the first `tick`, whose own
+/// removals would look the same.
+pub fn unfinished(dir: &Path, now: i64) -> Result<Vec<Lost>> {
+    let mut left = BTreeMap::new();
+    for line in lines(dir)? {
+        match line {
+            Line::Removing { at, host, id, .. } if !id.is_empty() && now - at < DAY => {
+                left.insert(id, host);
+            }
+            Line::Ended { id } => {
+                left.remove(&id);
+            }
+            _ => {}
+        }
+    }
+    let since = Instant::now();
+    Ok(left
+        .into_iter()
+        .map(|(id, host)| Lost { host, id, since })
+        .collect())
+}
+
+/// Tells each of those to end, whatever is stopped, trying again until its Mac answers.
+pub fn end(mut left: Vec<Lost>, world: &dyn World, dir: &Path) {
+    Lost::tell(&mut left, world, dir);
+    while !left.is_empty() {
+        std::thread::sleep(TELL_AGAIN);
+        Lost::tell(&mut left, world, dir);
+    }
 }
 
 fn append(dir: &Path, line: &Line) -> Result<()> {
@@ -363,18 +412,31 @@ fn cleared(worktree: &str, folder: &str) -> Cleared {
 
 /// A removal whose end nobody saw. It may be going on there with nobody to hear of a Stop, so it is
 /// told to end whatever is stopped.
-struct Lost {
+pub struct Lost {
     host: String,
     id: String,
     since: Instant,
 }
 impl Lost {
     /// Tells each its end, and keeps those that couldn't be told and may still be at work.
-    fn tell(all: &mut Vec<Lost>, world: &dyn World) {
+    fn tell(all: &mut Vec<Lost>, world: &dyn World, dir: &Path) {
         all.retain(|l| {
-            l.since.elapsed() < REMOVE && world.tell(&l.host, &end_removal(&l.id)).is_err()
+            if l.since.elapsed() >= REMOVE {
+                return false;
+            }
+            let told = world.tell(&l.host, &end_removal(&l.id)).is_ok();
+            if told {
+                ended(dir, &l.id);
+            }
+            !told
         });
     }
+}
+
+/// Notes that a removal needs no telling after a restart. Without the note it is told once more,
+/// which does nothing to one that is over.
+fn ended(dir: &Path, id: &str) {
+    let _ = append(dir, &Line::Ended { id: id.into() });
 }
 
 /// One folder's run, or `None` when Stop or Autonomy ended it before anything was removed.
@@ -450,6 +512,7 @@ fn clean(
                 project: t.project.clone(),
                 host: t.host.clone(),
                 folders,
+                id: id.clone(),
             },
         )?;
         let told = Cell::new(false);
@@ -481,6 +544,9 @@ fn clean(
                     Ok(r)
                 }
             });
+        if told.get() || !matches!(removed, Err(NoReport::Lost(_))) {
+            ended(dir, &id);
+        }
         let removed = match removed {
             Ok(removed) => removed,
             Err(NoReport::Refused(e)) => return failed(run, e),
@@ -569,11 +635,7 @@ pub fn tick(
 ) -> Result<()> {
     let mut lost = Vec::new();
     let ran = clean_due(busy, world, dir, now, paused, &mut lost);
-    Lost::tell(&mut lost, world);
-    while !lost.is_empty() {
-        std::thread::sleep(TELL_AGAIN);
-        Lost::tell(&mut lost, world);
-    }
+    end(lost, world, dir);
     ran
 }
 
@@ -595,7 +657,7 @@ fn clean_due(
     }
     let last = latest(dir)?;
     for t in world.targets()? {
-        Lost::tell(lost, world);
+        Lost::tell(lost, world, dir);
         if paused() {
             return Ok(());
         }
@@ -608,6 +670,13 @@ fn clean_due(
         }
     }
     Ok(())
+}
+
+/// A folder as its Mac's disk compares names: neither letter case nor how an accent is written
+/// counts, nor does case in a Mac's name.
+fn place(host: &str, folder: &str) -> (String, String) {
+    let folded = folder.nfd().flat_map(char::to_lowercase).nfd().collect();
+    (host.to_lowercase(), folded)
 }
 
 pub struct Live<'a>(pub &'a KitchenBridge);
@@ -630,9 +699,10 @@ impl World for Live<'_> {
             }
             let tasks = store.storage(&p.id).map_err(|e| e.to_string())?.tasks;
             if tasks != crate::storage::Tasks::Beads {
-                elsewhere.insert((p.kitchen.host.clone(), p.folder.clone()));
+                elsewhere.insert(place(&p.kitchen.host, &p.folder));
             }
-            let same = |t: &&mut Target| t.host == p.kitchen.host && t.folder == p.folder;
+            let here = place(&p.kitchen.host, &p.folder);
+            let same = |t: &&mut Target| place(&t.host, &t.folder) == here;
             match found.iter_mut().find(same) {
                 Some(t) if t.swarms.contains(&p.kitchen.name) => {}
                 Some(t) => t.swarms.push(p.kitchen.name),
@@ -644,7 +714,7 @@ impl World for Live<'_> {
                 }),
             }
         }
-        found.retain(|t| !elsewhere.contains(&(t.host.clone(), t.folder.clone())));
+        found.retain(|t| !elsewhere.contains(&place(&t.host, &t.folder)));
         Ok(found)
     }
 
@@ -859,7 +929,7 @@ mod tests {
             .filter(|l| !l.is_empty())
             .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["event"].clone())
             .collect();
-        assert_eq!(events, ["removing", "removing", "run"]);
+        assert_eq!(events, ["removing", "ended", "removing", "ended", "run"]);
     }
 
     #[test]
@@ -1090,6 +1160,51 @@ mod tests {
         assert_eq!(w.told.borrow().len(), 1);
         assert!(w.told.borrow()[0].starts_with("box : > \"$HOME/.yoke/build-cleanup.stop-"));
         assert_eq!(run_of(d.path()).unconfirmed.as_deref(), Some("/a"));
+    }
+
+    #[test]
+    fn a_removal_under_way_when_yoke_quit_is_told_to_end_at_the_next_launch() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&["/a"]);
+        w.targets = vec![target("box", "/p")];
+        // Yoke quits while the removal runs: nothing after its first line is written.
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(unfinished(d.path(), 1000).unwrap().len(), 0);
+        let log = fs::read_to_string(d.path().join(LOG)).unwrap();
+        let first = log.lines().find(|l| l.contains("removing")).unwrap();
+        let id = serde_json::from_str::<serde_json::Value>(first).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        fs::write(d.path().join(LOG), format!("{first}\n")).unwrap();
+
+        let left = unfinished(d.path(), 1000 + 60).unwrap();
+        w.deaf.set(1);
+        end(left, &w, d.path());
+        assert_eq!(
+            w.told.borrow().as_slice(),
+            [format!("box : > \"$HOME/.yoke/build-cleanup.stop-{id}\"\n")]
+        );
+        // Once told, a later launch leaves it.
+        assert!(unfinished(d.path(), 1000 + 60).unwrap().is_empty());
+        fs::write(d.path().join(LOG), format!("{first}\n")).unwrap();
+        assert!(unfinished(d.path(), 1000 + DAY).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_removal_lost_touch_with_is_known_after_a_restart_until_it_is_told() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&["/a"]);
+        w.answer = Some(Err("connection closed".into()));
+        w.deaf.set(1);
+        let (dir, seen) = (d.path().to_path_buf(), std::rc::Rc::new(Cell::new(0)));
+        let s = seen.clone();
+        w.on_tell = Some(Box::new(move || {
+            s.set(s.get() + unfinished(&dir, 1000).unwrap().len())
+        }));
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(seen.get(), 2);
+        assert!(unfinished(d.path(), 1000).unwrap().is_empty());
     }
 
     #[test]
@@ -1363,6 +1478,8 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         rig.project("local", "", "/one");
         rig.project("local", "it's red", "/one");
         rig.project("box", "", "/one");
+        // The same folder and Mac, spelled another way.
+        rig.project("Box", "", "/One");
         rig.project("box", "", "");
         let targets = Live(&rig.bridge).targets().unwrap();
         let at: Vec<_> = targets
@@ -1391,7 +1508,7 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         };
         let store = rig.bridge.store();
         store
-            .add_with_storage(crate::store::new_id(), "Red", "/one", kitchen, plan)
+            .add_with_storage(crate::store::new_id(), "Red", "/ONE", kitchen, plan)
             .unwrap();
         let left = Live(&rig.bridge).targets().unwrap();
         assert_eq!(left.len(), 1);

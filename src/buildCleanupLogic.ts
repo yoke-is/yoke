@@ -17,6 +17,8 @@ export interface CleanupRun {
 }
 export interface CleanupState {
   pause: "stopped" | "autonomy" | "unreadable_autonomy" | null;
+  /** How many folders qualify. */
+  folders: number;
   /** A run is under way. */
   running: boolean;
   runs: CleanupRun[];
@@ -29,7 +31,7 @@ const PAUSED = {
 };
 
 export const cleanupStatus = (s: CleanupState): string =>
-  s.pause ? `${PAUSED[s.pause]}${s.running ? " The run under way is still ending." : ""}` : `On, once a day.${s.running ? " It is running now." : s.runs.length ? "" : " It hasn't run yet."}`;
+  s.pause ? `${PAUSED[s.pause]}${s.running ? " The run under way is still ending." : ""}` : `On, once a day.${s.running ? " It is running now." : s.runs.length ? "" : s.folders ? " It hasn't run yet." : " It checks folders whose projects all keep their tasks in Beads, and there are none yet."}`;
 
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 

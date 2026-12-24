@@ -24,18 +24,24 @@ describe("what a cleanup did", () => {
       .toBe("App on this Mac, 3 h ago: cleared 1 folder, but couldn't check everything. Yoke tries again later. Free disk went from 15.2 GB to 23.1 GB. Yoke couldn't confirm the removal in two.");
   });
   it("says why nothing is cleared", () => {
-    expect(cleanupStatus({ pause: "autonomy", running: false, runs: [run()] })).toBe("Off: Autonomy asks before high-risk actions.");
-    expect(cleanupStatus({ pause: "stopped", running: false, runs: [] })).toContain("everything is stopped");
-    expect(cleanupStatus({ pause: "unreadable_autonomy", running: false, runs: [] })).toContain("can't be read");
-    expect(cleanupStatus({ pause: null, running: false, runs: [] })).toBe("On, once a day. It hasn't run yet.");
-    expect(cleanupStatus({ pause: null, running: false, runs: [run()] })).toBe("On, once a day.");
+    expect(cleanupStatus({ pause: "autonomy", folders: 1, running: false, runs: [run()] })).toBe("Off: Autonomy asks before high-risk actions.");
+    expect(cleanupStatus({ pause: "stopped", folders: 1, running: false, runs: [] })).toContain("everything is stopped");
+    expect(cleanupStatus({ pause: "unreadable_autonomy", folders: 1, running: false, runs: [] })).toContain("can't be read");
+    expect(cleanupStatus({ pause: null, folders: 1, running: false, runs: [] })).toBe("On, once a day. It hasn't run yet.");
+    expect(cleanupStatus({ pause: null, folders: 1, running: false, runs: [run()] })).toBe("On, once a day.");
+  });
+  it("doesn't promise a first run when no folder qualifies", () => {
+    const none = { pause: null, folders: 0, running: false, runs: [] };
+    expect(cleanupStatus(none)).toBe("On, once a day. It checks folders whose projects all keep their tasks in Beads, and there are none yet.");
+    expect(cleanupStatus({ ...none, running: true })).toBe("On, once a day. It is running now.");
+    expect(cleanupStatus({ ...none, pause: "stopped" })).toBe("Paused while everything is stopped.");
   });
   it("says a run is under way, the first one too", () => {
-    for (const runs of [[], [run()]]) expect(cleanupStatus({ pause: null, running: true, runs })).toBe("On, once a day. It is running now.");
+    for (const runs of [[], [run()]]) expect(cleanupStatus({ pause: null, folders: 1, running: true, runs })).toBe("On, once a day. It is running now.");
   });
   it("says a run is still ending once it is paused", () => {
-    expect(cleanupStatus({ pause: "stopped", running: true, runs: [] })).toBe("Paused while everything is stopped. The run under way is still ending.");
-    expect(cleanupStatus({ pause: "autonomy", running: true, runs: [] })).toBe("Off: Autonomy asks before high-risk actions. The run under way is still ending.");
+    expect(cleanupStatus({ pause: "stopped", folders: 1, running: true, runs: [] })).toBe("Paused while everything is stopped. The run under way is still ending.");
+    expect(cleanupStatus({ pause: "autonomy", folders: 1, running: true, runs: [] })).toBe("Off: Autonomy asks before high-risk actions. The run under way is still ending.");
   });
   it("doesn't count what a Stop left alone", () => {
     expect(runLine(run({ cleared: [], outcome: "stopped" }), NOW)).toBe("App on this Mac, 3 h ago: stopped before it cleared a folder.");
@@ -44,7 +50,7 @@ describe("what a cleanup did", () => {
 
 describe("Settings → Disk space", () => {
   it("shows every run, and earlier ones while it is off", async () => {
-    const box = buildCleanupSection(vi.fn(async () => ({ pause: "autonomy", running: false, runs: [run(), run({ host: "studio.local" })] })) as never);
+    const box = buildCleanupSection(vi.fn(async () => ({ pause: "autonomy", folders: 1, running: false, runs: [run(), run({ host: "studio.local" })] })) as never);
     await vi.waitFor(() => expect(box.querySelectorAll(".cleanup-runs li")).toHaveLength(2));
     expect(box.querySelector("[role=status]")!.textContent).toContain("Off");
   });
