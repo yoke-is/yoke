@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::audit::{self, Actor, Fact};
-use crate::project_tasks::{self, Bd, Failed, Refusal, Server};
+use crate::project_tasks::{self, why_not, Bd, Failed, Refusal, Server};
 use crate::store::{read_json, write_json, Project};
 
 /// Whether this build offers the move. A released app must not: AGENTS.md's "What leaves the Mac"
@@ -55,17 +55,32 @@ pub fn read(dir: &Path, project: &str) -> io::Result<Option<Binding>> {
     read_json(&path(dir, project))
 }
 
-/// The server `project` lives on, once it has moved there.
-pub fn moved(dir: &Path, project: &str) -> Option<Binding> {
-    read(dir, project)
-        .ok()
-        .flatten()
-        .filter(|b| b.moved.is_some())
+/// `read`, whose error is for the person. It is asked for every few seconds, so what the system said
+/// is logged only when it changes.
+pub fn record(dir: &Path, project: &str) -> Result<Option<Binding>, String> {
+    static LOGGED: Mutex<String> = Mutex::new(String::new());
+    read(dir, project).map_err(|e| {
+        let line = format!("{DIR}/{project}.json: {e}");
+        let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+        if *logged != line {
+            crate::applog::write(&line);
+            *logged = line;
+        }
+        format!("Yoke can't read its record of whether this project moved to its project server ({DIR}/{project}.json in Yoke's data folder), so it can't tell whether its tasks and chat here are current. Until it can, nothing here is sent there or changed.")
+    })
+}
+
+/// The server `project` lives on, once it has moved there. A record that can't be read is an error,
+/// never taken for a project that hasn't moved.
+pub fn moved(dir: &Path, project: &str) -> Result<Option<Binding>, String> {
+    Ok(record(dir, project)?.filter(|b| b.moved.is_some()))
 }
 
 fn write(dir: &Path, project: &str, binding: &Binding) -> Result<(), String> {
-    write_json(&path(dir, project), binding)
-        .map_err(|e| format!("Yoke couldn't save where the project moves to: {e}"))
+    write_json(&path(dir, project), binding).map_err(|e| {
+        let why = why_not("where a project moves to", &e);
+        format!("Yoke couldn't save where the project moves to: {why}.")
+    })
 }
 
 /// Said when something would delete, or leave behind, the room that holds a moved project.
@@ -82,10 +97,17 @@ pub fn keep_room(dir: &Path, project: &str) -> Result<(), String> {
         Ok(Some(b)) if b.nothing_there => Ok(()),
         Ok(Some(b)) if b.moved.is_some() => Err(KEPT.into()),
         Ok(Some(_)) => Err(MAYBE_KEPT.into()),
-        Err(e) => Err(format!(
-            "Yoke can't read {DIR}/{project}.json in its data folder, which says where a project moved, so it can't tell whether this would erase that project's only live copy: {e}"
-        )),
+        Err(e) => {
+            let name = format!("{DIR}/{project}.json");
+            why_not(&name, &e);
+            Err(cant_tell(&name))
+        }
     }
+}
+
+/// Said when the record in `name` can't be read, so what a room holds isn't known.
+fn cant_tell(name: &str) -> String {
+    format!("Yoke can't read its record of where a project moved ({name} in Yoke's data folder), so it can't tell whether this would erase that project's only live copy.")
 }
 
 /// `keep_room` for the room with id `room`, whichever project's record names it. A record that can't
@@ -95,9 +117,8 @@ pub fn keep_room_id(dir: &Path, room: &str) -> Result<(), String> {
         Ok(files) => files,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => {
-            return Err(format!(
-                "Yoke can't read {DIR} in its data folder, which says which projects moved: {e}"
-            ))
+            why_not(DIR, &e);
+            return Err(cant_tell(DIR));
         }
     };
     for file in files.flatten() {
@@ -135,6 +156,9 @@ pub enum State {
     LiveServerFirst,
     Ready {
         people: usize,
+        /// Why it can't all the same, which the person is told when they ask.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
     },
     /// A move was started and Yoke doesn't know how it ended.
     Unfinished {
@@ -144,18 +168,54 @@ pub enum State {
         by: String,
         at: u64,
     },
+    /// Yoke can't tell, for this reason.
+    Unreadable {
+        why: String,
+    },
+}
+
+/// Why `project` can't move for the bd it uses, if so. bd becomes read-only where it is, for good, so
+/// one that another of `others` uses too stays: that one has no server to write to. `home` says where
+/// a project's bd is, or none when it has none; one it can't say counts as shared.
+pub fn shared_bd(
+    project: &Project,
+    others: &[Project],
+    home: &dyn Fn(&Project) -> Result<Option<PathBuf>, String>,
+) -> Option<String> {
+    let mine = match home(project) {
+        Ok(Some(mine)) => mine,
+        Ok(None) => return Some("Yoke can't find this project's bd.".into()),
+        Err(why) => return Some(why),
+    };
+    for other in others.iter().filter(|o| o.id != project.id && o.is_local()) {
+        let name = &other.name;
+        match home(other) {
+            Ok(Some(at)) if at == mine => return Some(format!("{name} uses the same bd as this project, so moving this one would make bd read-only for {name} too, for good. Remove {name} from Yoke or give it a bd of its own, then try again.")),
+            Ok(_) => {}
+            Err(e) => {
+                crate::applog::write(&format!("bd of {name}: {e}"));
+                return Some(format!("Yoke couldn't check whether {name} uses the same bd as this project, which moving this one would make read-only for {name} too, for good. Make sure the folder of {name} is there, or remove {name} from Yoke, then try again."));
+            }
+        }
+    }
+    None
 }
 
 /// Whether `project`, whose tasks are in bd when `in_bd`, can move to the server of its `room`. Its
-/// server says whether the person signed in made the project: only they may move it.
+/// server says whether the person signed in made the project: only they may move it. `refused` says
+/// why it can't move whoever asks, if so.
 pub fn look(
     dir: &Path,
     project: &Project,
     in_bd: bool,
     room: Option<&Room>,
     server: &dyn Fn(&Room) -> Box<dyn Server>,
+    refused: &dyn Fn() -> Option<String>,
 ) -> Result<State, String> {
-    let kept = read(dir, &project.id).map_err(|e| e.to_string())?;
+    let kept = match record(dir, &project.id) {
+        Ok(kept) => kept,
+        Err(why) => return Ok(State::Unreadable { why }),
+    };
     if let Some((b, at)) = kept.as_ref().and_then(|b| Some((b, b.moved?))) {
         return Ok(State::Moved {
             by: b.by.clone(),
@@ -179,7 +239,10 @@ pub fn look(
         return Ok(State::LiveServerFirst);
     }
     match server(room).ask("GET", IMPORT, None) {
-        Ok(_) => Ok(State::Ready { people }),
+        Ok(_) => Ok(State::Ready {
+            people,
+            refused: refused(),
+        }),
         Err(r) => match r.code.as_deref() {
             Some("tasks_on_server") => Ok(State::Unfinished { people }),
             Some("host_only") => Ok(State::Hidden),
@@ -191,7 +254,7 @@ pub fn look(
 /// The server a move of `project` goes to: the one its unfinished move went to, connected now or not,
 /// since only that one can say how it ended; else that of its `live` room.
 pub fn target(dir: &Path, project: &str, live: Option<Room>) -> Result<Room, String> {
-    if let Some(b) = read(dir, project).map_err(|e| e.to_string())? {
+    if let Some(b) = record(dir, project)? {
         // It is sent the person's sign-in.
         if !crate::relay::trusted(&b.relay, &crate::relay::base()) {
             return Err(
@@ -221,6 +284,8 @@ pub struct Move<'a> {
     /// False once everything is stopped.
     pub running: &'a dyn Fn() -> bool,
     pub now: &'a dyn Fn() -> u64,
+    /// Why the project can't move, if so. A move already started isn't held up by it.
+    pub refused: &'a dyn Fn() -> Option<String>,
     /// How many events the project's thread holds.
     pub said: &'a dyn Fn() -> Result<usize, String>,
     /// Starts the project's chat on its server just before it counts as moved: after that many of
@@ -307,15 +372,23 @@ impl Move<'_> {
             return Err(STOPPED.into());
         }
         let id = &self.project.id;
-        let before = read(self.dir, id).map_err(|e| e.to_string())?;
+        let before = record(self.dir, id)?;
         if before.as_ref().is_some_and(|b| b.moved.is_some()) {
             return Err("This project is already on its server.".into());
         }
         if before.as_ref().is_some_and(|b| b.nothing_there) {
             return Err(self.reopen());
         }
+        if before.is_none() {
+            if let Some(why) = (self.refused)() {
+                return Err(why);
+            }
+        }
         self.log("Asked to move the project's tasks and memories to its project server")
-            .map_err(|e| format!("Nothing was moved: the audit log couldn't be written ({e})."))?;
+            .map_err(|e| {
+                let why = why_not("the audit log", &e);
+                format!("Nothing was moved: the audit log couldn't be written: {why}.")
+            })?;
         let binding = Binding {
             relay: self.room.relay.clone(),
             room: self.room.room.clone(),
@@ -418,7 +491,8 @@ impl Move<'_> {
     fn forget(&self, said: String) -> String {
         match std::fs::remove_file(path(self.dir, &self.project.id)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                format!("{said} Yoke couldn't clear its record of the move: {e}")
+                let why = why_not("the record of a move", &e);
+                format!("{said} Yoke couldn't clear its record of the move: {why}.")
             }
             _ => said,
         }

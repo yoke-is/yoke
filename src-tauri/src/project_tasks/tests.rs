@@ -1370,3 +1370,74 @@ impl Server for UnreadBatch<'_> {
         Ok(said)
     }
 }
+
+/// Set for the copy of this test program that runs with no room to write.
+const FULL: &str = "YOKE_TEST_FULL_DISK";
+
+#[test]
+fn a_full_disk_leaves_bds_settings_as_they_were() {
+    let bd_in = |folder: &std::path::Path| Bd {
+        folder: folder.into(),
+        path: folder.join("bin").display().to_string() + ":/usr/bin:/bin",
+        room: "r1".into(),
+    };
+    if let Some(folder) = std::env::var_os(FULL) {
+        let bd = bd_in(folder.as_ref());
+        let shut = bd.shut_here().unwrap();
+        let why = if shut { bd.unlock() } else { bd.lock() }.unwrap_err();
+        assert!(why.contains("bd's settings"), "{why}");
+        assert!(!why.contains("os error"), "{why}");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, config) = (dir.path().join("bin"), dir.path().join("config.yaml"));
+    std::fs::create_dir(&bin).unwrap();
+    // Says where its files are, which is all that is asked of it before the settings are written.
+    let says = format!(
+        "#!/bin/sh\necho '{}'\n",
+        serde_json::json!({ "path": dir.path() })
+    );
+    std::fs::write(bin.join("bd"), says).unwrap();
+    std::fs::set_permissions(bin.join("bd"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let theirs = "issue-prefix: tt\nsync.remote: theirs\n";
+    for held in [theirs.to_string(), format!("{theirs}{}\n", lock_line("r1"))] {
+        std::fs::write(&config, &held).unwrap();
+        // No file this copy writes may hold a byte, as on a full disk.
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"trap "" XFSZ; ulimit -f 0; exec "$0" "$@""#])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "project_tasks::tests::a_full_disk_leaves_bds_settings_as_they_were",
+            ])
+            .env(FULL, dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), held, "{said}");
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert_eq!(left.len(), 2, "only bin and config.yaml: {left:?}");
+    }
+}
+
+#[test]
+fn bds_settings_keep_their_mode_and_stay_a_link_where_they_were_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some((dir, bd)) = tracker_with(&[]) else {
+        return;
+    };
+    let config = dir.path().join(".beads/config.yaml");
+    let real = dir.path().join("kept.yaml");
+    std::fs::rename(&config, &real).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, &config).unwrap();
+    bd.lock().unwrap();
+    assert!(std::fs::read_to_string(&real).unwrap().contains(LOCK));
+    bd.unlock().unwrap();
+    assert!(config.symlink_metadata().unwrap().is_symlink());
+    let mode = real.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

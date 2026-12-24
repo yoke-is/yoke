@@ -57,6 +57,23 @@ try {
   await unsure.page.locator('button.server-move', { hasText: 'Finish the move' }).waitFor();
 
   // Opened while everything is stopped, it is asked for again on Resume, with the details still open.
+  const shared = await open('&servermove=shared');
+  await shared.page.locator('button.server-move').click();
+  const no = shared.page.locator('dialog.confirm-dialog');
+  await no.waitFor();
+  assert.match(await no.textContent(), /can't move to a project server yet.*Blue uses the same bd/);
+  await shared.page.screenshot({ path: `${out}/move-refused.png` });
+  assert.deepEqual(await no.locator('.confirm-dialog-actions button').allTextContents(), ['Close'], 'there is nothing to agree to');
+  assert.equal(await shared.page.evaluate(() => document.activeElement?.textContent), 'Close', 'Close has the focus');
+  await no.locator('.confirm-dialog-actions button').click();
+  assert.equal(await shared.page.locator('button.server-move').textContent(), 'Move to a project server', 'Close moves nothing');
+
+  const unreadable = await open('&servermove=unreadable');
+  await unreadable.row.waitFor();
+  assert.match(await unreadable.row.textContent(), /can't read its record of whether this project moved/);
+  assert.equal(await unreadable.page.locator('button.server-move').count(), 0, 'nothing to press');
+  await unreadable.page.locator('.project-facts').screenshot({ path: `${out}/move-unreadable.png` });
+
   const stopped = await open('&servermove&stopped');
   await stopped.page.waitForTimeout(500);
   assert.equal(await stopped.row.count(), 0, 'nothing is offered before the server has said who made the project');

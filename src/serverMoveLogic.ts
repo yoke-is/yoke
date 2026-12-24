@@ -3,7 +3,11 @@
 /** Where the project stands, as `server_move_state` gives it. */
 export type ServerMove =
   | { state: "hidden" | "share_first" | "live_server_first" }
-  | { state: "ready" | "unfinished"; people: number }
+  /** `refused` is why it can't move all the same: another project here uses its bd. */
+  | { state: "ready"; people: number; refused?: string }
+  | { state: "unfinished"; people: number }
+  /** Yoke can't tell whether it moved. */
+  | { state: "unreadable"; why: string }
   | { state: "moved"; by: string; at: number };
 
 /** What the row says, and its button when there is something to press; none when nothing shows. */
@@ -19,9 +23,16 @@ export function moveRow(m: ServerMove | undefined): { text: string; button?: str
       return { text: "A move to the project server was started and isn't settled. Until it is, bd on this Mac may be read-only.", button: "Finish the move" };
     case "moved":
       return { text: `On its project server. ${m.by} moved it on ${new Date(m.at).toLocaleDateString(undefined, { dateStyle: "medium" })}.` };
+    case "unreadable":
+      return { text: m.why };
     default:
       return null;
   }
+}
+
+/** What to say in place of the question when the project can't move, with nothing to agree to. */
+export function moveRefusal(name: string, m: ServerMove): { title: string; detail: string } | null {
+  return m.state === "ready" && m.refused ? { title: `${name} can't move to a project server yet`, detail: m.refused } : null;
 }
 
 /** What the person agrees to before the move, naming what can't be undone. */

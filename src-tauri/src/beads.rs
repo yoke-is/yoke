@@ -1628,7 +1628,7 @@ fn moved_to(
     project: &Project,
     servers: &Servers,
 ) -> Result<Option<Box<dyn project_tasks::Server>>> {
-    if !crate::bd_mirror::kept_here(b.store().dir(), project) {
+    if !crate::bd_mirror::kept_here(b.store().dir(), project).map_err(BridgeError::Refused)? {
         return Ok(None);
     }
     if b.store().dir().join(crate::stop::FILE).try_exists()? {
@@ -4434,6 +4434,25 @@ mod tests {
                 "labels": ["needs-you", "ui"], "metadata": { "team": "x" } }),
         );
         (rig, p, server)
+    }
+
+    #[test]
+    fn a_change_is_refused_while_the_record_of_a_move_cant_be_read() {
+        let (rig, p, server) = on_server(true);
+        let record = format!("project-server/{}.json", p.id);
+        std::fs::write(rig.bridge.store().dir().join(record), "{").unwrap();
+        let why = moved_to(&rig.bridge, &p, &the(&server)).err().unwrap();
+        let why = why.to_string();
+        assert!(
+            why.contains("can't read its record of whether this project moved"),
+            "{why}"
+        );
+        // An agent isn't told to save memories in a bd that may be a copy.
+        assert!(
+            crate::storage::brief(rig.bridge.store(), &p)
+                .unwrap()
+                .server_memory
+        );
     }
 
     fn the(

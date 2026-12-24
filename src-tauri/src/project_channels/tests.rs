@@ -240,7 +240,7 @@ fn the_window_is_told_when_a_projects_channels_change_and_only_then() {
     std::fs::create_dir_all(folder.join(".beads")).unwrap();
     let project = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
     crate::server_move::keep_moved(d, &project.id);
-    assert!(crate::bd_mirror::kept_here(d, &project));
+    assert_eq!(crate::bd_mirror::kept_here(d, &project), Ok(true));
     struct Shared(std::rc::Rc<Log>);
     impl Server for Shared {
         fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {

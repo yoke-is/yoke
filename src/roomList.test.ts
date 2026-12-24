@@ -688,6 +688,9 @@ describe("Stop sharing that gets no clear answer", () => {
     ["signed out; sign in again", "Stop sharing didn't go through for Website: you're signed out. Log in, then try again."],
     ["sign-in failed: couldn't reach Clerk (Dns)", "Stop sharing didn't go through for Website: sign-in failed: couldn't reach Clerk (Dns)"],
     ["Sharing didn't stop: the project's room on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.", "Stop sharing didn't finish for Website: Yoke couldn't confirm that its share on Yoke's test server was deleted. Try again in a minute."],
+    ["A move of this project to its project server isn't settled, so that server may hold the only live copy of its tasks. Finish the move in Project details first.", "Stop sharing didn't go through for Website: A move of this project to its project server isn't settled, so that server may hold the only live copy of its tasks. Finish the move in Project details first."],
+    ["This project is on its project server, which holds the only live copy of its tasks and chat. Yoke can't stop sharing, move or remove it yet without erasing that for everyone.", "Stop sharing didn't go through for Website: This project is on its project server, which holds the only live copy"],
+    ["Yoke can't read its record of where a project moved (project-server/p1.json in Yoke's data folder), so it can't tell whether this would erase that project's only live copy.", "Stop sharing didn't go through for Website: Yoke can't read its record of where a project moved"],
   ])("says plainly that it didn't go through after %s", async (why, says) => {
     const h = byHand();
     const el = await mount(h.call);

@@ -6692,10 +6692,11 @@ impl Sous for AppSous<'_> {
             .map_err(|e| e.to_string())
     }
     fn on_server(&self) -> bool {
-        // The room carries the chat until the server's chat has had its first pass too, so nothing
-        // said meanwhile is left out of both.
+        // The server carries the chat once the project has moved and its chat has a place to go on
+        // from there: the move saves one, and when it couldn't, the chat's first pass does. Until
+        // then the room carries it, so nothing said meanwhile is left out of both.
         self.project().is_ok_and(|p| {
-            crate::bd_mirror::kept_here(self.bridge.store().dir(), &p)
+            crate::bd_mirror::may_be_kept_here(self.bridge.store().dir(), &p)
                 && crate::project_chat::synced(self.bridge.store().dir(), &p.id)
         })
     }
@@ -8229,6 +8230,11 @@ pub(crate) mod tests {
             r#"{"seq":0,"posted":0}"#,
         )
         .unwrap();
+        assert!(sous.on_server());
+        // One that can't be read doesn't say the project came back.
+        let record = rig.bridge.store().dir();
+        let record = record.join(format!("project-server/{}.json", p.id));
+        std::fs::write(record, "{").unwrap();
         assert!(sous.on_server());
         (std::fs::remove_file(
             rig.bridge

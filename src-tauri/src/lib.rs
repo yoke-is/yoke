@@ -7146,6 +7146,30 @@ async fn room_move(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
     on_rooms(r, move |r| r.move_room(&id)).await
 }
 
+/// Why `project` can't move for another project here that uses its bd, if one does. A project that
+/// keeps neither its tasks nor its memories in bd doesn't use one.
+fn shared_bd(b: &KitchenBridge, project: &Project) -> Option<String> {
+    let checked = || -> bridge::Result<Option<String>> {
+        let path = b.local_search_path()?;
+        let mut others = b.store().load_projects()?.unwrap_or_default();
+        let plans = b.store().storage_plans()?;
+        others.retain(|o| {
+            plans.get(&o.id).is_none_or(|plan| {
+                plan.tasks == storage::Tasks::Beads || plan.memories == storage::Memories::Beads
+            })
+        });
+        Ok(server_move::shared_bd(project, &others, &|p| {
+            let (folder, room) = (p.folder.clone().into(), String::new());
+            let path = path.clone();
+            project_tasks::Bd { folder, path, room }.home()
+        }))
+    };
+    checked().unwrap_or_else(|e| {
+        applog::write(&format!("who uses the bd of {}: {e}", project.name));
+        Some("Yoke couldn't check whether another project uses this project's bd, which a move makes read-only for good. Try again in a moment.".into())
+    })
+}
+
 /// Whether project `id` can move to its project server, and what the person should know first.
 #[tauri::command]
 async fn server_move_state(
@@ -7168,6 +7192,7 @@ async fn server_move_state(
             in_bd,
             r.as_server(&id).as_ref(),
             &|room| Box::new(r.server(room)),
+            &|| shared_bd(b, &project),
         );
         Ok(look.map_err(BridgeError::Refused)?)
     })
@@ -7197,7 +7222,7 @@ async fn server_move(
         let project = b.store().get_project(&id).map_err(BridgeError::from)?;
         let plan = b.store().storage(&id).map_err(BridgeError::from)?;
         // One that was started is settled wherever the project's tasks are kept since.
-        let started = server_move::read(dir, &id).map_err(BridgeError::from)?;
+        let started = server_move::record(dir, &id).map_err(BridgeError::Refused)?;
         if !project.is_local() || (started.is_none() && plan.tasks != storage::Tasks::Beads) {
             return Err(BridgeError::Refused(
                 "Only a project on this Mac with its tasks in bd can move.".into(),
@@ -7219,7 +7244,11 @@ async fn server_move(
             by: audit::Actor::person(&b.host_author()),
             running: &|| !s.is_stopped(),
             now: &chat::now_ms,
-            said: &|| t.load(&id).map(|e| e.len()).map_err(|e| e.to_string()),
+            refused: &|| shared_bd(b, &project),
+            said: &|| {
+                let said = t.load(&id).map(|e| e.len());
+                said.map_err(|e| project_tasks::why_not("a project's chat", &e).to_string())
+            },
             start_chat: &|from| project_chat::start(dir, &t, &id, from),
         }
         .run()
@@ -7389,7 +7418,7 @@ fn domain_server(
         return Ok(None);
     }
     let project = b.store().get_project(id).map_err(|e| e.to_string())?;
-    if !bd_mirror::kept_here(b.store().dir(), &project) {
+    if !bd_mirror::kept_here(b.store().dir(), &project)? {
         return Ok(None);
     }
     project_tasks::server_for(b.store().dir(), id).map(Some)
@@ -8579,19 +8608,17 @@ async fn bd_mirror_now(
     blocking(&b, move |b| {
         let project = b.store().get_project(&id).map_err(BridgeError::from)?;
         let dir = b.store().dir();
-        if !bd_mirror::kept_here(dir, &project) {
-            return Ok(None);
-        }
-        let path = b.local_search_path()?;
         let running = || !s.is_stopped();
-        Ok(Some(bd_mirror::for_board(
-            dir,
-            &project,
-            path,
-            &bd_mirror::server_of(dir),
-            &running,
-            &chat::now_ms,
-        )?))
+        Ok(bd_mirror::on_board(dir, &project, || {
+            bd_mirror::for_board(
+                dir,
+                &project,
+                b.local_search_path()?,
+                &bd_mirror::server_of(dir),
+                &running,
+                &chat::now_ms,
+            )
+        })?)
     })
     .await
 }

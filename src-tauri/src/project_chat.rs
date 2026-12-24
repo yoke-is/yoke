@@ -139,7 +139,7 @@ pub fn sync(
     running: &dyn Fn() -> bool,
 ) -> Result<Place, String> {
     let saved: Option<Place> = read_json(&path(dir, project)).map_err(|e| e.to_string())?;
-    let room = crate::project_tasks::room_of(dir, project);
+    let room = crate::project_tasks::room_of(dir, project)?;
     // In a new room, the event numbers and ids of the old one mean nothing: the project is seen
     // moved afresh.
     let saved = saved.filter(|p| match (&p.room, &room) {
@@ -845,7 +845,8 @@ pub(crate) fn tick_with(
         if !running() {
             break;
         }
-        if !hosts(&project.id) || !crate::bd_mirror::kept_here(dir, project) {
+        // One whose record can't be read has no server to ask; its Board and details say so.
+        if !hosts(&project.id) || crate::bd_mirror::kept_here(dir, project) != Ok(true) {
             continue;
         }
         let before = channels::view(dir, &project.id).ok();

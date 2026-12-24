@@ -42,8 +42,9 @@ export const RETRY_GAPS_MS = [2_000, 5_000, 15_000];
 const PASSING = /can't reach the sharing service|sharing didn't work just now|sign-in service can't be reached|sign-in failed: (?!Keychain)|timed out/i;
 const SIGNED_OUT = /signed out; sign in again/;
 /** This press of Stop sharing did nothing. It says nothing of an earlier press, so never that the
- *  project is still shared. Any other failure can come after the server acted, and doesn't tell. */
-const REFUSED = /signed out; sign in again|sign-in failed: |didn't accept your sign-in|Sharing is busy right now|Sharing didn't stop: |Only the person who shared|doesn't recognize your signed-in account|on a server Yoke doesn't know|so sharing can't be stopped here/;
+ *  project is still shared. The last three are why a project that moved, or may have, is kept
+ *  (src-tauri/src/server_move.rs). Any other failure can come after the server acted, and doesn't tell. */
+const REFUSED = /signed out; sign in again|sign-in failed: |didn't accept your sign-in|Sharing is busy right now|Sharing didn't stop: |Only the person who shared|doesn't recognize your signed-in account|on a server Yoke doesn't know|so sharing can't be stopped here|to its project server isn't settled|This project is on its project server|can't read its record of where a project moved/;
 
 /** Yoke's relays, as the Mac app names them in `unlisted` (server_name in src-tauri/src/rooms.rs). */
 const TEST_RELAY = "https://relay-staging.yoke.is";

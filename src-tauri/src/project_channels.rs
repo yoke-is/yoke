@@ -16,7 +16,7 @@ use crate::store::Project;
 /// The server that has `project`'s channels, when it moved to one. Refused while everything is
 /// stopped, since a change there would go over the network.
 pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn Server>>> {
-    if !crate::bd_mirror::kept_here(dir, project) {
+    if !crate::bd_mirror::kept_here(dir, project).map_err(BridgeError::Refused)? {
         // This Mac's record of a move doesn't say it moved. A change made here alone while that
         // can't be read would leave a channel made private open on the server.
         if channels::any_there(dir, &project.id)? {

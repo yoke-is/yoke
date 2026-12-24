@@ -10,6 +10,8 @@ export interface BdCopy {
   comments_only_in_bd: string[];
   status_bd_lacks: [string, string][];
   not_taken: string[];
+  /** Why Yoke can't tell whether bd here is a copy. */
+  unread?: string;
 }
 
 /** A task or memory the note names. bd's lists mix the two where `either` is set. */
@@ -50,6 +52,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** One line for each thing the host should know about the copy, none when all is well. */
 export function copyLines(c: BdCopy | null): CopyPart[][] {
   if (!c) return [];
+  if (c.unread) return [[c.unread]];
   const lines: CopyPart[][] = [];
   if (c.error) lines.push(["Yoke couldn't bring this Mac's copy of the tasks up to date with the project server."]);
   if (c.put_back.length) {

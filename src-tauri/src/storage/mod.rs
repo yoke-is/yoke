@@ -344,7 +344,7 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
     Ok(Brief {
         hosted_memory: plan.memories == Memories::MemoryCloud,
         server_memory: plan.memories == Memories::Beads
-            && crate::bd_mirror::kept_here(store.dir(), project),
+            && crate::bd_mirror::may_be_kept_here(store.dir(), project),
         tasks,
         memories,
         registry: registry.instructions(crate::registry::saved_room(store.dir(), id).as_deref()),

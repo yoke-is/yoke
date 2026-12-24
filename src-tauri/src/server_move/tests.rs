@@ -69,6 +69,8 @@ struct Rig {
     running: Cell<bool>,
     /// Everything is stopped while the thread is read, just before the finish.
     stop_at_chat: Cell<bool>,
+    /// Why the project can't move.
+    refused: RefCell<Option<String>>,
     _alone: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -99,6 +101,7 @@ impl Rig {
             project,
             running: Cell::new(true),
             stop_at_chat: Cell::new(false),
+            refused: RefCell::default(),
             _alone: MOVES.lock().unwrap_or_else(|e| e.into_inner()),
         })
     }
@@ -121,6 +124,7 @@ impl Rig {
             },
             running: &|| self.running.get(),
             now: &|| 1_800_000_000_000,
+            refused: &|| self.refused.borrow().clone(),
             said: &|| {
                 if self.stop_at_chat.get() {
                     self.running.set(false);
@@ -171,7 +175,10 @@ impl Rig {
         assert_eq!(self.config(), config, "bd's settings");
         assert!(self.bd_takes_writes());
         assert_eq!(read(self.dir(), ID).unwrap(), None);
-        assert!(!crate::bd_mirror::kept_here(self.dir(), &self.project));
+        assert_eq!(
+            crate::bd_mirror::kept_here(self.dir(), &self.project),
+            Ok(false)
+        );
         assert!(!crate::project_chat::synced(self.dir(), ID));
         assert!(keep_room(self.dir(), ID).is_ok());
         let end = self.log().pop().unwrap().2;
@@ -188,7 +195,10 @@ fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
     let server = Seen::new(&fake, |what, _| {
         // While it moves, the project doesn't count as moved, so its chat and copy wait.
         if what == "POST /import" {
-            assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+            assert_eq!(
+                crate::bd_mirror::kept_here(rig.dir(), &rig.project),
+                Ok(false)
+            );
             assert!(keep_room(rig.dir(), ID).is_err());
         }
         None
@@ -207,8 +217,11 @@ fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
         json!({ "relay": "https://yoke.is", "room": "r1", "by": "Ada",
             "asked": 1_800_000_000_000_u64, "moved": 1_800_000_000_000_u64, "chat_from": 1 })
     );
-    assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
-    assert_eq!(project_tasks::room_of(rig.dir(), ID).as_deref(), Some("r1"));
+    assert_eq!(
+        crate::bd_mirror::kept_here(rig.dir(), &rig.project),
+        Ok(true)
+    );
+    assert_eq!(project_tasks::room_of(rig.dir(), ID), Ok(Some("r1".into())));
     assert_eq!(
         rig.log(),
         [
@@ -295,13 +308,21 @@ fn a_move_whose_end_is_unknown_keeps_bd_shut_until_the_server_says() {
     assert_eq!(rig.run(&server).unwrap_err(), format!("{UNSURE} offline"));
     assert!(!rig.bd_takes_writes());
     assert_eq!(read(rig.dir(), ID).unwrap().unwrap().moved, None);
-    assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    assert_eq!(
+        crate::bd_mirror::kept_here(rig.dir(), &rig.project),
+        Ok(false)
+    );
     assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), MAYBE_KEPT);
     // It is offered to be finished whatever its room is like now, without asking any server.
     let see = |room: Option<&Room>| {
-        look(rig.dir(), &rig.project, true, room, &|_| {
-            unreachable!("its server was asked")
-        })
+        look(
+            rig.dir(),
+            &rig.project,
+            true,
+            room,
+            &|_| unreachable!("its server was asked"),
+            &|| unreachable!("a move already started isn't held up"),
+        )
     };
     let other = Room {
         room: "r2".into(),
@@ -318,7 +339,10 @@ fn a_move_whose_end_is_unknown_keeps_bd_shut_until_the_server_says() {
 
     // Reached again, it says the project is there.
     rig.run(&fake).unwrap();
-    assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    assert_eq!(
+        crate::bd_mirror::kept_here(rig.dir(), &rig.project),
+        Ok(true)
+    );
     assert!(!rig.bd_takes_writes());
     assert_eq!(
         rig.log().pop().unwrap().2,
@@ -443,7 +467,10 @@ fn a_project_the_server_already_has_is_moved_even_with_no_record_of_it_here() {
     std::fs::remove_file(path(rig.dir(), ID)).unwrap();
     rig.run(&fake).unwrap();
     assert!(!rig.bd_takes_writes());
-    assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    assert_eq!(
+        crate::bd_mirror::kept_here(rig.dir(), &rig.project),
+        Ok(true)
+    );
     assert_eq!(
         rig.log().pop().unwrap().2,
         "Moved the project to its project server. This can't be undone"
@@ -499,7 +526,10 @@ fn a_bd_shut_by_a_move_whose_record_was_lost_stays_shut_until_the_server_answers
     assert!(!rig.bd_takes_writes());
     // It says nothing moved, so the project moves.
     rig.run(&Fake::default()).unwrap();
-    assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    assert_eq!(
+        crate::bd_mirror::kept_here(rig.dir(), &rig.project),
+        Ok(true)
+    );
 }
 
 #[test]
@@ -559,7 +589,14 @@ fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
     rig.bd.lock().unwrap();
     let away = rig.dir().join("away");
     let home = std::mem::replace(&mut rig.bd.folder, away);
-    let see = look(rig.dir(), &rig.project, true, None, &|_| unreachable!());
+    let see = look(
+        rig.dir(),
+        &rig.project,
+        true,
+        None,
+        &|_| unreachable!(),
+        &|| None,
+    );
     assert_eq!(see, Ok(State::Unfinished { people: 0 }));
     let why = rig.run(&Fake::default()).unwrap_err();
     assert!(why.contains("can't find the project's folder"), "{why}");
@@ -741,12 +778,15 @@ fn only_the_creator_of_a_shared_project_in_bd_on_this_mac_is_offered_the_move() 
     };
     let yes = says(Ok(json!({})));
     let see = |p: &Project, in_bd, room: Option<&Room>, s: &dyn Fn(&Room) -> Box<dyn Server>| {
-        look(app.path(), p, in_bd, room, s)
+        look(app.path(), p, in_bd, room, s, &|| None)
     };
 
     assert_eq!(
         see(&here, true, Some(&room()), &yes),
-        Ok(State::Ready { people: 2 })
+        Ok(State::Ready {
+            people: 2,
+            refused: None
+        })
     );
     let not_theirs = says(Err(refusal(Some("host_only"), "no")));
     assert_eq!(
@@ -791,4 +831,205 @@ fn only_the_creator_of_a_shared_project_in_bd_on_this_mac_is_offered_the_move() 
             at: 2
         })
     );
+}
+
+/// A record of an unfinished move to `r1`.
+fn started() -> Binding {
+    Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Ada".into(),
+        asked: 1,
+        moved: None,
+        nothing_there: false,
+        chat_from: None,
+    }
+}
+
+#[test]
+fn a_move_whose_sharing_was_stopped_elsewhere_opens_bd_again() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    // Cut off, then its room was deleted from another Mac: every ask gets the relay's `no_room`.
+    write(rig.dir(), ID, &started()).unwrap();
+    rig.bd.lock().unwrap();
+    let gone = Says(Err(refusal(
+        Some("no_room"),
+        "The project server refused (404 no_room).",
+    )));
+    let why = rig.run(&gone).unwrap_err();
+    assert_eq!(why, "Sharing for this project was stopped, so its project server holds nothing of it, and nothing was moved. To move the project, share it again first.");
+    rig.unmoved(&config);
+
+    // The same when it is stopped part way through a move.
+    for at in ["POST /import", "POST /import/finish"] {
+        let fake = Fake::default();
+        let stopped = Cell::new(false);
+        let server = Seen::new(&fake, |what, _| {
+            stopped.set(stopped.get() || what == at);
+            stopped
+                .get()
+                .then(|| Err(refusal(Some("no_room"), "The project server refused.")))
+        });
+        let why = rig.run(&server).unwrap_err();
+        assert!(
+            why.starts_with("Sharing for this project was stopped"),
+            "{at}: {why}"
+        );
+        assert!(!why.contains("Copies already sent"), "{at}: {why}");
+        rig.unmoved(&config);
+    }
+
+    // Said once is enough, though the server can't be reached after.
+    let fake = Fake::default();
+    let stopped = Cell::new(false);
+    let server = Seen::new(&fake, |what, _| {
+        if stopped.get() {
+            return Some(Err(refusal(None, "offline")));
+        }
+        stopped.set(what == "POST /import/finish");
+        stopped
+            .get()
+            .then(|| Err(refusal(Some("no_room"), "The project server refused.")))
+    });
+    let why = rig.run(&server).unwrap_err();
+    assert!(
+        why.starts_with("Sharing for this project was stopped"),
+        "{why}"
+    );
+    rig.unmoved(&config);
+}
+
+#[test]
+fn a_record_that_cant_be_read_is_never_taken_for_no_move() {
+    let Some(rig) = Rig::new() else { return };
+    let record = path(rig.dir(), ID);
+    let unread = "Yoke can't read its record of whether this project moved to its project server (project-server/p1.json in Yoke's data folder), so it can't tell whether its tasks and chat here are current. Until it can, nothing here is sent there or changed.";
+    let bare = |why: &str| !why.contains("os error") && !why.contains(" at line ");
+    // One cut short, and one that can't be opened.
+    for broken in ["{", ""] {
+        let _ = std::fs::remove_file(&record);
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        match broken {
+            "" => std::fs::create_dir(&record).unwrap(),
+            half => std::fs::write(&record, half).unwrap(),
+        }
+        let state = look(
+            rig.dir(),
+            &rig.project,
+            true,
+            Some(&room()),
+            &|_| unreachable!("its server isn't asked"),
+            &|| None,
+        );
+        let said = serde_json::to_value(state.unwrap()).unwrap();
+        assert_eq!(said, json!({ "state": "unreadable", "why": unread }));
+        assert_eq!(target(rig.dir(), ID, Some(room())).unwrap_err(), unread);
+        assert_eq!(rig.run(&Fake::default()).unwrap_err(), unread);
+        let server = project_tasks::server_for(rig.dir(), ID).err();
+        assert_eq!(server.as_deref(), Some(unread));
+        for why in [
+            keep_room(rig.dir(), ID).unwrap_err(),
+            keep_room_id(rig.dir(), "r2").unwrap_err(),
+        ] {
+            assert!(why.contains("project-server/p1.json"), "{why}");
+            assert!(bare(&why), "{why}");
+        }
+        let _ = std::fs::remove_dir(&record);
+    }
+}
+
+#[test]
+fn a_move_that_cant_be_saved_says_so_without_the_systems_own_error() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    std::fs::write(rig.dir().join(DIR), "in the way").unwrap();
+    let why = write(rig.dir(), ID, &started()).unwrap_err();
+    assert!(
+        why.starts_with("Yoke couldn't save where the project moves to"),
+        "{why}"
+    );
+    assert!(!why.contains("os error"), "{why}");
+    std::fs::remove_file(rig.dir().join(DIR)).unwrap();
+    std::fs::write(rig.dir().join("audit"), "in the way").unwrap();
+    let why = rig.run(&Fake::default()).unwrap_err();
+    assert!(why.starts_with("Nothing was moved: the audit log"), "{why}");
+    assert!(!why.contains("os error"), "{why}");
+    assert_eq!(rig.config(), config);
+}
+
+#[test]
+fn a_project_whose_bd_another_one_uses_isnt_moved() {
+    let Some(rig) = Rig::new() else { return };
+    let (config, root) = (rig.config(), rig._folder.path());
+    let git = |args: &[&str]| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let out = std::process::Command::new("git")
+            .args(who.iter().chain(&["-c", "commit.gpgsign=false"]))
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let elsewhere = tempfile::tempdir().unwrap();
+    let tree = elsewhere.path().join("tree");
+    git(&["commit", "-q", "--allow-empty", "--no-verify", "-m", "x"]);
+    git(&["worktree", "add", "-q", tree.to_str().unwrap()]);
+    let project = |id: &str, name: &str, host: &str, folder: &Path| -> Project {
+        serde_json::from_value(json!({ "id": id, "name": name, "folder": folder,
+            "kitchen": { "host": host, "name": "k" } }))
+        .unwrap()
+    };
+    let home = |p: &Project| {
+        let (folder, path) = (p.folder.clone().into(), rig.bd.path.clone());
+        let room = String::new();
+        Bd { folder, path, room }.home()
+    };
+    let shared = |others: &[Project]| shared_bd(&rig.project, others, &home);
+
+    // Itself, one with no bd, and one on another Mac.
+    let none = project("p2", "Green", "local", elsewhere.path());
+    let far = project("p3", "Far", "mini", root);
+    assert_eq!(shared(&[rig.project.clone(), none.clone(), far]), None);
+    // A git worktree of the same repository uses its bd.
+    let blue = project("p4", "Blue", "local", &tree);
+    let why = shared(&[none, blue]).unwrap();
+    assert_eq!(why, "Blue uses the same bd as this project, so moving this one would make bd read-only for Blue too, for good. Remove Blue from Yoke or give it a bd of its own, then try again.");
+    // One whose folder is away can't be told apart from that.
+    let away = project("p5", "Away", "local", &elsewhere.path().join("away"));
+    let unknown = shared(&[away]).unwrap();
+    assert!(
+        unknown.starts_with("Yoke couldn't check whether Away uses the same bd"),
+        "{unknown}"
+    );
+
+    // The person is told when they ask, and the move itself refuses before anything is sent.
+    let yes = |_: &Room| -> Box<dyn Server> { Box::new(Says(Ok(json!({})))) };
+    let refused = Some(why.clone());
+    let state = look(rig.dir(), &rig.project, true, Some(&room()), &yes, &|| {
+        refused.clone()
+    });
+    assert_eq!(
+        state,
+        Ok(State::Ready {
+            people: 2,
+            refused: refused.clone()
+        })
+    );
+    rig.refused.replace(refused);
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |_, _| None);
+    assert_eq!(rig.run(&server).unwrap_err(), why);
+    assert!(server.asked.borrow().is_empty());
+    assert!(rig.log().is_empty());
+    assert_eq!(rig.config(), config);
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    // One already started is settled all the same.
+    write(rig.dir(), ID, &started()).unwrap();
+    rig.run(&Fake::default()).unwrap();
 }

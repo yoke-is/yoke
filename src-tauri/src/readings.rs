@@ -400,7 +400,9 @@ impl Desk<'_> {
     /// The next step of `answer`; false when it waits for Resume.
     fn step(&self, project: &Project, answer: &mut Answer, again: bool) -> Result<bool> {
         // A moved project's every step goes to its server, which Stop doesn't reach.
-        if (self.stopped)() && crate::bd_mirror::kept_here(self.bridge.store().dir(), project) {
+        if (self.stopped)()
+            && crate::bd_mirror::may_be_kept_here(self.bridge.store().dir(), project)
+        {
             return Ok(false);
         }
         let (bead, held) = (answer.card.bead.clone(), answer.held.clone());

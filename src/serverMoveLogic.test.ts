@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { moveQuestion, moveRow } from "./serverMoveLogic";
+import { moveQuestion, moveRefusal, moveRow } from "./serverMoveLogic";
 
 it("shows nothing before the server has said who made the project, or when it can't move", () => {
   expect(moveRow(undefined)).toBeNull();
@@ -26,4 +26,15 @@ it("names what can't be undone, and who is affected", () => {
   expect(said).not.toContain("you let in stop");
   expect(moveQuestion("Site", 1).detail.at(-1)).toMatch(/^The person you let in stops seeing/);
   expect(moveQuestion("Site", 3).detail.at(-1)).toMatch(/^The 3 people you let in stop seeing/);
+});
+
+it("says why a project whose bd another one uses can't move, with nothing to agree to", () => {
+  const why = "Blue uses the same bd as this project.";
+  expect(moveRefusal("Site", { state: "ready", people: 2, refused: why })).toEqual({ title: "Site can't move to a project server yet", detail: why });
+  expect(moveRefusal("Site", { state: "ready", people: 2 })).toBeNull();
+  expect(moveRefusal("Site", { state: "unfinished", people: 2 })).toBeNull();
+});
+
+it("says when it can't tell whether the project moved, with nothing to press", () => {
+  expect(moveRow({ state: "unreadable", why: "Yoke can't read its record." })).toEqual({ text: "Yoke can't read its record." });
 });

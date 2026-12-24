@@ -7,7 +7,7 @@ import { button, focusKeyed, h } from "./dom";
 import type { Project, UiError } from "./logic";
 import { isGuestIn } from "./role";
 import { isShared } from "./room";
-import { moveQuestion, moveRow, type ServerMove } from "./serverMoveLogic";
+import { moveQuestion, moveRefusal, moveRow, type ServerMove } from "./serverMoveLogic";
 import { connectionsRunning } from "./stopSignal";
 
 const known = new Map<string, ServerMove>();
@@ -51,7 +51,9 @@ async function ask(p: Project, from: HTMLElement) {
   try {
     const m = await call<ServerMove>("server_move_state", { id: p.id });
     known.set(p.id, m);
-    if (m.state === "ready" || m.state === "unfinished") {
+    const no = moveRefusal(p.name, m);
+    if (no) confirmDialog({ ...no, from });
+    else if (m.state === "ready" || m.state === "unfinished") {
       const q = moveQuestion(p.name, m.people);
       confirmDialog({ title: q.title, detail: q.detail, yes: "Move it for good", from, act: () => void move(p) });
     }

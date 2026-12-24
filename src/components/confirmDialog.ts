@@ -7,9 +7,10 @@ import "./confirmDialog.css";
 
 /** `look` names the dialog's classes (`look`, `look-card`, `look-yes`…), so a question styled
  *  its own way, with its own `art` above the title, can ask alongside a plain one.
+ *  With no `yes` there is nothing to agree to: it only says why, with Close.
  *  Returns what answers no from outside, or nothing when that kind of question is already up;
  *  once the question is answered, it does nothing. */
-export function confirmDialog(o: { title: string; detail?: string | string[]; yes: string; from: HTMLElement | null; act: () => void; look?: string; art?: string }): (() => void) | undefined {
+export function confirmDialog(o: { title: string; detail?: string | string[]; yes?: string; from: HTMLElement | null; act?: () => void; look?: string; art?: string }): (() => void) | undefined {
   const look = o.look ?? "confirm-dialog";
   // A dialog something else took off the page no longer counts as asking.
   if (document.querySelector(`dialog.${look}`)) return;
@@ -23,10 +24,10 @@ export function confirmDialog(o: { title: string; detail?: string | string[]; ye
     if (dialog.open) dialog.close();
     dialog.remove();
     if (o.from) focusAgain(o.from);
-    if (go) o.act();
+    if (go) o.act?.();
   };
-  const cancel = button("Cancel", () => finish(false), `${look}-cancel`);
-  const yes = button(o.yes, () => finish(true), `${look}-yes danger`);
+  const cancel = button(o.yes ? "Cancel" : "Close", () => finish(false), `${look}-cancel`);
+  const yes = o.yes ? button(o.yes, () => finish(true), `${look}-yes danger`) : null;
   dialog.append(
     h(
       "section",

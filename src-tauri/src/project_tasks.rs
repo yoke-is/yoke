@@ -100,6 +100,11 @@ impl Refusal {
         self.code.is_none() && self.why == UNREAD_WRITE
     }
 
+    /// Whether the project's room is gone from the server, with everything it held.
+    fn no_room(&self) -> bool {
+        self.code.as_deref() == Some("no_room")
+    }
+
     /// Whether the server answered and may have done what was asked all the same. A write that got
     /// no answer at all may have been made too; that one still counts as not made here.
     pub(crate) fn maybe_done(&self) -> bool {
@@ -243,11 +248,11 @@ pub struct Bd {
 }
 
 impl Bd {
-    fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+    fn ask(&self, args: &[&str], stdin: Option<&str>) -> Result<exec::Output, String> {
         // Either would point bd at some other project's tracker, whatever folder it runs in.
         let here = ["-u", "BEADS_DIR", "-u", "BEADS_DB", "bd"];
         let args: Vec<String> = here.iter().chain(args).map(|s| s.to_string()).collect();
-        let out = exec::run(Spec {
+        exec::run(Spec {
             program: "/usr/bin/env",
             args: &args,
             cwd: &self.folder,
@@ -255,7 +260,22 @@ impl Bd {
             stdin,
             timeout: BD_TIMEOUT,
         })
-        .map_err(|e| format!("bd: {e}"))?;
+        .map_err(|e| {
+            crate::applog::write(&format!("bd in {}: {e}", self.folder.display()));
+            match e {
+                exec::ExecError::Spawn(_) => format!(
+                    "Yoke couldn't run bd in {}. Check that the folder is there.",
+                    self.folder.display()
+                ),
+                exec::ExecError::Timeout { .. } => {
+                    "bd took too long to answer. Try again in a moment.".into()
+                }
+            }
+        })
+    }
+
+    fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+        let out = self.ask(args, stdin)?;
         if out.success() {
             return Ok(out.stdout);
         }
@@ -309,6 +329,23 @@ impl Bd {
             .collect())
     }
 
+    /// The folder bd keeps its files in here, whichever name leads to it: two projects whose
+    /// answers are the same share one bd. None where there is no bd.
+    pub(crate) fn home(&self) -> Result<Option<PathBuf>, String> {
+        let out = self.ask(&["where", "--json"], None)?;
+        let said: Value =
+            serde_json::from_str(&out.stdout).map_err(|e| format!("bd where: {e}"))?;
+        if said["error"] == "no_beads_directory" {
+            return Ok(None);
+        }
+        let at = said["path"]
+            .as_str()
+            .ok_or("bd doesn't say where it keeps its files")?;
+        let real = Path::new(at).canonicalize();
+        real.map(Some)
+            .map_err(|e| format!("Yoke couldn't find bd's folder {at}: {}.", why_not(at, &e)))
+    }
+
     fn config(&self) -> Result<PathBuf, String> {
         let said = self.run(&["where", "--json"], None)?;
         let at: Value = serde_json::from_str(&said).map_err(|e| format!("bd where: {e}"))?;
@@ -334,8 +371,23 @@ impl Bd {
                 "Yoke can't read bd's settings in {}, so it left them alone. Save it as UTF-8, then try again.",
                 config.display()
             )),
-            Err(e) => Err(format!("{}: {e}", config.display())),
+            Err(e) => Err(format!(
+                "Yoke couldn't read bd's settings in {}: {}.",
+                config.display(),
+                why_not("bd's settings", &e)
+            )),
         }
+    }
+
+    /// Replaces bd's settings in `config` with `text`, whole or not at all.
+    fn set_settings(config: &Path, text: &str) -> Result<(), String> {
+        replace(config, text).map_err(|e| {
+            format!(
+                "Yoke couldn't change bd's settings in {}, so they are as they were: {}.",
+                config.display(),
+                why_not("bd's settings", &e)
+            )
+        })
     }
 
     /// Whether bd refuses writes because it was shut for this project.
@@ -351,7 +403,7 @@ impl Bd {
     pub(crate) fn lock(&self) -> Result<(), String> {
         let (config, now) = self.settings()?;
         if let Some(locked) = locked(&now, &self.room)? {
-            std::fs::write(&config, locked).map_err(|e| format!("{}: {e}", config.display()))?;
+            Self::set_settings(&config, &locked)?;
         }
         // No task has this id, so a bd that doesn't refuse still changes nothing.
         match self.run(&["update", "yoke-no-such-task", "--title", "x"], None) {
@@ -368,10 +420,46 @@ impl Bd {
             .filter(|l| l.trim_end() != lock_line(&self.room))
             .collect();
         if open != now {
-            std::fs::write(&config, open).map_err(|e| format!("{}: {e}", config.display()))?;
+            Self::set_settings(&config, &open)?;
         }
         Ok(())
     }
+}
+
+/// Why a file couldn't be read or written, for the person. The system's own words go to Yoke's log,
+/// after `what` it was.
+pub(crate) fn why_not(what: &str, e: &std::io::Error) -> &'static str {
+    crate::applog::write(&format!("{what}: {e}"));
+    match e.kind() {
+        std::io::ErrorKind::StorageFull => "this Mac's disk is full",
+        std::io::ErrorKind::PermissionDenied => "macOS doesn't let Yoke use it",
+        _ => "Yoke's log says why",
+    }
+}
+
+/// Puts `text` in the place of what `file` holds, once all of it is on the disk: a write that fails
+/// part way leaves the file as it was. One that is a link stays one.
+fn replace(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let real = match file.canonicalize() {
+        Ok(real) => real,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => file.into(),
+        Err(e) => return Err(e),
+    };
+    let next = real.with_extension(format!("yoke-{}.tmp", std::process::id()));
+    let done = (|| {
+        let mut to = std::fs::File::create(&next)?;
+        if let Ok(now) = real.metadata() {
+            to.set_permissions(now.permissions())?;
+        }
+        to.write_all(text.as_bytes())?;
+        to.sync_all()?;
+        std::fs::rename(&next, &real)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&next);
+    }
+    done
 }
 
 fn lock_line(room: &str) -> String {
@@ -656,6 +744,7 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
         Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
             return Err(keep_shut(bd, Failed::OnServer))
         }
+        Err(r) if r.no_room() => return Err(room_gone(bd)),
         Err(r) => r.why,
     };
     let unsure = earlier || finishing;
@@ -668,6 +757,7 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
             Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
                 return Err(keep_shut(bd, Failed::OnServer))
             }
+            Err(r) if r.no_room() => return Err(room_gone(bd)),
             Err(r) if unsure => return Err(keep_shut(bd, Failed::Unknown(r.why))),
             Err(_) => left = true,
         }
@@ -677,12 +767,25 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
         true => UNREAD_MOVE.to_string(),
         false => why,
     };
+    Err(unmoved(bd, why, left))
+}
+
+/// Nothing moved, for this reason: bd takes writes again, when it can be made to.
+fn unmoved(bd: &Bd, why: String, left: bool) -> Failed {
     let (why, shut) = match bd.unlock() {
         Ok(()) => (why, false),
         Err(_) if !bd.folder.exists() => (NO_FOLDER.to_string(), true),
         Err(e) => (format!("{why} bd may still be read-only: {e}"), true),
     };
-    Err(Failed::Unmoved { why, left, shut })
+    Failed::Unmoved { why, left, shut }
+}
+
+const ROOM_GONE: &str = "Sharing for this project was stopped, so its project server holds nothing of it, and nothing was moved. To move the project, share it again first.";
+
+/// The project's room was deleted, with all it held: no import can finish there any more, whatever
+/// became of an earlier one, so bd here has the only copy.
+fn room_gone(bd: &Bd) -> Failed {
+    unmoved(bd, ROOM_GONE.into(), false)
 }
 
 const UNREAD_MOVE: &str =
@@ -1171,14 +1274,14 @@ fn prepare(bd: &Bd, held: &Task, next: &Task) -> Result<(), String> {
 }
 
 /// The id of the room that is `project`'s server, once it has moved there.
-pub fn room_of(dir: &Path, project: &str) -> Option<String> {
-    crate::server_move::moved(dir, project).map(|b| b.room)
+pub fn room_of(dir: &Path, project: &str) -> Result<Option<String>, String> {
+    Ok(crate::server_move::moved(dir, project)?.map(|b| b.room))
 }
 
 /// The server `project` moved to, asked with the signed-in person's token.
 pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
-    let b =
-        crate::server_move::moved(dir, project).ok_or("This project isn't on a project server.")?;
+    let b = crate::server_move::moved(dir, project)?
+        .ok_or("This project isn't on a project server.")?;
     if !crate::relay::trusted(&b.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
     }
