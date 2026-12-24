@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { chromium } from "playwright-core";
+import { openReplies } from "./threadFixture.mjs";
 
 const out = process.argv[2] ?? ".";
 const tag = process.env.SHOT_TAG ?? "after";
@@ -33,7 +34,7 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [HERE, thread]);
-  const media = (caption) => page.locator(".message-media", { has: page.locator(".media-caption", { hasText: caption }) });
+  const media = (caption) => page.locator(".thread-panel .message-media", { has: page.locator(".media-caption", { hasText: caption }) });
   const state = async (caption) => {
     const m = media(caption);
     await m.waitFor();
@@ -66,6 +67,7 @@ try {
 
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  await openReplies(page, "Option A keeps the title.");
   const first = await read();
   console.log(JSON.stringify(first));
   // Drawn again (here by leaving the chat and coming back), a box that can't be shown is drawn
@@ -85,17 +87,21 @@ try {
       }
     });
     watch.observe(document.body, { childList: true, subtree: true });
-    import("/src/app.ts").then(async ({ setView }) => {
+    Promise.all([import("/src/app.ts"), import("/src/threadOpen.ts")]).then(async ([{ setView, render }, { setThread }]) => {
       setView("board");
       await new Promise((r) => setTimeout(r, 200));
       setView("chat");
+      // Leaving the chat closed its thread.
+      setThread("01SEEDLOCAL", "01VISUALASK");
+      render();
       setTimeout(() => { watch.disconnect(); done({ drawn, seen }); }, 1500);
     });
   }));
   console.log(`redrawn: ${redraw.drawn}, not as missing: ${JSON.stringify(redraw.seen)}`);
-  await page.locator(".thread .msg").filter({ hasText: "Option A keeps the title." }).last().screenshot({ path: `${out}/reply-images-${tag}.png` });
+  await page.locator(".thread-panel .msg").filter({ hasText: "Option A keeps the title." }).last().screenshot({ path: `${out}/reply-images-${tag}.png` });
   await page.reload();
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  await openReplies(page, "Option A keeps the title.");
   const again = await read();
   console.log(JSON.stringify(again));
 

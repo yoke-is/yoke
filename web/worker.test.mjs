@@ -52,6 +52,15 @@ describe("browser app hosting", () => {
     );
   });
 
+  it("names the commit it was deployed from, or none when it wasn't told", async () => {
+    const env = bindings("production");
+    const answer = async (e) => (await worker.fetch(request("/health.json"), e)).json();
+    expect(await answer({ ...env, BUILD_COMMIT: "abc123" })).toEqual({ service: "yoke-web", commit: "abc123" });
+    expect(await answer(env)).toEqual({ service: "yoke-web", commit: null });
+    expect((await worker.fetch(request("/health.json"), env)).headers.get("cache-control")).toBe("no-store");
+    expect(env.ASSETS.fetch).not.toHaveBeenCalled();
+  });
+
   it("refuses a relay and issuer from different environments", async () => {
     const env = { ...bindings(), CLERK_ISSUER: WEB_ORIGINS.production.issuer };
     const response = await worker.fetch(request("/web-config.json"), env);

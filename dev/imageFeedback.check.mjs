@@ -2,6 +2,7 @@
 //   python3 scripts/check-ui.py -- node dev/imageFeedback.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -10,7 +11,9 @@ try {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?media`);
-  const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  const panel = await openReplies(page, 'Option A');
+  const media = panel.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await media.waitFor();
   await media.scrollIntoViewIfNeeded();
   const bar = media.locator('[role="toolbar"]');
@@ -21,14 +24,14 @@ try {
   await page.screenshot({ path: `${out}/1-hover-toolbar.png` });
 
   await bar.getByRole('button', { name: 'Thumbs up' }).click();
-  const fresh = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
+  const fresh = panel.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await fresh.locator('.image-reactions').waitFor({ timeout: 5000 });
   assert.equal(await fresh.locator('.image-reactions').getAttribute('aria-label'), '1 thumbs up');
   assert.equal(await fresh.getByRole('button', { name: 'Thumbs up' }).getAttribute('aria-pressed'), 'true');
   await page.mouse.move(5, 5);
   await fresh.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/2-reaction-shown.png` });
-  const reaction = page.locator('.msg.me').last();
+  const reaction = panel.locator('.msg.me').last();
   const sent = await reaction.textContent();
   console.log('last sent message:', sent?.replace(/\s+/g, ' ').trim());
   // A reaction is feedback: no "Waiting for", "No answer" or "Not filed yet" follows it.
@@ -61,9 +64,10 @@ try {
   // comes first on an image captioned "Option B".
   await page.goto(`${process.env.YOKE_MOCK_URL}?media`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const b = page.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
+  const replies = await openReplies(page, 'Option A');
+  const b = replies.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
   // It came in a progress update, which folds into one line once the answer is in.
-  await page.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
+  await replies.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
   await b.scrollIntoViewIfNeeded();
   const bBar = b.locator('[role="toolbar"]');
   console.log('option B toolbar:', (await bBar.ariaSnapshot()).replace(/\n\s*/g, ' | '));
@@ -73,16 +77,16 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Choose option B');
   await page.screenshot({ path: `${out}/6-choose-focus.png` });
   await page.keyboard.press('Enter');
-  const choice = page.locator('.msg.me', { hasText: 'Option B' }).last();
+  const choice = replies.locator('.msg.me', { hasText: 'Option B' }).last();
   await choice.waitFor({ timeout: 5000 });
   const choiceText = (await choice.textContent())?.replace(/\s+/g, ' ').trim();
   console.log('choice sent:', choiceText);
   // Its quote is the chosen picture itself, under its own caption.
   assert.equal(await choice.locator('.reply-quote-media img[alt="Option B"]').count(), 1, 'the choice quotes the option it names');
   assert.equal(await choice.locator('.reply-quote-media img[alt="Option A"]').count(), 0);
-  const chosen = page.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
-  await page.waitForFunction(() => document.querySelector('.message-media img[alt="Option B"]')?.closest('.message-media')?.querySelector('[aria-label="Choose option B"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
-  const optionA = () => page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first().getByRole('button', { name: 'Choose option A' });
+  const chosen = replies.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
+  await page.waitForFunction(() => document.querySelector('.thread-panel .message-media img[alt="Option B"]')?.closest('.message-media')?.querySelector('[aria-label="Choose option B"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+  const optionA = () => replies.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first().getByRole('button', { name: 'Choose option A' });
   assert.equal(await optionA().getAttribute('aria-pressed'), 'false');
   await chosen.getByRole('button', { name: 'Choose option B' }).focus();
   await chosen.scrollIntoViewIfNeeded();
@@ -93,16 +97,28 @@ try {
   // Changing one's mind: A, in another reply of the same answer, takes the choice from B, and B can be chosen again.
   await optionA().focus();
   await page.keyboard.press('Enter');
-  const pressed = (alt) => page.evaluate((a) => document.querySelector(`.message-media img[alt="${a}"]`)?.closest('.message-media')?.querySelector(`[aria-label="Choose option ${a.slice(-1)}"]`)?.getAttribute('aria-pressed'), alt);
-  await page.waitForFunction(() => document.querySelector('.message-media img[alt="Option A"]')?.closest('.message-media')?.querySelector('[aria-label="Choose option A"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+  const pressed = (alt) => page.evaluate((a) => document.querySelector(`.thread-panel .message-media img[alt="${a}"]`)?.closest('.message-media')?.querySelector(`[aria-label="Choose option ${a.slice(-1)}"]`)?.getAttribute('aria-pressed'), alt);
+  await page.waitForFunction(() => document.querySelector('.thread-panel .message-media img[alt="Option A"]')?.closest('.message-media')?.querySelector('[aria-label="Choose option A"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
   assert.equal(await pressed('Option B'), 'false', 'choosing A unpresses B');
-  await page.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first().getByRole('button', { name: 'Choose option B' }).focus();
+  await replies.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first().getByRole('button', { name: 'Choose option B' }).focus();
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.querySelector('.message-media img[alt="Option B"]')?.closest('.message-media')?.querySelector('[aria-label="Choose option B"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector('.thread-panel .message-media img[alt="Option B"]')?.closest('.message-media')?.querySelector('[aria-label="Choose option B"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
   assert.equal(await pressed('Option A'), 'false', 'choosing B again unpresses A');
-  const quoted = await page.locator('.msg.me .reply-quote-media img').evaluateAll((imgs) => imgs.map((i) => i.alt));
+  const quoted = await replies.locator('.msg.me .reply-quote-media img').evaluateAll((imgs) => imgs.map((i) => i.alt));
   console.log('quoted by the sent replies:', quoted.join(', '));
   assert.deepEqual(quoted.slice(-3), ['Option B', 'Option A', 'Option B'], 'each choice quotes the picture chosen');
+  // The pressed Choose keeps its dark tick on amber in both themes.
+  for (const theme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.waitForFunction((t) => document.documentElement.dataset.theme === t, theme);
+    await chosen.getByRole('button', { name: 'Choose option B' }).focus();
+    await chosen.scrollIntoViewIfNeeded();
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(700); // a message's background fades to its new colour
+    await page.screenshot({ path: `${out}/9-choice-pressed-${theme}.png` });
+    const { color, backgroundColor } = await chosen.getByRole('button', { name: 'Choose option B' }).evaluate((el) => { const { color, backgroundColor } = getComputedStyle(el); return { color, backgroundColor }; });
+    assert.deepEqual({ color, backgroundColor }, { color: 'rgb(21, 20, 15)', backgroundColor: 'rgb(255, 178, 0)' }, theme);
+  }
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {
