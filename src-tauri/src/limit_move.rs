@@ -586,17 +586,21 @@ fn same_person(a: &Who, b: &Who) -> bool {
     }
 }
 
-/// How many separate Claude logins are signed in: one login under two names counts once.
+/// How many separate Claude logins are signed in: one login under two names counts once, by a
+/// name that is signed in.
 fn claude_logins<'a>(views: impl IntoIterator<Item = &'a AccountView>) -> usize {
-    views
+    let live: Vec<_> = views
         .into_iter()
         .filter(|v| {
             v.account.provider == "claude"
                 && v.logged_in
                 && v.sign_in != Some(SignIn::Out)
                 && v.same_login_as.is_none()
-                && v.duplicate_of.is_none()
         })
+        .collect();
+    let counted = |label: &String| live.iter().any(|v| &v.account.label == label);
+    live.iter()
+        .filter(|v| !v.duplicate_of.as_ref().is_some_and(counted))
         .count()
 }
 
@@ -3972,6 +3976,12 @@ mod tests {
         assert!(!moves_paused_with(None, [&main, &codex]));
         let work = view("w", "Work", Some(5.0));
         assert!(moves_paused_with(None, [&main, &work]));
+        // A signed-out card doesn't stand for the same login saved again and signed in.
+        let mut dead = view("old", "Old", None);
+        dead.logged_in = false;
+        let mut again = view("again", "Again", Some(5.0));
+        again.duplicate_of = Some("Old".into());
+        assert!(moves_paused_with(None, [&main, &dead, &again]));
         assert!(!moves_paused_with(Some(false), [&main, &work]));
         assert!(moves_paused_with(Some(true), [&main]));
     }
@@ -6289,8 +6299,8 @@ mod tests {
             fn stopped(&self) -> bool {
                 false
             }
-            fn move_paused(&self) -> bool {
-                false
+            fn move_paused(&self) -> Option<bool> {
+                Some(false)
             }
             fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
                 self.0.read()
