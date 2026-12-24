@@ -21,11 +21,12 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
   try {
     if (!grant) {
       const token = request.headers.get("x-yoke-preview-grant") ?? "";
-      if (new URL(request.url).searchParams.get("exchange") === "1") {
+      const asked = new URL(request.url);
+      if (asked.searchParams.get("exchange") === "1") {
         const session = await meter.exchangeGrant(token);
         return session ? reply({ ok: true, session, expires_in: PREVIEW_SESSION_MS / 1000 }, 200) : reply({ error: "sign_in_required" }, 403);
       }
-      const { status, ...target } = await meter.resolveAccess(token);
+      const { status, ...target } = await meter.resolveAccess(token, asked.hostname !== "relay.internal" && asked.searchParams.get("visitors") === "1");
       return status === 200 ? reply({ ok: true, ...target }, 200) : reply({ error: status === 402 ? "paused" : "sign_in_required" }, status);
     }
     const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];

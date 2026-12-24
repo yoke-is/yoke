@@ -5,7 +5,7 @@ workers_dev = false
 routes = [{ pattern = "*--staging.yoke-site.com/*", zone_name = "yoke-site.com" }]
 vars = { CONTENT_DOMAIN = "yoke-site.com", HOST_SUFFIX = "--staging", LOGIN_ORIGIN = "https://relay-staging.yoke.is", CPU_MS = "50", SUBREQUESTS = "50" }
 # ACCESS_CHECK_KEY is a secret shared only with the relay's DEPLOY_HOSTING_CHECK_KEY.
-# POSTHOG_PROJECT_TOKEN and VISITOR_SALT are secrets too: with both set, page views are counted (src/views.ts).
+# POSTHOG_PROJECT_TOKEN is a secret too: once it is set, page views are counted (src/views.ts).
 
 # Views counted a minute, per Cloudflare location: from one address, of one page, and in all. Limiters
 # with the same namespace_id share counters across the hosting account, so staging and production differ.

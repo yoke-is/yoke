@@ -1,31 +1,33 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import dispatcher, { type HostingEnv } from "../../hosting/src/dispatcher";
-import { visitorId } from "../../hosting/src/views";
 
 const page = "ydp-" + "a".repeat(20);
 const url = `https://secret-plan--${page}.users.example.test/board/42?token=abc`;
 const browser = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const opened = { accept: "text/html,application/xhtml+xml", "sec-fetch-dest": "document", "user-agent": browser, "cf-connecting-ip": "203.0.113.7", referer: "https://mail.example.test/inbox" };
 
-interface Setup { headers?: Record<string, string | null>; method?: string; env?: Partial<HostingEnv>; answer?: () => Response; access?: number; posthog?: () => Promise<Response>; onAnswer?: () => void }
+interface Setup { headers?: Record<string, string | null>; method?: string; env?: Partial<HostingEnv>; answer?: () => Response; access?: number; visitors?: unknown; posthog?: () => Promise<Response>; onAnswer?: () => void }
+const secret = "5".repeat(64);
 /** Opens the page as a browser does; the answer, and what PostHog was sent. */
-async function open({ headers = {}, method = "GET", env = {}, answer = () => new Response("<h1>Plan</h1>", { headers: { "content-type": "text/html; charset=utf-8" } }), access = 200, posthog = async () => Response.json({ status: 1 }), onAnswer }: Setup = {}) {
+async function open({ headers = {}, method = "GET", env = {}, answer = () => new Response("<h1>Plan</h1>", { headers: { "content-type": "text/html; charset=utf-8" } }), access = 200, visitors = { day: "2026-12-24", secret }, posthog = async () => Response.json({ status: 1 }), onAnswer }: Setup = {}) {
+  const asked: string[] = [];
   const sent: { url: string; body: any; signal?: AbortSignal | null }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (to, init) => {
     if (typeof to === "string") { sent.push({ url: to, body: JSON.parse(String(init?.body)), signal: init?.signal }); return posthog(); }
-    return Response.json({ script: `${page}-v${"b".repeat(20)}`, tenant: "c".repeat(20) }, { status: access });
+    asked.push(new URL((to as Request).url).search);
+    return Response.json({ script: `${page}-v${"b".repeat(20)}`, tenant: "c".repeat(20), visitors }, { status: access });
   });
   const all = Object.entries({ ...opened, ...headers }).filter((h): h is [string, string] => h[1] !== null);
   const work: Promise<unknown>[] = [];
   const allow = { limit: async () => ({ success: true }) };
   const full = {
     CONTENT_DOMAIN: "users.example.test", LOGIN_ORIGIN: "https://relay.example.test", ACCESS_CHECK_KEY: "local-only-test-key-not-a-real-secret",
-    DISPATCHER: { get: () => ({ fetch: async () => answer() }) }, POSTHOG_PROJECT_TOKEN: "phc_test", VISITOR_SALT: "s".repeat(32), SENDER_VIEWS_RL: allow, PAGE_VIEWS_RL: allow, ALL_VIEWS_RL: allow, ...env,
+    DISPATCHER: { get: () => ({ fetch: async () => answer() }) }, POSTHOG_PROJECT_TOKEN: "phc_test", SENDER_VIEWS_RL: allow, PAGE_VIEWS_RL: allow, ALL_VIEWS_RL: allow, ...env,
   } as unknown as HostingEnv;
   const response = await dispatcher.fetch(new Request(url, { method, headers: all }), full, { waitUntil: (p: Promise<unknown>) => { work.push(p); } } as unknown as ExecutionContext);
   onAnswer?.();
   await Promise.all(work);
-  return { response, sent };
+  return { response, sent, asked };
 }
 afterEach(() => vi.restoreAllMocks());
 
@@ -34,7 +36,7 @@ describe("hosted page views", () => {
     const { response, sent } = await open();
     expect(response.status).toBe(200);
     expect(sent).toEqual([{ url: "https://us.i.posthog.com/i/v0/e/", signal: expect.any(AbortSignal), body: {
-      api_key: "phc_test", event: "hosted_page_viewed", distinct_id: expect.stringMatching(/^day_[0-9a-f]{32}$/),
+      api_key: "phc_test", event: "hosted_page_viewed", distinct_id: expect.stringMatching(/^day-[0-9a-f]{32}$/), timestamp: "2026-12-24T08:00:00Z",
       properties: { page: "ydp-aaaaaaaaaaaaaaaaaaaa", $process_person_profile: false, $geoip_disable: true },
     } }]);
   });
@@ -56,12 +58,14 @@ describe("hosted page views", () => {
     ["Do Not Track", { headers: { dnt: "1" } }],
     ["Global Privacy Control", { headers: { "sec-gpc": "1" } }],
     ["a search engine", { headers: { "user-agent": "Mozilla/5.0 (compatible; Googlebot/2.1)" } }],
+    ["a chat app fetching a link's card", { headers: { "user-agent": "WhatsApp/2.23.20.0" } }],
     ["Yoke's own screenshot", { headers: { "user-agent": browser.replace("Version/26.0", "HeadlessChrome/149.0.0.0") } }],
     ["no browser named", { headers: { "user-agent": null } }],
     ["no address", { headers: { "cf-connecting-ip": null } }],
     ["no PostHog token", { env: { POSTHOG_PROJECT_TOKEN: undefined } }],
-    ["no key for the visitors' ids", { env: { VISITOR_SALT: undefined } }],
-    ["a key short enough to guess", { env: { VISITOR_SALT: "s".repeat(31) } }],
+    ["no secret from the relay, as an older one answers", { visitors: null }],
+    ["a secret too short", { visitors: { day: "2026-12-24", secret: "5".repeat(63) } }],
+    ["a day that isn't one", { visitors: { day: "today", secret } }],
     ["no address limit", { env: { SENDER_VIEWS_RL: undefined } }],
     ["no page limit", { env: { PAGE_VIEWS_RL: undefined } }],
     ["no limit in all", { env: { ALL_VIEWS_RL: undefined } }],
@@ -81,6 +85,9 @@ describe("hosted page views", () => {
     await open({ env });
     await open({ env, headers: { "user-agent": "Another" } });
     expect(keys).toEqual(["203.0.113.7", page, "all", "203.0.113.7", page, "all"]);
+    keys.length = 0;
+    for (const ip of ["2001:db8:1:2::1", "2001:db8:1:2:aaaa::9"]) await open({ env, headers: { "cf-connecting-ip": ip } });
+    expect(keys[3]).toBe(keys[0]);
   });
 
   it("counts a Cubot phone, which isn't a bot", async () => {
@@ -112,14 +119,19 @@ describe("hosted page views", () => {
     expect(log.mock.calls).toEqual([["hosted page view not counted: HTTP", 500], ["hosted page view not counted:", "Error"]]);
   });
 
-  it("gives a visitor one id for a Pacific day, apart from other addresses, browsers and keys", async () => {
-    const from = (ip: string, agent = browser) => new Request(url, { headers: { "cf-connecting-ip": ip, "user-agent": agent } });
-    const at = (iso: string) => visitorId(from("203.0.113.7"), "salt", new Date(iso));
-    const id = await at("2026-12-24T20:00:00Z");
-    expect(await at("2026-12-25T07:59:00Z")).toBe(id);
-    expect(await at("2026-12-25T08:01:00Z")).not.toBe(id);
-    const noon = new Date("2026-12-24T20:00:00Z");
-    for (const [request, salt] of [[from("203.0.113.8"), "salt"], [from("203.0.113.7", "Other"), "salt"], [from("203.0.113.7"), "other"]] as const) expect(await visitorId(request, salt, noon)).not.toBe(id);
-    expect(await visitorId(from("2001:db8:1:2::1"), "salt", noon)).toBe(await visitorId(from("2001:db8:1:2:aaaa::9"), "salt", noon));
+  it("gives a visitor one id for a page and day, apart from other secrets, addresses and browsers", async () => {
+    const id = async (setup: Setup = {}) => (await open(setup)).sent[0]!.body.distinct_id as string;
+    const mine = await id();
+    expect(await id()).toBe(mine);
+    expect(await id({ visitors: { day: "2026-12-25", secret: "6".repeat(64) } })).not.toBe(mine);
+    expect(await id({ headers: { "cf-connecting-ip": "203.0.113.8" } })).not.toBe(mine);
+    expect(await id({ headers: { "user-agent": "Another" } })).not.toBe(mine);
+    expect(await id({ headers: { "cf-connecting-ip": "2001:db8:1:2::1" } })).toBe(await id({ headers: { "cf-connecting-ip": "2001:db8:1:2:aaaa::9" } }));
+  });
+
+  it("asks the relay for the day's secret only when it may count", async () => {
+    expect((await open()).asked).toEqual(["?visitors=1"]);
+    const setups: Setup[] = [{ headers: { "sec-fetch-dest": "script" } }, { headers: { dnt: "1" } }, { headers: { "sec-gpc": "1" } }, { env: { POSTHOG_PROJECT_TOKEN: undefined } }];
+    for (const setup of setups) expect((await open(setup)).asked).toEqual([""]);
   });
 });
