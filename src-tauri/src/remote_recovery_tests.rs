@@ -306,10 +306,10 @@ fn agent_recovery_failure_is_definite_terminal_and_not_resent() {
     // The sender is a Concierge, not a connected session: its outbox says why, the chat doesn't.
     let why = fs::read_to_string(outbox.join("sent/request.md.why")).unwrap();
     assert!(
-        why.starts_with("Agent message was not delivered to AP: The remote agent is blocked and its prompt is not recognized."),
+        why.starts_with("Agent message was not delivered to AP: it is blocked at a prompt Yoke doesn't recognize."),
         "{why}"
     );
-    assert!(!text.contains("prompt is not recognized"), "{text}");
+    assert!(!text.contains("a prompt Yoke doesn't recognize"), "{text}");
     let request = first
         .iter()
         .find_map(|event| match event {
