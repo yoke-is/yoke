@@ -223,6 +223,14 @@ it("opens on a change of who can watch the server never confirmed, and either ch
   await vi.waitFor(() => expect(dialog.querySelector(".secret-share-status")!.textContent).toBe("Link updated."));
 });
 
+it("says a stream something else paused needs a stop and a resume here, never that Resume alone sets it live", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "paused", held: true, ends_at: null, viewers: 0 }];
+  const { openLiveStream } = await import("./liveStream");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Paused: viewers get nothing new. To set it live again, stop everything, then resume"));
+  expect(dialog.textContent).not.toContain("once everything is resumed");
+});
+
 it("still says a stream is paused, and when it ends, while who can watch is unconfirmed", async () => {
   streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: true, hide: true, state: "paused", ends_at: new Date(2026, 11, 27, 15, 4).getTime(), viewers: null }];
   const { openLiveStream } = await import("./liveStream");

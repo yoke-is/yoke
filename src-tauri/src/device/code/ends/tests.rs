@@ -11,14 +11,14 @@ fn old_end() -> OldEnd {
 }
 
 fn new_end() -> (NewEnd, Commit) {
-    NewEnd::start(CTX, DeviceKey::random().public())
+    NewEnd::start(CTX, ANN, DeviceKey::random().public())
 }
 
 /// Carries an exchange on from the answer: the code each screen shows.
 fn finish(new: &mut NewEnd, old: &mut OldEnd, answer: &Named<Answer>) -> (String, String) {
     let (reveal, mine) = new.answer(answer).unwrap().expect("its own answer");
     let theirs = old.reveal(&reveal).unwrap().expect("its own reveal");
-    (mine.code, theirs.to_string())
+    (mine.code().to_string(), theirs.to_string())
 }
 
 #[test]
@@ -80,6 +80,30 @@ fn a_newer_commit_takes_the_old_code_down_and_a_press_on_it_does_nothing() {
     old.mismatched(&theirs, &mut count, T0).unwrap();
     assert_ne!(count, Mismatches::default());
     assert_eq!(old.confirmed(&theirs, &count, T0), Ok(None));
+}
+
+#[test]
+fn a_mismatch_said_on_the_new_mac_counts_against_the_same_person() {
+    let open = Mismatches::default();
+    let mut count = Mismatches::default();
+    let shown = || {
+        let (mut new, commit) = new_end();
+        let answer = old_end().commit(&commit, &open, T0).unwrap().unwrap();
+        new.answer(&answer).unwrap().unwrap().1
+    };
+    let waiting = shown();
+    for _ in 0..3 {
+        shown().mismatched(&mut count, T0).unwrap();
+    }
+    let until = T0 + 3_600_000;
+    assert_eq!(
+        waiting.confirmed(&count, T0),
+        Err(Refused::Locked { until })
+    );
+    assert_eq!(
+        old_end().commit(&new_end().1, &count, T0),
+        Err(Refused::Locked { until })
+    );
 }
 
 #[test]

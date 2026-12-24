@@ -115,6 +115,8 @@ fn code(
 /// signed by `other.sign` (for the new device) or name `new` (for the other side).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compared {
+    /// What the exchange was for, as both sides named it: the code covers it too.
+    pub context: String,
     pub code: String,
     pub new: DevicePublic,
     pub other: DevicePublic,
@@ -143,8 +145,10 @@ impl Newcomer {
         (me, commit)
     }
 
-    /// Takes the other side's answer: what to reveal, and the code this screen shows.
-    pub fn answered(self, answer: &Answer) -> Result<(Reveal, Compared), Refused> {
+    /// Takes the other side's answer: what to reveal, and the code this screen shows. The other
+    /// side's keys come only from [`Shown::confirmed`], once the person says the codes match:
+    /// until then nothing they signed may be taken. `subject` is who a mismatch counts against.
+    pub fn answered(self, answer: &Answer, subject: &str) -> Result<(Reveal, Shown), Refused> {
         let theirs = nonce(&answer.nonce)?;
         let code = code(
             &self.context,
@@ -159,11 +163,16 @@ impl Newcomer {
             nonce: B64.encode(self.nonce),
         };
         let compared = Compared {
+            context: self.context,
             code,
             new: self.keys,
             other: answer.keys.clone(),
         };
-        Ok((reveal, compared))
+        let shown = Shown {
+            subject: subject.into(),
+            compared,
+        };
+        Ok((reveal, shown))
     }
 }
 
@@ -229,6 +238,7 @@ impl Answerer {
         Ok(Shown {
             subject: self.subject,
             compared: Compared {
+                context: self.context,
                 code,
                 new: reveal.keys.clone(),
                 other: self.keys,
@@ -237,7 +247,7 @@ impl Answerer {
     }
 }
 
-/// A code on the other side's screen, waiting for the person to say whether it matches.
+/// A code on either side's screen, waiting for the person to say whether it matches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     subject: String,

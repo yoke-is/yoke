@@ -27,38 +27,42 @@ pub struct Named<T> {
 
 /// The new Mac's end: one exchange. Cancelling drops it.
 pub struct NewEnd {
+    subject: String,
     commit: String,
     waiting: Option<Newcomer>,
 }
 
 impl NewEnd {
-    pub fn start(context: &str, keys: DevicePublic) -> (NewEnd, Commit) {
+    /// `subject` is the person whose mismatches count, and `keys` are this Mac's own.
+    pub fn start(context: &str, subject: &str, keys: DevicePublic) -> (NewEnd, Commit) {
         let (newcomer, commit) = Newcomer::start(context, keys);
         let me = NewEnd {
+            subject: subject.into(),
             commit: commit.commit.clone(),
             waiting: Some(newcomer),
         };
         (me, commit)
     }
 
-    /// Takes an answer: what to reveal, and the code this screen shows. `None` for an answer to
+    /// Takes an answer: what to reveal, and the code this screen shows, which gives the old Mac's
+    /// keys only once the person says it matches ([`Shown::confirmed`]). `None` for an answer to
     /// another commit, and for any after the first, which could be made to fit the nonce revealed.
     pub fn answer(
         &mut self,
         answer: &Named<Answer>,
-    ) -> Result<Option<(Named<Reveal>, Compared)>, Refused> {
+    ) -> Result<Option<(Named<Reveal>, Shown)>, Refused> {
         if answer.commit != self.commit {
             return Ok(None);
         }
         let Some(newcomer) = self.waiting.take() else {
             return Ok(None);
         };
-        let (frame, compared) = newcomer.answered(&answer.frame)?;
+        let (frame, shown) = newcomer.answered(&answer.frame, &self.subject)?;
         let reveal = Named {
             commit: self.commit.clone(),
             frame,
         };
-        Ok(Some((reveal, compared)))
+        Ok(Some((reveal, shown)))
     }
 }
 
