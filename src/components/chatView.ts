@@ -60,7 +60,7 @@ import { waitingRoom } from "./waitingRoom";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, type ThreadRow, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -86,7 +86,7 @@ import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { icon, iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
-import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
+import { canShareSecretItem, secretLinkButton, withoutImages } from "./secretLinkButton";
 import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
 import { ArrowDown, Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
@@ -690,24 +690,40 @@ function answererOf(p: Project, t: Turn): string {
 
 const mayShare = (p: Project, id: string) => !privateIds(chat.threads.get(p.id) ?? []).has(id);
 
+/** What was said in the thread under `root`, oldest first, in the messages `has` lets through. */
+function threadRows(p: Project, root: string, has: (id: string) => boolean = () => true): ThreadRow[] {
+  const { groups, threads } = channelThreads(p);
+  const rows: ThreadRow[] = [];
+  for (const group of [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])]) {
+    const [first] = group;
+    if (!group.every((t) => has(t.id)) || first.interrupted) continue;
+    if (!first.posted) rows.push({ who: authorName(first.author), at: first.at, text: stripMarkers(sentWithFiles(first.text)) });
+    for (const t of group) for (const r of t.steered ? [] : t.replies) {
+      if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)) });
+    }
+  }
+  // The first stays first, whatever the clocks of those who answered it say.
+  const [top, ...rest] = rows;
+  return top ? [top, ...rest.sort((a, b) => a.at - b.at)] : [];
+}
+
+/** Copies the whole thread under `root` as this person sees it when pressed, the host's own private
+ *  messages included. */
+export function threadCopy(p: Project, root: string): HTMLButtonElement {
+  const copy = copyButton(() => withoutImages(threadText(threadRows(p, root), false)), "Copy thread");
+  copy.classList.add("thread-copy");
+  copy.title = "Copy thread";
+  return copy;
+}
+
 /** The secret link to the whole thread under `root`, as it is when pressed, without what only the
  *  host may see. None for a thread that hangs from such a message. */
 export function threadSecretLink(p: Project, root: string): HTMLButtonElement | null {
   return mayShare(p, root) ? secretLinkButton(p.id, () => {
-    const { groups, threads } = channelThreads(p);
-    const rows: { who: string; at: number; text: string }[] = [];
-    for (const group of [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])]) {
-      const [first] = group;
-      if (!group.every((t) => mayShare(p, t.id)) || first.interrupted) continue;
-      if (!first.posted) rows.push({ who: authorName(first.author), at: first.at, text: stripMarkers(sentWithFiles(first.text)) });
-      for (const t of group) for (const r of t.steered ? [] : t.replies) {
-        if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)) });
-      }
-    }
-    // The first stays first, whatever the clocks of those who answered it say.
-    const [top, ...rest] = rows;
+    const rows = threadRows(p, root, (id) => mayShare(p, id));
+    const [top] = rows;
     if (!top) return { kind: "message", id: threadLinkId(root), title: "Thread", text: "" };
-    return { kind: "message", id: threadLinkId(root), title: `Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]) };
+    return { kind: "message", id: threadLinkId(root), title: `Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText(rows) };
   }) : null;
 }
 

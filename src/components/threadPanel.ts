@@ -8,7 +8,7 @@ import { repliesLabel } from "../threadLogic";
 import { dropThread, markThreadRead, openThread } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./chatReply";
-import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
+import { SHOWN_MS, threadCopy, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
@@ -53,13 +53,14 @@ function close() {
   if (root) document.querySelector<HTMLElement>(`.thread [data-focus-key="${CSS.escape(`thread:${root}`)}"]`)?.focus({ preventScroll: true });
 }
 
-function make(key: string, beside: string): Drawn {
+function make(p: Project, root: string, key: string, beside: string): Drawn {
   const line = h("div", { class: "thread-count" });
   const list = h("div", { class: "thread-list", role: "log", "aria-label": "Thread messages", tabindex: "0" });
   followBox(list);
   const box = h("div", { class: "thread-box-slot" });
   const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close }, list, box);
   panel.classList.add("thread-panel");
+  panel.querySelector(".side-panel-close")!.before(threadCopy(p, root));
   // The box has had the key by now: an open @ menu or a recording took it for itself.
   panel.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !(e.target as Element).closest(".composer-wrap .vc-text")) return;
@@ -79,7 +80,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     return null;
   }
   const key = `${p.id}|${open.root}`;
-  if (drawn?.key !== key) drawn = make(key, beside);
+  if (drawn?.key !== key) drawn = make(p, open.root, key, beside);
   const d = drawn;
   if (beside && beside !== d.beside) {
     drawn = null;
