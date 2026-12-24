@@ -336,6 +336,10 @@ pub struct Held {
     /// the request goes on its own once the agent takes more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<Approval>,
+    /// For a canvas waiting for the host's window: the day's place it took, given back if it
+    /// never goes to the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spent: Option<Spent>,
 }
 
 /// An Owner's new agent waiting for the host's Approve.
@@ -2358,6 +2362,7 @@ impl HostRoom {
                 held_at: None,
                 capped: None,
                 approved: None,
+                spent: None,
             };
             if !self.post_host_reply(&reply, sous, true) {
                 self.room.host_replies.push(reply);
@@ -2582,6 +2587,7 @@ impl HostRoom {
             held_at: Some(crate::chat::now_ms()),
             capped: None,
             approved: None,
+            spent: None,
         };
         let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
         if self.member(member).is_none() || unchecked {
@@ -2644,6 +2650,7 @@ impl HostRoom {
             self.room.held.push(held);
             return vec![self.ack(&id, &Ack::Held { error: capped })];
         }
+        held.spent = spent.clone();
         match self.deliver(&m, &held, sous, false) {
             Ok(f) => f.into_iter().collect(),
             Err(e) => {
@@ -2880,6 +2887,7 @@ impl HostRoom {
                         held_at: None,
                         capped: None,
                         approved: None,
+                        spent: None,
                     };
                     let refused = match sous.on_server() {
                         true => Some(CHAT_MOVED.to_string()),
@@ -3171,6 +3179,7 @@ impl HostRoom {
             held_at: Some(crate::chat::now_ms()),
             capped: None,
             approved: None,
+            spent: None,
         };
         self.enter(&held, &Approval::Pending)
             .map_err(|()| NOT_LOGGED.to_string())?;
@@ -3263,6 +3272,7 @@ impl HostRoom {
             held_at: Some(crate::chat::now_ms()),
             capped: None,
             approved: None,
+            spent: None,
         };
         self.enter(&held, &Approval::Pending)
             .map_err(|()| NOT_LOGGED.to_string())?;
@@ -4012,7 +4022,8 @@ impl HostRoom {
                 Err("that Send to agents was already answered".into()),
             );
         };
-        let h = self.room.asking.remove(at);
+        let mut h = self.room.asking.remove(at);
+        let mut spent = h.spent.take();
         self.offered.remove(&(h.member.clone(), h.id.clone()));
         let (frames, result) = match (answer, self.member(member).cloned()) {
             (Err(error), _) => (
@@ -4037,8 +4048,15 @@ impl HostRoom {
                     ..h
                 };
                 match self.deliver(&m, &ticket, sous, true) {
-                    Ok(f) => (f.into_iter().collect(), Ok(())),
+                    Ok(f) => {
+                        spent = None;
+                        (f.into_iter().collect(), Ok(()))
+                    }
                     Err(e) => {
+                        // It may have gone, so it stays counted.
+                        if matches!(e, Undelivered::Unsure(_)) {
+                            spent = None;
+                        }
                         let why = match e.why() {
                             CHAT_MOVED => "this project's chat moved to its server",
                             why => why,
@@ -4053,7 +4071,21 @@ impl HostRoom {
             }
         };
         self.persist();
+        // Once it is no longer waiting on disk: a quit in between leaves it counted.
+        self.refund(spent);
         (frames, result)
+    }
+
+    /// Forget the canvases `member` sent that the window hasn't answered: they never go, so
+    /// each gives back its place in the day.
+    fn drop_asking(&mut self, member: &str) {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.room.asking)
+            .into_iter()
+            .partition(|h| h.member == member);
+        self.room.asking = kept;
+        for h in gone {
+            self.refund(h.spent);
+        }
     }
 
     /// The host's own cursor, sealed for every guest.
@@ -5253,7 +5285,8 @@ impl HostRoom {
     }
 
     /// Give back a request `cap` counted that then didn't go: its entry or its place in a
-    /// channel couldn't be written, so it stays held or is refused, and may be tried again.
+    /// channel couldn't be written, or a canvas never got from the host's window to the agent. It
+    /// stays held, is refused, or went with its sender.
     fn refund(&self, spent: Option<Spent>) {
         let Some(s) = spent else { return };
         let (dir, project) = (&self.store_dir, &self.room.project);
@@ -5475,6 +5508,10 @@ impl HostRoom {
                 frames.extend(self.release_offer(&m, &h, x));
                 continue;
             }
+            let h = Held {
+                spent: spent.clone(),
+                ..h
+            };
             match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
@@ -5835,7 +5872,7 @@ impl HostRoom {
         }
         self.room.members.retain(|m| m.id != id);
         self.room.held.retain(|h| h.member != id);
-        self.room.asking.retain(|h| h.member != id);
+        self.drop_asking(id);
         self.room.key_asks.remove(id);
         self.drop_unowned_agents();
     }
@@ -5877,7 +5914,7 @@ impl HostRoom {
         self.room.returned.retain(|r| r != member);
         self.room.members.retain(|m| m.id != member);
         self.room.held.retain(|h| h.member != member);
-        self.room.asking.retain(|h| h.member != member);
+        self.drop_asking(member);
         self.room.key_asks.remove(member);
         self.unlist(member);
         // In the removal's own write, so a key change follows it even after a crash.
@@ -7124,6 +7161,7 @@ fn cap_cook(h: &Held, sous: &dyn Sous) -> String {
 }
 
 /// A request counted against `cook`'s requests from other people on `day`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Spent {
     cook: String,
     day: String,
