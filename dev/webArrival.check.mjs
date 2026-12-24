@@ -283,6 +283,7 @@ async function check(name, browser, viewport) {
       assert.equal(await box(page).count(), 0, `${when}: no form`);
       assert.deepEqual(seen.redeem, [secret], `${when}: joined once`);
       await page.screenshot({ path: `${out}/${name}-${size}-invite-joined.png` });
+      await page.waitForLoadState('networkidle');
       await page.reload();
       await page.locator('main').first().waitFor();
       await page.waitForLoadState('networkidle');
@@ -416,6 +417,7 @@ async function check(name, browser, viewport) {
       await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
       await page.goBack();
       await holds(page, `${when}, on the page again`);
+      await page.waitForLoadState('networkidle');
       await page.goForward();
       await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
       assert.match(await invited(page).innerText(), /Continue to join it with this account/);
@@ -497,8 +499,10 @@ async function check(name, browser, viewport) {
         assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, 'the link is taken from the tab once read');
         kept(seen, when);
         // A second invite opened in the same tab, signed in from the start.
+        await page.waitForLoadState('networkidle'); // leaving mid-request is an error in WebKit
         await page.goto(app);
         await signedIn(page);
+        await page.waitForLoadState('networkidle');
         await page.goto(invite);
         await signedIn(page);
         await holds(page, `${when}, signed in already`);
