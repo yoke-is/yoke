@@ -59,6 +59,8 @@ struct GitHub {
     left_total: Option<u64>,
     open: Vec<Value>,
     merged: Vec<Value>,
+    /// Whether each page starts with the last pull request of the one before.
+    overlap: bool,
     /// Answers to give in place of these, by words in the request.
     instead: Vec<(&'static str, String)>,
     asked: RefCell<Vec<String>>,
@@ -75,6 +77,7 @@ impl GitHub {
             left_total: None,
             open: vec![],
             merged: vec![],
+            overlap: false,
             instead: vec![],
             asked: RefCell::default(),
         }
@@ -165,7 +168,7 @@ impl GitHub {
         let nodes: Vec<_> = list.iter().skip(from).take(50).cloned().collect();
         let to = from + nodes.len();
         repo(json!({ "pullRequests": {
-            "pageInfo": { "hasNextPage": to < list.len(), "endCursor": to.to_string() },
+            "pageInfo": { "hasNextPage": to < list.len(), "endCursor": to.saturating_sub(usize::from(self.overlap)).to_string() },
             "nodes": nodes,
         } }))
     }
@@ -583,6 +586,35 @@ fn the_limits_are_said_when_they_cut_the_read_off() {
         ..GitHub::new()
     };
     assert_eq!(gh.board().merged_limit, None);
+}
+
+#[test]
+fn a_pr_in_two_pages_never_takes_the_read_past_its_limit() {
+    // Nothing is known to have shipped: 2 pages of 50, one pull request in both.
+    let unknown = |count| GitHub {
+        merged: many(count),
+        overlap: true,
+        ..GitHub::new()
+    };
+    for count in [600, 149] {
+        let gh = unknown(count);
+        let b = gh.board();
+        assert_eq!((b.prs.len(), b.merged_limit), (99, Some(100)), "{count}");
+        assert_eq!(gh.pages("states:MERGED"), 2);
+    }
+    // The last page ends at the limit, so nothing was cut off.
+    let b = unknown(99).board();
+    assert_eq!((b.prs.len(), b.merged_limit), (99, None));
+    // Not one has shipped: 10 pages, nine pull requests in two of them.
+    let gh = GitHub {
+        left: (1..=600).map(|n| (n, 700)).collect(),
+        releases: Some(release("v1", 1)),
+        any_release: true,
+        ..unknown(600)
+    };
+    let b = gh.board();
+    assert_eq!((b.prs.len(), b.merged_limit), (491, Some(500)));
+    assert_eq!(gh.pages("states:MERGED"), 10);
 }
 
 #[test]

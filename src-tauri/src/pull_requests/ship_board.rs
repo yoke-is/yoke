@@ -15,6 +15,8 @@ use std::time::Duration;
 /// The most merged pull requests read, and the most when nothing is known to have shipped.
 const MOST_MERGED: usize = 500;
 const MOST_UNSHIPPED: usize = 100;
+/// Pull requests in a page: `first:50` in the queries.
+const PAGE: usize = 50;
 /// The most pull requests shown as delivered.
 const MOST_DELIVERED: usize = 100;
 /// How long one call to GitHub may take.
@@ -835,6 +837,7 @@ fn merged(
     let mut out: Vec<Pull> = vec![];
     let mut had = HashSet::new();
     let mut after: Option<String> = None;
+    let mut pages = 0;
     loop {
         let mut vars = vec![("owner", owner), ("name", name), ("base", base)];
         vars.extend(after.as_deref().map(|a| ("after", a)));
@@ -864,7 +867,9 @@ fn merged(
         if past && full {
             return Ok((out, None));
         }
-        if out.len() >= limit {
+        // By pages read, not by what was kept: one updated between two pages is in both.
+        pages += 1;
+        if pages * PAGE >= limit {
             return Ok((out, Some(limit)));
         }
         after = next;
