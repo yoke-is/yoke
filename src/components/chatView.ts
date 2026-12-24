@@ -291,7 +291,7 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
  *  the message that took it. A card writes to its own project's lead, so `t.to` is the thread it is in. */
 const inCardOnly = (t: Turn) => saidInCard(t)
   && !(isMine(t, viewerIn(t.to)) && Date.now() - t.at >= SLOW_MS && t.unconfirmed !== undefined && !t.answered && !t.cancelled
-    && !movedKeys(threadTurns(t.to), decodeCardChat(t.context)!.card)?.has(t.id));
+    && !movedKeys(threadTurns(t.to).filter((x) => !x.cancelled), decodeCardChat(t.context)!.card)?.has(t.id));
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
  *  need to act on once the Ask window is closed (an answer waiting on them, or no answer past the

@@ -327,6 +327,7 @@ describe("what stays out of the chat when a message may not have arrived", () =>
     // Taken to the chat already: the message that took it says it, once.
     const moved = { type: "sent", id: "mv", at: Date.now(), text: "Taking it here. Dana: Why now?", to: "p", label: "Concierge", context: encodeCardChat({ card: "ask:p:q", about: "A question", moved: ["m1"] }) };
     expect(text(said(11 * 60_000), note, moved)!.split("Why now?")).toHaveLength(2);
+    expect(text(said(11 * 60_000), note, moved, { type: "cancelled", id: "mv", at: Date.now() })).toContain("No answer from Concierge after 10 minutes.Ask again");
     expect(text(said(11 * 60_000), note, { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Because." })).not.toContain("Why now?");
   });
 
