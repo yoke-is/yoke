@@ -153,18 +153,23 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   const on = parts.map((p) => holding(spans, f, p, false));
   if (parts.length && on.every(Boolean)) return asEdit(text, [...new Set(on as FormatSpan[])].flatMap(takeOff), sel);
   const off = parts.filter((_, i) => !on[i]);
-  const formats = (changes: Change[], on: Line): DraftEdit | null => {
-    const edit = asEdit(text, changes, on);
+  const formats = (changes: Change[]): DraftEdit | null => {
+    const edit = asEdit(text, changes, sel);
     return edit && formatsAt(text.slice(0, edit.start) + edit.insert + text.slice(edit.end), edit.from, edit.to).has(f) ? edit : null;
   };
-  // Each part takes the first markers that format it. Words with stray marks of their own can keep
-  // any from doing so: then nothing goes in.
-  const changes = off.flatMap((p) => {
-    const markers = f === "code" ? ["`"] : MARKERS[f];
-    const works = markers.find((m) => formats(put(text, spans, p, f, m), p)) ?? markers[0];
-    return put(text, spans, p, f, works);
-  });
-  return formats(changes, sel);
+  const markers = f === "code" ? ["`"] : MARKERS[f];
+  for (const m of markers) {
+    const edit = formats(off.flatMap((p) => put(text, spans, p, f, m)));
+    if (edit) return edit;
+  }
+  if (off.length < 2 || markers.length < 2) return null;
+  // Lines that need different markers: each is tried alone, not in the whole draft each time. Words
+  // with stray marks of their own can keep any from formatting: then nothing goes in.
+  return formats(off.flatMap((p) => {
+    const words = text.slice(p.start, p.end);
+    const works = markers.find((m) => formatSpans(m + words + m).some((s) => s.kind === f && s.start === 0 && s.end === words.length + 2 * m.length));
+    return put(text, spans, p, f, works ?? markers[0]);
+  }));
 }
 
 /** The changes that put `marker` around `p`. */

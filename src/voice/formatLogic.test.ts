@@ -72,6 +72,14 @@ describe("inline formats", () => {
     expect(press("[a~~b]", "del")).toBeNull();
   });
 
+  it("doesn't hold up the box over thousands of lines that need different markers", () => {
+    const text = "a*b and my_var\nplain *words* here\nmy_var\n".repeat(1600);
+    const start = process.cpuUsage().user;
+    expect(toggleFormat(text, 0, text.length, "strong")).not.toBeNull();
+    // About 0.3 s; reading the whole draft again for each line takes over 10.
+    expect((process.cpuUsage().user - start) / 1000).toBeLessThan(3000);
+  }, 60_000);
+
   it("does nothing in code, where markers would show as words", () => {
     expect(press("`a [b] c`", "strong")).toBeNull();
     expect(press("```\n[a]\n```", "strong")).toBeNull();
