@@ -48,6 +48,8 @@ export const chat = {
   stillAsking: new Map<string, ReadonlySet<string>>(),
   /** Those of `stillAsking` that wait for their agent's prompt to be answered. */
   atPrompt: new Map<string, ReadonlySet<string>>(),
+  /** Those of `stillAsking` that their agent is at work on, so Yoke isn't asking now. */
+  atWork: new Map<string, ReadonlySet<string>>(),
   /** Why a project's agent activity couldn't be read, until a read works, by project id. */
   activityError: new Map<string, string>(),
   sendError: new Map<string, string>(),
@@ -753,7 +755,7 @@ export async function deleteMessage(p: Project, group: readonly Turn[]) {
   render();
 }
 
-interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[]; at_prompt?: string[] }
+interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[]; at_prompt?: string[]; at_work?: string[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);
 
@@ -1123,7 +1125,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       for (const m of ids) chat.pollError.delete(m);
       for (const [m, why] of errors) chat.pollError.set(m, why);
       errorsChanged ||= before !== JSON.stringify(errors);
-      for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []]] as const) {
+      for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []], [chat.atWork, polled.at_work ?? []]] as const) {
         errorsChanged ||= JSON.stringify([...(kept.get(id) ?? [])]) !== JSON.stringify(now) || kept === chat.stillAsking && !kept.has(id);
         kept.set(id, new Set(now));
       }
@@ -1139,6 +1141,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     // What Yoke still asks about can't be read: the person is told, as when it asks about nothing.
     chat.stillAsking.set(id, new Set());
     chat.atPrompt.delete(id);
+    chat.atWork.delete(id);
     for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
     render(new Arrival(id));
   } finally {
