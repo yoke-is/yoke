@@ -137,10 +137,12 @@ it.each([false, true])("a project-link failure keeps the draft and closing canno
   caption().value = "My caption";
   button("Share").click(); button("Create a project link").click();
   expect(caption().disabled).toBe(true);
+  expect(view.el.open).toBe(false);
   if (closeFirst) button("Close").click();
   refuse(Error("sharing failed")); await flush();
   if (closeFirst) expect(document.querySelector("dialog")).toBeNull();
   else {
+    expect(view.el.open).toBe(true);
     expect(caption().value).toBe("My caption");
     expect(caption().disabled).toBe(false);
     expect(document.body.textContent).toContain("Couldn't open sharing");

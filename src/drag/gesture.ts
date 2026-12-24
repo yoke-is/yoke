@@ -239,7 +239,8 @@ export function installDragToChat(): void {
           if (popover === pop) popover = null;
         }, attachment);
         popover = pop;
-      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text), roleIn(p.id) === "host" ? (path) => openVideoShare(p.id, path) : undefined)));
+      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text), roleIn(p.id) === "host" ? (path) =>
+        new Promise<void>((resolve, reject) => openVideoShare(p.id, path, (error) => error ? reject(error) : resolve())) : undefined)));
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {

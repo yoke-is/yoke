@@ -45,20 +45,23 @@ export function uploadText(link: Pick<VideoLink, "sent" | "total">): string {
 }
 
 /** Opens Share for the saved video at `path`, to share from project `id`. */
-export function openVideoShare(id: string, path: string): void {
-  signedIn("share this video", () => void open(id, path));
+export function openVideoShare(id: string, path: string, finished?: (error?: unknown) => void): void {
+  signedIn("share this video", () => void open(id, path, finished), () => finished?.());
 }
 
 /** One dialog at a time: a second press while the first is read opens nothing. */
 let opening = false;
 
-async function open(id: string, path: string) {
-  if (opening || document.querySelector(".video-share")) return;
+async function open(id: string, path: string, finished?: (error?: unknown) => void) {
+  if (opening || document.querySelector(".video-share")) {
+    finished?.(Error("Sharing is already open"));
+    return;
+  }
   opening = true;
-  await show(id, path).finally(() => { opening = false; });
+  await show(id, path, finished).finally(() => { opening = false; });
 }
 
-async function show(id: string, path: string) {
+async function show(id: string, path: string, finished?: (error?: unknown) => void) {
   const read = async (check = false) => (await call<VideoLink[]>("video_links", { id, ...(check ? { check, path } : {}) })).find((l) => l.path === path);
   let link: VideoLink | undefined;
   let membersApart = false;
@@ -70,6 +73,7 @@ async function show(id: string, path: string) {
     ]);
   } catch (e) {
     showNotice(said(e, "Couldn't read this video's link. Try again."));
+    finished?.(e);
     return;
   }
   /** What the person asked for is under way: no other action starts, and no poll is drawn. */
@@ -234,6 +238,7 @@ async function show(id: string, path: string) {
     clearTimeout(copied);
     unsubscribe();
     dialog.remove();
+    finished?.();
   }
   const unsubscribe = onStop(finish);
 

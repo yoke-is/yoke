@@ -76,13 +76,15 @@ export function openSavedVideo(call: Call, saved: { path: string; early: boolean
     video.pause();
     targets.hidden = true;
     toggle.setAttribute("aria-expanded", "false");
-    // Sign-in and notices are ordinary page overlays. Keep the draft beneath them,
-    // outside the modal top layer, while the project-link flow takes over.
+    // Give sign-in and sharing the top layer, then restore this draft when they finish.
     handingOff = true;
     dialog.close();
-    dialog.show();
-    handingOff = false;
-    await share(path);
+    try {
+      await share(path);
+    } finally {
+      if (!closed) dialog.showModal();
+      handingOff = false;
+    }
   }, "", "Couldn't open sharing. Try again."), "btn") : null;
   controls.push(copy, show, toggle, native, ...links, ...(project ? [project] : []));
   targets.append(native, ...links, ...(project ? [project] : []), h("p", { class: "muted" }, "Add the video on the site and post there, signed in as yourself. Copy includes your caption."));

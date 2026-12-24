@@ -30,7 +30,7 @@ async function saved(query, viewport = { width: 1024, height: 900 }, colorScheme
   await page.mouse.up();
   await page.getByRole("dialog", { name: "Selection" }).getByRole("button", { name: "Video", exact: true }).click();
   await page.locator(".screen-video-bar").getByRole("button", { name: "Stop", exact: true }).click();
-  const bar = page.getByRole("dialog", { name: "Saved video", exact: true });
+  const bar = page.locator(".saved-video-dialog");
   await bar.getByRole("button", { name: "Share", exact: true }).waitFor();
   return { page, bar, dialog: page.getByRole("dialog", { name: "Share this video" }) };
 }
@@ -79,12 +79,27 @@ try {
   await signedout.bar.getByRole("button", { name: "Create a project link", exact: true }).click();
   const signin = signedout.page.getByRole("dialog", { name: "Sign up or log in" });
   await signin.waitFor();
-  assert.equal(await signedout.bar.evaluate((d) => d.matches(":modal")), false, "preview must not make sign-in inert");
+  assert.equal(await signedout.bar.evaluate((d) => d.open), false, "preview gives the sign-in step the top layer");
+  await signin.getByRole("button", { name: "Close", exact: true }).click();
+  await signedout.bar.waitFor({ state: "visible" });
+  const visibleDraft = async () => {
+    assert.ok(await signedout.bar.evaluate((d) => {
+      const b = d.getBoundingClientRect();
+      return d.matches(":modal") && b.top >= 0 && b.left >= 0 && b.bottom <= innerHeight && b.right <= innerWidth;
+    }), "the draft returns modal and fully inside the viewport");
+  };
+  await visibleDraft();
+  await signedout.bar.getByRole("button", { name: "Share", exact: true }).click();
+  await signedout.bar.getByRole("button", { name: "Create a project link", exact: true }).click();
+  await signin.waitFor();
   await signin.getByRole("button", { name: "Log in", exact: true }).click();
   await signedout.dialog.waitFor();
   await signedout.dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await signedout.bar.waitFor({ state: "visible" });
+  await visibleDraft();
   assert.equal(await signedout.bar.getByLabel("Caption", { exact: true }).inputValue(), "Keep this draft");
-  await signedout.bar.getByRole("button", { name: "Close", exact: true }).click();
+  await signedout.page.keyboard.press("Escape");
+  await signedout.bar.waitFor({ state: "detached" });
 
   const narrow = await saved("videofull", { width: 480, height: 800 }, "dark");
   await narrow.bar.getByRole("button", { name: "Share", exact: true }).click();

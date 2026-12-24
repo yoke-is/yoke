@@ -43,6 +43,23 @@ async function open() {
   await settle();
 }
 
+it("finishes the saved-preview handoff only when sharing closes", async () => {
+  const finished = vi.fn();
+  openVideoShare("p", PATH, finished); await settle();
+  expect(finished).not.toHaveBeenCalled();
+  press("Close");
+  expect(finished).toHaveBeenCalledExactlyOnceWith();
+});
+
+it("returns a read failure to the saved preview", async () => {
+  const error = { kind: "failed", message: "Can't read the link" };
+  does.video_links = () => { throw error; };
+  const finished = vi.fn();
+  openVideoShare("p", PATH, finished); await settle();
+  expect(dialog()).toBeNull();
+  expect(finished).toHaveBeenCalledExactlyOnceWith(error);
+});
+
 beforeEach(() => {
   vi.useFakeTimers();
   links = [];

@@ -34,7 +34,7 @@ export function startRefusal(e: unknown): string {
 /** Start recording `rect` of the page. `say` shows a refusal. A finished bar gives way to the
  *  next video; one still starting or recording is left as it is. `share` opens Share for the saved
  *  file as a project link; local sharing is also available without it. */
-export async function startSelectionVideo(call: Call, rect: PageRect, say: (text: string) => void, share?: (path: string) => void): Promise<void> {
+export async function startSelectionVideo(call: Call, rect: PageRect, say: (text: string) => void, share?: (path: string) => void | Promise<void>): Promise<void> {
   if (current?.live) return;
   current?.dismiss();
   const bar = h("div", { class: "screen-video-bar", role: "status" }, h("span", {}, "Starting the video…"));

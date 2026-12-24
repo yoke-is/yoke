@@ -27,7 +27,7 @@ export interface Person {
 /** Undefined until the first read; null when signed out. */
 let person: Person | null | undefined;
 /** The action waiting on sign-in, and what it is, for the step's heading. */
-let pending: { what: string; then: () => void } | null = null;
+let pending: { what: string; then: () => void; cancelled?: () => void } | null = null;
 let waiting = false;
 let error: string | null = null;
 let welcomeName: string | null = null;
@@ -121,18 +121,18 @@ export const awaitsSignIn = (what: string) => checking.has(what) || pending?.wha
 
 /** Run `then` now if signed in, else once the Sign in step succeeds. `what`, capitalized, titles it.
  *  Before the saved session is read, it waits for that rather than asking. */
-export function signedIn(what: string, then: () => void) {
-  if (person === undefined && loading) return void checked(what, loading).then(() => signedIn(what, then));
+export function signedIn(what: string, then: () => void, cancelled?: () => void) {
+  if (person === undefined && loading) return void checked(what, loading).then(() => signedIn(what, then, cancelled));
   // Signed in is enough: sharing makes a person with no organization the owner of one.
   if (person) return then();
   // Still signed in, as far as this Mac knows: check again first, and offer Sign in (perhaps as
   // someone else) only if that still can't say.
-  if (unchecked) return void checked(what, recheckSignIn()).then(() => person ? then() : signInStep(what, then));
-  signInStep(what, then);
+  if (unchecked) return void checked(what, recheckSignIn()).then(() => person ? then() : signInStep(what, then, cancelled));
+  signInStep(what, then, cancelled);
 }
 
-function signInStep(what: string, then: () => void) {
-  pending = { what, then };
+function signInStep(what: string, then: () => void, cancelled?: () => void) {
+  pending = { what, then, cancelled };
   error = null;
   render();
   checkAvailable();
@@ -176,9 +176,11 @@ async function signIn(logIn = false) {
 
 function cancel() {
   if (waiting || browserGuest) void call("auth_cancel_sign_in").catch(() => {});
+  const next = pending;
   pending = null;
   error = null;
   render();
+  next?.cancelled?.();
 }
 
 /** What a failed account action says: the backend's own words for an account failure, which
