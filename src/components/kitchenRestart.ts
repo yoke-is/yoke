@@ -19,7 +19,11 @@ const failureKey = (project: string, details: string) => `${project}:${details}`
 /** Says each failed restart drawn in `root` that wasn't said yet, and forgets those that are over,
  *  a failed start of a Concierge that runs now among them. */
 export function announceRestarts(root: ParentNode) {
-  for (const id of startFailures.keys()) if (!conciergeOff(state.status.get(id))) startFailures.delete(id);
+  for (const id of startFailures.keys()) {
+    const st = state.status.get(id);
+    // A status that couldn't be read says nothing of whether it runs.
+    if (st && st !== "loading" && !("kind" in st) && !conciergeOff(st)) startFailures.delete(id);
+  }
   const failures = new Set([...state.status].map(([id, st]) => {
     const r = restartOf(st);
     return r?.state === "failed" ? failureKey(id, r.details) : null;
@@ -87,7 +91,7 @@ async function start(p: Project, who: string) {
     const why = await call<string | null>("start_concierge", { id: p.id });
     if (why) {
       startFailures.set(p.id, why);
-      showNotice(`Yoke couldn't start ${who}. Details are under its Start button.`);
+      showNotice(`Yoke couldn't start ${who}.`);
     }
   } catch (e) {
     showNotice(plainWords(call, e));

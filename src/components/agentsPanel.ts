@@ -6,7 +6,7 @@ import { restartNote, startConcierge } from "./kitchenRestart";
 import { conciergeOff, exitedConcierge, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
-import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
 import { resumeBox } from "./pausedThread";
@@ -242,6 +242,8 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   const others = macs.slice(1).map(why);
   const ofOthers = (w: string) => others.filter((x) => x === w).length;
   const says = { starting: "starting again", failed: "couldn't start again", off: "aren't running", unread: "can't be read" } as const;
+  // One whose status is an error is in `why` already.
+  const exited = macs.filter((r) => !isGuestIn(r.id) && why(r) === null && conciergeOff(state.status.get(r.id)));
   const said = [
     total && countsLabel(total),
     own ? `this project's agents ${says[own]}` : null,
@@ -249,8 +251,9 @@ export function agentsPanelOpener(p: Project): HTMLElement {
       const n = ofOthers(w);
       return n ? `${n === 1 ? "another Mac's agents" : `${n} other Macs' agents`} ${says[w]}` : null;
     }),
+    ...exited.map((r) => `${conciergeName(r)}${r === p ? "" : ` on ${r.kitchen.host}`} isn't running`),
   ].filter(Boolean).join("; ");
-  const needs = [own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || macs.some((r) => !isGuestIn(r.id) && conciergeOff(state.status.get(r.id)));
+  const needs = [own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
   const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
     setAgentsPanelCollapsed(false);
     render();
@@ -325,8 +328,8 @@ function macFold(p: Project, personShut: boolean, person?: string): MacFold {
   };
 }
 
-/** Whether an agent's row needs its person (a red mark: held, or its question or task waits on them; or
- *  a Concierge that exited, which only they can start), so a folded person still shows it. `remote` and `panel` as for `row`. */
+/** Whether an agent's row needs its person (a red mark: held, or its question or task waits on them) or is
+ *  a Concierge that exited, which only they can start, so a folded person still shows it. `remote` and `panel` as for `row`. */
 function needsPerson(p: Project, a: AgentState, remote = false, panel: string | null = null): boolean {
   return (exitedConcierge(a) && !isGuestIn(p.id)) || agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
 }

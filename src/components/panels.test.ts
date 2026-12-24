@@ -1168,12 +1168,17 @@ describe("remote agents", () => {
       off();
       app.call.mockImplementation((async (cmd: string) => cmd === "start_concierge" ? "Claude is not logged in" : undefined) as never);
       click(startButton(await draw()));
-      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith(`Yoke couldn't start ${who}. Details are under its Start button.`));
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith(`Yoke couldn't start ${who}.`));
       await vi.waitFor(async () => expect(startButton(await draw())!.textContent).toBe(`Start ${who}`));
       // Kitchen's own words only under Details, folded, until it runs.
       const details = (await draw()).querySelector<HTMLDetailsElement>(`${at}.restart-off .restart-details`)!;
       expect([details.open, details.querySelector("p")!.textContent]).toEqual([false, "Claude is not logged in"]);
       const { announceRestarts } = await import("./kitchenRestart");
+      // Its Mac can't be reached for a while: that says nothing of whether it runs, so they stay.
+      app.state.status.set(id, { kind: "timeout", message: "timed out" });
+      announceRestarts(document);
+      off();
+      expect((await draw()).querySelector(`${at}.restart-details p`)!.textContent).toBe("Claude is not logged in");
       app.state.status.set(id, { agents: [] });
       announceRestarts(document);
       off();
@@ -1197,7 +1202,9 @@ describe("remote agents", () => {
     const { agentsPanelOpener } = await import("./agentsPanel");
     app.state.status.delete("ph");
     offered("exited");
-    expect(agentsPanelOpener(p as never).querySelector(".agents-unread-mark")).not.toBeNull();
+    const folded = agentsPanelOpener(p as never);
+    expect(folded.querySelector(".agents-unread-mark")).not.toBeNull();
+    expect(folded.getAttribute("aria-label")).toMatch(/; Concierge isn't running$/);
     offered("idle");
     expect(agentsPanelOpener(p as never).querySelector(".agents-unread-mark")).toBeNull();
   });
