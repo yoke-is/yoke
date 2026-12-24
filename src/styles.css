@@ -1402,10 +1402,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .message-image img { display: block; max-width: 100%; width: auto; max-height: 240px; object-fit: contain; }
 .message-image.loading img, .message-image.missing img { background: var(--rule); }
 .message-image:not(.sized).loading img, .message-image:not(.sized).missing img { width: 240px; height: 160px; }
-/* A box that can't show its image is drawn blank: the note under it says why, and its button's name says so to screen readers. */
+/* A box that can't show its image is drawn blank: the note over it says why, and its button's name says so to screen readers. */
 .message-image.missing { cursor: default; background: var(--rule); }
 .message-image.missing img { visibility: hidden; }
-.media-missing { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+/* Over the box and out of the flow, so the message is as tall as before and the chat doesn't move. On a narrow box it runs on past the edge. */
+.message-media:has(> .media-missing) { position: relative; }
+.media-missing { position: absolute; top: 4px; left: 8px; width: max-content; color: var(--ink); font-size: 12px; line-height: 1; pointer-events: none; }
 /* Feedback on an image: its toolbar sits over the image's top corner, shown on hover or keyboard focus. */
 .message-media:has(> .image-feedback) { position: relative; width: fit-content; max-width: 100%; }
 .image-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }
@@ -1856,6 +1858,15 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .dialog .audit-head time { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .dialog .audit-action { font-weight: 600; }
 .dialog .audit-who, .dialog .audit-terms { font-size: 12.5px; color: var(--muted); }
+.dialog .audit-tools { display: flex; gap: 10px; align-items: center; padding-bottom: 10px; }
+.dialog .audit-links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12.5px; }
+.dialog .audit-links .channel-mention { padding: 0 4px; box-shadow: none; line-height: 1.6; }
+.dialog .audit-row .agent-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--ink); font: inherit; line-height: 1.4; }
+.dialog .audit-row .agent-pill:hover { background: var(--side-sel); }
+.dialog .audit-message { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--side); font-weight: 400; overflow-wrap: anywhere; }
+.dialog .audit-message > :first-child { margin-top: 0; }
+.dialog .audit-message > :last-child { margin-bottom: 0; }
+.dialog .audit-older { margin-top: 10px; }
 
 /* iOS Safari zooms in on a focused field whose text is under 16px, on a phone either way up and on
    an iPad. A Mac reports a fine pointer, so the app keeps its sizes there. The floor has to beat
