@@ -61,6 +61,7 @@ input, select { font: inherit; color: inherit; }
 .side-panel-head :is(.secret-link-button, .thread-copy):not(.copied, .failed):is(:hover, :focus-visible), .side-panel-close:hover, .side-panel-close:focus-visible { color: var(--ink); background: rgba(21, 20, 15, .06); }
 .thread-copy.copied { color: var(--ok-text); }
 .thread-copy.failed { color: var(--danger); }
+.thread-copy { position: relative; }
 .side-panel-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 18px 16px; }
 .side-panel-resize { position: absolute; z-index: 2; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
 .side-panel-resize::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background 0.12s; }
@@ -818,7 +819,9 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .speak-refusal span { flex: 1 1 240px; }
 .speak-refusal button { color: inherit; text-decoration: underline; white-space: nowrap; }
 .msg .copy.failed { color: var(--danger); }
-.msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .msg .message-reply:hover::after, .msg .message-secret-link:hover::after, .msg .message-secret-link.copied::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
+.msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .msg .message-reply:hover::after, .msg .message-secret-link:hover::after, .msg .message-secret-link.copied::after, .thread-copy:is(:hover, .copied, .failed)::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
+/* Under the button: the window's top bar is right above it. */
+.thread-copy:is(:hover, .copied, .failed)::after { top: calc(100% + 4px); bottom: auto; z-index: 3; }
 .msg.me .bubble { position: relative; }
 /* Code and commands, Slack-style: monospace, dark red on light gray, rounded; a copy button after each. */
 .code-chip code, .code-block pre { font: 12.5px/1.5 ui-monospace, "SF Mono", monospace; color: var(--code-ink); background: var(--code-bg); border: 1px solid var(--code-line); }

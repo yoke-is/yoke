@@ -171,6 +171,21 @@ describe("the thread panel", () => {
       expect(document.querySelector(".thread-panel [aria-label='Secret link']"), "no link without a way to share").toBeNull();
     });
 
+    it("names a message's files, without where they are", async () => {
+      const text = await copied([sent("a", 1, "Look\n\nAttached:\n- /Users/me/plan.pdf"), answer("a", 2, "Read it.")]);
+      expect(text).toContain("Look\n\n[Attachment: plan.pdf]");
+      expect(text).not.toContain("/Users/me");
+    });
+
+    it("says so when the clipboard refuses", async () => {
+      vi.spyOn(console, "error").mockImplementationOnce(() => {});
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => { throw new Error("no"); } }, configurable: true });
+      await (await start()).to("a");
+      copy().click();
+      await flush();
+      expect([copy().dataset.tip, copy().getAttribute("aria-label")]).toEqual(["Copy failed", "Copy failed"]);
+    });
+
     it("holds the host's own private messages, which the link leaves out", async () => {
       expect(await copied([sent("a", 1, '<!-- yoke:imessage {"sent":"2026-12-22T10:00:00Z"} -->\nPrivate words'), answer("a", 2, "Private answer")])).toMatch(/Private words[^]*Private answer$/);
     });

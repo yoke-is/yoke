@@ -707,12 +707,11 @@ function threadRows(p: Project, root: string, has: (id: string) => boolean = () 
   return top ? [top, ...rest.sort((a, b) => a.at - b.at)] : [];
 }
 
-/** Copies the whole thread under `root` as this person sees it when pressed, the host's own private
- *  messages included. */
+/** Copies the whole thread under `root` as it is when pressed, the host's own private messages
+ *  included. One still being sent, or held for the host's approval, isn't in the thread yet. */
 export function threadCopy(p: Project, root: string): HTMLButtonElement {
   const copy = copyButton(() => withoutImages(threadText(threadRows(p, root), false)), "Copy thread");
   copy.classList.add("thread-copy");
-  copy.title = "Copy thread";
   return copy;
 }
 
