@@ -3580,7 +3580,7 @@ async fn channel_agents(
 }
 
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
-/// The channels after it, with the one `removed` as it was, which its own Undo adds again.
+/// The channels after it, with the one `removed` as it was.
 #[tauri::command]
 async fn channel_remove(
     app: tauri::AppHandle,

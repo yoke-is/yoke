@@ -964,6 +964,9 @@ fn a_message_sent_while_its_channel_is_removed_puts_the_channel_back() {
             said
         }
     }
+    // Another Owner took someone out just before, which this Mac hasn't read.
+    let now = json!({ "people": ["user_eve"] });
+    log.ask("PATCH", "/channels/c-0", Some(now)).unwrap();
     let why = remove(d, PROJECT, Some(&Sends(&log, d, &c.id)), &c.id, "Hana").unwrap_err();
     assert!(why.to_string().contains("so it stays"), "{why}");
     assert!(log.channels.borrow().is_empty());
@@ -973,6 +976,7 @@ fn a_message_sent_while_its_channel_is_removed_puts_the_channel_back() {
     let place = sync(d, &threads, PROJECT, &log, &always).unwrap();
     assert!(place.not_posted.is_empty());
     assert_eq!(log.channels.borrow()[0]["name"], "Plans");
+    assert_eq!(log.channels.borrow()[0]["people"], json!(["user_eve"]));
     assert_eq!(
         log.posted.borrow()[0]["channel"],
         log.channels.borrow()[0]["id"]

@@ -2269,7 +2269,7 @@ mockIPC(async (cmd, args) => {
       if (!c) throw { kind: "invalid", message: "That channel is already gone." };
       if (Object.values(saved.placed).includes(id)) throw { kind: "invalid", message: `Messages were sent in ${c.name}, so it stays.` };
       saved.channels = saved.channels.filter((x) => x !== c);
-      return channelsView(a.id);
+      return { ...channelsView(a.id), removed: c };
     }
     // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
     case "chat_interrupt": {

@@ -99,7 +99,7 @@ pub struct Was {
     /// As this Mac had it.
     pub here: Channel,
     /// As the server had it, which another Owner may have changed since this Mac read it. None from
-    /// a server that doesn't say.
+    /// a server that doesn't say, or whose answer was lost.
     pub there: Option<Channel>,
 }
 
@@ -600,6 +600,10 @@ pub fn remove_from(
         // the pass has done so already.
         if there.is_some() && saved.on_server.get(id).map(String::as_str) == there {
             saved.on_server.remove(id);
+            // As the server had it: someone taken out there isn't let back in.
+            if let Some(channel) = was.and_then(|w| w.there) {
+                saved.channels[at] = channel;
+            }
             save(dir, project, &saved)?;
             log_add_again(dir, project, &saved.channels[at]);
         }
