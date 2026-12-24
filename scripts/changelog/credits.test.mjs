@@ -78,7 +78,9 @@ describe("lookup", () => {
     expect(await by(person, [commit(shared), commit(agent, [], 2)]), "a merge the agent made").toEqual([]);
     expect(await by(shared, [commit(agent)]), "opened by a shared account").toEqual([]);
     expect(await by(agent, [commit(agent)]), "by the agent").toEqual([]);
-    expect(await by({}, [commit(agent)]), "by a bot, which GitHub gives no number").toEqual([]);
+    expect(await by(person, [commit(agent)], commit(agent)), "also when main's commit names only the agent").toEqual(["gh-11"]);
+    const [byBot] = await lookup([byPr], "t", github(commit(agent), pull([commit(agent)], { author: {} })), lists);
+    expect(creditFor(byBot, lists), "by a bot, which GitHub gives no number").toEqual({ contributors: [], unlisted: [] });
     expect(await by(null, [commit(agent)]), "by an account since deleted").toEqual([]);
   });
   it("credits whoever wrote a PR's commits, also when the shared account opened it", async () => {
