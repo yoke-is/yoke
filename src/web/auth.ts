@@ -5,6 +5,7 @@
 
 import type { Person } from "../signin";
 import type { UiError } from "../logic";
+import { usableName } from "../joinNameLogic";
 
 /** Must match SCOPES in src-tauri/src/auth.rs. */
 export const SCOPES = "openid profile email offline_access user:org:read";
@@ -174,7 +175,9 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
         }
       }
     } catch { /* The token identifies the person even if the display name is unavailable. */ }
-    const name = i.name?.trim() || [i.given_name, i.family_name].filter(Boolean).join(" ").trim() || i.preferred_username?.trim() || i.email || "another person";
+    const names = [i.name, [i.given_name, i.family_name].filter(Boolean).join(" "), i.preferred_username].map((n) => n?.trim() ?? "");
+    // The first that others are shown; with none, the first there is.
+    const name = names.find(usableName) || names.find(Boolean) || i.email || "another person";
     if (epoch !== started) return null;
     const sub = claims(token)?.sub;
     if (typeof sub !== "string") throw fail("auth", "unreadable sign-in");

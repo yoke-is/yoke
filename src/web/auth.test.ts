@@ -390,6 +390,18 @@ it('goes by the username, which others see, when the account has no name', async
   expect(needsName(person as { name: string })).toBe(false);
 });
 
+it('goes by the username when the name is one others are never shown, such as an email address', async () => {
+  const c = clerk();
+  const named = async (info: object) => {
+    const s = setup({ fetch: (async (url, init) => String(url).endsWith('/oauth/userinfo') ? new Response(JSON.stringify({ sub: 'user_1', email: 'sam@x.test', ...info })) : c.fetch(String(url), init)) as typeof fetch });
+    return ((await signIn(s)) as { name: string }).name;
+  };
+  expect(await named({ name: 'sam@x.test', preferred_username: 'sam_r' })).toBe('sam_r');
+  expect(await named({ name: 'Sam Rivera', preferred_username: 'sam_r' })).toBe('Sam Rivera');
+  // No name either way: they are asked for one, as before.
+  expect(await named({ name: 'sam@x.test', preferred_username: 'sam@x.test' })).toBe('sam@x.test');
+});
+
 it('keeps sign-in successful when userinfo cannot be read', async () => {
   const c = clerk();
   const s = setup({ fetch: (async (url, init) => String(url).endsWith('/oauth/userinfo') ? new Response('', { status: 503 }) : c.fetch(String(url), init)) as typeof fetch });
