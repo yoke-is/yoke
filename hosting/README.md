@@ -44,6 +44,14 @@ The hosting account can be separate from the relay account: its access checks us
 
 Changing accounts or planes does not migrate an existing live Worker. Take existing previews down before changing their hosting configuration, then deploy them again.
 
+## Page views
+
+With two secrets set on the dispatcher, it counts views of hosted pages in PostHog (`src/views.ts`): `POSTHOG_PROJECT_TOKEN`, the PostHog project's public token, and `VISITOR_SALT`, a random string of at least 32 characters that nothing else uses. Without either, it sends nothing. Set them with `npx wrangler secret put NAME --config hosting/wrangler.toml`, adding `--env production` for production.
+
+Each page a person opens sends one `hosted_page_viewed` event with the preview's id (`page`) and a visitor's id for the day: a keyed hash of their network address (an IPv6 one by its /64), browser and the Pacific date. So unique visitors are counted per day: someone who comes on two days counts on each, and two people on one network with the same browser count once. The event leaves out the page's address, path and project name, the referrer, the country and who is signed in. It isn't sent for a page's files, a frame, a prefetch, a refused or failed visit, a bot or a headless browser, or for a visitor who sends Do Not Track or Global Privacy Control. A page that changes view without loading again counts once.
+
+In a minute and Cloudflare location, at most 20 views by one visitor of one page count, and 300 of one page. Those limits are per page and place, so set a spending limit in PostHog as well.
+
 ## Isolation, versions and cleanup
 
 Each invocation sets a CPU budget of 50 ms and 50 subrequests; operator variables can select positive values up to 1,000. The dispatcher supplies the verified tenant to the outbound Worker. The policy refuses Yoke, Clerk and Sparkle hosts, numeric destinations and local/metadata names, and does not follow redirects around the check. Bindings bypass outbound interception, so the upload API supplies no privileged user bindings: a Worker project's own code (`relay/README.md`, `POST /api/deploys/<project>`) gets only its assets binding and plain-text variables, and goes only into the namespace. [Cloudflare custom limits](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/custom-limits/), [outbound controls](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/outbound-workers/).
