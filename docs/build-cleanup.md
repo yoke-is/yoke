@@ -79,8 +79,8 @@ folders. Source files, branches and the worktrees themselves stay.
   gone; the next build makes it again.
 - A task whose tracker isn't in the project's folder or beside it isn't recognised.
   Neither is one written another way than Yoke or bd writes it, such as `app_a1`.
-- A link deeper in another worktree than the places above, or in one that was moved by hand and that git no
-  longer lists, isn't seen. If it leads to a build folder that goes, building that one again fixes it. Nor
+- A link deeper in another worktree than the places above, deeper in its own build folders or in its `.git`
+  included, or in one that was moved by hand and that git no longer lists, isn't seen. If it leads to a build folder that goes, building that one again fixes it. Nor
   is any link looked for in a checkout that holds your whole home folder, beyond those fixed places.
 - Another worktree that uses a build folder by a setting, such as Cargo's `target-dir`, isn't seen either,
   nor is a link from outside every worktree, such as one in `~/.local/bin`.

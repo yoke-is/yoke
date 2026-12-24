@@ -7,5 +7,6 @@ it("removes only retired generated artifacts and fails closed on uncertain owner
   const root = fileURLToPath(new URL("../", import.meta.url));
   // Not the Sync form: it can take minutes on a busy Mac, and a worker blocked that long fails Vitest's own calls.
   const ran = await promisify(execFile)("python3", ["-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-p", "test_worktree_cleanup.py"], { cwd: root, timeout: 350_000 });
-  expect(ran.stderr).toMatch(/^OK$/m);
+  // Linux skips the tests only a Mac can run, and says how many.
+  expect(ran.stderr).toMatch(/^OK( \(skipped=\d+\))?$/m);
 }, 360_000);
