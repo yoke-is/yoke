@@ -13,6 +13,7 @@ import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner,
 import { waitingRoom } from "./components/waitingRoom";
 import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
+import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -65,6 +66,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
+import { copyLogsModal } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
 import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
@@ -342,7 +344,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const dialog = dialogOverlay(state.mode.kind === "settings");
   const afterDialog = [
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
-    reportModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
+    reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
@@ -421,6 +423,7 @@ function startHosting(loaded: Promise<unknown>) {
 }
 
 async function boot() {
+  startTheme(browserGuest ? undefined : (theme) => void call("set_theme", { theme }).catch((e) => console.warn("couldn't set the window's theme", e)));
   const m = await call<{ mode: "host" | "guest" | "fresh"; room: GuestView | null }>("app_mode");
   // A guest whose room couldn't be opened chooses again.
   state.role = m.mode === "guest" ? "fresh" : m.mode;

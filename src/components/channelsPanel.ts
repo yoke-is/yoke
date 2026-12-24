@@ -7,11 +7,13 @@ import { button, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn } from "../role";
+import type { ChatEvent } from "../thread";
 import { Settings, Lock, Hash } from "lucide";
 import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
+import { shutOut } from "../role";
 import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
 
 const views = new Map<string, ChannelsView>();
@@ -35,6 +37,10 @@ const asked = new Map<string, number>();
 const RETRY_MS = 30_000;
 /** Projects whose channels changed during the read under way: read them once more. */
 const again = new Set<string>();
+/** Each project's latest read, with the one `again` adds to it. */
+const reading = new Map<string, Promise<void>>();
+/** By project, the invited people's messages a read has looked for: one it didn't place is in General. */
+const lookedFor = new Map<string, Set<string>>();
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
@@ -94,9 +100,20 @@ function guestShared(project: string) {
   return guest.shared;
 }
 
-/** Whether the panel shows: not for an invited person whose host hasn't shared its channels, who
- *  has the whole thread. */
+/** Whether the panel lists channels: not for an invited person whose host hasn't shared its
+ *  channels, who has the whole thread (`missingChannels` says so). */
 export const hasChannels = (project: string) => !isGuestIn(project) || guestShared(project) !== null;
+
+/** The panel for someone let in whose channels haven't come: they are on their way, or the project's
+ *  Mac runs a Yoke too old to share them. A project on the server has no Mac to wait for. */
+export function missingChannels(project: string): HTMLElement | null {
+  const v = state.joined;
+  if (!v || v.room !== project || hasChannels(project)) return null;
+  if (!v.admitted || v.server || shutOut(v) || v.not_let_in || v.other_account) return null;
+  return h("nav", { class: "channels", "aria-label": "Channels" },
+    h("div", { class: "channels-head" }, h("span", {}, "Channels")),
+    h("p", { class: "channel-note" }, "The channel list hasn't arrived yet, so messages here aren't sorted by channel. If it doesn't come, the Mac that runs this project may need the newest Yoke."));
+}
 
 function noteNames(project: string, view: ChannelsView | undefined) {
   const known = names.get(project) ?? new Map<string, string>();
@@ -184,7 +201,13 @@ export function channelsOf(project: string): ChannelsView {
   return view ?? ONLY_GENERAL;
 }
 
-async function loadChannels(project: string) {
+function loadChannels(project: string): Promise<void> {
+  const read = readSaved(project);
+  reading.set(project, read);
+  return read;
+}
+
+async function readSaved(project: string) {
   loading.add(project);
   asked.set(project, Date.now());
   const version = versions.get(project);
@@ -336,6 +359,26 @@ export const mentionChannels = {
 /** Whether channel `id`, as last read, is for chosen people: what is said there is theirs alone. */
 export function forChosenPeople(project: string, id: string): boolean {
   return !!views.get(project)?.channels.find((c) => c.id === id)?.people;
+}
+
+/** Read a project's channels again when `events`, about to be shown, bring an invited person's
+ *  message no read has looked for: until then it would show in General. The answer says whether
+ *  they were read. */
+export async function placeArrivals(project: string, events: readonly ChatEvent[]): Promise<boolean> {
+  // Not read yet: the first read, still to start, has the message.
+  if (isGuestIn(project) || !(views.has(project) || loading.has(project))) return false;
+  const before = views.get(project);
+  const seen = lookedFor.get(project) ?? new Set<string>();
+  const fresh = events.flatMap((e) => (e.type === "sent" && e.author?.role === "guest" && !before?.placed[e.id] && !seen.has(e.id) ? [e.id] : []));
+  if (!fresh.length) return false;
+  if (loading.has(project)) {
+    // The read under way may have started before the message was placed.
+    again.add(project);
+    await reading.get(project);
+  } else await loadChannels(project);
+  if (views.get(project) === before) return false;
+  lookedFor.set(project, new Set([...seen, ...fresh]));
+  return true;
 }
 
 /** Record where a message just sent went, so the chat shows it there before the next read. */
