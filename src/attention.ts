@@ -102,7 +102,8 @@ export function firstLine(text: string, max = 140): string {
 /** At most one banner per thread in this long; what arrives meanwhile still counts on the badge. */
 export const QUIET_MS = 30_000;
 
-/** Whether the chat on screen shows the channel this item is in; undefined when not known yet. */
+/** Whether the chat on screen shows this item: its channel, and its thread when it is in one;
+ *  undefined when not known yet. */
 type OnScreen = (i: Item) => boolean | undefined;
 
 export class Attention {
@@ -117,8 +118,8 @@ export class Attention {
    * the person gets a banner however recent the last, and is the one it names. A message that
    * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last, and
    * while Yoke is in front, showing something else, a notice in the window (`inApp`) instead.
-   * Looking at the thread shows one channel of it: `onScreen` says whether a mention is in that
-   * one, and a mention in another is told as one elsewhere is. While it answers undefined (not
+   * Looking at the thread shows one channel of it, with replies folded away: `onScreen` says whether
+   * a mention shows there, and one that doesn't is told as one elsewhere is. While it answers undefined (not
    * known yet) the mention stays new, for the next look.
    */
   observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[]; onScreen?: OnScreen }): Banner | null {
@@ -160,8 +161,8 @@ export class Attention {
     return { thread, title: `${last.who}${more}`, body: firstLine(last.text) };
   }
 
-  /** The thread was looked at: what is new in it is read, but for a mention `onScreen` says is in
-   *  a channel that isn't showing. */
+  /** The thread was looked at: what is new in it is read, but for a mention `onScreen` says
+   *  isn't showing. */
   read(thread: string, onScreen?: OnScreen) {
     const unread = this.unread.get(thread);
     if (!unread) return;
@@ -214,6 +215,9 @@ export interface Channels {
   /** Where the list of threads is shown instead of a channel: whether message `id` is in the thread open
    *  beside it. Null where a channel is shown. */
   listed?(project: string): ((id: string) => boolean) | null;
+  /** Whether message `key` (a turn's id, or `id#n` for its nth reply) of the channel on screen is in a
+   *  thread that isn't open, so only the thread's line shows. */
+  folded?(project: string, key: string): boolean;
   name(project: string, channel: string): string;
   /** Read the channels again. */
   refresh(project: string): Promise<void>;
@@ -236,11 +240,12 @@ function placeOf(thread: string, i: Item): string | undefined {
 }
 const onScreen = (thread: string): OnScreen => (i) => {
   const shown = channels?.shown(thread) ?? null;
-  if (shown === null) return true;
+  const drawn = () => !channels?.folded?.(thread, i.message ?? "");
+  if (shown === null) return drawn();
   const place = placeOf(thread, i);
   if (place === undefined) return undefined;
   const inOpen = channels?.listed?.(thread);
-  return inOpen ? inOpen(idOf(i)) : place === shown;
+  return inOpen ? inOpen(idOf(i)) : place === shown && drawn();
 };
 
 /** Each thread whose channels are being read: the messages that read is for, those that came since
@@ -288,8 +293,8 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   if (ask) Object.assign(ask, { events, viewer });
   // For one told from elsewhere too: opening it has to find its channel.
   if (unplaced.size) void askChannels(thread, unplaced, events, viewer);
-  // In the project already, the channel says where; elsewhere in Yoke, the project does.
-  const where = looks && place && channels ? `#${channels.name(thread, place)}` : project?.name;
+  // In the project already, the channel says where; elsewhere in Yoke, or with no channels to see, the project does.
+  const where = looks && place && channels?.shown(thread) ? `#${channels.name(thread, place)}` : project?.name;
   if (banner?.inApp) toast(`${banner.title}${where ? ` in ${where}` : ""}: ${banner.body}`, { plain: true });
   else if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();

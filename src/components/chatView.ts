@@ -243,6 +243,17 @@ channelsFrom({
     const root = openThread(project)?.root;
     return (id) => !!root && channelThreads(p).threads.top(id) === root;
   },
+  folded(project, key) {
+    const p = state.projects.find((x) => x.id === project);
+    if (!p) return false;
+    const [id, reply] = key.split("#");
+    const { groups, threads } = channelThreads(p);
+    const group = groups.find((g) => g.some((t) => t.id === id));
+    if (!group) return false;
+    const root = threads.top(id);
+    const inThread = root !== group[0].id || (reply !== undefined && answersInThread(group.find((t) => t.id === id)!));
+    return inThread && openThread(project)?.root !== root;
+  },
 });
 showMessagesWith((project, key) => showInChat(project, key));
 
