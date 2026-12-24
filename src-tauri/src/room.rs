@@ -658,13 +658,14 @@ pub struct Placed<E> {
 /// A private channel's keys. No Debug: it holds them.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChannelKeys {
-    /// One per epoch, oldest first: the newest seals.
+    /// One per epoch, oldest first, after those `wider` is done with: only the last seals.
     keys: Vec<String>,
     /// The members handed the newest. Removing any of them from the channel starts another.
     holders: Vec<String>,
     /// Once the channel is open to everyone, and until its private lines have gone: a key for each
     /// set of readers wider than the people it was for last, as some lines are for people taken
-    /// out before it was opened. The keys above also open what was written after that.
+    /// out before it was opened. The keys above also open what was written after that. Done with, it
+    /// goes in front of them, so the channel's people can go on opening its lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     wider: Vec<(BTreeSet<String>, String)>,
 }
@@ -5938,7 +5939,16 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         self.room.key_asks.remove(id);
+        self.owe_nothing(id);
         self.drop_unowned_agents();
+    }
+
+    /// `id` left or was removed: they get no line they missed, also if they come back.
+    fn owe_nothing(&mut self, id: &str) {
+        self.room.missed.retain(|_, who| {
+            who.remove(id);
+            !who.is_empty()
+        });
     }
 
     /// The host's name for the project's audit log, as `config.json` has it.
@@ -5980,6 +5990,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
+        self.owe_nothing(member);
         self.unlist(member);
         // In the removal's own write, so a key change follows it even after a crash.
         self.room.rekey = self.host_keys.is_some();
@@ -6694,10 +6705,10 @@ impl Gathered {
         self.events.as_deref()
     }
 
-    /// Make the images in events from `from` on, and at `again`, smaller where one is too big for a frame
-    /// (`chat::shrink_images`). Slow, so it runs without the room locked; once `give_up` says
+    /// Make the images in events from `from` on, and at `again`, smaller where one is too big for a
+    /// frame (`chat::shrink_images`). Slow, so it runs without the room locked; once `give_up` says
     /// so it stops. What is still too big gets `fit_event`'s notice, except that a line to go again
-    /// waits for the next look.
+    /// waits for the next look when time ran out on it and it wasn't the first tried in this one.
     pub fn shrink(&mut self, from: usize, again: &BTreeSet<usize>, give_up: &dyn Fn() -> bool) {
         let mut tried = false;
         let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
@@ -13583,6 +13594,39 @@ pub(crate) mod tests {
             panic!("posted event");
         };
         assert_eq!(text, "[Image not shown: too large to share]");
+    }
+
+    #[test]
+    fn a_line_to_go_again_waits_for_the_next_look_when_time_runs_out_on_its_picture() {
+        use base64::Engine;
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let shot = |id: &str| Event::Posted {
+            id: id.into(),
+            at: 1,
+            file: format!("{id}.md"),
+            text: format!("![Board](data:image/png;base64,{data})"),
+            by_concierge: false,
+        };
+        // Those done with when time runs out after `calls` looks at the clock, and how many it took.
+        let done = |ids: &[&str], calls: usize| {
+            let mut g = gather(&FakeSous::default(), false, &|_| Vec::new());
+            g.events = Some(ids.iter().map(|id| shot(id)).collect());
+            let again = (0..ids.len()).collect();
+            let looks = std::cell::Cell::new(0);
+            g.shrink(ids.len(), &again, &|| {
+                looks.set(looks.get() + 1);
+                looks.get() > calls
+            });
+            (g.again.into_iter().collect::<Vec<_>>(), looks.get())
+        };
+        let (one, looks) = done(&["A"], usize::MAX);
+        assert_eq!(one, [0]);
+        assert_eq!(done(&["A", "B"], usize::MAX).0, [0, 1]);
+        // In the middle of the second, which waits; or of the first, which had all the time there is.
+        assert_eq!(done(&["A", "B"], looks + 2).0, [0]);
+        assert_eq!(done(&["A", "B"], 2).0, [0]);
+        assert_eq!(done(&["A", "B"], 0).0, [0; 0]);
     }
 
     #[test]

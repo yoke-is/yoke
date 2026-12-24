@@ -12321,9 +12321,11 @@ pub(crate) mod tests {
         t.make_for(&[&["m2"]]);
         t.arrives("first");
         t.round();
-        t.h.room.revoked.push("m1".into());
-        t.round();
+        let sam = t.h.room.members.iter().find(|m| m.id == "m1").cloned();
+        t.h.revoke("m1", &crate::room::tests::sam()).unwrap();
+        // Back before the room next looks.
         t.h.room.revoked.clear();
+        t.h.room.members.extend(sam);
         t.make_for(&[&[]]);
         t.round();
         assert_eq!(t.readers("first"), ["m2"]);
