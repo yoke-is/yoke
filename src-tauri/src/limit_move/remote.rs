@@ -233,6 +233,10 @@ impl Mover for Remote<'_> {
         self.stop.is_stopped()
     }
 
+    fn watcher(&self) -> String {
+        self.host.clone()
+    }
+
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
         self.live().held()
     }
@@ -547,6 +551,8 @@ mod tests {
         rig.bridge.set_move_paused(true).unwrap();
         let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
         let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        // Its waits are its own, apart from this Mac's pass (whose watcher is "").
+        assert_eq!(Mover::watcher(&remote), "box");
         let now = super::super::now_secs();
         let out = super::super::move_next(&remote, now, "auto").unwrap();
         assert_eq!(out, super::super::Outcome::Nothing);

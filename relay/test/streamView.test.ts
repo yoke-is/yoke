@@ -1,9 +1,11 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { expect, it } from "vitest";
 import corpus from "../../test-fixtures/stream-redaction.json";
+import { LEASE_KINDS, OUTCOMES } from "../src/leases";
 import logSource from "../src/projectLog.ts?raw";
 import { HISTORY_FIELDS, ProjectLog, TASK_FIELDS } from "../src/projectLog";
 import type { Level } from "../src/redact";
+import { changeStream, createStream, endStream } from "../src/streams";
 import { CACHE_EVENTS, type Context, EVENT_RULES, FIELD_MAX, FIT_TASKS, hidden, type Person, StreamView, unruled, WITHHELD } from "../src/streamView";
 
 type Case = { name: string; input: string; hidden: [string, string][]; floor?: boolean };
@@ -327,6 +329,26 @@ it("hides the name of someone who has left, as the log recorded it", () =>
     expect(said?.data.text).toBe("\uE000n12\uE001 handed this over.");
   }));
 
+it("sends that a message was deleted, by its id alone, and nothing of one in a private channel", () =>
+  withLog((log) => {
+    people(log);
+    const { body } = log.setChannel({ user: HOST }, null, { name: "Hush hush", people: ["user_dana"] }, roster.map((m) => m.id));
+    const hush = (body as { id: string }).id;
+    const said = rid();
+    const whispered = rid();
+    log.post({ user: "user_dana" }, said, { text: "a slip of the tongue" }, () => true);
+    log.post({ user: "user_dana" }, whispered, { channel: hush, text: "whispered words" }, () => true);
+    log.deleteMessage({ user: "user_dana" }, said, {});
+    log.deleteMessage({ user: "user_dana" }, whispered, {});
+    const view = new StreamView(log, "s1");
+    for (const level of ["none", "full"] as const) {
+      const deleted = view.since(ctx(level), 0).events.filter((e) => e.kind === "message_deleted");
+      expect(deleted).toEqual([expect.objectContaining({ kind: "message_deleted", ref: "general", data: { id: said } })]);
+      const sent = everything(view, ctx(level));
+      for (const never of ["a slip", "whispered", whispered]) expect(sent, `${level}: ${never}`).not.toContain(never);
+    }
+  }));
+
 it("never sends a private channel, comments, the fields a board keeps to itself, or a request's reason", () =>
   withLog((log) => {
     people(log);
@@ -398,11 +420,48 @@ it("reads the Attached: block as the Mac does", () => {
 });
 
 it("strips hidden parts in time linear in the text, whatever it holds", () => {
-  for (const text of ["![".repeat(30_000), "- /a ".repeat(12_000) + "\nx", "data:".repeat(12_000), "<!-- ".repeat(12_000), "![a](data:" + "x".repeat(60_000), "\n\nAttached:\n" + "- /a\n".repeat(12_000) + "x"]) {
+  // One text of n repeats against eight of an eighth of that: a linear strip does the same work on
+  // both sides, and a quadratic one about 8 times as much on the one text. No text is longer than a
+  // field may be, as a scan with too large a limit only shows up below that limit.
+  // A busy machine interrupts either side at random, so both the fastest run and the total of each
+  // side have to look quadratic, and go on looking it for 3 s, before this fails.
+  const inputs = [
+    (n: number) => "![".repeat(n),
+    (n: number) => "- /a ".repeat(n) + "\nx",
+    (n: number) => "data:".repeat(n),
+    (n: number) => "<!-- ".repeat(n),
+    (n: number) => "![a](data:" + "x".repeat(n),
+    (n: number) => "\n\nAttached:\n" + "- /a\n".repeat(n) + "x",
+  ];
+  const sizes = [30_000, 12_000, 12_000, 12_000, 60_000, 12_000];
+  const timed = (text: string, times: number) => {
     const at = performance.now();
-    hidden(text);
-    expect(performance.now() - at, text.slice(0, 12)).toBeLessThan(250);
-  }
+    for (let i = 0; i < times; i++) hidden(text);
+    return performance.now() - at;
+  };
+  inputs.forEach((input, i) => {
+    const small = input(sizes[i] / 8);
+    const large = input(sizes[i]);
+    expect(large.length).toBeLessThanOrEqual(FIELD_MAX);
+    hidden(small);
+    // The clock steps in whole milliseconds, so a quick text is stripped up to 16 times a run.
+    // One still under 10 ms then is too quick to compare, and passes.
+    let times = 1;
+    while (times < 16 && Math.min(timed(large, times), timed(large, times), timed(large, times)) < 40) times *= 2;
+    const eight = { fastest: Infinity, total: 0 };
+    const one = { fastest: Infinity, total: 0 };
+    const add = (side: typeof one, took: number) => {
+      side.fastest = Math.min(side.fastest, took);
+      side.total += took;
+    };
+    const linear = () => one.fastest < Math.max(eight.fastest * 3, 10) || one.total < eight.total * 3;
+    const start = performance.now();
+    for (let run = 0; run < 5 || (!linear() && performance.now() - start < 3000); run++) {
+      add(eight, timed(small, 8 * times));
+      add(one, timed(large, times));
+    }
+    expect(linear(), `${large.slice(0, 12)}: ${eight.fastest} ms in eight parts, then ${one.fastest} ms in one, ${times} times each`).toBe(true);
+  });
 });
 
 it("rules on every field the log keeps for a task, and a new one fails until it is", () => {
@@ -414,9 +473,13 @@ it("rules on every field the log keeps for a task, and a new one fails until it 
 it("rules on every kind of event the log writes, and withholds one it hasn't", () =>
   withLog((log, sql) => {
     const kinds = [...logSource.matchAll(/this\.append\([^,]+,\s*"(\w+)"/g)].map((m) => m[1]);
+    // Every other append passes the kind of a lease's change, which the leases' type keeps to their list.
+    expect(logSource.match(/this\.append\(/g)!.length - kinds.length).toBe(1);
+    expect(logSource).toContain("private leased(by: string, kind: LeaseKind,");
+    kinds.push(...LEASE_KINDS);
     // `stream` is ruled on whether or not the log writes it yet.
     kinds.push("stream");
-    expect(new Set(kinds)).toEqual(new Set(["message", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory", "stream"]));
+    expect(new Set(kinds)).toEqual(new Set(["message", "message_deleted", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory", "stream", "domain", "lease.taken", "lease.takeover", "lease.done", "lease.ended", "stop", "stop.lifted"]));
     for (const kind of kinds) expect(Object.hasOwn(EVENT_RULES, kind), kind).toBe(true);
     people(log);
     sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'novel', 'x', ?)", HOST, JSON.stringify({ secret: "unruled-words" }));
@@ -429,6 +492,66 @@ it("rules on every kind of event the log writes, and withholds one it hasn't", (
     expect(sent).not.toContain("unruled");
     expect(view.since(ctx("none"), 0).events.find((e) => e.kind === "novel")).toEqual({ seq: expect.any(Number), at: 1, kind: "novel", data: {}, withheld: true });
     expect(view.since(ctx("none"), 0).events.at(-1)).toMatchObject({ kind: "task", data: { status: "open" } });
+  }));
+
+it("leaves out who took, finished or lost a task, and sends that it was stopped and how it ended", () =>
+  withLog((log, sql) => {
+    people(log);
+    const node = { user: "user_dana", node: "node-of-dana-0001" };
+    const one = (log.createTask({ user: HOST }, { title: "One" }).body as { id: string }).id;
+    const two = (log.createTask({ user: HOST }, { title: "Two" }).body as { id: string }).id;
+    const { fence } = log.nodeWork(node, "take", rid(), { task: one, agent: "maple" }).body as { fence: number };
+    log.stopTask({ user: HOST }, one, {});
+    log.nodeWork(node, "stopped", rid(), { task: one, fence, outcome: "cancelled" });
+    log.allowTask({ user: HOST }, one, {}, () => true);
+    const took = log.nodeWork(node, "take", rid(), { task: two, agent: "otter" }).body as { fence: number };
+    log.nodeWork(node, "finish", rid(), { task: two, fence: took.fence });
+    for (const kind of ["lease.takeover", "lease.ended"]) {
+      sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, ?, ?, ?)", HOST, kind, two, JSON.stringify({ user: "user_dana", node: node.node, agent: "otter" }));
+    }
+    const written = sql.exec<{ kind: string }>("SELECT DISTINCT kind FROM events WHERE kind LIKE 'lease.%' OR kind LIKE 'stop%'").toArray().map((r) => r.kind);
+    expect(new Set(written)).toEqual(new Set(LEASE_KINDS));
+    for (const level of ["none", "full"] as const) {
+      const events = new StreamView(log, "s1").since(ctx(level), 0).events;
+      expect(events.filter((e) => e.kind.startsWith("lease.") || e.withheld)).toEqual([]);
+      expect(events.filter((e) => e.kind.startsWith("stop")).map((e) => [e.kind, e.data])).toEqual([
+        ["stop", { outcome: null }],
+        ["stop", { outcome: "cancelled" }],
+        ["stop.lifted", {}],
+      ]);
+      expect(JSON.stringify(events)).not.toContain("node-of-dana");
+      if (level === "full") expect(JSON.stringify(events)).not.toContain("user_dana");
+    }
+  }));
+
+it("sends each way a Stop can end as it is", () =>
+  withLog((log, sql) => {
+    people(log);
+    const task = (log.createTask({ user: HOST }, { title: "One" }).body as { id: string }).id;
+    for (const outcome of OUTCOMES) {
+      sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'stop', ?, ?)", HOST, task, JSON.stringify({ outcome }));
+    }
+    for (const level of ["none", "full"] as const) {
+      const events = new StreamView(log, "s1").since(ctx(level), 0).events;
+      expect(events.filter((e) => e.kind === "stop").map((e) => e.data)).toEqual([
+        { outcome: "cancelled" },
+        { outcome: "already_finished" },
+        { outcome: "not_found" },
+        { outcome: "unconfirmed" },
+      ]);
+    }
+  }));
+
+it("never sends which email domains may join, at any level", () =>
+  withLog((log) => {
+    people(log);
+    log.domain({ user: HOST }, "ibm.com", "viewer");
+    log.domain({ user: HOST }, "ibm.com", null, 2);
+    for (const level of ["none", "full"] as const) {
+      const view = new StreamView(log, "s1");
+      expect(everything(view, ctx(level))).not.toContain("ibm.com");
+      expect(view.since(ctx(level), 0).events.filter((e) => e.kind === "domain")).toEqual([]);
+    }
   }));
 
 it("sends who can watch a stream, its Hide and its state, never which stream or anything else", () =>
@@ -452,6 +575,33 @@ it("sends who can watch a stream, its Hide and its state, never which stream or 
         ...Array(4).fill({ ...event, data: {}, withheld: true }),
       ]);
       expect(JSON.stringify(sent)).not.toMatch(/0123456789|unruled|dana/i);
+    }
+  }));
+
+it("sends every change the creator's controls make to the stream, none of them withheld", () =>
+  withLog((log, sql) => {
+    const id = "0123456789abcdef0123456789abcdef";
+    const other = "fedcba9876543210fedcba9876543210";
+    const hash = "ab".repeat(32);
+    const by = { user: HOST };
+    const change = (body: Record<string, unknown>) => log.streamChange(by, () => changeStream(sql, id, body, 1));
+    log.streamChange(by, () => createStream(sql, id, { visibility: "anyone", hide: true, token_hash: hash }, 1));
+    log.streamChange(by, () => createStream(sql, other, { visibility: "members", hide: false, token_hash: "cd".repeat(32) }, 1));
+    change({ state: "paused" });
+    change({ state: "live", undoes: 1 });
+    change({ visibility: "members" });
+    log.streamChange(by, () => endStream(sql, id, 1));
+    const event = { seq: expect.any(Number), at: expect.any(Number), kind: "stream", by: HOST };
+    for (const level of ["none", "full"] as const) {
+      const sent = new StreamView(log, id).since(ctx(level), 0).events;
+      expect(sent).toEqual([
+        { ...event, data: { visibility: "anyone", hide: true, state: "live" } },
+        { ...event, data: { visibility: "anyone", hide: true, state: "paused" } },
+        { ...event, data: { visibility: "anyone", hide: true, state: "live" } },
+        { ...event, data: { visibility: "members", hide: true, state: "live" } },
+        { ...event, data: { visibility: "members", hide: true, state: "ended" } },
+      ]);
+      expect(JSON.stringify(sent)).not.toMatch(new RegExp(`${id}|${other}|${hash}`));
     }
   }));
 

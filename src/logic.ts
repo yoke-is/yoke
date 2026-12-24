@@ -1,4 +1,5 @@
 // Pure UI logic (no DOM, no Tauri) so it can be unit-tested.
+import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import type { Level } from "./agentAutonomyLogic";
 import type { AgentOwner } from "./ownerLogic";
 import { browserGuest } from "./platform";
@@ -58,6 +59,8 @@ export interface AgentState {
 export interface KitchenStatus {
   kitchen_id: string;
   agents: AgentState[];
+  /** In an invited person's copy: the Owners' agents the host approved, each under its person. */
+  owner_agents?: SharedOwnerAgent[];
 }
 
 export interface UiError {
@@ -106,6 +109,11 @@ const PLOW_HOME = /\/Plow\/agents\/[^/]+\/?$/;
 export function isRemoteAgent(p: Project): boolean {
   if (!isRemote(p.kitchen.host)) return false;
   return p.remote_agent ?? PLOW_HOME.test(p.folder);
+}
+
+/** What to call the Mac `p` is on: a Mac kept as one has the person's name for it. */
+export function macName(p: Project): string {
+  return isRemoteAgent(p) ? p.name : p.kitchen.host;
 }
 
 /** "yoke on this Mac" / "pool-house on imac" / "finding kitchen on imac". */
@@ -233,6 +241,12 @@ export function plainSentence(call: Parameters<typeof plainWords>[0], e: unknown
 
 export function isUnreachable(e: UiError): boolean {
   return e.kind === "unreachable" || e.kind === "timeout";
+}
+
+/** Yoke asked for the change and can't tell whether it was made: never said to have failed, and
+ *  what was there before isn't put back until a new read says so. */
+export function isUnconfirmed(e: unknown): boolean {
+  return toUiError(e).kind === "unconfirmed";
 }
 
 /** The error text without a leading "can't reach <host>:" the banner already says. */

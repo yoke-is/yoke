@@ -52,6 +52,22 @@ it("takes its own edits back with Undo, and Redo puts them again", () => {
   expect(heard).toBe(3);
 });
 
+it("writes to the page only when it goes between taking words and not", () => {
+  const box = mount();
+  let writes = 0;
+  const set = box.setAttribute.bind(box);
+  box.setAttribute = (name, value) => { writes++; set(name, value); };
+  box.disabled = false;
+  expect(writes).toBe(0);
+  box.disabled = true;
+  expect(box.getAttribute("contenteditable")).toBe("false");
+  writes = 0;
+  box.disabled = true;
+  expect(writes).toBe(0);
+  box.disabled = false;
+  expect(box.getAttribute("contenteditable")).toBe("plaintext-only");
+});
+
 it("is greyed and takes no words while disabled, and shows its placeholder while empty", () => {
   const box = mount();
   box.placeholder = "Message";

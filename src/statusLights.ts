@@ -3,8 +3,8 @@
 // first look and every BEADS_EVERY rounds (the chat view's own refresh only covers
 // the project on screen).
 
-import { call, render, state, statusWriter } from "./app";
-import { statusLight, type Light } from "./agentLogic";
+import { call, render, state, statusWriter, swarmPreparing } from "./app";
+import { statusLight, type Light, type LightFacts } from "./agentLogic";
 import { chat, loadBeadIds, writableAgents } from "./chat";
 import { waitingOnYou } from "./thread";
 import { readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
@@ -26,15 +26,27 @@ const SLOW_LIMIT = 3;
 const timeouts = new Map<string, number>();
 
 export function lightOf(p: Project): Light | null {
-  const facts = {
-    waiting: [...waitingNames(p), ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
-    waitingAgents: waitingAgents(p),
-    tipAgents: tipAgents(p),
+  return lightFrom(p, waitingNames(p), {
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,
     questions: waitingOnYou(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p), answeredIn(viewerIn(p.id), p.id)),
     inProgress: chat.inProgress.get(p.id),
+  });
+}
+
+/** `p`'s light without its tasks, questions and agents' prompts, which the Inbox lists one by one: red
+ *  for a blocked agent, someone waiting to join or a Mac that can't be reached. */
+export function lightBesidesInbox(p: Project): Light | null {
+  return lightFrom(p, [], {});
+}
+
+function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "blockedTasks" | "blockedForYou" | "needsYou" | "questions" | "inProgress">): Light | null {
+  const facts = {
+    ...work,
+    waiting: [...prompted, ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
+    waitingAgents: waitingAgents(p),
+    tipAgents: tipAgents(p),
     kitchen: p.kitchen.name,
     sharedWith: sharers(p),
   };
@@ -95,10 +107,11 @@ async function readAll() {
 
 const beadsAsked = new Set<string>();
 
-/** Read every listed project's beads, or only those not read yet. */
+/** Read every listed project's beads, or only those not read yet. One whose swarm is still being
+ *  prepared would be refused, so it is left for the draw that follows once the swarm is ready. */
 function readBeads(onlyNew: boolean) {
   for (const p of state.projects) {
-    if ((state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id))) continue;
+    if ((state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id)) || swarmPreparing(p.id)) continue;
     beadsAsked.add(p.id);
     void loadBeadIds(p.id);
   }

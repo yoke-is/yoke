@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import links from "../../test-fixtures/emailed-links.json";
+import { parseInvitePath } from "../../src/invitePath";
 import { DAY_MS, HOUR_MS, inviteMail, isEmail, linkSecret, sendInviteEmail, underLimits } from "../src/inviteEmail";
 
 const ROOM = "0123456789abcdef0123456789abcdef";
@@ -52,6 +53,13 @@ describe("invite email", () => {
   it("takes each link the app writes", () => {
     for (const { relay, link } of links)
       expect(linkSecret(link.replace("{room}", ROOM).replace("{token}", TOKEN), ROOM, ["https://yoke.is", relay]), link).toBe("abc_-1");
+  });
+
+  it("reads the role in the path of each link the app writes with the project's name", () => {
+    const named = links.filter((l) => l.project);
+    expect(new Set(named.map((l) => l.role))).toEqual(new Set(["owner", "lead", "collaborator", "viewer"]));
+    for (const { role, link } of named)
+      expect(parseInvitePath(new URL(link.replace("{room}", ROOM)).pathname), link).toMatchObject({ room: ROOM, role });
   });
 
   it("takes a Team lead's readable link, with its role in the path or the fragment", () => {

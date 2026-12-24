@@ -29,7 +29,12 @@ it("shows projects while their first swarm setup is pending and blocks premature
  const loading=loadProjects();
  await vi.waitFor(()=>expect(state.preparingSwarms).toBe(true));
  expect(state.projects[0].name).toBe("Pending"); expect(state.loaded).toBe(true);
- try { await expect((await import("./app")).call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"}); }
+ try {
+  const {call}=await import("./app");
+  await expect(call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"});
+  // Read from this Mac's files, so it needs no swarm.
+  await expect(call("message_timing_read",{id:"pending"})).resolves.toEqual({});
+ }
  finally {finish(pendingProjects);}
  await loading; expect(state.preparingSwarms).toBe(false);
 });
@@ -135,4 +140,19 @@ it("forgetMac says why it couldn't, and leaves the person and the list as they w
  invoke.mockImplementation(async(cmd:string)=>{ if(cmd==="remove_project") throw {kind:"failed",message:"No such project."}; return listed; });
  expect(await forgetMac(mac as never)).toBe(false);
  expect([state.mode,state.projects.length,state.notice]).toEqual([{kind:"settings"},2,"No such project."]);
+});
+
+it("draws a project once when it's selected, without waiting for any read of it",async()=>{
+ const {select,onRender}=await import("./app");
+ const {ensureBeadIds}=await import("./chat");
+ vi.mocked(ensureBeadIds).mockClear();
+ state.role="host";state.projects=[projects[0],{...projects[0],id:"next",name:"Next"}];state.selected="p";
+ invoke.mockImplementation(()=>new Promise(()=>{}));
+ const drawn: unknown[]=[];
+ // Its task list counts as empty until read, so it is asked for after the draw: before it, answered asks look unfiled.
+ onRender(()=>drawn.push([state.selected,state.status.get("next"),vi.mocked(ensureBeadIds).mock.calls.length]));
+ try { select("next"); } finally { onRender(()=>{}); }
+ expect(drawn).toEqual([["next","loading",0]]);
+ expect(ensureBeadIds).toHaveBeenCalledWith("next");
+ expect(invoke).toHaveBeenCalledWith("kitchen_status",{id:"next"});
 });

@@ -34,14 +34,14 @@ it("does not invent a sighting from absent, invalid, future or unavailable histo
 });
 
 it.each([
-  ["Permission denied (publickey)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Permission denied (gssapi-keyex,gssapi-with-mic,publickey)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Permission denied (hostbased)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Permission denied (password)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Permission denied (keyboard-interactive)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Permission denied, please try again.", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Too many authentication failures", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Authentication failed", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (publickey)", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (gssapi-keyex,gssapi-with-mic,publickey)", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (hostbased)", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (password)", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (keyboard-interactive)", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Permission denied, please try again.", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Too many authentication failures", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Authentication failed", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
   ["Host key verification failed", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
   ["REMOTE HOST IDENTIFICATION HAS CHANGED!", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
   // Yoke's own wording for ssh's host key refusal (bridge.rs host_key_unconfirmed).

@@ -42,7 +42,8 @@ export function stoppable(a: NodeAgent): boolean {
 
 /** What a Stop of `name` did, from the outcome the node gave for it. `cancelled` ended the running
  *  agent, or what it left running, and `already_finished` only what an exited one left behind, or
- *  found nothing of one that may not have started. Any other outcome ended nothing of an agent
+ *  found nothing left of a running one or of one that may not have started. Any other outcome
+ *  ended nothing of an agent
  *  that started, so it may still run. */
 export function stopOutcome(name: string, outcome: string): string {
   switch (outcome) {
