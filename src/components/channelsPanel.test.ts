@@ -87,6 +87,22 @@ describe("the Channels panel", () => {
     await flush();
   });
 
+  it("says which channel a mention is in, once the channels are read again for a message just come", async () => {
+    const was = saved;
+    const { mentionChannels: m } = panel;
+    expect([m.of("p", "m2"), m.of("p", "m-new"), m.shown("p"), m.name("p", launch.id)]).toEqual([launch.id, undefined, "general", "launch"]);
+    // Placed while an older read is under way: that one doesn't have it.
+    told({ payload: "p" });
+    saved = { ...was, placed: { ...was.placed, "m-new": launch.id } };
+    await m.refresh("p");
+    expect(m.of("p", "m-new")).toBe(launch.id);
+    await flush();
+    expect(m.of("p", "m-new")).toBe(launch.id);
+    saved = was;
+    told({ payload: "p" });
+    await flush();
+  });
+
   it("stays in a channel someone else removed, so a send isn't said in General, until another is chosen", async () => {
     const was = saved;
     saved = { ...was, channels: [...was.channels, { id: "c-secret", name: "Secret", at: 5 }] };
@@ -157,11 +173,11 @@ describe("the Channels panel", () => {
     expect([mark("c-launch")?.textContent, mark("c-launch")?.getAttribute("aria-label"), document.querySelector('[data-channel="c-launch"] .channel-waiting')?.textContent]).toEqual(["@", "1 message mentions you, not opened yet", "1"]);
     document.body.replaceChildren(panel.channelsPanel(p, turns3, new Set(), [], [], new Set(["m2", "m3"])));
     expect([mark("c-launch")?.textContent, document.querySelector('[data-channel="c-launch"] .channel-waiting')]).toEqual(["@2", null]);
-    // The open channel's mentions are marked on the chat's rail.
     expect(mark("general")).toBeNull();
     document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
     document.body.replaceChildren(panel.channelsPanel(p, turns3, new Set(), [], [], new Set(["m2", "m3"])));
-    expect(mark("c-launch")).toBeNull();
+    // Open, it counts them until they're read: the person may be away from Yoke.
+    expect([mark("c-launch")?.textContent, document.querySelector('[data-channel="c-launch"].current')]).toEqual(["@2", expect.anything()]);
     delete placed.m3;
     document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
   });
@@ -485,6 +501,19 @@ describe("an invited person's Channels panel", () => {
     drawGuest();
     expect(document.querySelector(".channel-add, .channel-agents-edit, .channel-people-edit, .channel-undo")).toBeNull();
     expect(app.call).not.toHaveBeenCalled();
+  });
+
+  it("reads the project again for a mention's channel, and shows the whole thread from a host who shares none", async () => {
+    app.state.joined = joined(shared);
+    const { mentionChannels: m } = panel;
+    expect([m.of("r", "m2"), m.of("r", "m-new"), m.shown("r")]).toEqual([launch.id, undefined, panel.currentChannel("r")]);
+    app.call.mockImplementationOnce(async (cmd) => (cmd === "guest_view" ? joined({ ...shared, placed: { ...shared.placed, "m-new": launch.id } }) : null));
+    await m.refresh("r");
+    expect(m.of("r", "m-new")).toBe(launch.id);
+    app.state.joined = joined(null as never);
+    expect(m.shown("r")).toBeNull();
+    app.state.joined = joined(shared);
+    app.call.mockClear();
   });
 
   it("shows each message only in its channel, one still on its way included", () => {

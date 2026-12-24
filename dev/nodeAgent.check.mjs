@@ -15,7 +15,7 @@ try {
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor();
 
-  await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+  await page.locator('.panel-add-agent').click();
   const dialog = page.getByRole('dialog', { name: 'Add agents' });
   await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Codex' }).click();

@@ -34,11 +34,11 @@ try {
   await page.evaluate(() => window.__agentMentions('01SEEDLOCAL', '@Priya can you check the launch copy?'));
   // The window takes a poll's events in (noteThread, which raises banners) before it draws them,
   // so once that reply is drawn its banner, had there been one, was already raised.
-  await page.locator('.msg', { hasText: '@Priya can you check the launch copy?' }).waitFor({ timeout: 20000 });
+  await page.waitForFunction(() => document.querySelectorAll('.thread .msg:has(+ .thread-bar)').length >= 2, null, { timeout: 20000 });
   assert.equal((await page.evaluate(() => window.__banners)).filter((b) => /mentioned you/.test(b.title)).length, 1, 'only the mention of the viewer has a banner');
   // The click opens the message: it is drawn, highlighted.
   await page.evaluate(() => { window.__front(true); window.__clickBanner(window.__banners.findIndex((b) => /mentioned you/.test(b.title))); });
-  await page.locator(`[data-msg="${banner.message}"].shown`).waitFor({ timeout: 5000 });
+  await page.locator(`.thread-panel [data-msg="${banner.message}"].shown`).waitFor({ timeout: 5000 });
   await page.screenshot({ path: `${out}/mention-banner-opened.png` });
   // The banner as Notification Center would show it, drawn over the window for the record.
   await page.evaluate((b) => {
