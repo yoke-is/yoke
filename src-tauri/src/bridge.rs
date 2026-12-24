@@ -2054,6 +2054,7 @@ impl KitchenBridge {
         }
         let joined = person
             .then(|| self.join_waiting(&k, project, agent, id, &body, thread, stoppable))
+            .transpose()?
             .flatten();
         let sent = match joined {
             Some(sent) => sent,
@@ -2213,7 +2214,8 @@ impl KitchenBridge {
     /// ticket, in the agent's waiting folder ([`crate::waiting`]): kept here first, then written
     /// there. `None` when there is no such ticket, or anything fails: it goes as its own ticket. A
     /// `stoppable` one isn't written there once everything is stopped. A Stop while it is on its way
-    /// to another Mac ends that write and leaves it kept, so it goes again if it didn't arrive.
+    /// to another Mac ends that write (`Unconfirmed`) and leaves it kept, so it goes again as its own
+    /// ticket if that one ends without an answer to it.
     #[allow(clippy::too_many_arguments)]
     fn join_waiting(
         &self,
@@ -2224,11 +2226,13 @@ impl KitchenBridge {
         body: &str,
         thread: &str,
         stoppable: bool,
-    ) -> Option<Sent> {
+    ) -> Result<Option<Sent>> {
         let dir = self.store.dir();
-        let ahead = crate::waiting::last_ticket(dir, &project.id, agent)?;
-        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some(crate::waiting::QUEUED) {
-            return None;
+        let Some(ahead) = crate::waiting::last_ticket(dir, &project.id, agent) else {
+            return Ok(None);
+        };
+        if !matches!(self.ticket_status(k, &ahead), Ok(Some(s)) if s == crate::waiting::QUEUED) {
+            return Ok(None);
         }
         let entry = crate::waiting::Entry {
             id: id.into(),
@@ -2243,24 +2247,28 @@ impl KitchenBridge {
             copy: crate::waiting::Copied::No,
         };
         let at = entry.at;
-        crate::waiting::keep(dir, entry).ok()?;
+        if crate::waiting::keep(dir, entry).is_err() {
+            return Ok(None);
+        }
         let stopped = || stoppable && crate::remote_recovery::running(self).is_err();
         if stopped() {
             let _ = crate::waiting::take(dir, id);
-            return None;
+            return Ok(None);
         }
-        let written = self.write_waiting(k, &project.id, agent, at, id, body, &stopped);
-        if let Err(e) = written.or_else(|e| if stopped() { Ok(()) } else { Err(e) }) {
+        if let Err(e) = self.write_waiting(k, &project.id, agent, at, id, body, &stopped) {
+            if stopped() {
+                return Err(BridgeError::Unconfirmed(e.to_string()));
+            }
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
             let _ = crate::waiting::take(dir, id);
-            return None;
+            return Ok(None);
         }
-        Some(Sent {
+        Ok(Some(Sent {
             message_id: id.into(),
             ticket: serde_json::json!({ "ticket": ahead }).to_string(),
-        })
+        }))
     }
 
     /// Keeps message `id`, just sent as `ticket`, so that while it waits behind others the chat's
@@ -4109,13 +4117,14 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 
 /// A shell script that writes `bytes` to the file `name` in the folder `folder_f` sets `$f` to.
 /// Without `then`, it refuses to overwrite a file already there and prints the path; with it,
-/// `then` runs once the file is written.
+/// `then` runs once the file is written. The braces make the shell read the whole script before
+/// running any of it, so a connection lost part-way never leaves part of a file.
 fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option<&str>) -> String {
     use base64::Engine;
     // `_` isn't in the base64 alphabet, so no data line can end the heredoc early.
     const END: &str = "YOKE_DATA_END";
     let mut script = format!(
-        "{set}{folder_f}/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") <<'{END}' && {then}\n",
+        "{{\n{set}{folder_f}/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") <<'{END}' && {then}\n",
         set = if then.is_none() { "set -C; " } else { "" },
         then = then.unwrap_or("printf '%s' \"$f\""),
         n = sh_quote(name)
@@ -4126,7 +4135,7 @@ fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option<&str>) -> 
         script.push('\n');
     }
     script.push_str(END);
-    script.push_str("\nexit\n");
+    script.push_str("\nexit\n}\n");
     script
 }
 
@@ -4595,6 +4604,33 @@ pub(crate) mod tests {
         assert!(check_id("").is_err());
         assert!(check_id("../x").is_err());
         assert!(check_id("a*").is_err());
+    }
+
+    /// A connection lost part-way ends the shell's input early.
+    #[test]
+    fn a_file_script_cut_off_anywhere_writes_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |script: &str| {
+            let mut sh = std::process::Command::new("/bin/sh")
+                .arg("-s")
+                .current_dir(dir.path())
+                .stdin(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            // The shell may stop reading before the end.
+            let _ = std::io::Write::write_all(&mut sh.stdin.take().unwrap(), script.as_bytes());
+            sh.wait().unwrap();
+            fs::read_dir(dir.path()).unwrap().count()
+        };
+        let body = "Fix the login page. ".repeat(12);
+        let script = file_script("f=.", ".m.tmp", body.as_bytes(), Some("mv -f \"$f\" m"));
+        let whole = script.trim_end().len();
+        for end in (0..whole).step_by(7).chain([whole - 1]) {
+            assert_eq!(run(&script[..end]), 0, "cut at {end} of {whole}");
+        }
+        assert_eq!(run(&script), 1);
+        assert_eq!(fs::read_to_string(dir.path().join("m")).unwrap(), body);
     }
 
     #[test]

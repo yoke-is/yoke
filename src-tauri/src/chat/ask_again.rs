@@ -823,6 +823,19 @@ printf '%s\n' "$s" | {real} "$@"
         let folder = (s.rig.dir.path()).join(crate::waiting::folder(&s.project.id, "sous"));
         assert!(!folder.exists(), "nothing for the agent to read");
         assert_eq!(crate::waiting::ticket_of(dir, "m1").as_deref(), Some("t9"));
+        assert_eq!(retry_lines(&s), Vec::<u8>::new());
+
+        // After Resume it waits for the ticket it joined, then goes once as its own.
+        fs::remove_file(stop_file(&s)).unwrap();
+        assert_eq!(went(&s, [40]), Vec::<u64>::new());
+        s.says(&[("sous", idle())], &[("t9", "sous", "completed")]);
+        let now = now_ms();
+        for at in [now, now + 2 * MINUTE] {
+            (s.threads).settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+        }
+        let sent = tickets(&s);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("Fix the login page"));
     }
 
     #[test]
