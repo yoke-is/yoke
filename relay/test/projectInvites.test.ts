@@ -1,6 +1,6 @@
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BASE, addresses, call, clerk, gone, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
+import { BASE, addresses, call, clerk, gone, joinTeam, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 import { inviteAddress } from "../src/clerk";
 import { INVITE_KEEP_MS } from "../src/room";
 import { Directory } from "../src/mail";
@@ -318,6 +318,21 @@ it("ends the invites to someone the host removes, so another account of theirs c
     expect((await p.api(again, "POST", "/join")).body, through).toEqual({ error: "not_invited" });
     expect((await p.api(p.host, "GET", "/invites")).body.invites, through).toMatchObject([{ email: "other@example.com" }]);
   }
+});
+
+it("ends an invite to any address of someone removed from a project for the host's team alone", async () => {
+  const p = await project({ team: true });
+  const ada = await person("ada");
+  also(ada, "ada@second.example", "verified");
+  await p.invite(mail(ada), "viewer");
+  // The team is what lets them in here, and its member list says nothing of their other addresses.
+  expect((await p.api(ada, "POST", "/join")).status).toBe(403);
+  joinTeam("org_t", ada);
+  expect((await p.api(ada, "POST", "/join")).status).toBe(201);
+  await p.invite("ada@second.example", "owner");
+  await p.invite("other@example.com");
+  expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
+  expect((await p.api(p.host, "GET", "/invites")).body.invites).toMatchObject([{ email: "other@example.com" }]);
 });
 
 it("makes an invite once, however often it is sent", async () => {
