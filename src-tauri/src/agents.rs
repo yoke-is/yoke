@@ -299,6 +299,23 @@ pub fn type_line(
 /// window's status may be old) is refused, so it can ask again. The sous (the
 /// Concierge) is never retired.
 pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
+    check_retire(b, project, cook, warned)?;
+    clock_out_checked(b, project, cook)
+}
+
+/// Clocks out `cook`, which the caller has just checked with `check_idle`.
+pub(crate) fn clock_out_checked(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
+    Ok(())
+}
+
+/// Refuses unless `cook` is an agent of this swarm, other than the Concierge, with no work now.
+pub(crate) fn check_idle(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    check_retire(b, project, cook, false)
+}
+
+fn check_retire(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
     check_cook(cook)?;
     match b.status(project)?.agents.iter().find(|a| a.name == cook) {
         None => return Err(BridgeError::Invalid(format!("{cook} isn't in this swarm."))),
@@ -317,8 +334,6 @@ pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool)
         }
         Some(_) => {}
     }
-    let k = b.kitchen_of(project)?;
-    b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
     Ok(())
 }
 
@@ -977,7 +992,7 @@ pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result
     let prompts = cooks
         .iter()
         .filter_map(|c| {
-            let screen = peek(b, project, c, false)
+            let screen = crate::codex_update::screen(b, project, c)
                 .map_err(|_| unread.push(c.clone()))
                 .ok()?;
             let p = asks::prompt(&screen.lines)?
