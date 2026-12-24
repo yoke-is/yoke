@@ -356,6 +356,21 @@ describe("selection popover", () => {
     expect(await sending).toMatchObject({ kind: "send" });
     await (await open()).close();
     expect(putBack.mock.calls).toEqual([["Is it safe? And cheap?"]]);
+    // Opened again before its send failed, that window's own words join them.
+    putBack.mockClear();
+    const second = await open();
+    sent.mockImplementationOnce(() => new Promise<boolean>((r) => (fail = r)));
+    const slow = Promise.resolve(composerSend!("Who wrote it?")).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(0);
+    await second.close();
+    const third = await open();
+    fail(false);
+    await slow;
+    unsentAtClose = "And when?";
+    await third.close();
+    unsentAtClose = "";
+    await (await open()).close();
+    expect(putBack.mock.calls).toEqual([["Who wrote it? And when?"]]);
   });
 
   it("gives words kept from one channel to no other", async () => {
