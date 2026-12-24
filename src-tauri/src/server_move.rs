@@ -251,6 +251,8 @@ pub fn look(
         Err(r) => match r.code.as_deref() {
             Some("tasks_on_server") => Ok(State::Unfinished { people }),
             Some("host_only") => Ok(State::Hidden),
+            // Its room there is gone, though this Mac may not have heard yet.
+            _ if r.gone().is_some() => Ok(State::ShareFirst),
             _ => Err(r.why),
         },
     }

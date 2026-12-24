@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub mod board;
 
@@ -103,7 +103,7 @@ impl Refusal {
 
     /// What to say when the server holds nothing of the project any more: its room was deleted, or
     /// the account that made it was.
-    fn gone(&self) -> Option<&'static str> {
+    pub(crate) fn gone(&self) -> Option<&'static str> {
         match self.code.as_deref()? {
             "no_room" => Some(ROOM_GONE),
             "project_erased" => Some(ERASED),
@@ -296,23 +296,24 @@ impl Bd {
         })
     }
 
-    /// Puts in Yoke's log why bd failed, once while it stays the same: the copy is brought up to date
-    /// every 30 seconds. Gives back the line it wrote. Never bd's output, which may hold tasks.
-    fn failed(&self, what: &str, out: &exec::Output) -> Option<String> {
-        static LAST: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+    /// Puts in Yoke's log why bd failed. Never bd's output, which may hold tasks.
+    fn failed(&self, what: &str, out: &exec::Output) {
+        static SAID: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+        let line = self.failure(what, out);
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if say_again(&mut said, &line, Instant::now()) {
+            crate::applog::write(&line);
+        }
+    }
+
+    fn failure(&self, what: &str, out: &exec::Output) -> String {
         let why = out.stderr.lines().find(|l| !l.trim().is_empty());
-        let line = format!(
+        format!(
             "bd {what} in {}: exit {:?}: {}",
             self.folder.display(),
             out.code,
             why.unwrap_or("it gave no reason")
-        );
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if last.insert(self.folder.clone(), line.clone()).as_ref() == Some(&line) {
-            return None;
-        }
-        crate::applog::write(&line);
-        Some(line)
+        )
     }
 
     /// Yoke's own write to the copy. It stays on this Mac: every Mac's copy comes from the server.
@@ -447,7 +448,8 @@ impl Bd {
         // No task has this id, so a bd that doesn't refuse still changes nothing.
         let out = self.ask(&["update", "yoke-no-such-task", "--title", "x"], None)?;
         if !read_only(&out) {
-            return Err("This bd can't be made read-only. Update bd, then try again.".into());
+            self.failed("update", &out);
+            return Err("This bd can't be made read-only. Yoke's log says what it answered. Update bd, then try again.".into());
         }
         Ok(())
     }
@@ -464,6 +466,17 @@ impl Bd {
         }
         Ok(())
     }
+}
+
+/// Whether to log this again: at most once an hour, since a copy that can't be brought up to date fails
+/// every 30 seconds.
+fn say_again(said: &mut BTreeMap<String, Instant>, line: &str, now: Instant) -> bool {
+    said.retain(|_, at| now.duration_since(*at) < Duration::from_secs(3600));
+    let new = !said.contains_key(line);
+    if new {
+        said.insert(line.into(), now);
+    }
+    new
 }
 
 /// bd refused a write because it is shut, in its own words: another error may name a folder called

@@ -948,6 +948,24 @@ fn a_record_that_cant_be_read_is_never_taken_for_no_move() {
 }
 
 #[test]
+fn a_project_whose_room_is_gone_from_the_server_is_told_to_share_it_first() {
+    let Some(rig) = Rig::new() else { return };
+    for code in ["no_room", "project_erased"] {
+        let gone = |_: &Room| -> Box<dyn Server> {
+            Box::new(Says(Err(refusal(
+                Some(code),
+                "The project server refused.",
+            ))))
+        };
+        let state = look(rig.dir(), &rig.project, true, Some(&room()), &gone, &|| {
+            None
+        });
+        let said = serde_json::to_value(state.unwrap()).unwrap();
+        assert_eq!(said, json!({ "state": "share_first" }), "{code}");
+    }
+}
+
+#[test]
 fn a_move_that_cant_be_saved_says_so_without_the_systems_own_error() {
     let Some(rig) = Rig::new() else { return };
     let config = rig.config();

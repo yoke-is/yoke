@@ -1469,16 +1469,23 @@ esac
     };
     assert_eq!(
         bd.lock().unwrap_err(),
-        "This bd can't be made read-only. Update bd, then try again."
+        "This bd can't be made read-only. Yoke's log says what it answered. Update bd, then try again."
     );
-    // The log has why bd failed, never the tasks it gave, and once while it stays the same.
+    // The log has why bd failed, never the tasks it gave, and once an hour while it stays the same.
     let out = bd.ask(&["export"], None).unwrap();
     assert!(out.stdout.contains("Words of a task"));
     assert_eq!(
-        bd.failed("export", &out).unwrap(),
+        bd.failure("export", &out),
         format!("bd export in {at}: exit Some(1): Error: locked")
     );
-    assert_eq!(bd.failed("export", &out), None);
+    let (mut said, start) = (BTreeMap::new(), Instant::now());
+    let mut at = |line, minutes: u64| {
+        let now = start + Duration::from_secs(minutes * 60);
+        say_again(&mut said, line, now)
+    };
+    assert!(at("one", 0) && at("two", 1));
+    assert!(!at("one", 59));
+    assert!(at("one", 61));
 }
 
 #[test]
