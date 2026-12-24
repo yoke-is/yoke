@@ -111,6 +111,8 @@
 //   idsshown            a host message in the chat has a link for anyone, hidden before Hide hid task,
 //                       epic and PR numbers
 //   media               a reply carries pictures
+//   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
+//                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
@@ -294,8 +296,11 @@ const params = new URLSearchParams(location.search);
 if (params.has("streamelsewhere")) putStreamsElsewhere();
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
-/** This Mac's node's pairing (`?nodepaired=`): true, false, or null when it can't be read. */
-let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null : ["yes", "stuck"].includes(params.get("nodepaired") ?? "");
+/** Whether this Mac's node is paired (`?nodepaired=`, `?nodemacs=`), or null when it can't be read. Pair and Unpair change it. */
+let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null
+  : ["yes", "stuck"].includes(params.get("nodepaired") ?? "") || ["paired", "revoked"].includes(params.get("nodemacs") ?? "");
+/** Settings → Paired Macs: the server revoked this Mac's key, and it still holds the pairing. */
+let mockNodeRevoked = params.get("nodemacs") === "revoked";
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
@@ -1885,6 +1890,7 @@ mockIPC(async (cmd, args) => {
       if (params.get("nodepaired") === "stuck") throw { kind: "refused", message: "This Mac's Yoke node isn't running." };
       if (!mockNodePaired) throw { kind: "invalid", message: "This Mac isn't paired." };
       mockNodePaired = false;
+      mockNodeRevoked = false;
       return null;
     // `?erases`: deleting the account takes projects on the server with it.
     case "auth_projects":
@@ -2088,6 +2094,23 @@ mockIPC(async (cmd, args) => {
         }[flag] ?? { ...at, state: "unpaired" }]]);
       }
       return { available: flag !== "unavailable", machines: [...(mockMachines ?? new Map()).values()].filter((m) => m.state !== "unpaired") };
+    }
+    case "node_macs": {
+      if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
+      if (params.get("nodemacs") === "fail") throw { kind: "refused", message: "Yoke couldn't read your list of Macs. Try again." };
+      return [
+        ...(mockNodePaired ? [{ id: "node-this", name: "Ana's MacBook Pro", online: !mockNodeRevoked, seen: Date.now(), this_mac: true, ...(mockNodeRevoked ? { revoked: { at: Date.now(), reason: "revoked" } } : {}) }] : []),
+        { id: "node-studio", name: "Studio", online: true, seen: Date.now() - 4_000, this_mac: false },
+        { id: "node-air", name: "MacBook Air", online: false, seen: Date.now() - 3 * 3_600_000, this_mac: false },
+      ];
+    }
+    case "node_pair": {
+      if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
+      // The node's Touch ID prompt takes a moment.
+      await new Promise((r) => setTimeout(r, 1500));
+      mockNodePaired = true;
+      mockNodeRevoked = false;
+      return "node-this";
     }
     case "machine_pair":
     case "machine_update": {

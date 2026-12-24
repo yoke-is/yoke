@@ -1022,6 +1022,14 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .macs .btn + .mac-forget { margin-left: 8px; }
 .macs .mac-forget-ask { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .macs .mac-forget-ask p { margin: 0; flex-basis: 100%; }
+.your-macs { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.your-macs-this { margin-left: 8px; color: var(--muted); font-size: 12px; }
+.your-macs-status { margin: 2px 0 6px; }
+.your-macs-status.ok { color: var(--ok-text); }
+.your-macs-status.warn { color: var(--warn-text); }
+.your-macs-status.muted { color: var(--muted); }
+.your-macs-note { color: var(--muted); }
+.your-macs-note.error, .your-macs-error { color: var(--danger); overflow-wrap: anywhere; }
 #mac-setup { margin-top: 12px; }
 .team-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 20px; background: var(--side); font-size: 12.5px; border-bottom: 1px solid var(--rule); }
 .team-line > p { margin: 0; flex: 1 1 320px; }

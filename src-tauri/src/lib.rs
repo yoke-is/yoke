@@ -8805,6 +8805,26 @@ fn node_pairing_held() -> Result<std::sync::MutexGuard<'static, ()>, BridgeError
     }
 }
 
+/// Why a node command has no sign-in to use. One that couldn't be checked (offline, or the
+/// Keychain refused) isn't signed out: signing in again wouldn't help.
+fn node_sign_in(e: auth::AuthError) -> BridgeError {
+    match e {
+        auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_) => {
+            BridgeError::Invalid(node_server::SIGN_IN_FIRST.into())
+        }
+        _ => BridgeError::Refused(format!("{SIGN_IN_UNCHECKED} Try again.")),
+    }
+}
+
+/// Run `ask` with the person's access token. Its error reaches the window with no "command
+/// failed: " before it; the window leaves out one that holds the system's own text.
+fn with_node_sign_in<T>(
+    token: Result<String, auth::AuthError>,
+    ask: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, BridgeError> {
+    ask(&token.map_err(node_sign_in)?).map_err(BridgeError::Refused)
+}
+
 /// Pair this Mac's node with the signed-in person on Yoke's server, after they confirm with
 /// Touch ID or their password at the node's prompt: the server's id for it. Undo is
 /// [`node_unpair`].
@@ -8812,16 +8832,18 @@ fn node_pairing_held() -> Result<std::sync::MutexGuard<'static, ()>, BridgeError
 async fn node_pair(b: State<'_, Bridge>) -> R<String> {
     blocking(&b, move |b| {
         let _held = node_pairing_held()?;
-        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
-        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
-        let token = auth::access_token().map_err(|_| signed_in())?;
+        let person = auth::person()
+            .and_then(|p| p.ok_or(auth::AuthError::SignedOut))
+            .map_err(node_sign_in)?;
         let (base, home) = (relay::base(), store::home());
-        let ends = node_server::Live {
-            base: &base,
-            token: &token,
-            home: &home,
-        };
-        let node = node_server::pair(&ends, &person.user_id).map_err(BridgeError::Failed)?;
+        let node = with_node_sign_in(auth::access_token(), |token| {
+            let ends = node_server::Live {
+                base: &base,
+                token,
+                home: &home,
+            };
+            node_server::pair(&ends, &person.user_id)
+        })?;
         if let Err(e) = node_server::record(b.store().dir(), "paired", &person.user_id, &node) {
             applog::write(&format!("pairing not noted in node-pairing.jsonl: {e}"));
         }
@@ -8842,14 +8864,10 @@ async fn node_pair(b: State<'_, Bridge>) -> R<String> {
 async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
     blocking(&b, move |b| {
         let _held = node_pairing_held()?;
-        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
-        // Signed in but offline, or the Keychain refused: signing in again wouldn't help.
-        let unchecked = |e| match e {
-            auth::AuthError::SignedOut => signed_in(),
-            _ => BridgeError::Refused(format!("{SIGN_IN_UNCHECKED} Try again.")),
-        };
-        let person = auth::person().map_err(unchecked)?.ok_or_else(signed_in)?;
-        let token = auth::access_token().map_err(unchecked)?;
+        let person = auth::person()
+            .and_then(|p| p.ok_or(auth::AuthError::SignedOut))
+            .map_err(node_sign_in)?;
+        let token = auth::access_token().map_err(node_sign_in)?;
         let home = store::home();
         // The node's own pairing, which it read with its signature check: server.json alone
         // could name another of the person's Macs, and Unpair would revoke that one.
@@ -8883,12 +8901,11 @@ fn node_paired() -> Option<bool> {
 #[tauri::command]
 async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
     blocking(&b, move |_| {
-        let token = auth::access_token()
-            .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
-        let dir = yoked::contract::dir(&store::home());
-        let this = yoked::pairing::Paired::unverified(&dir).map(|p| p.node);
-        node_server::macs(&relay::base(), &token, this.as_deref())
-            .map_err(|e| BridgeError::Failed(e).into())
+        let macs = with_node_sign_in(auth::access_token(), |token| {
+            let this = node_local::this_node(&yoked::contract::dir(&store::home()));
+            node_server::macs(&relay::base(), token, this.as_deref())
+        })?;
+        Ok(macs)
     })
     .await
 }
@@ -12234,6 +12251,38 @@ mod tests {
             assert_eq!(
                 (got.kind.as_str(), got.message.as_str()),
                 ("unchecked", "Couldn't reach sign-in.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_node_command_that_fails_reaches_the_window_in_its_own_words() {
+        use crate::auth::AuthError;
+        let shown = |token: Result<String, AuthError>, answer: Result<(), String>| {
+            let e = super::with_node_sign_in(token, |_| answer).unwrap_err();
+            UiError::from(e).message
+        };
+        assert_eq!(
+            shown(
+                Ok("t".into()),
+                Err("Your account has as many Macs paired as it can hold.".into())
+            ),
+            "Your account has as many Macs paired as it can hold."
+        );
+        for e in [AuthError::SignedOut, AuthError::NotConfigured("x".into())] {
+            assert_eq!(
+                shown(Err(e), Ok(())),
+                "Sign up or log in to Yoke first, then try again."
+            );
+        }
+        for e in [
+            AuthError::Failed("couldn't reach Clerk (Network Error)".into()),
+            AuthError::Refused("temporarily_unavailable".into()),
+        ] {
+            assert_eq!(
+                shown(Err(e), Ok(())),
+                "Couldn't reach sign-in. Try again.",
+                "still signed in"
             );
         }
     }
