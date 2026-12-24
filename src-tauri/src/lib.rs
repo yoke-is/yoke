@@ -1,3 +1,5 @@
+pub mod log_link;
+
 pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
@@ -75,7 +77,6 @@ pub mod limit_move;
 pub mod links;
 mod local_web;
 pub mod log_copy;
-pub mod log_link;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
