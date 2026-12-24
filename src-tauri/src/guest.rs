@@ -10057,6 +10057,12 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(g.j.outbox[0].ack, Some(Ack::Held { error: None }));
+        g.hello(true, None, Some(crate::room::RoomRole::Viewer));
+        assert_eq!(
+            g.queue_withdrawal(&id),
+            Err("Only an Owner or Collaborator can cancel a message.".into())
+        );
+        g.hello(true, None, Some(crate::room::RoomRole::Collaborator));
         assert_eq!(g.queue_withdrawal(&id), Ok(true));
         let withdrawal = sends(&g);
         // Kim sends the same words: Sam's message stays.
@@ -10088,7 +10094,11 @@ pub(crate) mod tests {
         for f in relayed(replies, HOST, &mut seq) {
             g.on_frame(f, Instant::now());
         }
-        assert!(matches!(g.j.outbox[0].ack, Some(Ack::Sent { .. })));
+        let Some(Ack::Sent { message }) = g.j.outbox[0].ack.clone() else {
+            panic!("{:?}", g.j.outbox[0].ack);
+        };
+        g.j.events.insert(0, said(&message, "already gone"));
+        g.prune();
         assert_eq!(g.unacked().len(), 1, "the cancel still goes");
         let withdrawal = relayed(sends(&g), "m1", &mut seq);
         host_back(&mut h, &withdrawal, &sous);
