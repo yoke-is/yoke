@@ -916,6 +916,7 @@ impl Threads {
                 at: now_ms(),
                 file: file.into(),
                 text: text.into(),
+                by_concierge: false,
             }],
         )?;
         Ok(())

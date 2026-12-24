@@ -2,16 +2,18 @@
 //! apart from its control connection ([`super::uplink`]): agent output goes here, on a thread
 //! and socket of its own, so a large transfer can't hold up a message or a Stop there.
 //!
-//! Only the output of agents working in a project the node follows (a project on the server)
-//! is sent; an agent in a project that lives only on this Mac sends nothing. Output goes in
-//! parts of at most the server's `part_bytes`, each one binary frame: a line of JSON naming the
+//! Only the output of agents working in a project the node follows and the server said it has is
+//! sent, and only what was written since the node began to follow it; an agent in a project that
+//! lives only on this Mac sends nothing. Output goes in parts of at most the server's `part_bytes`, each one binary frame: a line of JSON naming the
 //! agent, its project and where the part starts in its output, then the bytes. The next part
 //! goes only once the server acknowledges the last, naming its size, and `sent.json` keeps how
 //! much of each agent's output the server acknowledged, so a dropped connection skips nothing and
 //! resends at most the part it dropped on. Those counts hold for one pairing, one spawn of an
-//! agent and an output file that only grows; past any of those, output goes from its start. While
+//! agent and an output file that only grows; past any of those, output goes from where the
+//! node began to follow its project. While
 //! everything is stopped the connection is closed and nothing is sent.
 
+use super::agents::Agent;
 use super::key::NodeKey;
 use super::pairing::{data_connecting, Paired};
 use super::uplink::{nap, Backoff, Waits};
@@ -211,7 +213,7 @@ fn session(
                 let _ = ws.close(None);
                 return Ok(End::Again);
             }
-            let Some(next) = next_part(shared, dir, &mut sent, part)? else {
+            let Some(next) = next_part(shared, dir, p, &mut sent, part)? else {
                 if asked.is_some_and(|t| t.elapsed() >= quiet) {
                     return Err(End::Dropped("the server answers no ping".into()));
                 }
@@ -261,72 +263,99 @@ fn session(
 }
 
 /// The next part of some agent's output the server hasn't acknowledged.
-struct Part {
-    agent: String,
-    tag: Option<String>,
-    project: String,
-    offset: u64,
-    bytes: Vec<u8>,
+#[derive(Debug, PartialEq)]
+pub(super) struct Part {
+    pub agent: String,
+    pub tag: Option<String>,
+    pub project: String,
+    pub offset: u64,
+    pub bytes: Vec<u8>,
 }
 
-/// The first agent, in a project the node follows, with output the server hasn't had: up to
-/// `part` bytes of it. What `sent` holds of an agent that is gone, or of an earlier one with its
-/// id, is dropped from it. The node's lock is never held while reading.
+/// An agent whose output goes to the server, to which room and from where in it, and its file.
+pub(super) type Sending = (Agent, (String, u64), PathBuf);
+
+/// Every agent whose output goes to the server now ([`super::server::Server::sends`]).
+pub(super) fn sending(shared: &Shared, p: &Paired) -> Vec<Sending> {
+    let s = shared.lock();
+    s.agents
+        .saved()
+        .filter_map(|a| {
+            let out = s.agents.output(&a.id);
+            s.sends(p, a).map(|to| (a.clone(), to, out))
+        })
+        .collect()
+}
+
+/// The first of those with output the server hasn't had: up to `part` bytes of it. What
+/// `sent` holds of an agent that is gone, or of an earlier one with its id, is dropped from it. The
+/// node's lock is never held while reading.
 fn next_part(
     shared: &Shared,
     dir: &Path,
+    p: &Paired,
     sent: &mut Sent,
     part: usize,
 ) -> Result<Option<Part>, End> {
-    let candidates: Vec<(String, Option<String>, String, PathBuf)> = {
+    {
         let s = shared.lock();
         sent.agents
             .retain(|id, had| s.agents.get(id).is_some_and(|a| a.tag == had.tag));
-        s.agents
-            .saved()
-            .filter(|a| s.follow.projects.contains_key(&a.project))
-            .map(|a| {
-                let out = s.agents.output(&a.id);
-                (a.id.clone(), a.tag.clone(), a.project.clone(), out)
-            })
-            .collect()
-    };
-    for (agent, tag, project, out) in candidates {
-        let Ok(mut f) = std::fs::File::open(&out) else {
-            continue;
-        };
-        // Another agent began with this id since the listing: the file may be its own, and of a
-        // project that stays on this Mac. The next look lists it.
-        let now = shared.lock().agents.get(&agent).map(|a| a.tag.clone());
-        if now != Some(tag.clone()) {
-            continue;
-        }
-        let Ok(len) = f.metadata().map(|m| m.len()) else {
-            continue;
-        };
-        // Shorter than what was sent: the file was written anew. Saved at once, as it may have
-        // grown past the old count by the next connection.
-        if sent.agents.get(&agent).is_some_and(|had| len < had.bytes) {
-            sent.agents.remove(&agent);
-            sent.save(dir)
-                .map_err(|e| End::Dropped(format!("couldn't save what was sent: {e}")))?;
-        }
-        let offset = sent.agents.get(&agent).map_or(0, |had| had.bytes);
-        if len <= offset {
-            continue;
-        }
-        let take = ((len - offset) as usize).min(part);
-        let mut bytes = vec![0; take];
-        f.seek(SeekFrom::Start(offset))
-            .and_then(|_| f.read_exact(&mut bytes))
+    }
+    for next in sending(shared, p) {
+        let read = read_part(shared, dir, p, sent, part, next)
             .map_err(|e| End::Dropped(format!("couldn't read an agent's output: {e}")))?;
-        return Ok(Some(Part {
-            agent,
-            tag,
-            project,
-            offset,
-            bytes,
-        }));
+        if read.is_some() {
+            return Ok(read);
+        }
     }
     Ok(None)
+}
+
+/// What the server hasn't had of one agent's output, unless it no longer goes there.
+pub(super) fn read_part(
+    shared: &Shared,
+    dir: &Path,
+    p: &Paired,
+    sent: &mut Sent,
+    part: usize,
+    (agent, to, out): Sending,
+) -> std::io::Result<Option<Part>> {
+    let Ok(mut f) = std::fs::File::open(&out) else {
+        return Ok(None);
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return Ok(None);
+    };
+    let had = sent.agents.get(&agent.id).filter(|a| a.tag == agent.tag);
+    // Shorter than what was sent: the file was written anew. Saved at once, as it may have
+    // grown past the old count by the next connection.
+    let had = if had.is_some_and(|had| len < had.bytes) {
+        sent.agents.remove(&agent.id);
+        sent.save(dir)?;
+        0
+    } else {
+        had.map_or(0, |had| had.bytes)
+    };
+    let offset = had.max(to.1);
+    if len <= offset {
+        return Ok(None);
+    }
+    let take = ((len - offset) as usize).min(part);
+    let mut bytes = vec![0; take];
+    f.seek(SeekFrom::Start(offset))?;
+    f.read_exact(&mut bytes)?;
+    // Unfollowed, moved or followed anew while it was read: the next look decides again.
+    let still = {
+        let s = shared.lock();
+        let now = s.agents.get(&agent.id).filter(|a| a.tag == agent.tag);
+        now.and_then(|a| s.sends(p, a)).as_ref() == Some(&to)
+    };
+    Ok(still.then_some(Part {
+        agent: agent.id,
+        tag: agent.tag,
+        project: to.0,
+        offset,
+        bytes,
+    }))
 }

@@ -21,12 +21,18 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
     case "item_share_get":
       return current ?? null;
     case "item_share_create": {
-      if (current) return current;
+      // The address first, then the item, as the Mac does.
+      const address = (raw as { address?: boolean }).address === true;
+      if (current) {
+        const { sending, ...sent } = current;
+        if (sending && !address) links.set(key, sent);
+        return links.get(key)!;
+      }
       const room = rooms.get(id) ?? randomHex();
       rooms.set(id, room);
       const linkKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
         .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-      const link = { url: `https://yoke.is/s/${room}/${randomHex()}#k=${linkKey}`, visibility: visibilityOf(args.visibility), hide };
+      const link = { url: `https://yoke.is/s/${room}/${randomHex()}#k=${linkKey}`, visibility: visibilityOf(args.visibility), hide, ...(address ? { sending: true } : {}) };
       links.set(key, link);
       return link;
     }

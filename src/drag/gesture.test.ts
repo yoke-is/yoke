@@ -88,6 +88,11 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   app.call.mockResolvedValueOnce("/tmp/drawing.png").mockResolvedValueOnce({ path: "/tmp/drawing.png", image: edited });
   expect(await prepare?.("Tell me about this.")).toContain(`![Yoke selection.png](${edited})`);
   expect(app.call).toHaveBeenCalledWith("drawing_save", { png: "ZWRpdGVk" });
+  // Video records the same area the selection was taken from.
+  app.call.mockResolvedValueOnce(180);
+  (actions as unknown as { video: () => void }).video();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("screen_video_start", { rect: { left: 205, top: 205, right: 280, bottom: 250 } }));
+  document.querySelector(".screen-video-bar")?.remove();
 });
 
 it("a box drawn in someone else's project says nothing of this Mac's own: not their folders, nor their swarms", async () => {

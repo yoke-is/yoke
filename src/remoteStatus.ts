@@ -1,4 +1,4 @@
-import { isRemote, isRemoteAgent, isUnreachable, problemDetail, SSH_KEY_PROBLEM, SSH_LOGIN_REFUSED, type KitchenStatus, type Project, type UiError } from "./logic";
+import { isRemote, macName, isUnreachable, problemDetail, SSH_KEY_PROBLEM, SSH_LOGIN_REFUSED, type KitchenStatus, type Project, type UiError } from "./logic";
 
 const KEY = "yoke.remote-last-seen";
 const seen = new Map<string, number>();
@@ -36,7 +36,7 @@ export interface RemoteProblem { label: string; action: string; connected?: bool
 
 export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading" | undefined): RemoteProblem | null {
   if (!isRemote(p.kitchen.host) || !st || st === "loading") return null;
-  const where = isRemoteAgent(p) ? p.name : p.kitchen.host;
+  const where = macName(p);
   if ("kind" in st) {
     // Reached it: Yoke is starting its agents again, or says why it couldn't (the agents panel).
     if (st.kind === "restarting" || st.kind === "restart_failed") return null;

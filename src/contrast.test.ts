@@ -180,11 +180,17 @@ describe("status mark contrast", () => {
     expect(contrast("#ffffff", "var(--warn-mark)")).toBeGreaterThanOrEqual(4.5);
   });
 
-  // The Board's blocked dot and epic strip sit on its white cards and its #fafaf8 page; the same
+  // The Board's blocked dot and epic strip sit on its white task cards and its #fafaf8 page; the same
   // dot is a bead pill's in chat bubbles and sidebar rows.
   const BOARD = ["var(--white)", "#fafaf8", "var(--side)", "var(--side-sel)", BUBBLE];
   it("the Board's blocked colour is at least 3:1 where its dots and strips sit", () => {
     for (const bg of BOARD) expect(contrast(STATUS_COLOR.blocked, bg), bg).toBeGreaterThanOrEqual(3);
+  });
+  // An epic's card is tinted, so its text, dots and strips sit on the tint instead of white.
+  it("everything on an epic's tinted card reads: text at 4.5:1, status marks at 3:1", () => {
+    const tint = "var(--epic-card)";
+    for (const text of ["var(--ink)", "var(--b-muted)", "var(--b-faint)", "#a61b1b"]) expect(contrast(text, tint), text).toBeGreaterThanOrEqual(4.5);
+    for (const mark of [...Object.values(STATUS_COLOR), "var(--warn-mark)"]) expect(contrast(mark, tint), mark).toBeGreaterThanOrEqual(3);
   });
   it("a card's wait dot and the unblock border are at least 3:1 on white", () => {
     const dot = /\.card \.why::before \{[^}]*background: ([^;]+);/.exec(css)?.[1];

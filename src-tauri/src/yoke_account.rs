@@ -189,7 +189,8 @@ pub fn delete(base: &str, token: &str, erases: &[String]) -> Result<(), String> 
     }
 }
 
-/// The person's words for each refusal to delete the relay can give.
+/// The person's words for each refusal to delete the relay can give. The ones after the Memory step
+/// don't say Memory was deleted: a relay without a Sparkle key skips that step when there is none.
 fn refused(status: u16, code: Option<&str>) -> &'static str {
     match (status, code) {
         (401, _) => SIGN_IN_AGAIN,
@@ -202,16 +203,16 @@ fn refused(status: u16, code: Option<&str>) -> &'static str {
             "Yoke couldn't delete your Memory, so your account was kept. Try again."
         }
         (502, Some("previews_takedown_failed")) => {
-            "Your Memory was deleted, but your preview sites couldn't all be taken down, so your account was kept. Try again."
+            "The deletion started, but your preview sites couldn't all be taken down, so your account was kept. Try again."
         }
         (502, Some("joined_projects_failed")) => {
-            "Your Memory and preview sites were deleted, but you couldn't be taken out of every project you joined, so your account was kept. Try again."
+            "Your preview sites were deleted, but you couldn't be taken out of every project you joined, so your account was kept. Try again."
         }
         (502, Some("item_shares_revoke_failed")) => {
-            "Your Memory and preview sites were deleted, but your links to shared messages and tasks couldn't all be turned off, so your account was kept. Try again."
+            "Your preview sites were deleted, but your links to shared messages and tasks couldn't all be turned off, so your account was kept. Try again."
         }
         (502, Some("account_deletion_failed")) => {
-            "Your Memory was deleted, but your sign-in account wasn't yet. Try again to finish."
+            "The deletion got most of the way, but your sign-in account isn't deleted yet. Try again to finish."
         }
         _ => FAILED,
     }
@@ -336,6 +337,11 @@ mod tests {
             let (base, _got) = serve(code, body);
             let e = delete(&base, "at", &[]).unwrap_err();
             assert!(e.contains(want), "{code}: {e}");
+            // The relay may have had no Memory to delete, so no later failure says it was.
+            assert!(
+                !e.contains("Memory") || body.contains("memory_purge_failed"),
+                "{e}"
+            );
             assert!(
                 !e.contains("sk_live") && !e.contains("error"),
                 "{code}: {e}"

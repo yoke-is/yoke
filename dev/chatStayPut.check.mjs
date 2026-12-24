@@ -57,7 +57,8 @@ async function run(engine) {
         const t = document.querySelector('.thread');
         const frame = () => new Promise((r) => requestAnimationFrame(r));
         t.scrollTop = t.scrollHeight - t.clientHeight - 3000;
-        for (let i = 0; i < 20; i++) await frame();
+        // Long enough for the chat to draw the rest of its page above the reader first.
+        for (let i = 0; i < 60; i++) await frame();
         const start = t.scrollTop;
         t.scrollBy({ top: -glide, behavior: 'smooth' });
         const tops = [];

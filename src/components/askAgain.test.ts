@@ -97,6 +97,21 @@ describe("Ask again", () => {
     expect(note.getAttribute("title")).toBe("Dragon no longer had it, so it was sent again");
   });
 
+  it("says which of Yoke's own retries it is on, and how it asked", async () => {
+    const m = await load();
+    const askedAt = new Date(2026, 11, 21, 14, 7).getTime();
+    vi.setSystemTime(askedAt + 30_000);
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: askedAt - 3 * MINUTE, text: "Ship the fix", to: "p", label: "Dragon" },
+      { type: "asked_again", id: "m1", at: askedAt - 2 * MINUTE, resent: true, ticket: "t2", retry: 1 },
+      { type: "asked_again", id: "m1", at: askedAt, resent: false, ticket: "t3", retry: 2 },
+    ]);
+    const note = m.draw().querySelector(".asked-again")!;
+    expect(note.textContent).toBe("Retry 2 of 6 at 2:07 PM");
+    expect(note.getAttribute("title")).toBe("Yoke asked again on its own: Dragon still had it, so it was reminded of it");
+    vi.useRealTimers();
+  });
+
   it("isn't offered to an invited person, whose Yoke can't have the agent reminded instead of sent a second copy", async () => {
     app.state.role = "guest";
     Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access: "collaborator" } });

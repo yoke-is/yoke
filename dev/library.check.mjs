@@ -14,7 +14,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?library=demo`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const side = page.locator('nav.side');
-  const labels = await side.locator(':scope > button').allTextContents();
+  const labels = await side.locator('.project-sections').getByRole('button').allTextContents();
   assert.ok(labels.indexOf('Library') >= 0 && labels.indexOf('Library') === labels.indexOf('Memory') - 1, `Library sits just above Memory: ${labels}`);
   await side.getByRole('button', { name: 'Library', exact: true }).click();
   const items = page.locator('main.library .lib-item');

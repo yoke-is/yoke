@@ -106,28 +106,44 @@ Rate-limit counts are kept in memory and start over when the server restarts.
 
 ## Point the Yoke app at your server
 
-There is no Settings choice for this yet. On each Mac that uses your server, the host's and every
-invited person's alike:
+There is no Settings choice for this yet. Do this on each Mac that uses your server, the host's and
+every invited person's alike.
 
-1. Tell Yoke to use your Clerk instance. Write `~/Library/Application Support/is.yoke.app/clerk.json`:
+Before you switch servers, in either direction:
 
-   ```json
-   {"issuer": "https://your-instance.clerk.accounts.dev", "client_id": "your OAuth client id"}
-   ```
+- In Settings, under Shared projects, use Stop sharing on each project you host that you want to share
+  on the new server or take off the old one. Include projects where you only shared a link to an item,
+  such as a task. This disconnects everyone in the project and ends its links.
+- Sign out of Yoke.
 
-2. Tell Yoke your server's address:
+Then:
+
+1. Tell Yoke your Clerk instance and your server's address. In Terminal, with your own values:
 
    ```sh
+   launchctl setenv YOKE_CLERK_ISSUER https://your-instance.clerk.accounts.dev
+   launchctl setenv YOKE_CLERK_CLIENT_ID your-oauth-client-id
    launchctl setenv YOKE_RELAY https://yoke.example.com
    ```
 
-   This lasts until you log out. To make it permanent, run it from a login item.
+   The first two are your server's `CLERK_ISSUER` and `CLERK_AUDIENCE`. Set both: with only one,
+   Yoke won't sign in. All three last until you log out or restart the Mac. To keep them, run them
+   from a login item.
 
-3. Quit Yoke and open it again, then sign in.
+   After a restart without a login item, set them again, quit Yoke, open it and sign in, then end your
+   old session in your Clerk dashboard.
+
+2. Quit Yoke and open it again, then sign in.
 
 New shares, sign-in and invites then go to your server. An invited person's Yoke goes only to Yoke's
-own servers or the one it is set to, so everyone you invite needs the same two settings. A project you
-shared through yoke.is before the change stays there.
+own servers or the one it is set to, so everyone you invite needs the same three settings.
+
+A project you don't stop sharing stays on the old server, with its links. While this Mac uses another
+server, one you host keeps working here but stops syncing with the people in it, and one you joined can't
+be used here.
+
+To go back to yoke.is, stop sharing and sign out as above, remove the login item if you made one, run
+`launchctl unsetenv` for each of the three names, quit Yoke, open it and sign in.
 
 ## What works differently on your own server
 
