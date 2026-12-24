@@ -25,6 +25,7 @@ import { roleLabel } from "./directoryLogic";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
+import { cardDraft, keepCardDraft } from "./cardDrafts";
 import { taskTextRuns } from "./taskTextLogic";
 import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
@@ -354,8 +355,6 @@ class Board {
   private riskMeanings: Partial<Record<RiskLevel["code"], string>> | null = null;
   private riskMeaningsAsked = false;
   private drawnMedia: TaskMedia[] = [];
-  /** Each epic's half-typed discussion post, kept across re-renders. */
-  private discussionDrafts = new Map<string, string>();
   private discussing = false;
   /** Why the last post to an epic's discussion didn't go, by epic. */
   private discussionErrors = new Map<string, string>();
@@ -505,8 +504,10 @@ class Board {
       if (changed) this.render();
       if (!this.room && this.commentsStale()) void this.readLastComments();
       if (!this.room && this.blockedStale()) void this.readBlockedComments();
+      if (landing !== null) this.returningTo = null;
       this.land(beads);
       this.landShared(beads);
+      this.reopen(beads);
       this.onBeads(beads, read);
       // The host's latest Accountable choices came with these tasks.
       if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
@@ -539,7 +540,9 @@ class Board {
     return b;
   }
 
-  async open(id: string) {
+  /** `focus`: move the focus to the card, as when the person opens it. */
+  async open(id: string, focus = true) {
+    this.returningTo = null;
     this.sharedItem = null;
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
@@ -556,7 +559,7 @@ class Board {
     // A card read before is shown as it was while bd reads it again.
     this.detail = { id, data: this.snapshot ? null : (lastDetail(this.project, id) ?? null) };
     this.detailError = null;
-    this.focusDrawer = true;
+    this.focusDrawer = focus;
     taskMoved();
     // A guest's card is drawn from the snapshot as it is at each render.
     if (this.snapshot) {
@@ -1099,15 +1102,37 @@ class Board {
     return this.detail?.id ?? null;
   }
 
+  /** What the Board shows that it should show again when the person comes back to it. */
+  get leaving(): { card: string | null; label: string | null } {
+    return { card: this.openTask ?? this.returningTo, label: this.labelFilter };
+  }
+
+  /** The card to open again once the list is read, unless another is opened first. */
+  private returningTo: string | null = null;
+
+  comeBack(card: string | null, label: string | null) {
+    this.returningTo = card;
+    this.labelFilter = label;
+    this.render();
+    if (this.beads?.some((b) => b.id === card)) this.reopen(this.beads);
+  }
+
+  private reopen(beads: Bead[]) {
+    const id = this.returningTo;
+    // A guest's first list can come before the host's snapshot: wait for one with tasks.
+    if (id === null || !beads.length) return;
+    this.returningTo = null;
+    if (beads.some((b) => b.id === id)) void this.open(id, false);
+  }
+
   closeTask(): Promise<boolean> {
+    this.returningTo = null;
     return this.detail ? this.close() : Promise.resolve(true);
   }
 
   /** False when the canvas couldn't save, so the panel stays open. */
   private async close(): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
-    // An unsent post goes with its card: nothing else would show it, or keep it through a restart.
-    if (this.detail) this.discussionDrafts.delete(this.detail.id);
     this.detail = null;
     this.render();
     this.presentation?.close();
@@ -1194,6 +1219,7 @@ class Board {
   }
 
   openShared(id: string, kind: "task" | "epic", onMissing: () => void) {
+    this.returningTo = null;
     const target = { id, kind, onMissing };
     this.sharedItem = target;
     // A list from before this board opened may lack a task made since, so only finding the item
@@ -1651,6 +1677,7 @@ class Board {
   }
 
   filterLabel(label: string) {
+    this.returningTo = null;
     this.labelFilter = label;
     this.render();
   }
@@ -3084,9 +3111,9 @@ class Board {
     if (!discuss || this.links.mayDiscuss?.() === false) return null;
     const about = `Message about this ${epic ? "epic" : "task"}`;
     const text = h("textarea", { name: "discussion", rows: "3", placeholder: `${about}…`, "aria-label": about });
-    text.value = this.discussionDrafts.get(id) ?? "";
+    text.value = cardDraft(this.project.id, id);
     text.addEventListener("input", () => {
-      this.discussionDrafts.set(id, text.value);
+      keepCardDraft(this.project.id, id, text.value);
       // The reason was about the words as they were; editing them takes it away.
       if (this.discussionErrors.delete(id)) form.querySelector(".discussion-error")?.remove();
     });
@@ -3110,7 +3137,7 @@ class Board {
       if (failure) this.discussionErrors.set(id, failure);
       else {
         this.discussionErrors.delete(id);
-        if (this.discussionDrafts.get(id) === words) this.discussionDrafts.delete(id);
+        if (cardDraft(this.project.id, id) === words) keepCardDraft(this.project.id, id, "");
       }
       this.render();
       this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")?.focus();
@@ -3209,6 +3236,8 @@ let landing: string | null = null;
 let landingInvite = false;
 /** The canvas an invite link named (`c=`): opened if the host lists it, else the card's first. */
 let landingCanvasId: string | null = null;
+/** The card and label each project's Board had when it left the screen, which it comes back to. */
+const leftOpen = new Map<string, { card: string | null; label: string | null }>();
 
 export function landOn(bead: string, invite = true, canvas: string | null = null) {
   landing = bead;
@@ -3224,7 +3253,7 @@ export function onBoardTask(fn: () => void) {
 
 /** The card open on the shown board, for `project`. */
 export function boardTask(project: string): string | null {
-  return current?.project.id === project ? current.openTask : null;
+  return current?.project.id === project ? current.leaving.card : null;
 }
 
 /** Close the shown board's card, as its X does. */
@@ -3246,12 +3275,22 @@ export function boardView(
   roster?: () => string[],
   informedAgents?: () => string[] | null,
 ): HTMLElement {
-  if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) stopBoard();
+  if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) leaveBoard();
   if (!current) {
     current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster, informedAgents);
+    const left = presentation ? undefined : leftOpen.get(project.id);
+    leftOpen.delete(project.id);
+    // Sent here to one card, it opens that one.
+    if (left) current.comeBack(landing === null ? left.card : null, left.label);
     current.start();
   } else current.chatChanged();
   return current.el;
+}
+
+/** The person went elsewhere: the board stops, and comes back as they left it. */
+export function leaveBoard() {
+  if (current && !current.presentation) leftOpen.set(current.project.id, current.leaving);
+  stopBoard();
 }
 
 export function stopBoard() {

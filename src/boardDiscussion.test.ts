@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { boardView, openBead, stopBoard, type ChatLinks } from "./board";
+import { boardTask, boardView, landOn, leaveBoard, openBead, stopBoard, type ChatLinks } from "./board";
 import { room, beads } from "./boardTestFixtures";
+import { forgetCardDrafts } from "./cardDrafts";
 import type { DiscussionLine } from "./epicDiscussionLogic";
-afterEach(() => stopBoard());
+afterEach(() => {
+  stopBoard();
+  forgetCardDrafts(room.id);
+});
 
 const MSG = "01MA2R7PVQZH4EQDN36ZJBBQ8H";
 const epic = { ...beads[0], id: "demo-ep", title: "Epic panel", issue_type: "epic" };
@@ -181,7 +185,7 @@ it("draws a line's Markdown, not its markers, with the board's ids as pills", as
   expect(text.textContent).not.toContain("**");
 });
 
-it("drops a card's unsent post when the card closes, and keeps it while the card stays open", async () => {
+it("keeps a card's unsent post while it stays open, when it closes and on this Mac, until it is sent", async () => {
   const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
   await ready;
   const box = () => el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
@@ -193,7 +197,11 @@ it("drops a card's unsent post when the card closes, and keeps it while the card
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
   await openBead("demo-2");
   await vi.waitFor(() => expect(box()).not.toBeNull());
-  expect(box().value).toBe("");
+  expect(box().value).toBe("unsent");
+  expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBe('{"demo-2":"unsent"}');
+  el.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(box().value).toBe(""));
+  expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBeNull();
 });
 
 it("marks a message on its way as Sending…, then gives it its pill once it has gone", async () => {
@@ -208,4 +216,27 @@ it("marks a message on its way as Sending…, then gives it its pill once it has
   boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
   expect(line().textContent).not.toContain("Sending…");
   expect(line().querySelector(".msg-pill")).not.toBeNull();
+});
+
+it("comes back with the card and unsent post it had when the person left, without taking the focus", async () => {
+  const { ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  leaveBoard();
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
+  const back = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, discussion: () => [], discuss: async () => null });
+  document.body.append(back);
+  await vi.waitFor(() => expect(back.querySelector(".drawer .discussion-box")).not.toBeNull());
+  expect(document.activeElement).toBe(document.body);
+  back.remove();
+});
+
+it("opens the card it was sent to, not the one left open", async () => {
+  const { ready } = open({ discussion: () => [] }, "demo-2");
+  await ready;
+  leaveBoard();
+  landOn("demo-ep.1", false);
+  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: filed, comments: [] } : []));
+  boardView({ ...room, folder: "/work" }, call as never);
+  await vi.waitFor(() => expect(boardTask(room.id)).toBe("demo-ep.1"));
+  expect(call.mock.calls).not.toContainEqual(["bead_show", { id: room.id, bead: "demo-2" }]);
 });
