@@ -684,9 +684,9 @@ fn answered(dir: &Path, wait: Duration) -> Result<(), String> {
     Err(DIDNT_START.into())
 }
 
-/// Whether a start with `params` may go to the node in `dir`. One from before starts asked for a
-/// confirm can still run, while agents run on it: it would start any level without asking. A node
-/// refuses a start with no level itself.
+/// Whether a start, or a message that wakes an agent, with `params` may go to the node in `dir`.
+/// One from before starts asked for a confirm can still run, while agents run on it: it would
+/// start any level without asking. A node refuses a start with no level itself.
 fn may_send_start(dir: &Path, params: &Value) -> Result<(), String> {
     use crate::risk::Autonomy;
     let level = serde_json::from_value::<Autonomy>(params["autonomy"].clone());
@@ -943,10 +943,18 @@ pub fn message_agent(
         return Taken::Later;
     }
     let params = json!({"agent": agent, "text": text, "autonomy": level});
-    taken(send(
-        &contract::dir(home),
-        &Message::request(run, "agent.message", params),
-    ))
+    send_message(&contract::dir(home), run, params)
+}
+
+/// Send `agent.message` with `params` to the node in `dir`, once, as the run `run`. The person can
+/// take longer over the node's prompt than this waits: the same message sent again gets their one
+/// answer.
+fn send_message(dir: &Path, run: &str, params: Value) -> Taken {
+    // One that can't ask them stays until no agent runs on it.
+    if may_send_start(dir, &params).is_err() {
+        return Taken::Later;
+    }
+    taken(send(dir, &Message::request(run, "agent.message", params)))
 }
 
 fn taken(sent: Sent) -> Taken {
@@ -962,6 +970,9 @@ fn taken(sent: Sent) -> Taken {
                 Taken::Later
             } else if unsure(&body) {
                 Taken::No("its Mac's node ended before it could say whether it started.".into())
+            } else if why == crate::yoked::confirm::NOT_CONFIRMED {
+                // The node says it to the person; this goes to everyone who reads the thread.
+                Taken::No("its owner didn't confirm it with Touch ID or their password.".into())
             } else {
                 Taken::No(why.into())
             }
@@ -1903,6 +1914,12 @@ mod tests {
         let older = "This Mac's Yoke node doesn't take \"agent.message\".";
         assert_eq!(taken(no(json!({"error": older}))), Taken::Later);
         assert_eq!(taken(no(json!({"error": "No."}))), Taken::No("No.".into()));
+        // Everyone who reads the thread sees why, so "your password" would be the wrong person's.
+        let unconfirmed = json!({"error": "Not confirmed with Touch ID or your password."});
+        assert_eq!(
+            taken(no(unconfirmed)),
+            Taken::No("its owner didn't confirm it with Touch ID or their password.".into())
+        );
 
         let said = |v: Value| said_of(v.as_object().unwrap());
         let done = |outcome: &str, text: &str| {
@@ -2489,6 +2506,22 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
         start("intern").unwrap();
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_message_that_must_ask_waits_for_a_node_that_can_ask() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let (_open, gate) = std::sync::mpsc::channel();
+        let (seen, _) = node_without_count(h, gate, "not_found");
+        let message = |level: &str| {
+            let params = json!({"agent": "a1", "text": "hi", "autonomy": level});
+            send_message(&contract::dir(h), "m1", params)
+        };
+        assert_eq!(message("teammate"), Taken::Later);
+        assert!(seen.lock().unwrap().is_empty(), "it reached the older node");
+        assert_eq!(message("intern"), Taken::Yes);
+        assert_eq!(*seen.lock().unwrap(), ["agent.message"]);
     }
 
     #[test]
