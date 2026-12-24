@@ -154,10 +154,10 @@ describe.each([["an older team's room", team], ["a project's room", async () => 
   it("goes too when it is made while their account is being deleted", async () => {
     const p = await make();
     const ann = await onTeam("ann");
-    const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { joinedRooms(): Promise<unknown[]> });
-    const read = proto.joinedRooms;
+    const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { notedRooms(): Promise<unknown[]> });
+    const read = proto.notedRooms;
     let asked = 0;
-    vi.spyOn(proto, "joinedRooms").mockImplementation(async function (this: unknown) {
+    vi.spyOn(proto, "notedRooms").mockImplementation(async function (this: unknown) {
       const rooms = await read.call(this as never);
       if (!asked) asked = (await ask(p, ann)).status;
       return rooms;
@@ -219,13 +219,13 @@ it("a deletion drops only the notes it read, not ones made since in the same mil
       await d.leaveProject("r", (await d.notedProjects())[0].at);
     }]) {
       await note();
-      const [read] = await d.joinedRooms();
+      const [read] = await d.notedRooms();
       await note();
       await d.clearedRoom("r", read.at, read.left);
-      const now = await d.joinedRooms();
+      const now = await d.notedRooms();
       expect(now.map((r) => r.room)).toEqual(["r"]);
       await d.clearedRoom("r", now[0].at, now[0].left);
-      expect(await d.joinedRooms()).toEqual([]);
+      expect(await d.notedRooms()).toEqual([]);
     }
   });
 });
@@ -465,11 +465,70 @@ it("a note made after an earlier one was dropped isn't taken for it", async () =
   const ann = await person("ann");
   await runInDurableObject(directory(ann), async (d: Directory) => {
     await d.noteAsked("r");
-    const [old] = await d.joinedRooms();
+    const [old] = await d.notedRooms();
     await d.clearedRoom("r", old.at, old.left);
     await new Promise((r) => setTimeout(r, 5));
     await d.noteAsked("r");
     await d.clearedRoom("r", old.at, old.left);
-    expect((await d.joinedRooms()).map((r) => r.room)).toEqual(["r"]);
+    expect((await d.notedRooms()).map((r) => r.room)).toEqual(["r"]);
   });
+});
+
+describe("while a deploy still has the Worker from before running", () => {
+  /** What that Worker does with the directory before it deletes the Clerk user. */
+  const olderDeletion = async (who: Someone) => {
+    const d = directory(who);
+    for (const room of await d.joinedRooms()) {
+      await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(who.user);
+      await d.forgetProject(room);
+    }
+    await d.markDeleted();
+  };
+
+  it("its deletion takes them out of each room, and drops their request to join", async () => {
+    const [p, q] = [await team(), await team()];
+    const ann = await onTeam("ann");
+    await p.join(ann, "viewer");
+    expect((await ask(q, ann)).status).toBe(201);
+    await olderDeletion(ann);
+    expect(await held(p, ann)).toEqual([]);
+    expect(await kept(q, ann)).toEqual([]);
+    expect(await directory(ann).accountDeleted()).toBe(true);
+  });
+
+  it("its deletion stops, marking nothing, when a room is noted meanwhile, and a retry finishes", async () => {
+    const p = await team();
+    const ann = await onTeam("ann");
+    const proto = await runInDurableObject(p.stub, (room) => Object.getPrototypeOf(room) as { forgetJoined(user: string): Promise<void> });
+    const forget = proto.forgetJoined;
+    expect((await ask(p, ann)).status).toBe(201);
+    const q = await team();
+    let again = 0;
+    vi.spyOn(proto, "forgetJoined").mockImplementation(async function (this: unknown, user: string) {
+      await forget.call(this as never, user);
+      if (!again) again = (await ask(q, ann)).status;
+    });
+    await olderDeletion(ann).then(() => expect.fail("it went on to delete the Clerk user"), (e: Error) => expect(e.message).toContain("still hold something"));
+    expect(again).toBe(201);
+    expect(await directory(ann).accountDeleted()).toBe(false);
+    await olderDeletion(ann);
+    expect(await kept(q, ann)).toEqual([]);
+  });
+
+  it("a room on older code that doesn't know its own id notes nothing", async () => {
+    const ann = await person("ann");
+    expect(await directory(ann).noteProject(undefined)).toBe(true);
+    expect(await directory(ann).notedRooms()).toEqual([]);
+  });
+});
+
+it("an ask whose note throws is told so, and the next one is taken", async () => {
+  const p = await team();
+  const ann = await onTeam("ann");
+  await runInDurableObject(p.stub, (room) => {
+    vi.spyOn(room as unknown as { noteAsked(user: string): Promise<boolean> }, "noteAsked").mockRejectedValueOnce(new Error("storage"));
+  });
+  expect((await ask(p, ann)).status).toBe(503);
+  expect((await stands(p, ann)).body).toEqual({ status: "none" });
+  expect((await ask(p, ann)).status).toBe(201);
 });

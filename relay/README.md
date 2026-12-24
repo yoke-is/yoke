@@ -205,8 +205,8 @@ off; with consent off, Clerk sends a signed-out person back to the page from
 `/oauth/authorize/continue`, which the page resumes too. The relay then asks Clerk's Backend API whether
 that user is a member of the room's org and, for the room's creator and members, caches the
 answer (role, name, email, photo address) for 5 minutes, for that Clerk instance only. For anyone
-else on the team it holds the answer in memory for as long at most (less when the room goes idle, and not at all
-for someone with no name, so Clerk is asked again), and stores nothing. A room
+else on the team it uses an answer held in memory for as long at most (it is gone when the room goes idle, and isn't
+held for someone with no name, so Clerk is asked again), and stores nothing. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
 an org admin who didn't create the room is an ordinary member of it.
 
@@ -1264,7 +1264,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    A room they left before, which keeps their device chain until then, is reached too: their directory
    remembers it when their project list drops it. So is a room they asked to join from a shared item: it notes
    itself there as it takes the request, and answers 503 `not_recorded`, keeping no new request, when it can't.
-   In each of these rooms an invite waiting for one of their addresses goes too, as Clerk lists them. Once the directory is marked
+   In each of these rooms an invite waiting for one of their addresses goes too: the addresses the room keeps, or, where it keeps none,
+   the ones Clerk lists. Once the directory is marked
    deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
    403 `not_member`.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
@@ -1272,7 +1273,9 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    that room. Known limits: a request to join made before requests were noted (2026-12-24) goes only when it
    runs out, 30 days after it was made; a room someone joined before rooms listed themselves (2026-12-19), and
    hasn't connected to since, isn't listed, so it keeps them; so does one made before rooms kept their own id, until they
-   connect to it again; and deletion reaches only the relay
+   connect to it again; an invite to an address they added after the room last asked Clerk goes only when it runs
+   out; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
+   `joined_projects_failed` and works once the directory is new too; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
 4. Next, the person's directory is marked deleted, and the item and video links shared from every
    room it lists are revoked, the videos' chunks deleted with them. A room it doesn't list (made before quotas, or one whose

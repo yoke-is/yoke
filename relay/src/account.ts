@@ -105,12 +105,12 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
     // Again while the marker is refused: a room can note itself after it was cleared, or after the list was read.
     for (let tries = 0; ; tries++) {
-      for (const { room, at, left } of await directory.joinedRooms()) {
+      for (const { room, at, left } of await directory.notedRooms()) {
         await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(person.user, person.issuer);
         // Off the list once done, so a retry after a failure goes on from there.
         await directory.clearedRoom(room, at, left);
       }
-      if (await directory.markDeleted()) break;
+      if (await directory.tryMarkDeleted()) break;
       if (tries === 4) return answer("joined_projects_failed", 502);
     }
   } catch {

@@ -185,11 +185,17 @@ export class Directory extends DurableObject<MailEnv> {
 
   /** Set when this person deletes their account. Their rooms check it before serving or taking a
    * shared item, so it holds in rooms this directory doesn't list. False, setting nothing, while a
-   * room that may hold something of theirs is still listed (`joinedRooms`). */
-  async markDeleted(): Promise<boolean> {
+   * room that may hold something of theirs is still listed (`notedRooms`). */
+  async tryMarkDeleted(): Promise<boolean> {
     if (this.sql.exec("SELECT 1 FROM listed UNION ALL SELECT 1 FROM left_rooms LIMIT 1").toArray().length) return false;
     await this.ctx.storage.put("account_deleted", true);
     return true;
+  }
+
+  /** `tryMarkDeleted` for the Worker from before it, which can still run as a deploy rolls out and goes on
+   *  to delete the Clerk user unless this throws. */
+  async markDeleted(): Promise<void> {
+    if (!await this.tryMarkDeleted()) throw new Error("a room may still hold something of theirs");
   }
 
   async accountDeleted(): Promise<boolean> {
@@ -221,8 +227,10 @@ export class Directory extends DurableObject<MailEnv> {
 
   /** Notes a project to ask when listing: one this person joined or, in an invited address's object
    *  (`invitedAt`), one that address is invited to. It grants nothing: the room says who is let in.
-   *  False, noting nothing, once they deleted their account. */
-  async noteProject(room: string): Promise<boolean> {
+   *  False, noting nothing, once they deleted their account. Nothing for a room on older code that
+   *  doesn't know its own id, as a deploy rolls out: no deletion could reach it by that note. */
+  async noteProject(room: string | undefined): Promise<boolean> {
+    if (!room) return true;
     if (await this.accountDeleted()) return false;
     this.sql.exec("INSERT INTO listed (room, at) VALUES (?1, ?2) ON CONFLICT (room) DO UPDATE SET at = max(at + 1, ?2)", room, Date.now());
     return true;
@@ -234,7 +242,7 @@ export class Directory extends DurableObject<MailEnv> {
   }
 
   /** Drops a project as `dropProject` does, and remembers its room: this person left it, and it still
-   *  holds their device chain, which deleting their account must reach (`joinedRooms`). */
+   *  holds their device chain, which deleting their account must reach (`notedRooms`). */
   async leaveProject(room: string, at: number): Promise<void> {
     this.ctx.storage.transactionSync(() => {
       if (this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at).rowsWritten) this.noteLeft(room);
@@ -242,7 +250,7 @@ export class Directory extends DurableObject<MailEnv> {
   }
 
   /** Remembers a room that holds this person's request to join, which deleting their account must reach
-   *  (`joinedRooms`); it isn't one of their projects. False once they deleted their account. */
+   *  (`notedRooms`); it isn't one of their projects. False once they deleted their account. */
   async noteAsked(room: string): Promise<boolean> {
     if (await this.accountDeleted()) return false;
     this.noteLeft(room);
@@ -268,13 +276,18 @@ export class Directory extends DurableObject<MailEnv> {
 
   /** Every room that may hold something of this person's: those listed, those they left that keep their
    *  device chain, and those they asked to join. Once each, with its two notes for `clearedRoom`. */
-  async joinedRooms(): Promise<{ room: string; at: number | null; left: number | null }[]> {
+  async notedRooms(): Promise<{ room: string; at: number | null; left: number | null }[]> {
     return this.sql.exec<{ room: string; at: number | null; left: number | null }>(
       "SELECT room, max(at) AS at, max(left_id) AS left FROM (SELECT room, at, NULL AS left_id, rowid AS n FROM listed UNION ALL SELECT room, NULL, rowid, rowid FROM left_rooms) GROUP BY room ORDER BY max(at) IS NULL, max(at), min(n)",
     ).toArray();
   }
 
-  /** Drops the notes `joinedRooms` read of a room that holds nothing of this person's any more. One
+  /** `notedRooms` by id alone, as the Worker from before it reads them while a deploy rolls out. */
+  async joinedRooms(): Promise<string[]> {
+    return (await this.notedRooms()).map(({ room }) => room);
+  }
+
+  /** Drops the notes `notedRooms` read of a room that holds nothing of this person's any more. One
    *  made since stays: the room may hold something of theirs again. */
   async clearedRoom(room: string, at: number | null, left: number | null): Promise<void> {
     this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at);
