@@ -127,6 +127,9 @@ def main(argv):
     backup = os.path.join(backup_dir, os.path.basename(path))
     shutil.copy2(path, backup)
     print(f"mutate: original of {path} kept at {backup} until it is restored", file=sys.stderr, flush=True)
+    # roborev's commit hook starts a review that reads this working tree, not the commit.
+    print("mutate: where roborev reviews commits, run this before you commit or once that commit's roborev job "
+          "is done: a review under way would read the mutated file as your change", file=sys.stderr, flush=True)
 
     child = None
     interrupted = None

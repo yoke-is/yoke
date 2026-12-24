@@ -104,6 +104,13 @@ class MutateTest(unittest.TestCase):
             self.assertIn("named no failing test: a build error is not a caught mutation", out.stdout)
             self.assert_restored()
 
+    def test_it_warns_about_a_roborev_review_before_the_command_runs(self):
+        out = subprocess.run([sys.executable, str(SCRIPT), str(self.file), "!stopped()", "true", "--", "echo", "the command ran"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=self.env, timeout=30).stdout
+        warning = "run this before you commit or once that commit's roborev job is done"
+        self.assertIn(warning, out)
+        self.assertLess(out.index(warning), out.index("the command ran"))
+
     def test_python_unittest_failures_are_named(self):
         report = "FAIL: test_refuses (test_mutate.MutateTest)\nERROR: test_waits (test_mutate.MutateTest)\n"
         out = self.run_helper("!stopped()", "true", f"printf '{report}'; exit 1")
