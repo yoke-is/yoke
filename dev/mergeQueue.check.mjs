@@ -1,5 +1,5 @@
 // python3 scripts/check-ui.py -- node dev/mergeQueue.check.mjs SCREENSHOTS
-// The Deploy tab's merge queue: Jump queue, its Undo and its outcomes, on the project's own Mac and for people it's shared with.
+// The Ship tab's merge queue: Jump queue, its Undo and its outcomes, on the project's own Mac and for people it's shared with.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -64,7 +64,7 @@ async function shared(access, buttons) {
   const { page, errors, panel, shot } = await open(`queue=1&mode=guest&access=${access}`, { width: 900, height: 700 });
   assert.equal(await panel.getByRole("button").count(), buttons, access);
   assert.equal(await panel.locator("a").count(), 0, "the repository isn't sent, so there is no link");
-  assert.equal(await page.getByRole("group", { name: "View" }).getByLabel("Deploy").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByRole("group", { name: "View" }).getByLabel("Ship").getAttribute("aria-pressed"), "true");
   await shot(`shared-${access}`);
   assert.deepEqual(errors, []);
 }
@@ -85,7 +85,7 @@ try {
     host(), stopped(), outcome("refused", "#129 wasn't moved. It has new commits"), outcome("out", "#129 is out of the merge queue"),
     shared("owner", 2), shared("collaborator", 0), shared("viewer", 0), shared("lead", 0),
   ]);
-  console.log("Deploy: the merge queue, Jump queue, Undo and its outcomes, and who gets the button passed.");
+  console.log("Ship: the merge queue, Jump queue, Undo and its outcomes, and who gets the button passed.");
 } finally {
   await browser.close();
 }
