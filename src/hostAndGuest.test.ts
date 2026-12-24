@@ -197,7 +197,7 @@ afterAll(async () => {
 it("keeps the Claude account picker attached and focused through a roster refresh", TESTS, async () => {
   const { refreshProject } = await import("./app");
   await open("Harbor");
-  press(".app-bar", "Add agents");
+  press(".panel", "Add agents to Harbor");
   press('[role="dialog"][aria-label="Add agents to Yoke"]', "Claude");
   const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents to Yoke"]')!;
   try {
@@ -245,17 +245,17 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
 
   it("keeps joined Owner controls separate from its own projects' tools", async () => {
     await openAnswers("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Owner"]);
     expect(texts(".thread .msg.them .who b")).toContain("Lena Ortiz");
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
     expect(has("", "Leave project…")).toBe(true);
-    for (const control of ["Deploy", "Shipped"]) expect(has(".app-bar", control), control).toBe(true);
+    for (const control of ["Ship", "Use"]) expect(has(".app-bar", control), control).toBe(true);
     expect(has(".side", "Invite people"), "Invite people beside People").toBe(true);
     // The host's app answers an admitted Owner's Memory with what its own Memory found.
     expect(has("", "Memory")).toBe(true);
     // Enabled: the host's app adds an Owner's agent on the host's Mac.
-    expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(false);
+    expect(buttons(".panel").find(named("Add agents to Rocket"))?.disabled).toBe(false);
     for (const control of ["Terminal", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
     // A picture, screenshot or sketch from this Mac goes inside the message.
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
@@ -264,10 +264,10 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
 
   it("is still the host of its own", async () => {
     await openAnswers("Harbor");
-    expect(texts(".app-bar .meta")).toEqual(["Concierge"]);
+    expect(texts(".app-bar .meta")).toEqual([]);
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
-    for (const control of ["Invite people", "Add agents", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
+    for (const control of ["Invite people", "Add agents to Harbor", "Ship", "Use", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
     // Its Keep improving switch is in Settings now, not the agents panel.
     expect(root().querySelector('.panel input[name="keep-improving"]')).toBeNull();
   });
@@ -355,7 +355,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     await launch();
     expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
     await openAnswers("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Owner"]);
   });
 
   it("keeps its own project when it leaves the shared one", async () => {
@@ -420,7 +420,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
 
   it("can only view the shared project: no message box, steer, attachments or prompt cards", async () => {
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Viewer"]);
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Viewer"]);
     const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap.view-only textarea")!;
     expect([box.disabled, box.placeholder]).toEqual([true, "You can view only"]);
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
@@ -454,6 +454,40 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
     box().value = "";
     box().dispatchEvent(new Event("input", { bubbles: true }));
     expect(hasComposerDrafts()).toBe(false);
+  });
+});
+
+describe("a Mac that hosts a project, waiting to be let in to someone else's", TESTS, () => {
+  const said = threads[ROOM];
+  beforeAll(async () => {
+    Object.assign(room, { admitted: false });
+    threads[ROOM] = [];
+    joined = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => {
+    Object.assign(room, { admitted: true });
+    threads[ROOM] = said;
+  });
+
+  it("stops its own Board when the notice takes its place", async () => {
+    const app = await import("./app");
+    const ownReads = () => asked.filter((a) => a.cmd === "beads_list" && a.args.id === "own").length;
+    await open("Harbor");
+    app.setView("board");
+    await waitFor(() => expect(root().querySelector("main.board .board-top, main.board .board-state, main.board .lanes")).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    const before = ownReads();
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(ownReads()).toBeGreaterThan(before));
+    row("Rocket").querySelector<HTMLButtonElement>(".proj")!.click();
+    await waitFor(() => expect(root().querySelector("main.waiting-room")?.textContent).toContain("Waiting to be let in"));
+    await new Promise((r) => setTimeout(r, 50));
+    const after = ownReads();
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(ownReads()).toBe(after);
+    app.setView("chat");
   });
 });
 
@@ -500,6 +534,6 @@ describe("a Mac joined to someone else's project as a Team lead", TESTS, () => {
 
   it("names the role in full at the top of the project", async () => {
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Team lead"]);
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Team lead"]);
   });
 });
