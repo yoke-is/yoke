@@ -281,6 +281,19 @@ describe("an invited person's message the lead has picked up", () => {
   });
 });
 
+describe("an invited person's chat before the channel list comes", () => {
+  it("says the list hasn't arrived where the channels go", async () => {
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    (app.state as Record<string, unknown>).joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [], channels: null };
+    try {
+      expect(chatView(p as never).querySelector(".thread-box > .channels")?.textContent).toContain("The channel list hasn't arrived yet");
+    } finally {
+      delete (app.state as Record<string, unknown>).joined;
+    }
+  });
+});
+
 describe("a host's message to a lead that is mid-turn", () => {
   afterEach(() => {
     app.state.status = new Map();
@@ -783,6 +796,26 @@ it("keeps task-tracking errors visible instead of folding them", async () => {
   const view = chatView(project as never);
   expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
   expect(view.querySelector(".facts")!.textContent).toContain("can't check: Permission refused");
+});
+
+it("keeps project facts as the click left them when a redraw comes before the browser's toggle", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const project = { ...p, id: "facts-click" };
+  app.state.projects = [project]; app.state.role = "host"; app.state.beads.set(project.id, true);
+  chat.threads.set(project.id, []);
+  let view = chatView(project as never); document.body.append(view);
+  // Browsers send toggle in a later task than the click, by when the redraw has replaced the fold.
+  const late = (e: Event) => e.stopImmediatePropagation();
+  document.addEventListener("toggle", late, true);
+  try {
+    for (const open of [true, false]) {
+      view.querySelector<HTMLElement>(".project-facts > summary")!.click();
+      const next = chatView(project as never);
+      view.replaceWith(next); view = next;
+      expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(open);
+    }
+  } finally { document.removeEventListener("toggle", late, true); view.remove(); }
 });
 
 describe("a project with an empty chat", () => {
