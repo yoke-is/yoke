@@ -399,7 +399,8 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
                 // Trust saves that same key under the new name.
                 let saved: Vec<Saved> = lines.iter().map(|(l, _)| saved(&files, l)).collect();
                 // A Mac with a key Yoke can't check is never called trusted: it might be revoked.
-                let doubtful = revocations(&target.revoking_files()).is_err();
+                let doubtful =
+                    target.known_hosts_command || revocations(&target.revoking_files()).is_err();
                 let known = lines
                     .iter()
                     .zip(saved)

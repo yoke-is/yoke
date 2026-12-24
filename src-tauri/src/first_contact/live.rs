@@ -111,9 +111,15 @@ impl Link for Live {
 
     fn target(&self, host: &str, reach: &WorkerReach) -> Result<Target> {
         let others = other_names(host, reach);
-        resolve(&self.bridge.ssh_program(), &reach.address, &others, &|a| {
-            self.bridge.resolve_args(a, reach.alias.as_deref())
-        })
+        resolve(
+            &self.bridge.ssh_program(),
+            &reach.address,
+            &others,
+            &|a, own| {
+                self.bridge
+                    .resolve_args(a, reach.alias.as_deref().filter(|_| !own))
+            },
+        )
     }
 
     fn scan(&self, host: &str, port: u16) -> Result<Vec<String>> {
@@ -211,26 +217,34 @@ impl Link for Live {
 
 /// Where `ssh` connects for `address`, with what its config revokes for the Mac's `others` names,
 /// for the host name and alias it gives any of these, and for each one's other spellings. `args`
-/// are ssh's arguments to print that for a name.
+/// are ssh's arguments to print that for a name, and with `true`, with no alias of Yoke's.
 fn resolve(
     ssh: &str,
     address: &str,
     others: &[String],
-    args: &dyn Fn(&str) -> Vec<String>,
+    args: &dyn Fn(&str, bool) -> Vec<String>,
 ) -> Result<Target> {
     // None for a name ssh won't take as a destination, so no config is kept for it either.
-    let ask = |name: &str| {
-        let out = run(ssh, &args(name), None)?;
+    // Any other failure may hide what the config revokes.
+    let ask = |name: &str, own: bool| {
+        let out = run(ssh, &args(name, own), None)?;
         if !out.success() {
-            return Ok(None);
+            let undialable = out.stderr.contains("hostname contains invalid characters");
+            return if undialable {
+                Ok(None)
+            } else {
+                Err(unread_config())
+            };
         }
         parse_target(&out.stdout)
             .map(Some)
             .ok_or_else(unread_config)
     };
     let mut known: Vec<(String, Target)> = vec![];
+    let mut aliases = vec![];
     for name in [&[address.to_string()], others].concat() {
-        let reached = ask(&name)?.ok_or_else(unread_config)?;
+        let reached = ask(&name, false)?.ok_or_else(unread_config)?;
+        aliases.extend(ask(&name, true)?.and_then(|t| t.alias));
         known.push((name, reached));
     }
     // Not the host names of these again: a config that adds a domain to each name (`HostName
@@ -241,9 +255,10 @@ fn resolve(
         names.push(name.clone());
         names.extend(said.map(|n| with_user(address, n)));
     }
+    names.extend(aliases.iter().map(|n| with_user(address, n)));
     for name in names.iter().flat_map(|n| spellings(n)) {
         if !known.iter().any(|(n, _)| *n == name) {
-            if let Some(reached) = ask(&name)? {
+            if let Some(reached) = ask(&name, false)? {
                 known.push((name, reached));
             }
         }
@@ -1019,16 +1034,25 @@ mod tests {
 
     /// Where the real ssh would connect with `config`, asked as Yoke asks it.
     fn resolved(config: &str, address: &str, others: &[&str], alias: Option<&str>) -> Target {
+        try_resolve(config, address, others, alias).unwrap()
+    }
+
+    fn try_resolve(
+        config: &str,
+        address: &str,
+        others: &[&str],
+        alias: Option<&str>,
+    ) -> Result<Target> {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config");
         std::fs::write(&file, config).unwrap();
         let others: Vec<String> = others.iter().map(|n| n.to_string()).collect();
-        resolve("/usr/bin/ssh", address, &others, &|name| {
+        resolve("/usr/bin/ssh", address, &others, &|name, own| {
             let mut args = vec!["-F".to_string(), path_arg(&file)];
+            let alias = alias.filter(|_| !own);
             args.extend(crate::bridge::resolve_args(dir.path(), name, alias));
             args
         })
-        .unwrap()
     }
 
     #[test]
@@ -1082,6 +1106,11 @@ mod tests {
             ("Host mini.local\n", "mini.local.", None),
             ("Host mini.local\n", "100.64.0.7", Some("mini")),
             ("Host mini\n", "100.64.0.7", Some("mini.local")),
+            (
+                "Host work\n HostKeyAlias studio\nHost studio\n",
+                "work",
+                Some("mini"),
+            ),
         ] {
             let others: Vec<&str> = alias.into_iter().collect();
             let revokes =
@@ -1108,6 +1137,31 @@ mod tests {
             (t.host.as_str(), t.alias.as_deref()),
             ("mini.lan", Some("a;b"))
         );
+    }
+
+    #[test]
+    fn a_setting_ssh_cant_read_for_another_of_the_macs_names_stops_the_look() {
+        for list in ["~/.ssh/${YOKE_NOT_SET}", "/u/%Q"] {
+            let config = format!("Host mini\n RevokedHostKeys {list}\n");
+            let e = try_resolve(&config, "mini.local", &[], None).err().unwrap();
+            assert_eq!(e.to_string(), unread_config().to_string(), "{list}");
+            assert!(try_resolve(&config, "other.local", &[], None).is_ok());
+        }
+    }
+
+    /// Whether the ssh here takes two lists of revoked keys, as macOS 13's may not.
+    fn several_lists_work() -> bool {
+        let args = [
+            "-G",
+            "-F",
+            "/dev/null",
+            "-o",
+            "RevokedHostKeys=/a /b",
+            "mac",
+        ];
+        run("/usr/bin/ssh", &args.map(String::from), None)
+            .unwrap()
+            .success()
     }
 
     #[test]
@@ -1141,6 +1195,10 @@ mod tests {
         let (one, two) = (dir.path().join("one"), dir.path().join("my list"));
         std::fs::write(&two, "").unwrap();
         let config = format!("RevokedHostKeys {} \"{}\"\n", one.display(), two.display());
+        if !several_lists_work() {
+            assert!(try_resolve(&config, "mini.local", &[], None).is_err());
+            return;
+        }
         let lists = || resolved(&config, "mini.local", &[], None).revoked_lists;
         assert_eq!(
             lists(),
@@ -1245,6 +1303,8 @@ mod tests {
             takes_lists(&path_arg(&old), &two[..1]).unwrap(),
             "nothing to ask"
         );
+        let here = takes_lists("/usr/bin/ssh", &two).unwrap();
+        assert_eq!(here, several_lists_work());
     }
 
     fn new_key(dir: &Path, name: &str) -> String {
@@ -1402,6 +1462,9 @@ mod tests {
             super::super::PASSWORD_REVOKED
         );
         std::fs::remove_file(path("other_hosts")).unwrap();
+        if !several_lists_work() {
+            return;
+        }
         std::fs::write(path("other_list"), format!("{host}\n")).unwrap();
         assert_eq!(
             try_login(22, &own, "", Some(&format!("{other}\n"))),

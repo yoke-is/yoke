@@ -1089,6 +1089,19 @@ fn when_only_another_key_type_is_trusted_that_key_is_shown_and_saved() {
 }
 
 #[test]
+fn a_command_that_could_revoke_the_key_keeps_it_from_showing_as_trusted() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("100.64.0.7 ssh-ed25519 {KEY}\n"),
+    );
+    assert!(look(&f, "Mini.local").unwrap().known_key);
+    f.known_hosts_command.set(true);
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.step, c.known_key, c.known_as), ("trust", false, None));
+}
+
+#[test]
 fn an_unreadable_known_hosts_file_could_hold_a_revocation_so_the_key_counts_as_unknown() {
     let f = Fake::new(ReachStep::HostKey);
     f.write(
