@@ -291,9 +291,16 @@ web_leg() { # what it does, then a line the job must have, then the line right a
     fail=1
   fi
 }
-web_leg "runs the app leg everywhere and the project leg outside PRs" \
-  "        part: \${{ fromJSON(github.event_name == 'pull_request' && '[\"app\"]' || '[\"app\", \"project\"]') }}"
-web_leg "lets one leg finish when the other fails" "      fail-fast: false"
+# The whole strategy, word for word: a leg lost to an `exclude:` is one ci-gate never hears of.
+strategy=$(awk '/^    strategy:/ { on = 1; next } on && /^    [^ ]/ { exit } on' <<<"$web_job")
+if [ "$strategy" = "      fail-fast: false
+      matrix:
+        part: \${{ fromJSON(github.event_name == 'pull_request' && '[\"app\"]' || '[\"app\", \"project\"]') }}" ]; then
+  echo "ok   web-project runs the app leg everywhere and the project leg outside PRs, each to its end"
+else
+  echo "FAIL web-project must run the app leg everywhere and the project leg outside PRs, each to its end, has [$strategy]"
+  fail=1
+fi
 web_leg "runs the web app checks in the app leg" "      - name: Web app checks" "        if: matrix.part == 'app'"
 web_leg "runs the web project check in the project leg" "      - name: Web project check" "        if: matrix.part == 'project'"
 web_leg "names each leg's artifact for the leg, as two of one name fail the upload" \
