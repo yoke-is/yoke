@@ -1050,6 +1050,29 @@ describe("pending turns", () => {
     expect(drawn()).toEqual([["Not sent yet: it goes when the project is reachable", false]]);
   });
 
+  it.each([{ removed: true }, { removed: true, deleted: true }, { removed: true, left_org: true }])("promises nothing to someone shut out: %o", (out) => {
+    app.state.role = "guest";
+    app.state.joined = view({ admitted: true, connected: false, ...out, outbox: [{ id: "o1", at: 1, text: "First" }] });
+    expect(drawn()).toEqual([["The host may not have got this", false]]);
+  });
+
+  it.each([{ other_account: true }, { not_let_in: true }])("doesn't say to keep sending while the project isn't letting this account in: %o", (out) => {
+    app.state.role = "guest";
+    app.state.joined = view({ admitted: true, connected: false, ...out, outbox: [{ id: "o1", at: 1, text: "First" }] });
+    expect(drawn()).toEqual([["Not sent yet: it goes when the project is reachable", false]]);
+  });
+
+  it("says a saved message goes after Resume while everything is stopped, when nothing more can be sent", async () => {
+    // The copy of the module this test's guest.ts reads.
+    const { observeStop } = await import("./stopSignal");
+    app.state.role = "guest";
+    app.state.joined = view({ admitted: true, connected: false, outbox: [{ id: "o1", at: 1, text: "First" }] });
+    observeStop(true);
+    expect(drawn()).toEqual([["Saved on this Mac. It goes after you press Resume.", true]]);
+    observeStop(false);
+    expect(drawn()).toEqual([[CUT("on this Mac"), true]]);
+  });
+
   it("names the channel a message was written for once that channel is gone", () => {
     app.state.role = "guest";
     const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });

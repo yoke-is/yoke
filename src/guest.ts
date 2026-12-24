@@ -37,6 +37,7 @@ import { confirmDialog } from "./components/confirmDialog";
 import { waitingRoom } from "./components/waitingRoom";
 import { icon } from "./components/icons";
 import { LogOut } from "lucide";
+import { everythingStopped } from "./stopSignal";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -914,7 +915,7 @@ function forgetBrowserRoom(room: string) {
 
 /** Whether `m` waits here for the host's app or the project to be back, kept until it goes. A project on
  *  Yoke's server keeps what waits only while the page is open. */
-const waitsHere = (m: Pending, v: GuestView) => !m.ack && !v.server && (!v.connected || (v.admitted && !v.host_online));
+const waitsHere = (m: Pending, v: GuestView) => !m.ack && !v.server && !shutOut(v) && !v.other_account && !v.not_let_in && (!v.connected || (v.admitted && !v.host_online));
 
 /** Where `p` stands. `full`: a message waiting here also says what the person can do meanwhile. */
 function ackLine(p: Pending, v: GuestView, full: boolean): string {
@@ -932,10 +933,13 @@ function ackLine(p: Pending, v: GuestView, full: boolean): string {
     default:
       if (waitsHere(p, v)) {
         if (!full) return "Saved";
+        // Nothing can be sent until then either.
+        if (everythingStopped()) return `Saved ${browserGuest ? "in this browser" : "on this Mac"}. It goes after you press Resume.`;
         if (!v.connected) return `Saved ${browserGuest ? "in this browser" : "on this Mac"}. It goes once Yoke is open and can reach the project. You can keep sending.`;
         // The relay holds it for a day; after that it goes again from here.
         return `Saved. It goes to the host when they're back. You can keep sending, or close ${browserGuest ? "this tab" : "Yoke"}. If they're away more than a day, open Yoke again so it still goes.`;
       }
+      if (shutOut(v)) return "The host may not have got this";
       if (!v.connected) return "Not sent yet: it goes when the project is reachable";
       return v.admitted ? "Sending…" : "Waiting for the host to let you in";
   }
