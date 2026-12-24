@@ -178,6 +178,7 @@ describe("a mention in a channel that isn't on screen", () => {
   const channels = {
     of: (_: string, id: string) => placed[id],
     shown: vi.fn((): string | null => "general"),
+    listed: vi.fn((): ((id: string) => boolean) | null => null),
     name: (_: string, c: string) => ({ general: "General", design: "Design review" })[c] ?? c,
     refresh: vi.fn(async () => {}),
   };
@@ -203,6 +204,7 @@ describe("a mention in a channel that isn't on screen", () => {
     front = true;
     for (const k of Object.keys(placed)) delete placed[k];
     channels.shown.mockReturnValue("general");
+    channels.listed.mockReturnValue(null);
     channels.refresh.mockImplementation(async () => {});
     vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => ({ inert: false }) });
   });
@@ -221,6 +223,19 @@ describe("a mention in a channel that isn't on screen", () => {
     see();
     expect(badge()).toEqual({ count: 1 });
     channels.shown.mockReturnValue("design");
+    see();
+    expect(badge()).toEqual({ count: null });
+  });
+
+  it("waits while the list of threads is shown, but for one in the thread open beside it", async () => {
+    const { note, see } = await open("host");
+    Object.assign(placed, { a: "general", b: "general" });
+    channels.listed.mockReturnValue((id) => id === "b");
+    note([said("a", "@Mark one"), said("b", "@Mark two")]);
+    expect(toast.mock.calls).toEqual([["Sam mentioned you in #General: @Mark one", { plain: true }]]);
+    see();
+    expect(badge()).toEqual({ count: 1 });
+    channels.listed.mockReturnValue(null);
     see();
     expect(badge()).toEqual({ count: null });
   });
