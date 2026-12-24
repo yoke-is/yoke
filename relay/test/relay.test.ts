@@ -3860,6 +3860,27 @@ describe("room keys and epochs", () => {
     expect((await call(`/api/rooms/${r.room}/epochs`, { method: "GET", token: r.hostToken })).status).toBe(200);
     expect((await call(`/api/rooms/${r.room}/chain`, { method: "GET", token: r.hostToken })).status).toBe(200);
   });
+
+  for (const [path, body] of [["/epochs/2", { announcement: "A2" }], ["/keys", null], ["/chain", { rows: [{ member: "HOST", device: device(1), statement: "s", signature: "g", signer: "h", revoked: null }] }]] as const) it("refuses a streamed write completed after the room closes: " + path, async () => {
+    const r = await createRoom();
+    const text = JSON.stringify(body ?? { rows: [row(0, r.host, device(1))] }).replace("HOST", r.host);
+    const send = (close: boolean) => runInDurableObject(stub(r.room), async (room: Room) => {
+      let go!: ReadableStreamDefaultController<Uint8Array>;
+      const stream = new ReadableStream<Uint8Array>({ start(c) { go = c; c.enqueue(new TextEncoder().encode(text.slice(0, 5))); } });
+      const res = room.fetch(new Request("https://relay.test" + path, { method: "PUT", body: stream, headers: { authorization: `Bearer ${r.hostToken}`, "content-type": "application/json" } }));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      if (close) await room.closeItemShares(r.host);
+      go.enqueue(new TextEncoder().encode(text.slice(5))); go.close();
+      const out = await res;
+      await out.text();
+      return out.status;
+    });
+    expect(await send(false), "the open room accepts this streamed body").toBe(path.startsWith("/epochs") ? 201 : 204);
+    expect(await send(true)).toBe(404);
+    const left = await runInDurableObject(stub(r.room), (_, state) => ["room_keys", "epochs", "device_chain", "chain_revocations"].map((table) => state.storage.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n));
+    expect(left).toEqual([0, 0, 0, 0]);
+  });
+
 });
 
 describe("device chains", () => {
