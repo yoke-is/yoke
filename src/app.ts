@@ -275,7 +275,8 @@ export async function loadProjects() {
       render();
       // One check per Mac, side by side: a Mac slow to answer over SSH holds up only its own projects.
       const messages = new Map<string, string>();
-      const stored = (p: Project) => keepingStorage(p, own.find((x) => x.id === p.id));
+      // From the window's own list: it can be moved to other storage while a slow Mac is checked.
+      const stored = (p: Project) => keepingStorage(p, state.projects.find((x) => x.id === p.id));
       const check = async (host: string) => {
         const result = await call<Project[] | SwarmReport>("ensure_project_swarms", { host });
         if (generation !== projectLoad) return;
