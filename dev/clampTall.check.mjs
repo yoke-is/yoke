@@ -20,6 +20,7 @@ const events = [
   post('eight', 0, lines(7, 'A short update, line')),
   post('long', 1, `${lines(20, 'What changed in the release, point')}\n\nThe very last words.`),
   post('code', 2, `Here is the script:\n\n\`\`\`\n${lines(24, 'echo step')}\n\`\`\``),
+  post('stub', 2.5, 'Run this:\n\n```sh\necho one\n```'),
   post('picture', 3, `Here is the chart:\n\n![A chart](${svgPng})`),
   post('mixed', 4, `${lines(4, 'Before the picture')}\n\n![A chart](${svgPng})\n\n${lines(4, 'After the picture')}`),
   post('question', 5, `<!-- yoke:needs-answer -->\n${lines(14, 'Some background')}\n\nShould I ship it?`),
@@ -30,7 +31,7 @@ const events = [
   ask('last', 9, 'Thanks!'),
 ];
 const TALL = ['long#0', 'code#0', 'mixed#0', 'mine', 'theirs'];
-const WHOLE = ['eight#0', 'picture#0', 'question#0', 'filed', 'last'];
+const WHOLE = ['stub#0', 'eight#0', 'picture#0', 'question#0', 'filed', 'last'];
 
 async function run(engine) {
   const name = engine.name();
@@ -137,6 +138,15 @@ async function run(engine) {
     const gap = await msg('code#0').evaluate((el) => el.querySelector('.clamp-more > button').getBoundingClientRect().top - el.querySelector('.clamp-words').getBoundingClientRect().bottom);
     assert.ok(gap >= 0 && gap < 8, `${name}: Read more is ${gap}px under the last words`);
     await shot('keyboard');
+    // Pressed with the mouse there, it opens the thread, though the words had the keyboard.
+    await more('code#0').click();
+    await page.locator('.thread-panel [data-msg="code#0"]').waitFor({ timeout: 3000 });
+    await page.keyboard.press('Escape');
+    await page.locator('.thread-panel').waitFor({ state: 'detached' });
+    await msg('stub#0').locator('.code-copy').first().focus();
+    await page.keyboard.press(tab);
+    assert.equal(await page.evaluate(() => !!document.activeElement.closest('.clamp-words')), true, `${name}: a short block has the keyboard`);
+    assert.equal(await more('stub#0').count(), 0, `${name}: and still no Read more`);
     await page.evaluate(() => document.activeElement.blur());
     assert.equal(await shown('code#0'), false, `${name}: cut again once it leaves`);
     await msg('long#0').locator('.listen-button').evaluate((el) => el.classList.add('on'));

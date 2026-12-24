@@ -1378,6 +1378,8 @@ function clamped(p: Project, key: string, words: Child[]): HTMLElement {
   const more = focusKeyed(button("Read more", () => {
     if (openThreadOf(p, key.split("#")[0], key)) render();
   }, "link"), `more:${p.id}|${key}`);
+  // Taking the keyboard from the words would cut them again and move this from under the mouse.
+  more.addEventListener("mousedown", (e) => e.preventDefault());
   return h("div", { class: "clamp" }, h("div", { class: "clamp-body" }, h("div", { class: "clamp-words" }, ...words), h("div", { class: "clamp-more" }, more)));
 }
 
