@@ -1309,6 +1309,54 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_pressed_during_a_send_keeps_the_request_from_the_other_agent() {
+        use crate::agent_transport::{Message, Ssh, Transport};
+        /// Presses Stop once every check before the send has passed.
+        struct Stopping<'a>(&'a crate::bridge::tests::Rig);
+        impl Transport for Stopping<'_> {
+            fn send(&self, to: &Project, cook: &str, m: &Message) -> Result<Option<String>> {
+                fs::write(self.0.stop_file(), "").unwrap();
+                Ssh::new(&self.0.bridge).send(to, cook, m)
+            }
+        }
+        for (host, note) in [
+            ("local", "was not delivered"),
+            ("box", "could not confirm delivery"),
+        ] {
+            let rig = crate::bridge::tests::Rig::new();
+            let source = rig.project(host, "ad", "/");
+            let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+            let target = rig.project(host, "ap", "/");
+            rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+            let t = Threads::new(rig.bridge.store().dir());
+            let post = Outgoing {
+                file: "ask.md".into(),
+                text: format!(
+                    "{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP check the login page\"}}"
+                ),
+            };
+            let send = |to: &dyn Transport| {
+                t.agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, to)
+                    .unwrap()
+            };
+            if host == "local" {
+                assert!(send(&Stopping(&rig)));
+            } else {
+                rig.stop_while_connecting("check the login page");
+                assert!(send(&Ssh::new(&rig.bridge)));
+            }
+            assert!(rig.stop_file().exists(), "{host}: Stop was pressed");
+            assert_eq!(rig.tickets(), 0, "{host}");
+            let events = t.load(&source.id).unwrap();
+            assert!(
+                events.iter().any(|e| matches!(e,
+                    Event::AgentChat { text, .. } | Event::Posted { text, .. } if text.contains(note))),
+                "{host}: {events:?}"
+            );
+        }
+    }
+
+    #[test]
     fn stopped_and_uncertain_transport_dispatches_are_never_retried() {
         use crate::agent_transport::{Message, Transport};
         struct Uncertain(std::cell::Cell<usize>);

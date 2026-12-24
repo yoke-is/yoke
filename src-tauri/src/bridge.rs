@@ -1788,10 +1788,12 @@ impl KitchenBridge {
         )
     }
 
-    /// [`Self::send_ticket_in_thread`] for a retry Yoke makes on its own: a global Stop pressed at
-    /// any point before the ticket command runs keeps it from going (`NotDelivered`).
+    /// [`Self::send_ticket_in_thread`] for what goes without a person sending it: a retry, an
+    /// agent's request, staffing's ticket. A global Stop pressed at any point before the ticket
+    /// command runs keeps it from going (`NotDelivered`), and one that cuts it off on its way to
+    /// another Mac may have come too late (`Unconfirmed`).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn send_retry(
+    pub(crate) fn send_unless_stopped(
         &self,
         project: &Project,
         agent: &str,
@@ -1802,7 +1804,11 @@ impl KitchenBridge {
         thread: &str,
         threads: &crate::chat::Threads,
     ) -> Result<Sent> {
+        check_id(id)?;
         crate::agents::check_cook(agent)?;
+        if text.trim().is_empty() {
+            return Err(BridgeError::Invalid("empty message".into()));
+        }
         self.send_ticket_id_with(
             project, agent, id, text, context, author, thread, threads, false, true,
         )
@@ -1820,6 +1826,7 @@ impl KitchenBridge {
         self.send_review_to(project, agent, id, text, threads)
     }
 
+    /// A global Stop holds it back as it does [`Self::send_unless_stopped`]'s.
     pub(crate) fn send_review_to(
         &self,
         project: &Project,
@@ -1844,7 +1851,7 @@ impl KitchenBridge {
             &project.id,
             threads,
             false,
-            false,
+            true,
         )
         .map(|_| ())
     }
@@ -5699,6 +5706,45 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
                 format!("case \"$1\" in\n{arms}\n  *) exit 99 ;;\nesac\n"),
             )
             .unwrap();
+        }
+
+        /// Its file is there while everything is stopped.
+        pub(crate) fn stop_file(&self) -> PathBuf {
+            self.bridge.store().dir().join(crate::stop::FILE)
+        }
+
+        /// Presses Stop, once, while the first SSH call whose script holds `words` still connects.
+        pub(crate) fn stop_while_connecting(&self, words: &str) {
+            let dir = self.dir.path();
+            let real = dir.join("ssh-real");
+            fs::rename(dir.join("ssh"), &real).unwrap();
+            let script = format!(
+                r#"#!/bin/sh
+s=$(cat)
+case "$s" in *'{words}'*) [ -e {once} ] || {{ : > {once}; : > '{stop}'; sleep 2; }} ;; esac
+printf '%s\n' "$s" | {real} "$@"
+"#,
+                once = dir.join("connecting").display(),
+                stop = self.stop_file().display(),
+                real = real.display(),
+            );
+            fs::write(dir.join("ssh"), script).unwrap();
+            let mode = fs::metadata(&real).unwrap().permissions();
+            fs::set_permissions(dir.join("ssh"), mode).unwrap();
+        }
+
+        /// The lock each send to `agent` on the Mac `host` takes first: held, it keeps one waiting
+        /// after its caller's own checks.
+        pub(crate) fn send_lock(&self, host: &str, kitchen: &str, agent: &str) -> Arc<Mutex<()>> {
+            (self.bridge.recovery_locks.lock().unwrap())
+                .entry((host.into(), kitchen.into(), agent.into()))
+                .or_default()
+                .clone()
+        }
+
+        /// How many tickets its kitchen was given.
+        pub(crate) fn tickets(&self) -> usize {
+            self.calls().iter().filter(|c| c[0] == "ticket").count()
         }
 
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time

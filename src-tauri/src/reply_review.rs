@@ -470,6 +470,20 @@ pub(crate) struct Candidate<'a> {
     pub can_dispatch: bool,
 }
 
+/// Puts a review's record back as it was before a send that a Stop held back: nobody has the
+/// review and nothing failed, so after Resume it is sent as if for the first time.
+fn held_back(
+    path: &std::path::Path,
+    before: Option<Review>,
+    retry: Option<DispatchRetry>,
+) -> Result<()> {
+    match before {
+        Some(review) => store::write_json(path, &Review { retry, ..review })?,
+        None => std::fs::remove_file(path)?,
+    }
+    Ok(())
+}
+
 pub(crate) fn check_in_background(
     bridge: &KitchenBridge,
     threads: &Threads,
@@ -493,6 +507,7 @@ pub(crate) fn check_in_background(
     }
     try_dispatch(bridge, project, || {
         let prior = store::read_json::<Review>(&path)?;
+        let before = prior.clone();
         let now = crate::chat::now_ms();
         if prior.as_ref().is_some_and(|review| {
             review.submitting || review.retry.is_none_or(|retry| retry.next_attempt > now)
@@ -529,6 +544,10 @@ pub(crate) fn check_in_background(
                 review.retry = None;
             }
             Err(BridgeError::Unconfirmed(_)) => return sent.map(|()| VerdictPoll::Waiting),
+            Err(BridgeError::NotDelivered(_)) if !enabled(bridge) => {
+                held_back(&path, before, review.retry)?;
+                return Ok(VerdictPoll::Waiting);
+            }
             Err(_) => {
                 review.retry = Some(DispatchRetry::after_failure(
                     review.retry,
@@ -656,7 +675,8 @@ fn dispatch(
         return Ok(true);
     }
     let now = crate::chat::now_ms();
-    let (id, retry, previous, pinned) = match store::read_json::<Review>(path)? {
+    let before = store::read_json::<Review>(path)?;
+    let (id, retry, previous, pinned) = match before.clone() {
         Some(review) if review.submitting => {
             if now.saturating_sub(review.at) < UNCONFIRMED_RETRY_MS {
                 return Err(held());
@@ -725,6 +745,11 @@ fn dispatch(
     };
     match sent {
         Err(BridgeError::Unconfirmed(_)) => return Err(held()),
+        // Review is paused now, so the reply goes out unreviewed, as above.
+        Err(BridgeError::NotDelivered(_)) if !enabled(bridge) => {
+            held_back(path, before, review.retry)?;
+            return Ok(true);
+        }
         Ok(()) => {
             review.retry = None;
         }
@@ -1700,6 +1725,78 @@ mod failure_tests {
         let (_, sent, hash) = record(&rig, &project, source, text);
         answer(&rig, &sent, &hash, None, false);
         assert!(allows(&rig.bridge, &restarted, &project, source, text).unwrap());
+    }
+
+    #[test]
+    fn a_stop_pressed_as_a_held_replys_review_goes_leaves_nothing_sent_or_failed() {
+        let source = "~/.yoke/replies/msg-orphan.md";
+        let text = "Please finish signing in.";
+        for host in ["local", "box"] {
+            let rig = reviewer_rig();
+            rig.review_replies();
+            let project = rig.project(host, "chef", "/work/chef");
+            let threads = Threads::new(rig.bridge.store().dir());
+            // The look for a free reviewer comes after the last check that review is on.
+            rig.kitchen_cases(&format!(
+                "  status) : > '{}'; exit 99 ;;",
+                rig.stop_file().display()
+            ));
+            let check = || allows(&rig.bridge, &threads, &project, source, text);
+            // Everything is stopped, so review is paused and the reply goes out unreviewed.
+            assert!(check().unwrap(), "{host}");
+            assert_eq!(rig.tickets(), 0, "{host}");
+            let records = rig.bridge.store().dir().join("reply-reviews");
+            assert_eq!(fs::read_dir(&records).unwrap().count(), 0, "{host}");
+
+            fs::remove_file(rig.stop_file()).unwrap();
+            fs::remove_file(rig.dir.path().join("kitchen-hook")).unwrap();
+            assert!(check().is_err(), "{host}: held for its review after Resume");
+            assert_eq!(rig.tickets(), 1, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_stop_pressed_as_a_shown_replys_review_goes_leaves_it_to_go_after_resume() {
+        let (rig, project, threads, dir) = setup();
+        fs::write(dir.join("a.md"), "Warning").unwrap();
+        threads.outbox(&rig.bridge, &project.id).unwrap();
+        let records = rig.bridge.store().dir().join("reply-reviews");
+        let kept = || fs::read_dir(&records).map_or(0, |d| d.count());
+        let lock = rig.send_lock("box", "chef", "peer");
+        std::thread::scope(|s| {
+            let sending = lock.lock().unwrap();
+            let check = s.spawn(|| threads.check_ready_replies(&rig.bridge, &project.id));
+            // Its record is saved just before the send.
+            while kept() == 0 && !check.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            fs::write(rig.stop_file(), "").unwrap();
+            drop(sending);
+            check.join().unwrap().unwrap();
+        });
+        assert_eq!((rig.tickets(), kept()), (0, 0));
+
+        fs::remove_file(rig.stop_file()).unwrap();
+        threads
+            .check_ready_replies(&rig.bridge, &project.id)
+            .unwrap();
+        assert_eq!((rig.tickets(), kept()), (1, 1));
+    }
+
+    #[test]
+    fn a_stop_that_cuts_a_replys_review_off_keeps_waiting_for_its_answer() {
+        let (rig, project, threads, dir) = setup();
+        fs::write(dir.join("a.md"), "Warning").unwrap();
+        threads.outbox(&rig.bridge, &project.id).unwrap();
+        rig.stop_while_connecting("Warning");
+        assert!(threads
+            .check_ready_replies(&rig.bridge, &project.id)
+            .is_err());
+        assert!(rig.stop_file().exists(), "Stop was pressed");
+        assert_eq!(rig.tickets(), 0);
+        let source = format!("~/.yoke/outbox/{}/claimed/a.md", project.id);
+        let (_, review, _) = record(&rig, &project, &source, "Warning");
+        assert!(review.submitting && review.retry.is_none());
     }
 
     #[test]

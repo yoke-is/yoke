@@ -1204,7 +1204,16 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
              If no task is ready, report idle without changing any other agent."
         );
         self.b
-            .send_ticket_with(p, name, &body, None, &self.b.host_author())
+            .send_unless_stopped(
+                p,
+                name,
+                &body,
+                None,
+                &self.b.host_author(),
+                &store::new_id(),
+                &p.id,
+                &crate::chat::Threads::new(self.b.store().dir()),
+            )
             .map(|_| ())
     }
 }
@@ -1409,7 +1418,15 @@ impl World for Live<'_> {
             if self.paused() {
                 return Err("Staffing is paused".into());
             }
-            self.ticket(&p, &c.name).map_err(action_error)?;
+            self.ticket(&p, &c.name).map_err(|error| {
+                // A Stop held it back or cut it off, which is no fault to stop staffing for. If it
+                // went all the same, the agent isn't idle when staffing looks again after Resume.
+                if crate::remote_recovery::running(self.b).is_err() {
+                    ApplyError::Refused(error.to_string())
+                } else {
+                    action_error(error)
+                }
+            })?;
             return Ok(Applied::default());
         }
         if c.hire {
@@ -2207,6 +2224,92 @@ mod tests {
             .calls()
             .iter()
             .any(|args| args.iter().any(|arg| arg == "ticket")));
+    }
+    #[test]
+    fn a_stop_pressed_as_staffing_hands_out_work_holds_the_ticket_and_keeps_staffing_on() {
+        for host in ["local", "box"] {
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+            );
+            let p = rig.project(host, "chef", "/work/chef");
+            crate::owners::hired(
+                rig.bridge.store(),
+                &p.id,
+                "Atlas",
+                crate::owners::current(&rig.bridge),
+            )
+            .unwrap();
+            let owners = crate::owners::load(rig.bridge.store()).unwrap();
+            let c = Change {
+                project: p.id.clone(),
+                host: host.into(),
+                name: "Atlas".into(),
+                backend: "claude".into(),
+                hire: false,
+                work: true,
+                reviewer: false,
+                researcher: false,
+                owner_since: Some(owners.projects[&p.id]["Atlas"].since),
+                at: 1000,
+            };
+            if host == "local" {
+                rig.kitchen_cases(&format!(
+                    "  status) : > '{}'; exit 99 ;;",
+                    rig.stop_file().display()
+                ));
+            } else {
+                rig.stop_while_connecting("Claim ready, unassigned tasks");
+            }
+            let r = Runner::new(rig.bridge.store().dir());
+            let go = || {
+                let live = Live {
+                    b: &rig.bridge,
+                    paused: &|| false,
+                };
+                r.apply(&live, &mut State::default(), c.clone()).unwrap()
+            };
+            assert!(!go(), "{host}");
+            assert!(rig.stop_file().exists(), "{host}: Stop was pressed");
+            assert_eq!(rig.tickets(), 0, "{host}");
+            let s = r.state().unwrap();
+            assert!(s.pending.is_none(), "{host}: {}", s.note);
+
+            std::fs::remove_file(rig.stop_file()).unwrap();
+            let _ = std::fs::remove_file(rig.dir.path().join("kitchen-hook"));
+            assert!(go(), "{host}: it goes after Resume");
+            assert_eq!(rig.tickets(), 1, "{host}");
+        }
+    }
+    #[test]
+    fn a_stop_pressed_as_a_new_agents_first_ticket_connects_keeps_it_from_going() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let codex = rig.dir.path().join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nprintf 'Logged in\\n'\n").unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        rig.stop_while_connecting("Claim ready, unassigned tasks");
+        let applied = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        }
+        .apply(&Change {
+            project: p.id,
+            host: "box".into(),
+            name: "Finch".into(),
+            backend: "codex".into(),
+            hire: true,
+            work: false,
+            reviewer: false,
+            researcher: false,
+            owner_since: None,
+            at: 1000,
+        })
+        .unwrap();
+        assert!(applied.follow_up, "the agent is there without its work");
+        assert!(rig.stop_file().exists(), "Stop was pressed");
+        assert!(rig.calls().iter().any(|c| c[0] == "hire"));
+        assert_eq!(rig.tickets(), 0);
     }
     #[test]
     fn reviewer_hire_is_refused_when_ai_has_been_disabled_since_selection() {

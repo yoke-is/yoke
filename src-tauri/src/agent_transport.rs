@@ -145,19 +145,17 @@ impl Transport for Ssh<'_> {
                 &owned
             }
         };
-        self.bridge
-            .send_ticket_in_thread(
-                target,
-                agent,
-                &message.text,
-                Some(&context),
-                &author,
-                &message.id,
-                &message.from.project,
-                threads,
-                false,
+        let (text, id, thread) = (&message.text, &message.id, &message.from.project);
+        let context = Some(context.as_str());
+        let sent = if message.from.person {
+            self.bridge.send_ticket_in_thread(
+                target, agent, text, context, &author, id, thread, threads, false,
             )
-            .map(|sent| sent.ticket_id())
+        } else {
+            self.bridge
+                .send_unless_stopped(target, agent, text, context, &author, id, thread, threads)
+        };
+        sent.map(|sent| sent.ticket_id())
     }
 }
 
