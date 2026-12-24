@@ -12,9 +12,9 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { webBuild } from './webBuild.mjs';
+import { noNetwork, webBuild } from './webBuild.mjs';
 
-const dist = webBuild(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
+const dist = webBuild(), proxy = await noNetwork(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
 const out = process.argv[2] ?? 'evidence/web/project';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
@@ -75,7 +75,7 @@ async function project(host, role) {
 }
 
 async function browserFor(type, viewport, who) {
-  const browser = await type.launch();
+  const browser = await type.launch({ proxy });
   const context = await browser.newContext({ viewport });
   const problems = [];
   const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };

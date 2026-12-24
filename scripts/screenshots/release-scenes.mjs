@@ -665,7 +665,7 @@ export const SCENES = {
   'account-menu': {
     alt: 'The account menu at the bottom of the sidebar',
     steps: [
-      { text: 'Click your name at the bottom of the sidebar for Settings, Help and What’s new.', at: ".account-menu [role=menuitem]:text-is('Settings')" },
+      { text: 'Click your name at the bottom of the sidebar for Settings and What’s new.', at: ".account-menu [role=menuitem]:text-is('Settings')" },
       { text: 'Check for updates from the same menu.', at: ".account-menu [role=menuitem]:text-is('Check for updates')" },
     ],
     run: async ({ page }) => {
@@ -743,7 +743,7 @@ export const SCENES = {
     query: 'attach',
     steps: [
       { text: 'Each picture you send shows its file name.', at: '[data-release-frame] button.attach-caption' },
-      { text: 'On the host’s Mac, click the name to show the file in Finder.', at: '[data-release-frame] .attach-tile' },
+      { text: 'On the owner’s Mac, click the name to show the file in Finder.', at: '[data-release-frame] .attach-tile' },
     ],
     run: async ({ page }) => {
       const box = page.locator('.composer-wrap');
@@ -780,8 +780,8 @@ export const SCENES = {
     alt: 'A guest’s view of a shared project’s Library',
     query: 'library=demo&mode=guest',
     steps: [
-      { text: 'Guests now see the project’s Library. It stays on the host’s Mac.', at: 'main.library .lib-guest' },
-      { text: 'Owners and Collaborators can add to it; Viewers can look.', at: 'main.library .lib-adders' },
+      { text: 'Guests now see the project’s Library. It stays on the owner’s Mac.', at: 'main.library .lib-guest' },
+      { text: 'Admins and Collaborators can add to it; Viewers can look.', at: 'main.library .lib-adders' },
     ],
     run: async ({ page }) => {
       await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
@@ -1204,7 +1204,7 @@ export const SCENES = {
     query: 'members=3&relay=up',
     steps: [
       { text: 'One person answers for everything done in the project, agents’ work included.', at: 'main.chat .project-facts dt:text-is("Accountable")' },
-      { text: 'You by default. Choose an Owner or Collaborator here instead.', at: 'main.chat .project-facts dd.project-accountable select, main.chat .project-facts .project-accountable select' },
+      { text: 'You by default. Choose an Admin or Collaborator here instead.', at: 'main.chat .project-facts dd.project-accountable select, main.chat .project-facts .project-accountable select' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
@@ -1505,10 +1505,10 @@ export const SCENES = {
     },
   },
   'channel-agents': {
-    alt: 'Changing which agents a channel holds, beside the list of that channel’s agents',
+    alt: 'Changing which agents a channel holds, in the settings its gear opens',
     steps: [
-      { text: 'Tick the agents this channel holds, then Save.', at: '.channels .channel-form .channel-agent' },
-      { text: 'The panel lists only this channel’s agents.', at: 'aside.panel .agent .name' },
+      { text: 'The gear in a channel’s row opens its settings.', at: '.channels .channel-settings' },
+      { text: 'Tick the agents this channel holds, then Save.', at: '.channel-settings-panel .channel-agent' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
@@ -1520,8 +1520,8 @@ export const SCENES = {
       await panel.locator('.channel-agent[value="app"]').check();
       await panel.getByRole('button', { name: 'Add', exact: true }).click();
       await page.getByRole('heading', { name: 'Agents in #launch' }).waitFor();
-      await panel.locator('.channel-row-actions').getByRole('button', { name: 'Agents' }).click();
-      await panel.locator('.channel-form .channel-agent[value="reviewer"]').check();
+      await panel.getByRole('button', { name: 'launch settings' }).click();
+      await page.locator('.channel-settings-panel .channel-agent[value="reviewer"]').check();
       return { selector: '.window', pad: 0 };
     },
   },

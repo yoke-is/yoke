@@ -73,7 +73,7 @@ it("shows no graph in a project this Mac joined as a guest, whose closings stay 
   expect(call).not.toHaveBeenCalled();
 });
 
-it("names the host Host when the Mac's account name couldn't be read", async () => {
+it("names the host Owner when the Mac's account name couldn't be read", async () => {
   vi.mocked(call).mockImplementation(async (cmd: string) => {
     if (cmd === "beads_list") return [bead({ id: "a", close_reason: "Merged in #1" })];
     if (cmd === "host_name") throw new Error("no name");
@@ -82,7 +82,7 @@ it("names the host Host when the Mac's account name couldn't be read", async () 
   const p = { id: "nameless", name: "Nameless" } as Project;
   shippingSection(p);
   await vi.waitFor(() => expect(render).toHaveBeenCalled());
-  expect([...shippingSection(p)!.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Host"]);
+  expect([...shippingSection(p)!.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Owner"]);
 });
 
 it("waits out a swarm still being prepared, and reads again on the next draw", async () => {
