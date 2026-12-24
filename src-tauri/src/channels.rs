@@ -50,6 +50,9 @@ const MAX_AGENTS: usize = 50;
 /// How many people a channel can hold by member id.
 const MAX_PEOPLE: usize = 200;
 
+/// The time a message was written in private, when which one isn't known: nobody's but the host's.
+const UNKNOWN: usize = usize::MAX;
+
 /// Held across each read, change and write of a project's file, so two changes can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -106,6 +109,9 @@ struct Private {
     /// they are in the thread.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     coming: BTreeSet<String>,
+    /// Messages written in private, no one knows which time (`UNKNOWN`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    lost: BTreeSet<String>,
     /// Who it is for, or was for last.
     #[serde(default)]
     people: Vec<String>,
@@ -117,7 +123,8 @@ struct Ended {
     /// Where in the thread it began, and where it ended.
     from: usize,
     to: usize,
-    /// Who it was for when it ended. None when that wasn't kept: then who the channel was for last.
+    /// Who it was for when it ended. None only in a file from a Yoke that didn't keep it, until it
+    /// is loaded (`Private::settle`).
     #[serde(default)]
     people: Option<Vec<String>>,
     /// Messages written then that weren't in the thread yet when it ended. In a `Written`, also
@@ -138,6 +145,29 @@ impl Saved {
 }
 
 impl Private {
+    /// Fill in what a Yoke that kept neither who each time was for, nor which time a message in
+    /// `coming` is of, left out, before the channel is for others. Only the last time's people are
+    /// known; what is left is nobody's but the host's.
+    fn settle(&mut self) {
+        if self.ended.iter().all(|e| e.people.is_some()) {
+            return;
+        }
+        let last = self.last();
+        if last > 0 {
+            self.lost.append(&mut self.coming);
+        }
+        for (nth, e) in self.ended.iter_mut().enumerate() {
+            let known = if nth == last { &self.people[..] } else { &[] };
+            e.people.get_or_insert_with(|| known.to_vec());
+        }
+    }
+
+    /// The one time it was private, if there was only one.
+    fn only(&self) -> Option<usize> {
+        let was = self.since.is_some() || !self.ended.is_empty();
+        (was && self.last() == 0).then_some(0)
+    }
+
     /// Which time it was private, counted from 0, `coming` is of.
     fn last(&self) -> usize {
         match self.since {
@@ -159,19 +189,24 @@ impl Private {
         (self.ended.iter())
             .position(|e| e.coming.contains(message))
             .or(self.coming.contains(message).then(|| self.last()))
+            .or(self.lost.contains(message).then_some(UNKNOWN))
     }
 
     /// Note that `message` was written the `nth` time it was private.
     fn note(&mut self, nth: usize, message: String) {
         match self.ended.get_mut(nth) {
             Some(e) => e.coming.insert(message),
+            None if nth == UNKNOWN => self.lost.insert(message),
             None => self.coming.insert(message),
         };
     }
 
     fn people(&self, nth: usize) -> &[String] {
-        let then = self.ended.get(nth).and_then(|e| e.people.as_deref());
-        then.unwrap_or(&self.people)
+        match self.ended.get(nth) {
+            Some(e) => e.people.as_deref().unwrap_or_default(),
+            None if nth == UNKNOWN => &[],
+            None => &self.people,
+        }
     }
 
     /// The time it is private now ends at line `to` of the thread, which has the words of the
@@ -258,7 +293,9 @@ fn check_project(project: &str) -> Result<()> {
 }
 
 fn load(dir: &Path, project: &str) -> Result<Saved> {
-    Ok(read_json(&file(dir, project)?)?.unwrap_or_default())
+    let mut saved: Saved = read_json(&file(dir, project)?)?.unwrap_or_default();
+    saved.private.values_mut().for_each(Private::settle);
+    Ok(saved)
 }
 
 /// Keep `saved`, noting what is written in private as its channels' people change. Runs with
@@ -291,6 +328,14 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
                 // Unread, all of it counts as private.
                 let len = || thread().map_or(0, |t| t.len());
                 p.since = Some(if was_open { len() } else { 0 });
+                // A Yoke that kept none of this may have had it private before, and its keys are
+                // the first time's: that one is over, and nobody's.
+                if was_open && p.ended.is_empty() {
+                    p.ended.push(Ended {
+                        people: Some(Vec::new()),
+                        ..Ended::default()
+                    });
+                }
                 // What is left of the last time stays that time's.
                 let left = std::mem::take(&mut p.coming);
                 match p.ended.last_mut() {
@@ -1126,8 +1171,8 @@ pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Opt
 }
 
 /// `place_new`, for a message that waited since it was written; `private` when `channel` was
-/// private then, the `nth` time (the last, when that isn't known), so it stays its people's though
-/// the channel is open, or for others, by now.
+/// private then, the `nth` time, so it stays its people's though the channel is open, or for
+/// others, by now. When that isn't known, and there was more than one, it is nobody's.
 pub fn place_held(
     dir: &Path,
     project: &str,
@@ -1140,10 +1185,21 @@ pub fn place_held(
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let mut saved = load(dir, project)?;
         let p = saved.private.entry(channel.into()).or_default();
-        p.note(nth.unwrap_or(p.last()), message.clone());
+        p.note(nth.or(p.only()).unwrap_or(UNKNOWN), message.clone());
         save(dir, project, &saved)?;
     }
     Ok(message)
+}
+
+/// The one time `channel` was private, if there was only one and that can be read.
+pub fn only_spell(dir: &Path, project: &str, channel: &str) -> Option<usize> {
+    let saved = load(dir, project).ok()?;
+    match saved.private.get(channel) {
+        Some(p) => p.only(),
+        None => (saved.channels.iter())
+            .any(|c| c.id == channel && c.people.is_some())
+            .then_some(0),
+    }
 }
 
 /// Forget the project's channels, and their log, with the project.
@@ -1217,13 +1273,33 @@ mod tests {
     }
 
     #[test]
-    fn a_time_kept_without_its_people_is_for_who_the_channel_was_for_last() {
-        let p: Private = serde_json::from_str(r#"{"ended": [[1, 3]], "people": ["m1"]}"#).unwrap();
+    fn a_time_kept_without_its_people_is_theirs_only_when_they_are_known() {
+        let of = |private: &str| {
+            let d = tempfile::tempdir().unwrap();
+            let file = file(d.path(), "p1").unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, format!(r#"{{"private": {{"c": {private}}}}}"#)).unwrap();
+            load(d.path(), "p1").unwrap().private["c"].clone()
+        };
+        let one = of(r#"{"ended": [[1, 3]], "coming": ["x"], "people": ["m1"]}"#);
         assert_eq!(
-            (p.spanned(0), p.spanned(2), p.spanned(3)),
+            (one.spanned(0), one.spanned(2), one.spanned(3)),
             (None, Some(0), None)
         );
-        assert_eq!(p.people(0), ["m1"]);
+        assert_eq!(one.people(0), ["m1"]);
+        assert_eq!(one.people(one.wrote("x").unwrap()), ["m1"]);
+
+        let nobody: [String; 0] = [];
+        // Private twice, for whom is known only of the last.
+        let two = of(r#"{"ended": [[1, 3], [5, 6]], "coming": ["x"], "people": ["m2"]}"#);
+        assert_eq!(two.people(0), nobody);
+        assert_eq!(two.people(1), ["m2"]);
+        assert_eq!(two.people(two.wrote("x").unwrap()), nobody);
+        // And private again now.
+        let now = of(r#"{"since": 5, "ended": [[1, 3]], "coming": ["x"], "people": ["m2"]}"#);
+        assert_eq!(now.people(0), nobody);
+        assert_eq!(now.people(now.spanned(5).unwrap()), ["m2"]);
+        assert_eq!(now.people(now.wrote("x").unwrap()), nobody);
     }
 
     #[test]

@@ -1793,10 +1793,16 @@ impl HostRoom {
         Ok(h)
     }
 
-    fn open(app_dir: &Path, room: Room) -> io::Result<HostRoom> {
+    fn open(app_dir: &Path, mut room: Room) -> io::Result<HostRoom> {
         let key = room
             .sealing_key()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
+        // Held by a Yoke that didn't keep which time its channel was private: known while there was
+        // only one.
+        for h in room.held.iter_mut().filter(|h| h.in_private) {
+            let only = |c: &String| crate::channels::only_spell(app_dir, &room.project, c);
+            h.spell = h.spell.or_else(|| h.channel.as_ref().and_then(only));
+        }
         Ok(HostRoom {
             path: path(app_dir, &room.project),
             room,
@@ -10585,6 +10591,30 @@ pub(crate) mod tests {
                 None => &["general", "sams", "open", "another-id"],
             };
             assert_eq!(got, shown);
+        }
+
+        // As kept by a Yoke that didn't say who each time was for: "Theirs" was private for m2,
+        // then for Sam, and only the last is known.
+        let file = dir.path().join("channels").join(format!("{project}.json"));
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let private = &mut saved["private"][&theirs];
+        // Its words never came to the thread, so such a Yoke noted it as still coming.
+        assert_eq!(private["ended"][0]["coming"], serde_json::json!(["s2"]));
+        private["coming"] = serde_json::json!(["s2"]);
+        for e in private["ended"].as_array_mut().unwrap() {
+            *e = serde_json::json!([e["from"], e["to"]]);
+        }
+        assert_eq!(private["ended"].as_array().unwrap().len(), 2);
+        assert_eq!(private["people"], serde_json::json!(["m1"]));
+        std::fs::write(&file, saved.to_string()).unwrap();
+        for people in [Some(vec!["m1".to_string()]), None] {
+            crate::channels::set_people(dir.path(), &project, &theirs, people, "Dan").unwrap();
+            let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+                panic!("an admitted Owner gets the host's Memory");
+            };
+            let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(got, ["general", "sams", "open", "another-id"]);
         }
 
         // Without knowing which messages are private, no finds go.
