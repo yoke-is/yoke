@@ -5447,7 +5447,14 @@ fn an_agent_stopped_while_it_starts_is_ended_though_a_listing_left_it_out() {
     let _end = EndAgents(n.shared.clone());
     let work = home.path().join("work");
     let root = stopped_unlisted_while_starting(&n, &work);
-    let _end_child = Kill(pid_in(&work.join("setsid.pid")));
+    // The node saves it as ended below, so `_end` would leave it.
+    let _end_session = EndSession(root);
+    let child = pid_in(&work.join("setsid.pid"));
+    let _end_child = Kill(child);
+    wait_for("the child to lead its session", &|| {
+        // SAFETY: getsid only reads a process's session id.
+        unsafe { libc::getsid(child) == child }
+    });
     n.shared.lock().agents.set_listing(only_this_process);
     wait_for("a Stop that finds nothing", &|| {
         life_saved(&n) == Some(Life::Exited)
@@ -5455,6 +5462,7 @@ fn an_agent_stopped_while_it_starts_is_ended_though_a_listing_left_it_out() {
     n.shared.lock().agents.set_listing(super::tree::listed);
     // SAFETY: signal 0 only checks that the process exists.
     wait_for("it to end", &|| unsafe { libc::kill(root, 0) } != 0);
+    assert!(!super::tree::running(child), "its child outlived the Stop");
 }
 
 /// A process listing that worked but left every agent out.
