@@ -55,8 +55,8 @@ static REMOVING: std::sync::Mutex<Vec<(PathBuf, String, String)>> =
 
 /// Channel `id` of `project` is being removed on its server, until this is dropped. `take` leaves
 /// it as it is meanwhile: the server's answer to the removal has who was in it last, for when it
-/// has to go back. When that answer is lost nothing has them any more: the removal says it couldn't
-/// be checked, and the next pass puts the channel back as this Mac last read it.
+/// has to go back. When that answer is lost nothing has them any more: on the Mac of the project's
+/// creator, a later pass puts a channel with messages here back as this Mac last read it.
 pub(crate) struct Removing(PathBuf, String, String);
 
 impl Removing {
