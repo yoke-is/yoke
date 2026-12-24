@@ -1,5 +1,5 @@
 // Headless check of the limit banner's agent list: which agents on the near-full account switch
-// in place, which a new agent replaces, and which stay and why.
+// in place, which a new agent replaces, and which stay and why; and the step the person can take.
 //   python3 scripts/check-ui.py -- node dev/limitAgents.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -9,6 +9,7 @@ const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+  page.setDefaultTimeout(60_000); // a busy Mac loads the page slowly
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const open = async (query) => {
@@ -28,6 +29,22 @@ try {
     ]);
     await open('accounts&limit=93&solo');
     assert.equal(await page.locator('.limit-agents').count(), 0, 'no list without somewhere to move');
+  }
+  // The step, in light and dark: agents about to move, moving now, and with nowhere to go.
+  for (const [name, query, step] of [
+    ['2-about-to-move', 'accounts&limit=85', 'You don’t need to do anything. To move agents sooner, choose 80% in Settings → Usage limits.'],
+    ['3-moving', 'accounts&limit=93', 'You don’t need to do anything. To give agents more room, add another Claude account in Settings → Accounts.'],
+    ['4-no-room', 'accounts&limit=93&solo', 'Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.'],
+  ]) {
+    for (const scheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await open(query);
+      await page.locator('.limit-bar').screenshot({ path: `${out}/${name}-${scheme}${tag}.png` });
+    }
+    if (tag && tag !== '-after') continue;
+    const said = await page.locator('.limit-plan > span').nth(1).textContent();
+    assert.match(said, /^What you can do · .* This account’s \S+ limit resets in (2h|1h 5\dm)\.$/);
+    assert.ok(said.startsWith(`What you can do · ${step} This account’s`), `${query}: ${said}`);
   }
   assert.deepEqual(errors, []);
 } finally {

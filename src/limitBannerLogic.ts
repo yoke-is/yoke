@@ -20,7 +20,10 @@ export interface UsageLimitBanner extends LimitBanner {
   reset?: string;
   room?: string;
   plan?: string;
+  /** What the person can do. Without its countdown, which `resets` carries. */
   action?: string;
+  /** When the limit `action` is about resets, if that is known. */
+  resets?: string;
   /** The account whose agents the plan would move, when it names somewhere to move them. */
   moveFrom?: string;
 }
@@ -108,7 +111,14 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   const key = JSON.stringify([top.level, near.map(({ a }) => a.id).sort(), episode]);
   const banner = { level: top.level, text, count, reset, key };
   if (stopped) return { ...banner, plan: "Wait until Yoke resumes.", action: "Resume when you’re ready." };
-  if (a.provider === "codex") return { ...banner, plan: "Keep Codex agents on their current accounts." };
+  const itself = mixed ? "this Claude account" : "this account";
+  const wait = `or wait for ${itself}’s limit to reset.`;
+  const resets = Number.isFinite(w.resets_at) ? `T${itself.slice(1)}’s ${WINDOW_NAMES[w.name] ?? w.name} limit resets in ${span(w.resets_at - nowSec)}.` : undefined;
+  if (a.provider === "codex") {
+    // A Claude account near its limit would be the subject, so one signed in here has room.
+    const add = signedIn.some((o) => o.provider === "claude") ? "Add a Claude agent" : "Add a Claude account in Settings → Accounts";
+    return { ...banner, plan: "Keep Codex agents on their current accounts.", action: `${add} to keep work going, ${wait}`, resets };
+  }
   if (switchAt === null) return banner;
 
   // Use the same room cutoff as the watcher. When proactive moves are off, agents can still move
@@ -120,16 +130,21 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   const room = known.length === 1 ? `1 ${account} has room` : `${known.length} ${account}s have room`;
   const timing = switchAt && w.used_percent < switchAt ? `At ${switchAt}%, ` : "";
   const condition = switchAt ? "one at a time" : "if they pause on a limit";
+  // The banner starts at 80% use, so choosing 80% moves agents now.
+  const more = timing ? "To move agents sooner, choose 80% in Settings → Usage limits."
+    : switchAt ? "To give agents more room, add another Claude account in Settings → Accounts."
+    : "To move agents before they pause, choose 80% in Settings → Usage limits.";
+  const action = `You don’t need to do anything. ${more}`;
   const target = known[0];
   if (target) {
     const move = timing ? `${timing}move` : "Move";
     const plan = `${move} eligible ${agent} to ${target.label} ${condition}.`;
-    return { ...banner, room, plan, moveFrom: a.id };
+    return { ...banner, room, plan, action, resets, moveFrom: a.id };
   }
   if (unread) {
     const attempt = timing ? `${timing}try` : "Try";
     const plan = `${attempt} moving eligible ${agent} to “${unread.label}” ${condition}. Yoke hasn’t read its plan usage yet.`;
-    return { ...banner, plan, moveFrom: a.id };
+    return { ...banner, plan, action, resets, moveFrom: a.id };
   }
   const claudeCount = signedIn.filter((account) => account.provider === "claude").length;
   const allNear = claudeCount > 1 && near.filter(({ a }) => a.provider === "claude").length === claudeCount;
@@ -137,7 +152,8 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
     ...banner,
     room: allNear ? `All ${claudeCount} Claude accounts are near their limits` : "No other Claude account has room",
     plan: `Keep ${agent} on their current accounts.`,
-    action: "Add another Claude account.",
+    action: `Add another Claude account in Settings → Accounts, ${wait}`,
+    resets,
   };
 }
 
