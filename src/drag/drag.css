@@ -22,13 +22,15 @@
 .yk-pop-thread { overflow: auto; min-height: 0; flex: 0 1 auto; max-height: 320px; }
 .yk-pop-thread .msg { margin-bottom: 10px; }
 .yk-pop-thread .msg p { font-size: 13px; }
+/* The popover names nobody over what you asked, so there it keeps a bubble on the right. */
+.yk-pop-thread .msg.me { display: flex; justify-content: flex-end; }
+.yk-pop-thread .msg.me .bubble { max-width: 70%; padding: 9px 13px; border-radius: 14px 14px 4px 14px; background: var(--wash); }
 .yk-pop-thread .working { margin-bottom: 8px; }
 .yk-pop .muted { color: var(--faint); margin: 0; }
 
 /* On a message sent from a drag, in the popover and the main thread. */
 .sel-tag { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
-.msg.me .sel-tag { margin: 0 8px 4px 0; justify-content: flex-end; }
-.msg.me:has(.sel-tag) { flex-direction: column; align-items: flex-end; }
+.msg.spoken .sel-tag { margin-bottom: 4px; }
 .sel-mark { width: 10px; height: 8px; border: 1.2px dashed currentColor; border-radius: 2px; flex: none; }
 
 /* The popover is sized for its controls in one row: Send never drops to a line of its own. */

@@ -53,7 +53,7 @@ try {
   };
   const ascending = (boxes) => boxes.every((box, i) => i === 0 || box.x > boxes[i - 1].x);
 
-  // Without a publisher, a sent message keeps its earlier toolbar: More, Reply, then Copy on the outer corner.
+  // Without a publisher, a sent message has the same toolbar less the Secret link.
   await page.evaluate(async () => {
     const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
     registerSecretItemPublisher({ canShare: () => false, open() {} });
@@ -61,12 +61,11 @@ try {
   // The chat draws its rows again a moment after the publisher changes.
   await share(own).waitFor({ state: 'detached' });
   await own.hover();
-  const plain = await lefts([more(own), replyTo(own), copy(own)]);
-  assert.ok(ascending(plain), 'More, Reply, Copy without a Secret link');
-  const bubble = await own.locator('.bubble').boundingBox();
-  assert.ok(plain[2].x + plain[2].width > bubble.x + bubble.width, 'Copy sits on the outer corner');
+  const plain = await lefts([copy(own), replyTo(own), more(own)]);
+  assert.ok(ascending(plain), 'Copy, Reply, More without a Secret link');
+  const row = await own.boundingBox();
   await page.screenshot({ path: join(output, 'sent-message-no-publisher.png'), clip: {
-    x: Math.max(0, bubble.x - 120), y: Math.max(0, bubble.y - 24), width: Math.min(width - Math.max(0, bubble.x - 120), bubble.width + 150), height: bubble.height + 40,
+    x: Math.max(0, row.x - 20), y: Math.max(0, row.y - 24), width: Math.min(width - Math.max(0, row.x - 20), row.width + 40), height: row.height + 40,
   } });
   // In a thread the message box is right there, so its messages have no Reply.
   const incoming = (await openReplies(page, text)).locator(`.msg[data-msg="${turn}#1"]`);
