@@ -79,3 +79,19 @@ it("shows the message a jump went to whole, until the next jump", async () => {
   expect(more(view, "a#0")).toBeDefined();
   expect(more(view, "b#0")).toBeUndefined();
 });
+
+it("shows whole what counts as seen once it is on screen: a mention of the viewer, or a warning", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  const from = (id: string, at: number, text: string, author?: object) => ({ type: "sent", id, at, text, to: p.id, label: "Concierge", ...(author ? { author } : {}) }) as never;
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" };
+  chat.threads.set(p.id, [
+    post("named", 1, "Status.\n\n@all-people have a look."),
+    post("urgent", 2, "<!-- yoke:urgent -->\nThe disk is full."),
+    from("theirs", 3, "Background.\n\n@all-people thoughts?", priya),
+    from("plain", 4, "Background.", priya),
+    from("mine", 5, "@all-people thoughts?"),
+  ]);
+  const view = chatView(p);
+  expect(["named#0", "urgent#0", "theirs", "plain", "mine"].filter((key) => more(view, key))).toEqual(["plain", "mine"]);
+});
