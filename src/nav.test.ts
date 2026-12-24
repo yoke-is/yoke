@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => {
   const state = { mode: { kind: "view" } as { kind: string }, view: "chat", selected: "a" as string | null, projects: [{ id: "a" }, { id: "b" }] };
@@ -24,7 +25,18 @@ vi.mock("./components/chatTaskPanel", () => ({
   clearChatTask: vi.fn(() => { chatPanel.task = null; }),
   openChatTask: vi.fn((_p: string, id: string) => { chatPanel.task = id; }),
 }));
-import { goBack, notePlace } from "./nav";
+const chatAt = vi.hoisted(() => ({ channel: "general", gone: new Set<string>(), at: "end" }));
+vi.mock("./components/channelsPanel", () => ({
+  currentChannel: () => chatAt.channel,
+  channelGone: (_p: string, c: string) => chatAt.gone.has(c),
+  moveTo: (_p: string, c: string) => { chatAt.channel = c; },
+}));
+vi.mock("./components/chatView", () => ({
+  readingPlace: () => chatAt.at,
+  readAt: vi.fn((_p: string, at: string) => { chatAt.at = at; }),
+}));
+import { dropThread, openThread, setThread } from "./threadOpen";
+import { canGoBack, canGoForward, goBack, goForward, notePlace } from "./nav";
 import { landOn, openBead } from "./board";
 import { openChatTask } from "./components/chatTaskPanel";
 
@@ -122,4 +134,44 @@ it("goes back from a person's page to the one before, then to People", () => {
   notePlace();
   expect(goBack()).toBe(true);
   expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
+});
+
+it("goes back through a channel, its thread, a linked task and that task's epic, and forward again", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "chat"; board.task = null; chatPanel.task = null; dropThread(); chatAt.channel = "general"; });
+  go(() => { chatAt.channel = "launch"; chatAt.at = "m7"; });
+  go(() => { setThread("a", "m7"); });
+  go(() => { chatPanel.task = "t1"; });
+  go(() => { board.task = "t1"; });
+  // The epic opens in the same panel.
+  go(() => { board.task = "e1"; });
+  expect(canGoForward()).toBe(false);
+
+  expect(goBack()).toBe(true);
+  expect(openChatTask).toHaveBeenLastCalledWith("a", "t1", null);
+  go(() => { board.task = "t1"; });
+  chatAt.at = "scrolled on";
+  expect(goBack()).toBe(true);
+  expect(chatPanel.task).toBeNull();
+  expect(openThread("a")?.root).toBe("m7");
+  go(() => { board.task = null; });
+  expect(goBack()).toBe(true);
+  expect(openThread("a")).toBeNull();
+  expect(chatAt).toMatchObject({ channel: "launch", at: "m7" });
+  notePlace();
+
+  expect(goForward()).toBe(true);
+  expect(openThread("a")?.root).toBe("m7");
+  notePlace();
+  expect(goBack()).toBe(true);
+  notePlace();
+  expect(goBack()).toBe(true);
+  expect(chatAt.channel).toBe("general");
+  notePlace();
+  // A channel that was removed since is passed over, with its thread.
+  chatAt.gone.add("launch");
+  expect(canGoForward()).toBe(false);
+  expect(goForward()).toBe(false);
+  chatAt.gone.clear();
+  expect(canGoForward()).toBe(true);
+  expect(canGoBack()).toBe(true);
 });

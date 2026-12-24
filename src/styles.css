@@ -263,6 +263,12 @@ input, select { font: inherit; color: inherit; }
 /* A project's bar starts where the General channel's highlight does, as Discuss's Chat | Sketch does. */
 /* The same on the right keeps the tabs in the middle. */
 .app-bar:has(> .view-toggle) { padding-inline: var(--channel-inset); }
+.nav-steps { display: flex; flex: none; gap: 2px; }
+.nav-step { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.nav-step:enabled:hover { background: rgb(var(--tint) / 0.06); color: var(--ink); }
+.nav-step:disabled { color: var(--faint); opacity: 0.6; cursor: default; }
+/* A phone-width window has its browser's own bar, and no room here. */
+.compact-guest .nav-steps { display: none; }
 .app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
 /* In a narrow bar only the first crumb (the project's name) shortens; the section and the page you
    are on keep their words (a person's name past 24ch ends in …, whole in its tooltip), and

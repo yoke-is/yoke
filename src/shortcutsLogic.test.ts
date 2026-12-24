@@ -22,7 +22,7 @@ describe("shortcut table", () => {
   it("covers the agreed map", () => {
     const shown = Object.fromEntries(SHORTCUTS.map((s) => [s.id, glyphs(s.accel)]));
     expect(shown).toMatchObject({
-      settings: "⌘,", "project-1": "⌘1", "project-9": "⌘9", back: "⌘←", "previous-project": "⌘[", "next-project": "⌘]",
+      settings: "⌘,", "project-1": "⌘1", "project-9": "⌘9", back: "⌘[", forward: "⌘]", "back-arrow": "⌘←", "previous-project": "⌘⇧[", "next-project": "⌘⇧]",
       "new-project": "⌘N", chat: "⌘⇧C", board: "⌘⇧B", memory: "⌘⇧M", deploy: "⌘⇧D", "message-box": "⌘L",
       "add-agent": "⌘⇧A", invite: "⌘⇧I", "read-aloud": "⌘⇧R", screenshot: "⌘⇧2", "emergency-stop": "⌘⇧.", "close-panel": "Esc", shortcuts: "⌘/",
     });
@@ -34,9 +34,10 @@ describe("shortcutFor", () => {
     expect(shortcutFor(key("Period", { metaKey: true, shiftKey: true }))?.id).toBe("emergency-stop");
     expect(shortcutFor(key("KeyC", { metaKey: true, shiftKey: true }))?.id).toBe("chat");
     expect(shortcutFor(key("Digit3", { metaKey: true }))?.id).toBe("project-3");
-    expect(shortcutFor(key("BracketRight", { metaKey: true }))?.id).toBe("next-project");
+    expect(shortcutFor(key("BracketRight", { metaKey: true }))?.id).toBe("forward");
+    expect(shortcutFor(key("BracketRight", { metaKey: true, shiftKey: true }, "}"))?.id).toBe("next-project");
     expect(shortcutFor(key("Escape"))?.id).toBe("close-panel");
-    expect(shortcutFor(key("ArrowLeft", { metaKey: true }))?.id).toBe("back");
+    expect(shortcutFor(key("ArrowLeft", { metaKey: true }))?.id).toBe("back-arrow");
   });
 
   it("matches letters by the character typed, as the native menu does, on any layout", () => {

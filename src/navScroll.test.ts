@@ -1,0 +1,62 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import { bringBack, newPlace, spots, watchScroll } from "./navScroll";
+
+let frames: (() => void)[] = [];
+vi.stubGlobal("requestAnimationFrame", (f: () => void) => frames.push(f));
+vi.stubGlobal("cancelAnimationFrame", () => { frames = []; });
+const frame = () => { for (const f of frames.splice(0)) f(); };
+watchScroll();
+
+/** The page of `scope`, `long` px of it to scroll over. */
+function page(scope: string, long: number) {
+  const main = document.createElement("main");
+  main.dataset.scrollScope = scope;
+  const size = { long };
+  let top = 0;
+  Object.defineProperty(main, "scrollTop", { get: () => top, set: (to: number) => { top = Math.min(to, size.long); main.dispatchEvent(new Event("scroll")); } });
+  document.body.replaceChildren(main);
+  return { main, size };
+}
+beforeEach(() => {
+  frames = [];
+  document.body.replaceChildren();
+  newPlace();
+});
+
+/** Read Settings down to 900, go elsewhere, and come back to it still loading. */
+async function comeBack() {
+  page("settings", 2_000).main.scrollTop = 900;
+  const kept = spots();
+  page("board:a", 0);
+  newPlace();
+  const again = page("settings", 100);
+  bringBack(kept);
+  await Promise.resolve();
+  expect(again.main.scrollTop).toBe(100);
+  return again;
+}
+
+it("brings a page back to where it was once it is long enough", async () => {
+  const { main, size } = await comeBack();
+  size.long = 2_000;
+  frame();
+  expect(main.scrollTop).toBe(900);
+  expect(frames).toHaveLength(0);
+});
+
+it("still knows where the page was when it is left again before that", async () => {
+  await comeBack();
+  expect([...spots().values()].map((s) => s.top)).toEqual([900]);
+});
+
+it("leaves a page alone once the person scrolls it, but not for the rest of the swipe back", async () => {
+  const { main, size } = await comeBack();
+  window.dispatchEvent(new WheelEvent("wheel", { deltaX: -30, deltaY: 1 }));
+  frame();
+  expect(frames).toHaveLength(1);
+  window.dispatchEvent(new WheelEvent("wheel", { deltaX: 0, deltaY: 30 }));
+  size.long = 2_000;
+  frame();
+  expect(main.scrollTop).toBe(100);
+});

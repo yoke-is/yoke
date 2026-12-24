@@ -470,7 +470,7 @@ export const SCENES = {
     alt: 'The keyboard shortcuts list, with Back on ⌘←',
     steps: [
       // The sheet is drawn again on every redraw of the app, so the row is found by its text, not a mark.
-      { text: 'Press ⌘← to go back, for example from a message to the task you came from.', at: '.shortcut-sheet dt:text-is("Back")' },
+      { text: 'Press ⌘← to go back, for example from a message to the task you came from.', at: '.shortcut-sheet dt:text-is("Back, outside a text field")' },
       { text: 'Press ⌘/ any time to see every shortcut.', at: '.shortcut-sheet h2' },
     ],
     run: async ({ page }) => {

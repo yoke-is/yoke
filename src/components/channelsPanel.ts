@@ -288,8 +288,8 @@ export const channelsWritten = (project: string): readonly string[] => written.g
 /** The message box holds nothing: what is written next is for the channel on screen. */
 export const boxEmptied = (project: string) => void written.delete(project);
 
-/** Show `channel` where the person did something else than choose it for their words. */
-function moveTo(project: string, channel: string) {
+/** Show `channel` from the next draw on, where the person did something else than choose it for their words. */
+export function moveTo(project: string, channel: string) {
   if (channel !== currentChannel(project)) leaving(project);
   chosen.set(project, channel);
   // Before the draw, so a panel the settings covered shows in it.

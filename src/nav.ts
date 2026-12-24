@@ -1,10 +1,18 @@
-// ⌘← goes back to where the person was: the project, its view, and the task they had open.
+// Back and Forward through where the person has been: the project, its view, the channel, thread and
+// task they had open there, and how far they had scrolled.
 import { render, select, setMode, setView, state } from "./app";
 import { boardTask, closeBoardTask, landOn, openBead } from "./board";
+import { channelGone, currentChannel, moveTo } from "./components/channelsPanel";
 import { chatTask, clearChatTask, openChatTask } from "./components/chatTaskPanel";
+import { readAt, readingPlace, type ReadingPlace } from "./components/chatView";
 import { NavHistory, type Place } from "./navLogic";
+import { bringBack, nameThread, newPlace, spots, type Spots } from "./navScroll";
+import { dropThread, openThread, setThread } from "./threadOpen";
 
-const history = new NavHistory();
+interface Kept { spots: Spots; chat: ReadingPlace | null }
+const history = new NavHistory<Kept>();
+/** The place last noted, whose scroll is kept as it is left. */
+let last: Place | null = null;
 
 /** Where the window is now, or null while there's nothing to come back to (no project yet, renaming). */
 function here(): Place | null {
@@ -13,26 +21,59 @@ function here(): Place | null {
   if (mode === "settings" || mode === "add" || mode === "inbox" || mode === "people") return { project: state.selected, mode, view: state.view, task: null };
   if (mode !== "view" || !state.selected) return null;
   const p = state.selected;
-  const task = state.view === "board" ? boardTask(p) : chatTask(p);
-  return { project: p, mode, view: state.view, task };
+  // A task's epic opens in the same panel, which then shows another card than the one asked for.
+  const beside = state.view === "board" ? null : chatTask(p);
+  const task = state.view === "board" ? boardTask(p) : beside && (boardTask(p) ?? beside);
+  if (state.view !== "chat") return { project: p, mode, view: state.view, task };
+  const thread = openThread(p)?.root;
+  return { project: p, mode, view: state.view, task, channel: currentChannel(p), ...(thread && { thread }) };
 }
+
+nameThread(() => (state.selected && openThread(state.selected)?.root) || "");
+
+const keep = (): Kept => ({ spots: spots(), chat: last?.project && last.channel !== undefined ? readingPlace(last.project, last.channel) : null });
 
 /** Record the window's place; the app calls this after every draw and when the Board opens or closes a card. */
 export function notePlace() {
   const place = here();
-  if (place) history.visit(place, Date.now());
+  if (!place) return;
+  if (history.visit(place, Date.now(), keep)) newPlace();
+  last = place;
+  markButtons();
+}
+
+/** Its project is still in Yoke, and its channel still there. */
+const exists = (p: Place) => p.project === null || (state.projects.some((x) => x.id === p.project) && (p.channel === undefined || !channelGone(p.project, p.channel)));
+
+export const canGoBack = () => history.can(-1, exists);
+export const canGoForward = () => history.can(1, exists);
+
+/** The bar is drawn before the place it belongs to is noted. */
+function markButtons() {
+  for (const [name, can] of [["nav-back", canGoBack], ["nav-forward", canGoForward]] as const) {
+    const b = document.querySelector<HTMLButtonElement>(`.app-bar .${name}`);
+    if (b) b.disabled = !can();
+  }
 }
 
 /** Go back one place. False when there's nowhere to go, so the key does what it would anyway. */
-export function goBack(): boolean {
-  const projects = new Set(state.projects.map((p) => p.id));
-  const place = history.back((p) => p.project === null || projects.has(p.project), Date.now());
-  if (!place) return false;
+export const goBack = () => go(-1);
+export const goForward = () => go(1);
+
+function go(by: 1 | -1): boolean {
+  const step = history.go(by, exists, Date.now(), keep);
+  if (!step) return false;
+  restore(step.place, step.kept?.chat ?? null);
+  bringBack(step.kept?.spots ?? new Map());
+  return true;
+}
+
+function restore(place: Place, chat: ReadingPlace | null) {
   if (place.mode !== "view") {
     // A full-window screen opens over the project it was opened from.
     if (place.project && state.selected !== place.project) select(place.project);
     setMode(place.mode === "people" && place.person !== undefined ? { kind: "people", person: place.person, ...(place.inbox && { inbox: true as const }) } : { kind: place.mode });
-    return true;
+    return;
   }
   const project = place.project!;
   const sameProject = state.selected === project && state.mode.kind === "view";
@@ -44,13 +85,20 @@ export function goBack(): boolean {
     else if (place.task) landOn(place.task, false);
     else if (onBoard) closeBoardTask();
     if (state.view !== "board") setView("board");
-    return true;
+    return;
   }
+  if (place.channel !== undefined) {
+    moveTo(project, place.channel);
+    if (place.thread) setThread(project, place.thread);
+    else dropThread();
+    if (chat) readAt(project, chat);
+  }
+  if (place.task) {
+    if (state.view !== place.view) setView(place.view);
+    openChatTask(project, place.task, null);
+    return;
+  }
+  if (chatTask(project)) clearChatTask();
   if (state.view !== place.view) setView(place.view);
-  if (place.task) openChatTask(project, place.task, null);
-  else if (chatTask(project)) {
-    clearChatTask();
-    render();
-  }
-  return true;
+  else render();
 }

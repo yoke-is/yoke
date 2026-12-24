@@ -3,6 +3,8 @@ import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
+import { installNavGestures } from "./navGestures";
+import { watchScroll } from "./navScroll";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
@@ -375,7 +377,11 @@ compactWidth?.addEventListener("change", () => {
   guestPane = null;
   if (state.role === "guest") render();
 });
-if (!browserGuest) installShortcuts();
+watchScroll();
+if (!browserGuest) {
+  installShortcuts();
+  installNavGestures();
+}
 onBoardTask(notePlace);
 loadPanes();
 

@@ -19,7 +19,7 @@ import { escapeWhatsNew } from "./components/versionLabel";
 import { escapeAccountMenu } from "./components/accountMenu";
 import { escapeProfile } from "./profile";
 import { focusSettingsSearch } from "./settings";
-import { goBack } from "./nav";
+import { goBack, goForward } from "./nav";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
@@ -81,6 +81,8 @@ const ACTIONS: Record<string, () => boolean> = {
   settings: () => host({ kind: "settings" }) && replacePalette(),
   "settings-search": () => state.mode.kind === "settings" && focusSettingsSearch(),
   back: goBack,
+  forward: goForward,
+  "back-arrow": goBack,
   "previous-project": () => step(-1),
   "next-project": () => step(1),
   // As the Chat tab does: an open sketch closes with its drawing kept.
@@ -132,6 +134,11 @@ function step(by: 1 | -1): boolean {
   return !!id;
 }
 
+/** Steps through where the person has been: behind an open dialog or menu, nothing moves. */
+const HISTORY = new Set(["back", "forward", "back-arrow"]);
+/** Back or Forward from the mouse or trackpad. */
+export const stepHistory = (id: "back" | "forward"): boolean => !shownPopup() && run(id, "key");
+
 /** Holding these steps through the projects at the key-repeat rate. */
 const REPEATABLE = new Set(["previous-project", "next-project"]);
 /** Shortcuts that still work while a modal is up: Settings and the stop answer to anything, and ⌘/ closes its own sheet. */
@@ -148,6 +155,7 @@ function run(id: string, source: "key" | "menu"): boolean {
     return true;
   }
   if (modalOpen() && !OVER_MODALS.has(id)) return false;
+  if (source === "menu" && HISTORY.has(id) && shownPopup()) return false;
   const ran = ACTIONS[id]?.() ?? false;
   if (ran) last = { id, source, at: now };
   return ran;
@@ -197,7 +205,8 @@ export function installShortcuts(): () => void {
     if (!s || s.id === "close-panel") return;
     // In a field or the terminal, ⌘← moves the caret to the start of the line; behind a dialog or
     // menu, nothing should move.
-    if (s.id === "back" && (editable(e.target) || shownPopup())) return;
+    if (s.id === "back-arrow" && editable(e.target)) return;
+    if (HISTORY.has(s.id) && shownPopup()) return;
     // A held key acts once; its repeats are swallowed only if that first press acted.
     if (e.repeat && !REPEATABLE.has(s.id)) return void (held === s.id && e.preventDefault());
     held = run(s.id, "key") ? s.id : null;

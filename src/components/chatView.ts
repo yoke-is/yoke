@@ -129,8 +129,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
  *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
  *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended.
- *  `places`: where the reader left each channel, by its id (see `changeChannel`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  `places`: where the reader left each channel, by its id (see `changeChannel`). `asked`: where the
+ *  next draw puts them instead (see `readAt`). */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; asked?: ReadingPlace; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -147,6 +148,8 @@ interface Anchor { id: string; key: string; offset: number }
 /** Where the reader left a channel: the messages drawn and their place among them, and which they
  *  had there then, so what came in while they were away is offered as new. */
 type Place = Pick<Scroller, "win" | "top" | "anchor" | "seen" | "unseen">;
+/** Where a reader is in a channel, for going back there. */
+export type ReadingPlace = Pick<Place, "win" | "top" | "anchor">;
 const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
@@ -343,8 +346,10 @@ export function chatView(p: Project): HTMLElement {
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
-  const switched = !!s.seen && s.seen.channel !== currentChannel(p.id);
-  const place = switched ? changeChannel(s, left, currentChannel(p.id)) : left;
+  const goingTo = s.seen && s.asked;
+  s.asked = undefined;
+  const switched = !!s.seen && (!!goingTo || s.seen.channel !== currentChannel(p.id));
+  const place = switched ? changeChannel(s, left, currentChannel(p.id), goingTo) : left;
   // What the reader asked for doesn't wait for a scroll before it to end: another channel, a
   // message to go to, what a press in the thread changed. Older messages already waiting for it
   // (`next`) go on waiting.
@@ -392,6 +397,7 @@ export function chatView(p: Project): HTMLElement {
     const id = jump.key.split("#")[0];
     showAround(s.win, ids, threads.top(id));
   }
+  if (goingTo?.anchor) showAround(s.win, ids, threads.top(goingTo.anchor.key.split("#")[0]));
   const start = windowStart(s.win, ids, wanted);
   const end = windowEnd(s.win, ids);
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
@@ -1030,11 +1036,11 @@ function placeNow(s: Scroller): ScrollRestore {
 }
 
 /** Keep the reader's place (`left`) in the channel on screen, and take up the one they left in
- *  channel `to`: its end, the first time. */
-function changeChannel(s: Scroller, left: ScrollRestore, to: string): ScrollRestore {
+ *  channel `to`: its end, the first time, or `asked`, which can be in the same channel. */
+function changeChannel(s: Scroller, left: ScrollRestore, to: string, asked?: ReadingPlace): ScrollRestore {
   const { win, top, seen, unseen } = s;
   s.places.set(seen!.channel, { win, top, seen, unseen, anchor: left.anchor });
-  const back: Place = s.places.get(to) ?? { win: listWindow(CHAT_PAGE, CHAT_OPENING), top: 0, anchor: null, unseen: false };
+  const back: Place = { ...(s.places.get(to) ?? { win: listWindow(CHAT_PAGE, CHAT_OPENING), top: 0, anchor: null, unseen: false }), ...asked };
   s.filling?.();
   s.filling = undefined;
   s.fromBottom = s.reading = s.anchor = null;
@@ -1043,6 +1049,26 @@ function changeChannel(s: Scroller, left: ScrollRestore, to: string): ScrollRest
   s.seen = back.seen;
   s.unseen = back.unseen;
   return { anchor: back.anchor, target: null, refocus: false, kept: false, at: 0 };
+}
+
+/** Where the reader is in `channel`, or was when they left it; null when it was never drawn. */
+export function readingPlace(project: string, channel: string): ReadingPlace | null {
+  const s = scrollers.get(project);
+  if (s?.seen?.channel !== channel) {
+    const was = s?.places.get(channel);
+    return was ? { win: { ...was.win }, top: was.top, anchor: was.anchor } : null;
+  }
+  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : s.restore?.anchor ?? s.anchor ?? (s.el.isConnected ? steadyAnchor(s) : null);
+  return { win: { ...s.win }, top: s.top, anchor };
+}
+
+/** Put the reader at `place` in the channel the next draw shows. */
+export function readAt(project: string, place: ReadingPlace) {
+  const s = scrollers.get(project);
+  if (!s) return;
+  // A message still waited for would take them away again.
+  if (jump?.project === project) jump = null;
+  s.asked = { ...place, win: { ...place.win } };
 }
 
 // The chat moves by itself in one step only (`step`): it puts what a redraw made on the page and
