@@ -9,6 +9,7 @@ import { availability } from "../availability";
 import { button, h } from "../dom";
 import { directory, roleLabel, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
 import { initials } from "../memberAvatarsLogic";
+import { askMembers } from "../ownerRoster";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent, openPerson, openPersonInbox } from "./directoryOpen";
@@ -38,7 +39,7 @@ async function readPeople() {
       // An Owner's Yoke asks the host's app for the room's people, as Share does.
       hostName = state.joined?.host?.name.trim() ?? "";
       try {
-        const list = await call<DirMember[]>("guest_members", { id: shown.id, act: "list" });
+        const list = await askMembers(shown.id, "list");
         members.set(shown.id, Array.isArray(list) ? list : []);
         failed.delete(shown.id);
       } catch (e) {
@@ -71,7 +72,7 @@ export function currentDirectory(): Person[] {
   const v = shown && isGuestIn(shown.id) ? state.joined : null;
   return directory(
     hostName ?? "",
-    signedInPerson()?.user_id ?? null,
+    signedInPerson(),
     (shown ? [shown] : []).map((p) => {
       const st = state.status.get(p.id);
       const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
@@ -121,7 +122,7 @@ function personFacts(p: Person): HTMLElement[] {
   return [
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleLabel(r.role)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not in this project's room; their agents are in it."),
+      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),

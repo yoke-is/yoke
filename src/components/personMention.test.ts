@@ -39,6 +39,8 @@ const app = {
 vi.mock("../app", () => app);
 const openLive = vi.hoisted(() => vi.fn());
 vi.mock("./liveView", async (actual) => ({ ...(await actual<typeof import("./liveView")>()), openLive }));
+const openAgentPanel = vi.hoisted(() => vi.fn());
+vi.mock("./agentPanel", async (actual) => ({ ...(await actual<typeof import("./agentPanel")>()), openAgentPanel }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
@@ -122,7 +124,7 @@ describe("@-mentioning the project's people", () => {
     ]);
     expect(reply.textContent).toContain("@Mark Smith and");
     expect(reply.querySelector("code")!.textContent).toBe("@Mary");
-    // Each one opens: the person's side panel beside the chat, the agent's live view.
+    // Each one opens: the person's side panel beside the chat, the agent's panel.
     const { personPanelOpen } = await import("./personPanel");
     app.setMode.mockClear();
     (pills[1] as HTMLElement).click();
@@ -135,7 +137,7 @@ describe("@-mentioning the project's people", () => {
     expect(personPanelOpen("p", { name: "Ana Lee", role: "host" })).toBe(false);
     expect(app.setMode).not.toHaveBeenCalled();
     (pills[2] as HTMLElement).click();
-    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+    expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
   });
 
   it("leaves addresses and link words as written in a reply, and draws a group by its name", async () => {
@@ -185,7 +187,7 @@ describe("@-mentioning the project's people", () => {
     // The agent's pill opens that agent.
     expect(pills[2].tagName).toBe("BUTTON");
     (pills[2] as HTMLElement).click();
-    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+    expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
   });
 
   it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; an agent's name is the agent's", async () => {
@@ -206,9 +208,9 @@ describe("@-mentioning the project's people", () => {
       ["BUTTON", "@mary", true],
     ]);
     expect(document.querySelector(".msg .bubble")!.textContent).toContain("@nobody");
-    expect(pills[0].getAttribute("aria-label")).toMatch(/^Live view of @marble/);
+    expect(pills[0].getAttribute("aria-label")).toMatch(/^Details for @marble/);
     (pills[0] as HTMLElement).click();
-    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+    expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
   });
 
   it("draws an agent mentioned by the name it is shown by as its pill, which opens it", async () => {
@@ -226,9 +228,9 @@ describe("@-mentioning the project's people", () => {
       }
       const pills = [...document.querySelectorAll<HTMLElement>(".msg .bubble .agent-pill")];
       expect(pills.map((m) => [m.textContent, m.dataset.agent])).toEqual([["@Pebble", "marble"]]);
-      expect(pills[0].getAttribute("aria-label")).toMatch(/^Live view of @Pebble/);
+      expect(pills[0].getAttribute("aria-label")).toMatch(/^Details for @Pebble/);
       pills[0].click();
-      expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+      expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
     } finally {
       delete agents.aliases.p;
     }

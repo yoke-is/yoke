@@ -7,7 +7,7 @@ script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
 unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO_SLOT_DIR \
-  YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS YOKE_CARGO_MIN_FREE_GIB CARGO_TARGET_DIR
+  YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS YOKE_CARGO_MIN_FREE_GIB CARGO_TARGET_DIR GIT_CONFIG_GLOBAL
 
 failures=0
 expect() { # name want got
@@ -23,6 +23,7 @@ cat > "$stub" <<'EOF'
 #!/usr/bin/env bash
 echo "args: $*"
 echo "jobs: ${CARGO_BUILD_JOBS:-unset} threads: ${RUST_TEST_THREADS:-unset}"
+[ -z "${STUB_GIT:-}" ] || echo "git config: ${GIT_CONFIG_GLOBAL:-default}"
 if [ -n "${STUB_DIR:-}" ]; then
   touch "$STUB_DIR/in.$$"
   now=$(ls "$STUB_DIR" | grep -c '^in\.')
@@ -36,6 +37,7 @@ exit "${STUB_EXIT:-0}"
 EOF
 chmod +x "$stub"
 export YOKE_CARGO="$stub" YOKE_CARGO_WARM_DIR="" # cargo-warm.test.sh covers the warm copy
+export YOKE_CARGO_MAX_GIB=0 # cargo-prune.test.sh covers the size limit
 # Plenty of free disk, so the floor tests below are the only ones a full runner disk can change.
 export YOKE_CARGO_FREE_KIB=$((1000 * 1048576))
 most() { sort -n "$1/seen" | tail -1; }
@@ -50,6 +52,14 @@ expect "the slot is given back afterwards" "" "$(ls "$YOKE_CARGO_SLOT_DIR")"
 fresh
 out=$(CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 bash "$script" test 2>/dev/null)
 expect "settings the caller chose are kept" "jobs: 2 threads: 1" "$(echo "$out" | sed -n 2p)"
+
+# Which global git config cargo sees, for each command.
+gitconfig() { STUB_GIT=1 bash "$script" "$@" 2>/dev/null | sed -n 's/^git config: //p'; }
+fresh
+expect "tests don't get the person's global git config" /dev/null "$(gitconfig test --lib)"
+expect "nor with a toolchain and the short form" /dev/null "$(gitconfig +stable t)"
+expect "a git config the caller chose is kept" "$tmp/mine" "$(GIT_CONFIG_GLOBAL="$tmp/mine" gitconfig test)"
+expect "a build keeps the person's" default "$(gitconfig build)"
 
 fresh; d="$tmp/default"; mkdir -p "$d"
 for i in 1 2 3 4; do STUB_DIR="$d" bash "$script" build >/dev/null 2>&1 & done; wait

@@ -3,8 +3,11 @@
 import { call, render, state } from "./app";
 import { chat } from "./chat";
 import { sameList, type DmList, type DmThread } from "./dmLogic";
+import { plainSentence } from "./logic";
+import { SOON } from "./renderSoon";
 import { isGuestIn } from "./role";
 import { roomMembers } from "./room";
+import { hidePanels, putSettingsBehind } from "./settingsFront";
 
 const POLL_MS = 5000;
 
@@ -37,6 +40,8 @@ export function dmDeleted(project: string, other: string): boolean {
 
 export function openDm(project: string, other: string): void {
   open = { project, with: other };
+  putSettingsBehind(project);
+  hidePanels(project, "log", "person");
   void readThread();
   render();
 }
@@ -52,12 +57,12 @@ async function readList(id: string): Promise<void> {
     const list = await call<DmList>("dm_conversations", { id });
     if (sameList(dmLists.get(id), list)) return;
     dmLists.set(id, list);
-    render();
+    render(SOON);
   } catch (e) {
     // "invalid" is lib.rs's answer for a project with no one to write to here: never shared,
     // not let in yet, or left or removed. Its list goes. Any other failure, such as a read of
     // this Mac's files that failed ("failed"), may pass, so the last list stays.
-    if ((e as { kind?: string }).kind === "invalid" && dmLists.delete(id)) render();
+    if ((e as { kind?: string }).kind === "invalid" && dmLists.delete(id)) render(SOON);
   }
 }
 
@@ -73,7 +78,7 @@ async function readThread(): Promise<void> {
     if (was !== JSON.stringify(got)) render();
   } catch (e) {
     if (!open || keyOf(open) !== key) return;
-    thread = { key, got: thread?.key === key ? thread.got : null, error: (e as { message?: string }).message ?? String(e) };
+    thread = { key, got: thread?.key === key ? thread.got : null, error: plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't read this conversation." }) };
     render();
   }
 }
@@ -110,7 +115,7 @@ export async function sendDm(text: string): Promise<string | null> {
   try {
     await call("dm_send", { id: project, to, text });
   } catch (e) {
-    return (e as { message?: string }).message ?? String(e);
+    return plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't send that." });
   }
   await Promise.all([readThread(), readList(project)]);
   return null;
@@ -122,7 +127,7 @@ export async function resendDm(message: string): Promise<string | null> {
   try {
     await call("dm_resend", { id: project, to, message });
   } catch (e) {
-    return (e as { message?: string }).message ?? String(e);
+    return plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't send that again." });
   }
   await readThread();
   return null;
@@ -136,7 +141,7 @@ export async function forgetDm(): Promise<string | null> {
   try {
     await call("dm_forget", { id: at.project, with: at.with });
   } catch (e) {
-    return (e as { message?: string }).message ?? String(e);
+    return plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't delete your copy." });
   }
   deleted.add(keyOf(at));
   await Promise.all([readThread(), readList(at.project)]);
@@ -154,7 +159,7 @@ export async function unforgetDm(): Promise<string | null> {
   try {
     back = await call<boolean>("dm_unforget", { id: at.project, with: at.with });
   } catch (e) {
-    return (e as { message?: string }).message ?? String(e);
+    return plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't bring your copy back." });
   }
   if (!back) {
     // Past its day, or already back: the note and its Undo go.

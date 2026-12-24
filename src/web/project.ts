@@ -11,7 +11,13 @@ import type { GuestEnv } from './guest';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
 export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
-export type Invited = Omit<Listed, 'admitted' | 'onServer'>;
+export type Invited = Omit<Listed, 'admitted' | 'onServer'> & { domain?: string };
+
+/** The server's address as a person reads it ("yoke.is"), or nothing for a relay that isn't a full address. */
+export function relayHost(relay: string): string | undefined {
+  try { return new URL(relay).host || undefined; } catch { return undefined; }
+}
+
 /** `incomplete`: a project couldn't be asked about itself just now, so one may be missing. */
 export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean }
 
@@ -26,6 +32,7 @@ export const OPENS_LATER = "Opens fully here once it moves to Yoke's server";
 export const onMacOf = (host: string) => host ? `${host}'s Mac` : 'a Mac';
 const REFUSED: Record<string, string> = {
   not_member: 'This project no longer lets your Yoke account in.', no_room: 'This project was deleted.',
+  project_erased: 'This project was erased from the server when the person who made it deleted their account.',
   viewer: 'Viewers can read this project but not change it.', host_only: 'Only the person who made this project can do that.',
   owner_only: 'Only an Owner can do that.', no_channel: 'That channel is gone. Choose another one.',
   no_agent: "That agent's owner isn't in this channel.", agent_not_in_channel: "This channel doesn't hold that agent.",
@@ -89,7 +96,8 @@ export class ProjectApi {
     await this.call('PATCH', `/${room}/name`, { id: newId(), name });
     return room;
   }
-  join(project: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId() }); }
+  /** `domain`: join through the domain the project is open to, rather than an invite to an address. */
+  join(project: string, domain?: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId(), ...(domain && { domain }) }); }
 }
 
 export class ServerProject {
@@ -165,15 +173,20 @@ export class ServerProject {
       let events = Promise.resolve();
       ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.seq }));
       ws.onmessage = e => {
-        this.heard = this.env.now();
+        if (ws === this.socket) this.heard = this.env.now();
         // One that can't be taken in ends the connection: the next one starts again from the last that was.
         events = events.then(() => ws === this.socket ? this.take(JSON.parse(String(e.data))) : undefined).catch(() => ws.close());
       };
       ws.onerror = () => ws.close();
       ws.onclose = e => { if (ws === this.socket) this.closed(e.code); };
       clearInterval(this.heartbeat);
-      // A browser can't ping, so after a minute's silence the connection is made again.
-      this.heartbeat = setInterval(() => { if (this.env.now() - this.heard >= 60_000) ws.close(); }, 20_000);
+      // A browser can't ping, so after a minute's silence the connection is made again. On a dead
+      // network close() waits for an answer that can't come (Chrome waits a minute), so don't wait for it.
+      this.heartbeat = setInterval(() => {
+        if (this.env.now() - this.heard < 60_000) return;
+        if (ws === this.socket) this.closed(1006);
+        ws.close();
+      }, 20_000);
     })();
   }
   private retry() {
@@ -228,6 +241,10 @@ export class ServerProject {
         return;
       }
       case 'message': if (this.channels.some(c => c.id === e.ref)) this.hear(e); return;
+      case 'message_deleted':
+        this.said.delete(e.data.id);
+        this.sending = this.sending.filter(s => s.id !== e.data.id);
+        return;
       case 'request': this.requests[e.data.id] = { state: e.data.state, reason: e.data.reason }; return;
       case 'channel': case 'channel_left': return this.takeChannels((await this.call('GET', '/channels')).channels);
       case 'member':
@@ -338,12 +355,12 @@ export class ServerProject {
 
   view(): GuestView {
     const { role, admitted } = this.listed;
-    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, text: s.text, at: s.at, ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
+    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, text: s.text, at: s.at, ...(s.channel !== GENERAL && { channel: s.channel }), ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
     const placed = Object.fromEntries([...[...this.said.values()].map(e => [e.data.id, e.ref]), ...this.sending.map(s => [s.id, s.channel])].filter(([, c]) => c !== GENERAL));
     return {
       room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,
       // No Mac has to be online for this project.
-      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members() },
+      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members(), at: relayHost(this.api.relay) },
       removed: this.removed, revoked: this.removed && !this.left_org, deleted: this.deleted, left_org: this.left_org, problem: null, omitted_beads: 0,
       outbox: waiting, host: null,
       channels: this.channels.length ? { channels: this.channels, placed, names: Object.fromEntries(this.names) } : null,

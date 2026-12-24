@@ -102,7 +102,30 @@ describe("connected sessions", () => {
     expect(call).toHaveBeenCalledWith("session_launch", { project: "r", name: "Dragon" });
     expect(setup.querySelector(".help")!.textContent).toBe("Run this in the session’s working folder on this Mac. The session reaches the project on studio through Yoke’s SSH connection. Then restart the client.");
     expect(setup.querySelector("code")!.textContent).toMatch(/^claude mcp add --transport stdio 'yoke-r-dragon' -- ssh -T -o BatchMode=yes -- studio\.local '/);
-    expect(setup.textContent).toContain("If Yoke is installed elsewhere on studio, replace the app path");
+    expect(setup.textContent).toContain("studio needs Yoke in its Applications folder. If Yoke is installed elsewhere there, replace the app path");
+  });
+
+  it("gives the command to run on the project's own Mac, and switches between the two Macs", async () => {
+    const { sessionSetup } = await load();
+    const setup = sessionSetup({ ...p, id: "r", kitchen: { host: "studio", name: "yoke" } }, "Dragon", true);
+    await settle();
+    expect(call.mock.calls).toEqual([["session_launch", { project: "r", name: "Dragon", there: true }]]);
+    const help = () => setup.querySelector(".help")!.textContent;
+    expect(help()).toBe("Run this in the session’s working folder on studio, in the account Yoke connects to there. Then restart the client.");
+    expect(setup.textContent).toContain("studio needs Yoke in its Applications folder.");
+    const runsOn = setup.querySelector<HTMLSelectElement>(".session-runs-on")!;
+    // A slow answer for the first choice doesn't replace the command of the second.
+    let late!: (v: string) => void;
+    call.mockImplementationOnce((() => new Promise((r) => (late = r as never))) as never);
+    runsOn.dispatchEvent(new Event("change"));
+    runsOn.value = "here";
+    runsOn.dispatchEvent(new Event("change"));
+    await settle();
+    late("late-command");
+    await settle();
+    expect(call).toHaveBeenLastCalledWith("session_launch", { project: "r", name: "Dragon" });
+    expect(help()).toContain("on this Mac. The session reaches the project on studio");
+    expect(setup.querySelector("code")!.textContent).toContain("-- ssh -T");
   });
 
   it("says when the project's Mac can't be reached for the command", async () => {

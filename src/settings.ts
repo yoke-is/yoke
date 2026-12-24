@@ -9,7 +9,7 @@ import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
-import type { UiError } from "./logic";
+import { plainSentence, plainWords } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
@@ -105,7 +105,6 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
 /** The yoke.is docs section on who answers for agent work and what YOLO means. */
 const AUTONOMY_DOCS_URL = "https://yoke.is/docs/agents#accountability";
 
-const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
@@ -142,6 +141,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let sections: HTMLElement[] = [];
   const updateNav = () => {
     const next = [...content.children].filter((part): part is HTMLElement => part instanceof HTMLElement && part.tagName === "SECTION" && !part.hidden && !!part.querySelector("h2"));
+    // Integrations draw their sections later, so each heading gets its ? the first time it shows.
+    for (const section of next) {
+      const heading = section.querySelector("h2")!;
+      if (!heading.querySelector(":scope > .help-ask")) withHelpAsk(section, heading, `the ${heading.textContent} settings`);
+    }
     if (next.length === sections.length && next.every((section, index) => section === sections[index])) return;
     sections = next;
     if (!sections.some((section) => section.querySelector("h2")!.textContent === currentSection)) currentSection = sections[0]?.querySelector("h2")!.textContent ?? "";
@@ -185,7 +189,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       requestedSection = null;
       target.scrollIntoView({ block: "start" });
       highlight(label);
-      const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled]), select:not([disabled])") ?? target;
+      const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled], .help-ask), select:not([disabled])") ?? target;
       if (focus === target) target.setAttribute("tabindex", "-1");
       for (let parent = focus.parentElement; parent && parent !== target; parent = parent.parentElement) {
         if (parent instanceof HTMLDetailsElement) parent.open = true;
@@ -229,7 +233,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     try {
       data = await call<SettingsData>("get_settings");
     } catch (e) {
-      status = `Can't load settings: ${msg(e)}`;
+      status = `Can't load settings: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;
     }
     settingsLoaded = true;
     beforeDraw?.();
@@ -241,7 +245,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       await fn();
       status = done;
     } catch (e) {
-      status = msg(e);
+      status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't save that." });
     }
     await load(beforeDraw);
   };
@@ -264,7 +268,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     if (view === el) onAccountsRead?.(list, sequence);
   });
   stopMacs?.();
-  const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) });
+  const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
   const phone = phoneSection(call);
@@ -419,7 +423,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           replacements!.splice(i, 1);
           drawReplacements();
           saveReplacements();
-        });
+        }, "danger");
         remove.setAttribute("aria-label", `Remove row ${i + 1}`);
         return h("tr", {}, cell("heard", "Heard"), cell("write", "Write"), h("td", {}, remove));
       }),
@@ -620,7 +624,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ? btn("Turn off and forget", () => {
           builderKey.value = "";
           void save(() => call("forget_builder_index"), "Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.", builderReload);
-        }, "builder-index-forget")
+        }, "builder-index-forget danger")
       : null;
     const builderWaiting = d?.builder_index_waiting ? h("p", { class: "notice builder-index-waiting", role: "status" }, d.builder_index_waiting) : null;
 
@@ -645,7 +649,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
           h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; used when credits aren't available"),
-          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key.")),
+          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key."), "danger"),
         ))
       : null;
 
@@ -722,7 +726,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         { class: "integrations" },
         h("h2", {}, "Integrations"),
         h("h3", {}, "Builder Index"),
-        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com."),
+        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com. Its first report covers your last 180 days of token use, and each after it the last 7."),
         h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
         builderWaiting,
         h("label", { class: "field" }, "Username", builderUser),
@@ -730,7 +734,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("p", { class: "help" }, "Reporting needs your Builder Index username and API key. The key is kept in this Mac's Keychain, never in Yoke's files, and Yoke never shows it again."),
         h("div", { class: "row" }, builderSave, builderForget),
         settingsHelp(
-          "About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.",
+          "About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days (180 days in its first report) the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.",
           "It never sends a prompt, a reply, a folder, a file name, a sign-in, a cost or anything else about this Mac, and nothing while this is off, while everything is stopped, or while AI Enabled is off. What it sent stays on the Builder Index: turning this off stops new reports but doesn't delete those. Each report is a line in builder-index.jsonl in Yoke's folder.",
         ),
       ),

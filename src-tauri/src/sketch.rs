@@ -17,9 +17,12 @@ const KEEP_UNSENT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub struct Draft {
     pub scene: String,
     pub note: String,
+    /// The sketch history entry this draft was kept as, so keeping it again updates that entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
 }
 
-fn validate(scene: &str) -> Result<()> {
+pub(crate) fn validate(scene: &str) -> Result<()> {
     if scene.len() > MAX_DRAWING {
         return Err(BridgeError::Invalid(
             "That sketch is too large to keep.".into(),
@@ -37,7 +40,7 @@ fn validate(scene: &str) -> Result<()> {
     Ok(())
 }
 
-fn directory(root: &Path) -> Result<PathBuf> {
+pub(crate) fn directory(root: &Path) -> Result<PathBuf> {
     let dir = root.join("sketches");
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
@@ -268,6 +271,7 @@ mod tests {
         let value = Draft {
             scene: SCENE.into(),
             note: "Move the heading".into(),
+            entry: Some("01JF0000000000000000000000".into()),
         };
         draft(root.path(), "project-a", Some(value.clone()), false).unwrap();
         assert_eq!(

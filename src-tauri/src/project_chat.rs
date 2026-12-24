@@ -1,7 +1,10 @@
 //! Chat for a project that moved to its server. The server is the one writer of its chat, so this
-//! Mac posts the thread's messages there (the host's own and its agents' replies) and reads back
+//! Mac posts the thread's messages there (the host's own, its agents' replies and what the
+//! Concierge posts unasked) and reads back
 //! what everyone else said, by event number from where it last stopped, so what was said while it
 //! was away is read once it is back. The room carries none of it (`room::Sous::on_server`).
+//! What the host asks one of its agents goes as a request, which this Mac takes at once, since the
+//! agent already has it, and which ends with the agent's final reply or the host's cancel.
 //! Where each project stands is kept in `project-chat/<project>.json`.
 //!
 //! A message read from the server goes into the thread under its own id with [`FROM_SERVER`] in
@@ -17,7 +20,7 @@ use serde_json::{json, Value};
 
 use crate::channels;
 use crate::chat::{Author, Event, Role, Threads};
-use crate::project_tasks::{Refusal, Server};
+use crate::project_tasks::{self, Refusal, Server};
 use crate::store::{read_json, write_json, Project};
 
 /// How often a moved project's chat is brought up to date both ways.
@@ -39,6 +42,9 @@ const DIR: &str = "project-chat";
 pub struct Place {
     /// The newest server event read: the next read asks from here.
     pub seq: u64,
+    /// The room whose log `seq` counts in. A place kept for another room starts over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
     /// How many of the thread's events have been looked at for posting.
     pub posted: usize,
     /// How many events the thread held when the project was first seen moved: none of them, nor
@@ -63,6 +69,10 @@ pub struct Place {
     /// id: only that member's answer is taken as the agent's.
     #[serde(default)]
     pub asked_of: BTreeMap<String, String>,
+    /// Random, and never sent: what [`reply_id`] mixes in, so no one else can tell the id an
+    /// answer will go under and use it first. The same for as long as the project is on its server.
+    #[serde(default)]
+    pub secret: String,
 }
 
 fn path(dir: &Path, project: &str) -> PathBuf {
@@ -111,8 +121,18 @@ pub fn sync(
     running: &dyn Fn() -> bool,
 ) -> Result<Place, String> {
     let saved: Option<Place> = read_json(&path(dir, project)).map_err(|e| e.to_string())?;
+    let room = crate::project_tasks::room_of(dir, project);
+    // In a new room, the event numbers and ids of the old one mean nothing: the project is seen
+    // moved afresh.
+    let saved = saved.filter(|p| match (&p.room, &room) {
+        (Some(was), Some(now)) => was == now,
+        _ => true,
+    });
     let mut place = match saved {
         Some(place) => place,
+        // bd is read-only from the start of a move, which can still fail: until the server says it
+        // finished, the chat is this Mac's.
+        None if !project_tasks::finished(server)? => return Ok(Place::default()),
         // First seen moved: what the thread held before stays on this Mac, and only what is said
         // from now on goes to the server.
         None => {
@@ -124,6 +144,18 @@ pub fn sync(
             }
         }
     };
+    // A place saved before rooms were kept takes the room it is in now as its own.
+    if room.is_some() {
+        place.room = room;
+    }
+    if place.secret.is_empty() {
+        // Kept before anything goes under it: an answer posted again must have the same id.
+        let random: [u8; 32] = ring::rand::generate(&ring::rand::SystemRandom::new())
+            .map_err(|_| "This Mac couldn't make a random secret.")?
+            .expose();
+        place.secret = hex(&random);
+        save(dir, project, &place)?;
+    }
     let posted = post_new(dir, threads, project, server, running, &mut place);
     save(dir, project, &place)?;
     posted?;
@@ -144,11 +176,21 @@ struct Outgoing<'a> {
     deleted: HashSet<&'a str>,
     /// Each send's agent and group, by id.
     sends: HashMap<&'a str, (String, Option<&'a str>)>,
+    /// Those of `posts` that go as a request to one of the host's agents here. One to several
+    /// agents doesn't, since a request names one, nor Yoke's setup message, which no one waits on.
+    requests: HashSet<&'a str>,
+    /// What the Concierge posted unasked, and what the host typed to an agent at work. Posting
+    /// starts where the thread stood at the move, so those from before it aren't looked at.
+    said: HashSet<&'a str>,
+    /// The name the Concierge goes by, as the host's messages to it say.
+    concierge: &'a str,
+    /// [`Place::secret`].
+    secret: &'a str,
 }
 
 impl<'a> Outgoing<'a> {
-    /// For `events`, of which the first `start` were there before the move.
-    fn of(events: &'a [Event], start: usize) -> Outgoing<'a> {
+    /// For `project`'s `events`, of which the first `start` were there before the move.
+    fn of(project: &str, events: &'a [Event], start: usize, secret: &'a str) -> Outgoing<'a> {
         let deleted: HashSet<&str> = events
             .iter()
             .filter_map(|e| match e {
@@ -161,16 +203,44 @@ impl<'a> Outgoing<'a> {
         let mut posts = HashSet::new();
         let mut posts_as = HashMap::new();
         let mut sends = HashMap::new();
+        let mut requests = HashSet::new();
+        let mut said = HashSet::new();
+        let mut concierge = "Concierge";
         for (i, e) in events.iter().enumerate() {
+            match e {
+                Event::Posted {
+                    id,
+                    by_concierge: true,
+                    ..
+                } => {
+                    said.insert(id.as_str());
+                }
+                Event::Steered {
+                    id,
+                    to,
+                    author,
+                    entered: true,
+                    ..
+                } if to == project && author.role == Role::Host => {
+                    said.insert(id.as_str());
+                }
+                _ => {}
+            }
             if let Event::Sent {
                 id,
+                to,
                 cook,
                 label,
                 group_id,
                 author,
+                unwatched,
                 ..
             } = e
             {
+                let here = to == project && author.role == Role::Host;
+                if here && cook.is_none() && !label.is_empty() {
+                    concierge = label;
+                }
                 let group = group_id.as_deref();
                 let agent = cook.clone().unwrap_or_else(|| label.clone());
                 sends.entry(id.as_str()).or_insert((agent, group));
@@ -189,15 +259,22 @@ impl<'a> Outgoing<'a> {
                     }
                     None => {
                         posts.insert(id.as_str());
+                        if here && !unwatched {
+                            requests.insert(id.as_str());
+                        }
                     }
                 }
             }
         }
         Outgoing {
+            requests,
+            said,
+            concierge,
             deleted,
             posts,
             posts_as,
             sends,
+            secret,
         }
     }
 
@@ -209,6 +286,14 @@ impl<'a> Outgoing<'a> {
         match e {
             Event::Sent { id, text, .. } if self.posts.contains(id.as_str()) => {
                 Some((id.clone(), json!({ "text": shared(text) })))
+            }
+            Event::Posted { id, text, .. } if self.said.contains(id.as_str()) => Some((
+                id.clone(),
+                json!({ "text": shared(text), "agent": self.concierge }),
+            )),
+            Event::Steered { id, text, cook, .. } if self.said.contains(id.as_str()) => {
+                let text = format!("@{cook} {}", shared(text));
+                Some((id.clone(), json!({ "text": text })))
             }
             // A reply read from the server names its server id as its file. A progress note
             // isn't an answer: only the final reply goes.
@@ -232,12 +317,51 @@ impl<'a> Outgoing<'a> {
                 }
                 let re = re.strip_prefix(FROM_SERVER).unwrap_or(re);
                 Some((
-                    reply_id(id, file, *seq),
+                    reply_id(self.secret, id, file, *seq),
                     json!({ "text": shared(text), "re": re, "agent": asked }),
                 ))
             }
             _ => None,
         }
+    }
+
+    /// The request thread event `e` changes, and the state it is then in: taken once it is sent,
+    /// since its agent here already has it, done on the final reply, or cancelled.
+    fn change(&self, e: &'a Event) -> Option<(&'a str, &'static str)> {
+        let (id, state) = match e {
+            Event::Sent { id, .. } => (id, "taken"),
+            Event::Reply {
+                id,
+                file,
+                is_final: true,
+                ..
+            } if !file.starts_with(FILE) => (id, "done"),
+            Event::Cancelled { id, .. } => (id, "cancelled"),
+            _ => return None,
+        };
+        (self.requests.contains(id.as_str())).then_some((id.as_str(), state))
+    }
+}
+
+/// Put request `id` in `state`. One already past it stays as it is: a try whose answer was lost
+/// did it, or someone settled it first.
+fn change_request(server: &dyn Server, id: &str, state: &str) -> Result<(), String> {
+    match server.ask(
+        "PATCH",
+        &format!("/requests/{id}"),
+        Some(json!({ "state": state })),
+    ) {
+        Ok(_) => Ok(()),
+        Err(Refusal {
+            code: Some(code), ..
+        }) if code.starts_with("request_")
+            || code == "no_request"
+            || code == "not_yours"
+            || lasting(&code) =>
+        {
+            Ok(())
+        }
+        Err(r) => Err(r.why),
     }
 }
 
@@ -249,15 +373,17 @@ fn shared(text: &str) -> String {
 }
 
 /// The id an agent's reply goes to the server under: made from the message it answers and its
-/// place among the answers, so the same reply is posted once.
-fn reply_id(id: &str, file: &str, seq: Option<u32>) -> String {
-    let key = format!("{id}|{file}|{}", seq.map_or(-1, i64::from));
-    let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
-    let hex: String = digest.as_ref()[..16]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("r{hex}")
+/// place among the answers, so the same reply is posted once, under the project's `secret`, since
+/// everyone in the project can read the rest and the server keeps an id for whoever used it first.
+fn reply_id(secret: &str, id: &str, file: &str, seq: Option<u32>) -> String {
+    let said = format!("{id}|{file}|{}", seq.map_or(-1, i64::from));
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    let tag = ring::hmac::sign(&key, said.as_bytes());
+    format!("r{}", hex(&tag.as_ref()[..16]))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether the server's refusal `code` would hold if the message were sent again. Any other
@@ -365,10 +491,19 @@ fn post_each(
     place: &mut Place,
 ) -> Result<(), String> {
     let events = threads.load(project).map_err(|e| e.to_string())?;
-    let outgoing = Outgoing::of(&events, place.start);
+    let secret = place.secret.clone();
+    let outgoing = Outgoing::of(project, &events, place.start, &secret);
     let from = place.posted.min(events.len());
     let view = channels::view(dir, project).map_err(|e| e.to_string())?;
-    let mut on_server: Option<BTreeSet<String>> = None;
+    let mut on_server: Option<BTreeMap<String, String>> = None;
+    let mut host: Option<String> = None;
+    // The channels from before the move go first, whether or not anything was said in them.
+    if !(channels::not_on_server(dir, project).map_err(|e| e.to_string())?).is_empty() {
+        on_server = match channels_there(dir, project, server, running) {
+            Err(_) if !running() => return Ok(()),
+            there => Some(there?),
+        };
+    }
     for (i, e) in events.iter().enumerate().skip(from) {
         if !running() {
             return Ok(());
@@ -380,17 +515,29 @@ fn post_each(
                 place.posted = i + 1;
                 continue;
             }
-            let channel = channels::added_of(&view, e).map_or(channels::GENERAL, |c| &c.id);
-            if channel != channels::GENERAL {
-                let known = match &on_server {
-                    Some(known) => known,
-                    None => on_server.insert(server_channels(server)?),
+            let mut channel = channels::GENERAL;
+            if let Some(here) = channels::added_of(&view, e) {
+                let there = match &on_server {
+                    Some(there) => there,
+                    None => match channels_there(dir, project, server, running) {
+                        Err(_) if !running() => return Ok(()),
+                        there => on_server.insert(there?),
+                    },
                 };
-                if !known.contains(channel) {
-                    let why = "Its channel isn't on the project server.".to_string();
-                    set_aside(threads, project, place, id, why)?;
+                let Some(id_there) = there.get(&here.id) else {
+                    set_aside(threads, project, place, id, refused("no_channel"))?;
                     place.posted = i + 1;
                     continue;
+                };
+                channel = id_there;
+            }
+            if let (Event::Sent { id, .. }, Some((agent, _))) = (e, outgoing.sends.get(&*id)) {
+                if outgoing.requests.contains(id.as_str()) {
+                    let host = match &host {
+                        Some(h) => h,
+                        None => host.insert(members(server)?.host),
+                    };
+                    body["to"] = json!({ "member": host, "agent": agent });
                 }
             }
             body["id"] = json!(id);
@@ -405,19 +552,25 @@ fn post_each(
                 Err(r) => return Err(r.why),
             }
         }
+        if let Some((id, state)) = outgoing.change(e) {
+            if !place.not_posted.iter().any(|(set, _)| set == id) {
+                change_request(server, id, state)?;
+            }
+        }
         place.posted = i + 1;
     }
     Ok(())
 }
 
-fn server_channels(server: &dyn Server) -> Result<BTreeSet<String>, String> {
-    let said = server.ask("GET", "/channels", None).map_err(String::from)?;
-    Ok(said["channels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| c["id"].as_str().map(str::to_string))
-        .collect())
+/// Each channel's id on the server, by its id here, once this Mac's channels are the server's.
+fn channels_there(
+    dir: &Path,
+    project: &str,
+    server: &dyn Server,
+    running: &dyn Fn() -> bool,
+) -> Result<BTreeMap<String, String>, String> {
+    crate::project_channels::refresh(dir, project, server, running)?;
+    channels::on_server(dir, project).map_err(|e| e.to_string())
 }
 
 fn refused(code: &str) -> String {
@@ -425,6 +578,7 @@ fn refused(code: &str) -> String {
         "viewer" => "Viewers can't write in this project.".into(),
         "no_channel" => "Its channel isn't on the project server.".into(),
         "id_used" => "Someone else's message has its id.".into(),
+        "agent_not_in_channel" => "The agent it's for isn't in that channel any more.".into(),
         _ => format!("The project server refused it ({code})."),
     }
 }
@@ -450,14 +604,31 @@ fn read_new(
             .filter_map(|e| match e {
                 Event::Sent { id, .. } if from_server(id) => Some(id[FROM_SERVER.len()..].into()),
                 Event::Sent { id, author, .. } if author.role == Role::Host => Some(id.clone()),
+                Event::Posted { id, .. } | Event::Steered { id, .. } => Some(id.clone()),
                 Event::Reply { file, .. } if file.starts_with(FILE) => {
                     Some(file[FILE.len()..].to_string())
                 }
-                Event::Reply { id, file, seq, .. } => Some(reply_id(id, file, *seq)),
+                Event::Reply { id, file, seq, .. } => Some(reply_id(&place.secret, id, file, *seq)),
                 _ => None,
             })
             .collect();
-        let view = channels::view(dir, project).map_err(|e| e.to_string())?;
+        // Someone taken out of the project leaves its channels too, and only `member` says so.
+        let changed = |ev: &Value| {
+            matches!(
+                ev["kind"].as_str(),
+                Some("channel" | "channel_left" | "member")
+            )
+        };
+        if (page["events"].as_array().into_iter().flatten()).any(changed) {
+            match crate::project_channels::refresh(dir, project, server, running) {
+                Err(_) if !running() => break,
+                done => done?,
+            }
+        }
+        let there = channels::on_server(dir, project).map_err(|e| e.to_string())?;
+        let mut placed = channels::view(dir, project)
+            .map_err(|e| e.to_string())?
+            .placed;
         let mut new = Vec::new();
         for ev in page["events"].as_array().into_iter().flatten() {
             if ev["kind"] != "message" {
@@ -467,11 +638,16 @@ fn read_new(
             if id.is_empty() || !known.insert(id.clone()) {
                 continue;
             }
-            let channel = ev["ref"].as_str().unwrap_or(channels::GENERAL);
-            if channel != channels::GENERAL && !view.channels.iter().any(|c| c.id == channel) {
-                place.not_shown.push(id);
-                continue;
-            }
+            let channel = match ev["ref"].as_str().unwrap_or(channels::GENERAL) {
+                channels::GENERAL => channels::GENERAL,
+                said_in => match there.iter().find(|(_, id)| *id == said_in) {
+                    Some((here, _)) => here,
+                    None => {
+                        place.not_shown.push(id);
+                        continue;
+                    }
+                },
+            };
             let by = ev["by"].as_str().unwrap_or_default();
             if by.is_empty() {
                 continue;
@@ -483,10 +659,24 @@ fn read_new(
             if let Some(member) = ev["data"]["to"]["member"].as_str() {
                 place.asked_of.insert(id.clone(), member.to_string());
             }
-            let e = incoming(project, ev, &id, by, names, &place.asked_of, &events, &new);
+            let e = {
+                let with = |m: &str| placed.get(m).map_or(channels::GENERAL, |c| c) == channel;
+                incoming(
+                    project,
+                    ev,
+                    &id,
+                    by,
+                    names,
+                    &place.asked_of,
+                    &with,
+                    &events,
+                    &new,
+                )
+            };
             if channel != channels::GENERAL {
                 let message = channels::message_of(&e).unwrap_or_default().to_string();
                 channels::place(dir, project, &message, channel).map_err(|e| e.to_string())?;
+                placed.insert(message, channel.to_string());
             }
             new.push(e);
         }
@@ -510,7 +700,8 @@ const FILE: &str = "server:";
 /// A message read from the server as the thread shows it. An agent's answer to the message it was
 /// asked goes under that message, as the web app shows it, when whoever wrote it owns that agent:
 /// the host for a message from this Mac, the member a request went to for one from the server.
-/// Anything else is its writer's own, under their name.
+/// Anything else is its writer's own, under their name, and so is an answer said in another channel
+/// than the message (`in_its_channel` says which aren't): each stays where its own readers are.
 #[allow(clippy::too_many_arguments)]
 fn incoming(
     project: &str,
@@ -519,6 +710,7 @@ fn incoming(
     by: &str,
     names: &Members,
     asked_of: &BTreeMap<String, String>,
+    in_its_channel: &dyn Fn(&str) -> bool,
     thread: &[Event],
     new: &[Event],
 ) -> Event {
@@ -539,7 +731,9 @@ fn incoming(
             true => asked_of.get(re).is_some_and(|m| m == by),
             false => names.host == by,
         };
-        if let Some((message, _)) = asked.filter(|(m, who)| who == agent && owns(m)) {
+        if let Some((message, _)) =
+            asked.filter(|(m, who)| who == agent && owns(m) && in_its_channel(m))
+        {
             return Event::Reply {
                 id: message,
                 at,
@@ -618,7 +812,8 @@ fn members(server: &dyn Server) -> Result<Members, String> {
 }
 
 /// One pass over every moved project this Mac hosts. One project that can't be brought up to date
-/// doesn't hold up the others.
+/// doesn't hold up the others. `changed` is told each project whose channels, or the channel a
+/// message is in, aren't as they were.
 pub(crate) fn tick_with(
     dir: &Path,
     threads: &Threads,
@@ -626,6 +821,7 @@ pub(crate) fn tick_with(
     hosts: &dyn Fn(&str) -> bool,
     running: &dyn Fn() -> bool,
     server: crate::bd_mirror::ServerOf,
+    changed: &dyn Fn(&str),
 ) {
     for project in projects {
         if !running() {
@@ -634,10 +830,14 @@ pub(crate) fn tick_with(
         if !hosts(&project.id) || !crate::bd_mirror::kept_here(project) {
             continue;
         }
+        let before = channels::view(dir, &project.id).ok();
         let done =
             server(&project.id).and_then(|s| sync(dir, threads, &project.id, s.as_ref(), running));
         if let Err(e) = done {
             crate::applog::write(&format!("chat of {} on its server: {e}", project.name));
+        }
+        if channels::view(dir, &project.id).ok() != before {
+            changed(&project.id);
         }
     }
 }
@@ -647,6 +847,7 @@ pub(crate) fn tick(
     threads: &Threads,
     hosts: &dyn Fn(&str) -> bool,
     running: &dyn Fn() -> bool,
+    changed: &dyn Fn(&str),
 ) -> crate::bridge::Result<()> {
     let dir = bridge.store().dir();
     let projects = bridge.store().load_projects()?.unwrap_or_default();
@@ -657,9 +858,10 @@ pub(crate) fn tick(
         hosts,
         running,
         &crate::bd_mirror::server_of(dir),
+        changed,
     );
     Ok(())
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

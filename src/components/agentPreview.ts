@@ -7,6 +7,7 @@ import { call, render } from "../app";
 import { SOON } from "../renderSoon";
 import { h } from "../dom";
 import { statusLine } from "../previewLogic";
+import { startPoll, stopPoll } from "./previewPoll";
 
 export const PREVIEW_MS = 2500;
 
@@ -17,7 +18,6 @@ const peeking = new Set<string>();
 const askedAt = new Map<string, number>();
 /** project + cook → peeks failed in a row. */
 const failures = new Map<string, number>();
-let timer = 0;
 
 /** At most this many peeks at once: each is a process, or an ssh round trip for another Mac. */
 export const MAX_PEEKS = 4;
@@ -42,15 +42,14 @@ export function agentPreview(project: string, cook: string): HTMLElement {
   // Spans: the preview sits inside the row's live-view button.
   const el = h("span", { class: "preview", "data-project": project, "data-cook": cook, "aria-hidden": "true" });
   paint(el, previewOf(project, cook));
-  if (!timer) timer = window.setInterval(() => void pollPreviews(), PREVIEW_MS);
+  startPoll(() => void pollPreviews(), PREVIEW_MS);
   return el;
 }
 
-/** Stops the poll now, instead of at its next tick; the next row drawn starts it again. Code
- * that drops the page (a test's DOM teardown) calls this, since a tick after that finds no page. */
+/** Stops the poll now, instead of at its next tick; the next row drawn starts it again. The
+ * shared test setup (src/vitestSetup.ts) stops it after every test, before the DOM goes. */
 export function stopPreviews() {
-  window.clearInterval(timer);
-  timer = 0;
+  stopPoll();
 }
 
 function paint(el: HTMLElement, lines: string[]) {

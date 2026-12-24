@@ -84,6 +84,10 @@ pub struct Item {
     /// on each answer from [`RoomAdder`]; the Library's own files never hold it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) lead_edit: bool,
+    /// The task or epic it was added on, by its tracker id: the card shows it, and the Library
+    /// labels it with that card. None for an item added in the Library or the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
 }
 
 /// The member who added a Library item over a room.
@@ -112,6 +116,7 @@ impl Item {
             titled: false,
             room_adder: None,
             lead_edit: false,
+            card: None,
         }
     }
 
@@ -170,6 +175,9 @@ pub struct NewItem {
     /// The person typed `title`. A file's name is shown to agents whatever is sent here.
     #[serde(default)]
     pub titled: bool,
+    /// The task or epic card it is added on ([`Item::card`]).
+    #[serde(default)]
+    pub card: Option<String>,
 }
 
 /// A change to an item: a new title, and for a text item new words.
@@ -472,6 +480,11 @@ impl Library {
             .ok_or_else(|| invalid("Say what kind of item this is."))?;
         let mut item = Item::new(kind, &new.title, by, now, room_adder.is_some());
         item.room_adder = room_adder;
+        item.card = match new.card.as_deref() {
+            None => None,
+            Some(card) if is_card_id(card) => Some(card.to_string()),
+            Some(_) => return Err(invalid("That task or epic can't be named.")),
+        };
         item.titled = kind != Kind::File && new.titled && !new.title.trim().is_empty();
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -1281,6 +1294,60 @@ pub fn forget_project(store: &Path, project: &str) -> io::Result<()> {
     }
 }
 
+/// Whether project `project`'s Library holds anything, so deleting it unasked could lose the
+/// only copy of what someone put there.
+pub fn held(store: &Path, project: &str) -> io::Result<bool> {
+    let lib = Library::of(store, project)?;
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lib.holds_anything()
+}
+
+/// Deletes project `project`'s Library only while it holds nothing ([`held`]). True when no
+/// Library is left.
+pub fn forget_if_empty(store: &Path, project: &str) -> io::Result<bool> {
+    let lib = Library::of(store, project)?;
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if lib.holds_anything()? {
+        return Ok(false);
+    }
+    match fs::remove_dir_all(&lib.dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(true),
+    }
+}
+
+impl Library {
+    /// Empty only while its folder has nothing but an index of no items (none removed or edited
+    /// that Undo could bring back), its change log and an empty `files/`: anything else in it, or
+    /// an index that can't be read, counts as held.
+    fn holds_anything(&self) -> io::Result<bool> {
+        let entries = match fs::read_dir(&self.dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let held = match entry.file_name().to_str() {
+                Some("items.json") => {
+                    let index = self.read()?;
+                    !(index.items.is_empty()
+                        && index.removed.is_empty()
+                        && index.replaced.is_empty())
+                }
+                Some("changes.jsonl") => false,
+                Some("files") if entry.file_type()?.is_dir() => {
+                    fs::read_dir(entry.path())?.next().is_some()
+                }
+                _ => true,
+            };
+            if held {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 fn not_found(item: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
@@ -1314,6 +1381,16 @@ fn first_line(s: &str) -> &str {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("")
+}
+
+/// A tracker id as a card names it (`yoke-qgycs.2`): short, and only letters, digits, `-`, `.`
+/// and `_`, starting with a letter or digit, so it is only ever shown as a label.
+fn is_card_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
 }
 
 fn is_web_address(url: &str) -> bool {
@@ -1938,6 +2015,44 @@ mod tests {
         fs::remove_file(pic).unwrap();
         let e = l.add_attachment(&events, "m1", pic, "AD", 7).unwrap_err();
         assert_eq!(e.to_string(), "That file isn't on this Mac any more.");
+    }
+
+    #[test]
+    fn an_item_added_on_a_card_keeps_its_card_and_a_bad_one_is_refused() {
+        let (dir, l) = lib();
+        let on = |card: &str| {
+            l.add(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "plan.png".into(),
+                    mime: "image/png".into(),
+                    data: Some(b64(b"png")),
+                    card: Some(card.into()),
+                    ..Default::default()
+                },
+                "AD",
+                1,
+            )
+        };
+        let item = on("yoke-qgycs.2").unwrap();
+        assert_eq!(item.card.as_deref(), Some("yoke-qgycs.2"));
+        // It is read back with its card, as the Library and the card list it.
+        assert_eq!(l.list().unwrap()[0].card.as_deref(), Some("yoke-qgycs.2"));
+        for bad in ["", "../x", "a/b", "-x", "x y", &"a".repeat(65)] {
+            let e = on(bad).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                "That task or epic can't be named.",
+                "{bad:?}"
+            );
+        }
+        // Nothing is written for a refused one.
+        assert_eq!(l.list().unwrap().len(), 1);
+        // One added elsewhere has no card, and none is written.
+        let plain = add_text(&l, "notes", "words");
+        assert_eq!(plain.card, None);
+        let raw = fs::read_to_string(dir.path().join("library/01PROJECT/items.json")).unwrap();
+        assert_eq!(raw.matches("\"card\"").count(), 1);
     }
 
     fn bo() -> RoomAdder {
@@ -3195,5 +3310,56 @@ mod tests {
         add(30 + KEEP_REMOVED_MS);
         assert!(!path.exists());
         assert!(l.restore(&first.id, "Ana", 30 + KEEP_REMOVED_MS).is_err());
+    }
+
+    #[test]
+    fn only_an_empty_library_is_forgotten_unasked() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        let lib = |id: &str| store.join("library").join(id);
+        // None at all, or one with nothing in it.
+        assert!(!held(store, "01NONE").unwrap());
+        assert!(forget_if_empty(store, "01NONE").unwrap());
+        std::fs::create_dir_all(lib("01EMPTY").join("files")).unwrap();
+        std::fs::write(lib("01EMPTY").join("items.json"), r#"{"items":[]}"#).unwrap();
+        std::fs::write(lib("01EMPTY").join("changes.jsonl"), "{}\n").unwrap();
+        assert!(!held(store, "01EMPTY").unwrap());
+        // Anything else is held, and kept as it was.
+        type Fill<'a> = &'a dyn Fn(&Path);
+        let cases: [(&str, Fill); 4] = [
+            ("01FILE", &|d| {
+                std::fs::write(d.join("files/a.txt"), "x").unwrap()
+            }),
+            ("01OTHER", &|d| {
+                std::fs::write(d.join("notes.md"), "x").unwrap()
+            }),
+            ("01EDITED", &|d| {
+                std::fs::write(
+                    d.join("items.json"),
+                    r#"{"items":[],"replaced":[{"item":"lib-1","file":"old.txt","at":1}]}"#,
+                )
+                .unwrap()
+            }),
+            ("01LINK", &|d| {
+                std::fs::remove_dir(d.join("files")).unwrap();
+                std::os::unix::fs::symlink(d.join("elsewhere"), d.join("files")).unwrap()
+            }),
+        ];
+        for (id, fill) in cases {
+            std::fs::create_dir_all(lib(id).join("files")).unwrap();
+            std::fs::write(lib(id).join("items.json"), r#"{"items":[]}"#).unwrap();
+            fill(&lib(id));
+            assert!(held(store, id).unwrap(), "{id}");
+            assert!(!forget_if_empty(store, id).unwrap(), "{id}");
+            assert!(lib(id).join("items.json").exists(), "{id}");
+        }
+        std::fs::write(lib("01FILE").join("items.json"), "{").unwrap();
+        assert!(forget_if_empty(store, "01FILE").is_err());
+        assert!(lib("01FILE").join("files/a.txt").exists());
+        // Only its own folder goes.
+        assert!(forget_if_empty(store, "01EMPTY").unwrap());
+        assert!(!lib("01EMPTY").exists());
+        assert!(lib("01OTHER").join("notes.md").exists());
+        assert!(held(store, "../library").is_err());
     }
 }

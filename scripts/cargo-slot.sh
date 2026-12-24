@@ -11,7 +11,11 @@
 # Afterwards it notes when the machine's load passed its core count, since a timing test that
 # failed may only have been slow. Like slot.sh it never blocks for good, and its exit status is
 # cargo's. A new checkout's first build starts from the third-party crates another checkout compiled
-# (scripts/cargo-warm.py).
+# (scripts/cargo-warm.py). After a build, a build folder over its size limit loses the object files
+# of builds since replaced (scripts/cargo-prune.py).
+#
+# `test` runs without the person's global git config, so the repos the tests make don't run their hooks;
+# set GIT_CONFIG_GLOBAL to give it one.
 #
 # Settings:
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)
@@ -28,6 +32,8 @@
 #                        1% of that disk, whichever is more; 0 turns it off), checked before the
 #                        slot wait and again once the slot is held. A Rust build needs several
 #                        GiB, and one that runs out fails late with 'No space left on device'.
+#   YOKE_CARGO_MAX_GIB   the most the build folder's debug/ may hold before replaced objects are removed
+#                        (default 60; 0 turns it off)
 #   YOKE_CARGO, YOKE_CARGO_LOAD, YOKE_CARGO_FREE_KIB, YOKE_CARGO_SIZE_KIB  the cargo to run, a load,
 #                        and the free and total KiB to report, for tests
 # Works with macOS's bash 3.2.
@@ -96,9 +102,16 @@ if [ "${1:-}" = --holding-slot ]; then
   case "${1:-}" in
     build|check|clippy|test) warmed=$(python3 "$here/cargo-warm.py" fill "$cargo") ;;
   esac
+  sub="${1:-}"; case "$sub" in +*) sub="${2:-}" ;; esac
+  # The tests make throwaway git repos, and a global core.hooksPath would run this person's own
+  # commit hooks in each one. A repo's own settings still apply.
+  case "$sub" in test|t) export GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:-/dev/null}" ;; esac
   "$cargo" "$@"
   status=$?
   [ -z "$warmed" ] || python3 "$here/cargo-warm.py" save "$warmed"
+  case "$sub" in
+    build|b|check|c|clippy|test|t|run|r|bench) python3 "$here/cargo-prune.py" "$cargo" "$@" ;;
+  esac
   exit "$status"
 fi
 

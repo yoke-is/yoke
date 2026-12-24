@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, closedOnItsOwn, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
+import { answerFailed, closedOnItsOwn, pressedTooLate, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -141,13 +141,13 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
     const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
     bump(p.id);
     if (r === "pressed") prompts.answered.set(ask.id, { at: Date.now(), project: p.id, agent: ask.agent });
-    if (r === "gone") prompts.note.set(p.id, "That question was already answered or changed, so nothing was pressed.");
+    if (r === "gone") prompts.note.set(p.id, pressedTooLate(shownName(p, ask.agent)));
     const left = (prompts.open.get(p.id) ?? []).filter((x) => x.id !== ask.id);
     if (left.length) prompts.open.set(p.id, left);
     else prompts.open.delete(p.id);
   } catch (e) {
     const err = e as { kind?: string; message?: string };
-    prompts.note.set(p.id, answerFailed(err?.kind, err?.message ?? String(e)));
+    prompts.note.set(p.id, answerFailed(err?.kind, err?.message ?? String(e), shownName(p, ask.agent)));
   } finally {
     prompts.sending.delete(ask.id);
     render();

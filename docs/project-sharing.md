@@ -46,7 +46,7 @@ The other route is a dev build beside the installed app, in the same user (see [
 - A dev build has no Clerk settings built in by default, so it can't sign in or join until `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID` are set when it starts (or written to `clerk.json`, as the README says).
 - Paste the original invite link into the dev build's Join with a link field. Don't click it in the browser: `yoke://` links open the installed app, which is signed in as the host and can't join its own project.
 - The browser still holds the host's Clerk session. On the sign-in page pick Use a different account, or sign in from a Private window.
-- Each instance has its own Stop and its own `stopped.json`: the invited person's Stop halts only their own connection. Use the Stop button in the window you mean, since the two compete for ⌃⌥⌘.
+- Each instance has its own Stop and its own `stopped.json`: the invited person's Stop halts only their own connection. Press ⌘. in the window you mean, since the two compete for ⌃⌥⌘.
 
 ### Without the app
 

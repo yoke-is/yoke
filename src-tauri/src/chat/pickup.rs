@@ -29,6 +29,8 @@ pub(super) struct Looks {
     /// When Stop was last seen on. Agents take nothing up under it, so no wait counts from before.
     stopped: u64,
     waits: HashMap<String, Wait>,
+    /// Kept waiting messages whose ticket was seen over, and since when.
+    over: HashMap<String, u64>,
 }
 
 #[derive(Default)]
@@ -249,6 +251,57 @@ impl Record {
     }
 }
 
+/// What `project`'s swarm says of `ticket`.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Holding {
+    /// The agent holding it has it now: queued, being delivered, or delivered or completed (taken
+    /// up, answered or not).
+    Has,
+    /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
+    Failed,
+    /// Anything else: interrupted, paused, held, gone, its agent left, or the swarm can't be read
+    /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
+    Unknown,
+}
+
+pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -> Holding {
+    let record = match record(bridge, project, vec![ticket.to_string()]) {
+        Ok(record) => record,
+        Err(e) => {
+            eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
+            return Holding::Unknown;
+        }
+    };
+    let pickup = record.pickup(ticket);
+    if held(&pickup) {
+        return Holding::Has;
+    }
+    let failed = record.tickets.iter().any(|t| {
+        t.id == ticket
+            && t.status == "failed"
+            && (record.agents.iter()).any(|v| {
+                v.agent.name == t.cook && v.agent.blocked.is_none() && v.agent.paused.is_none()
+            })
+    });
+    if failed {
+        Holding::Failed
+    } else {
+        Holding::Unknown
+    }
+}
+
+fn held(pickup: &Pickup) -> bool {
+    match pickup {
+        Pickup::Taken | Pickup::Behind => true,
+        Pickup::Stuck { over: true, .. }
+        | Pickup::Stuck {
+            why: Why::Unclear | Why::Left | Why::Disconnected,
+            ..
+        } => false,
+        Pickup::Stuck { .. } => true,
+    }
+}
+
 /// Asks `project`'s Mac about `messages`, which all went to its swarm or all to its sessions.
 fn look_up(
     bridge: &KitchenBridge,
@@ -335,7 +388,11 @@ impl Threads {
                 self.dispatch_confirmed(&m.id).then(String::new)
             } else {
                 // Without a ticket (sent before Yoke kept them) there is nothing to look up.
-                m.ticket.take().or_else(|| self.dispatch_ticket(&m.id))
+                // One that joined a person's queued message is answered in that ticket, or in its
+                // own once it went again.
+                crate::waiting::ticket_of(bridge.store().dir(), &m.id)
+                    .or_else(|| m.ticket.take())
+                    .or_else(|| self.dispatch_ticket(&m.id))
             };
             let Some(mut ticket) = ticket else {
                 continue;
@@ -411,6 +468,123 @@ impl Threads {
             }
         }
         Ok(())
+    }
+
+    /// [`crate::waiting`]: forgets a message that joined a person's queued one once it is answered
+    /// or cancelled, and sends it again as a ticket of its own once the ticket it joined is over
+    /// without an answer to it, so a turn cut short or a restart never loses it. Nothing goes
+    /// while everything is stopped: kept messages stay kept until Resume.
+    pub(super) fn settle_waiting(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        unanswered: &HashSet<String>,
+        now: u64,
+    ) {
+        use crate::waiting::{self, Next};
+        let dir = bridge.store().dir();
+        let kept = waiting::in_thread(dir, thread);
+        if kept.is_empty() || crate::remote_recovery::running(bridge).is_err() {
+            return;
+        }
+        let looks = {
+            let mut all = self.looks.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(all.entry(thread.to_string()).or_default())
+        };
+        let mut looks = match looks.try_lock() {
+            Ok(looks) => looks,
+            Err(TryLockError::WouldBlock) => return,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        let Ok(answered) = self.open_index(thread, |index| {
+            kept.iter()
+                .map(|e| index.answered.contains(&e.id))
+                .collect::<Vec<_>>()
+        }) else {
+            return;
+        };
+        // Messages that joined one ticket share one read of it.
+        let mut statuses: HashMap<(String, String), Option<String>> = HashMap::new();
+        let note = |e: &waiting::Entry, what: &str| {
+            crate::report::record(&format!("waiting message {}: {what}", e.id));
+        };
+        for (e, answered) in kept.iter().zip(answered) {
+            // Its project was removed from Yoke, or its Mac didn't answer this poll.
+            let Ok(project) = bridge.store().get_project(&e.project) else {
+                let _ = waiting::forget(dir, &e.id);
+                continue;
+            };
+            let Ok(k) = bridge.kitchen_of(&project) else {
+                continue;
+            };
+            if unanswered.contains(&e.project) {
+                continue;
+            }
+            let live = if answered {
+                false
+            } else {
+                let key = (e.project.clone(), e.ticket.clone());
+                let status = match statuses.get(&key) {
+                    Some(status) => status.clone(),
+                    None => match bridge.ticket_status(&k, &e.ticket) {
+                        Ok(status) => statuses.entry(key).or_insert(status).clone(),
+                        Err(_) => continue,
+                    },
+                };
+                !waiting::is_over(status.as_deref())
+            };
+            let over_for = if live {
+                looks.over.remove(&e.id);
+                0
+            } else {
+                now.saturating_sub(*looks.over.entry(e.id.clone()).or_insert(now))
+            };
+            match waiting::next(e, answered, live, over_for) {
+                Next::Wait => continue,
+                Next::Done => {
+                    if let Err(err) = bridge.delete_waiting(&k, e) {
+                        note(e, &format!("its answered file stays: {err}"));
+                        continue;
+                    }
+                    let _ = waiting::forget(dir, &e.id);
+                }
+                Next::Release => {
+                    let _ = waiting::forget(dir, &e.id);
+                }
+                Next::Resend => {
+                    // Its file goes first, so the agent never has two copies to answer.
+                    if let Err(err) = bridge.delete_waiting(&k, e) {
+                        note(
+                            e,
+                            &format!("not sent again, its file couldn't be removed: {err}"),
+                        );
+                        continue;
+                    }
+                    let ticket = match bridge.resend_waiting(&project, e) {
+                        Ok(ticket) => ticket,
+                        // Not queued: kept as it was, to go again at the next poll.
+                        Err(BridgeError::NotDelivered(err)) => {
+                            note(e, &format!("not sent again yet: {err}"));
+                            continue;
+                        }
+                        // It may have been queued, so it isn't sent a second time.
+                        Err(err) => {
+                            note(e, &format!("sent again, unconfirmed: {err}"));
+                            None
+                        }
+                    };
+                    let again = waiting::Entry {
+                        ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
+                        resent: true,
+                        ..e.clone()
+                    };
+                    if let Err(err) = waiting::keep(dir, again) {
+                        note(e, &format!("sent again, not kept: {err}"));
+                    }
+                }
+            }
+            looks.over.remove(&e.id);
+        }
     }
 
     /// Adds the note that message `m` isn't known to be picked up, for the person to act on.
@@ -580,7 +754,7 @@ pub(crate) fn phone_text(thread: &str, events: &[Event], note: &Event) -> Option
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::store::LOCAL;
@@ -589,16 +763,16 @@ mod tests {
 
     /// A thread whose project AP leads, in a swarm that answers `status` from a file the test
     /// rewrites. Like the real runtime, it refuses a read that names a ticket it doesn't have.
-    struct Swarm {
-        rig: Rig,
-        project: Project,
-        threads: Threads,
+    pub(crate) struct Swarm {
+        pub(crate) rig: Rig,
+        pub(crate) project: Project,
+        pub(crate) threads: Threads,
         /// When the first message was sent.
-        sent: u64,
+        pub(crate) sent: u64,
     }
 
     impl Swarm {
-        fn on(host: &str) -> Swarm {
+        pub(crate) fn on(host: &str) -> Swarm {
             let rig = Rig::new();
             let script = rig.dir.path().join("kitchen");
             let text = fs::read_to_string(&script).unwrap();
@@ -632,7 +806,11 @@ mod tests {
         }
 
         /// What `status` prints: each agent as (name, its fields), each ticket as (id, agent, status).
-        fn says(&self, agents: &[(&str, serde_json::Value)], tickets: &[(&str, &str, &str)]) {
+        pub(crate) fn says(
+            &self,
+            agents: &[(&str, serde_json::Value)],
+            tickets: &[(&str, &str, &str)],
+        ) {
             let agents: Vec<_> = agents
                 .iter()
                 .map(|(name, fields)| {
@@ -656,7 +834,7 @@ mod tests {
             fs::write(self.rig.dir.path().join("status.json"), status.to_string()).unwrap();
         }
 
-        fn unreadable(&self, yes: bool) {
+        pub(crate) fn unreadable(&self, yes: bool) {
             let path = self.rig.dir.path().join("status-fails");
             if yes {
                 fs::write(path, "supervisor did not answer").unwrap();
@@ -665,12 +843,12 @@ mod tests {
             }
         }
 
-        fn add(&self, event: Event) {
+        pub(crate) fn add(&self, event: Event) {
             self.threads.append(&self.project.id, &[event]).unwrap();
         }
 
         /// The person's message `id`, which the swarm holds as `ticket`.
-        fn message(&self, id: &str, ticket: &str) {
+        pub(crate) fn message(&self, id: &str, ticket: &str) {
             self.message_to(&self.project, id, ticket);
         }
 
@@ -790,7 +968,7 @@ mod tests {
         }
     }
 
-    fn idle() -> serde_json::Value {
+    pub(crate) fn idle() -> serde_json::Value {
         serde_json::json!({})
     }
     fn paused() -> serde_json::Value {
@@ -1731,6 +1909,177 @@ mod tests {
         assert_eq!(
             asked,
             [["status", "--kitchen", "k", "--full", "--tickets", "t2"]]
+        );
+    }
+
+    /// The person's messages "first" and "second" to the Concierge while the first is still queued as t1.
+    fn two_sent(s: &Swarm) -> crate::bridge::Sent {
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        let author = s.rig.bridge.host_author();
+        let first = s
+            .rig
+            .bridge
+            .send_to_sous_with(&s.project, "first", None, &author);
+        assert_eq!(first.unwrap().ticket_id().as_deref(), Some("t1"));
+        s.rig
+            .bridge
+            .send_ticket_with_id(&s.project, "sous", "second", None, &author, "m2")
+            .unwrap()
+    }
+
+    fn waiting_file(s: &Swarm) -> std::path::PathBuf {
+        let folder = s
+            .rig
+            .dir
+            .path()
+            .join(crate::waiting::folder(&s.project.id, "sous"));
+        let files: Vec<_> = fs::read_dir(&folder)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert!(files.len() <= 1, "{files:?}");
+        files.into_iter().next().unwrap_or(folder.join("none"))
+    }
+
+    fn tickets_sent(s: &Swarm) -> Vec<String> {
+        s.rig
+            .calls()
+            .into_iter()
+            .filter(|c| c[0] == "ticket")
+            .map(|c| c.last().unwrap().clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_persons_message_joins_their_queued_one_instead_of_queuing_behind_everything() {
+        let s = Swarm::on("box");
+        let second = two_sent(&s);
+        // It is answered in the first one's turn: one ticket, and a file that turn reads.
+        assert_eq!(second.ticket_id().as_deref(), Some("t1"));
+        let sent = tickets_sent(&s);
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0].contains(&format!("~/.yoke/waiting/{}/sous/", s.project.id)),
+            "{}",
+            sent[0]
+        );
+        let path = waiting_file(&s);
+        // Moved into place under its own name once whole.
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .ends_with("-m2.md"),
+            "{path:?}"
+        );
+        let file = fs::read_to_string(path).unwrap();
+        // Its own preamble, so its own reply file.
+        assert!(
+            file.contains("second") && file.contains("~/.yoke/replies/m2.md"),
+            "{file}"
+        );
+        // Once the first one's turn has started, the next goes as its own ticket.
+        s.says(&[("sous", idle())], &[("t1", "sous", "active")]);
+        let author = s.rig.bridge.host_author();
+        let third = s
+            .rig
+            .bridge
+            .send_ticket_with_id(&s.project, "sous", "third", None, &author, "m3")
+            .unwrap();
+        assert_eq!(tickets_sent(&s).len(), 2);
+        assert!(crate::waiting::ticket_of(s.rig.bridge.store().dir(), &third.message_id).is_none());
+    }
+
+    #[test]
+    fn a_joined_message_goes_again_on_its_own_when_its_turn_ended_without_it_even_after_a_restart()
+    {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
+        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        let now = now_ms();
+        let nobody = HashSet::new();
+        s.threads
+            .settle_waiting(&s.rig.bridge, &s.project.id, &nobody, now);
+        // A reply written as the turn ends gets its minute.
+        assert_eq!(tickets_sent(&s).len(), 1);
+        // Yoke restarts: only what's on disk is left.
+        let threads = Threads::new(s.rig.bridge.store().dir());
+        threads.settle_waiting(&s.rig.bridge, &s.project.id, &nobody, now);
+        threads.settle_waiting(&s.rig.bridge, &s.project.id, &nobody, now + MINUTE);
+        let sent = tickets_sent(&s);
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains("second") && sent[1].contains("~/.yoke/replies/m2.md"));
+        // Its file went first, so the agent can't answer it twice.
+        assert!(!waiting_file(&s).exists());
+        assert_eq!(
+            crate::waiting::ticket_of(s.rig.bridge.store().dir(), "m2").as_deref(),
+            Some("t2")
+        );
+        // Its own ticket is the pickup check's from here on, as any message's is.
+        s.says(&[("sous", idle())], &[("t2", "sous", "completed")]);
+        threads.settle_waiting(&s.rig.bridge, &s.project.id, &nobody, now + 2 * MINUTE);
+        threads.settle_waiting(&s.rig.bridge, &s.project.id, &nobody, now + 4 * MINUTE);
+        assert_eq!(tickets_sent(&s).len(), 2);
+        assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
+    }
+
+    #[test]
+    fn an_answered_joined_message_is_forgotten_and_its_file_deleted() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        s.add(Event::Reply {
+            id: "m2".into(),
+            at: s.sent + MINUTE,
+            file: "m2.md".into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: "Done".into(),
+        });
+        s.threads
+            .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
+        assert!(!waiting_file(&s).exists());
+        assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
+        assert_eq!(tickets_sent(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_joined_message_waits_for_a_paused_ticket_rather_than_going_beside_it() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        // Paused on a limit, it can still run and answer the file.
+        s.says(&[("sous", idle())], &[("t1", "sous", "paused")]);
+        let now = now_ms();
+        for at in [now, now + 2 * MINUTE] {
+            s.threads
+                .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+        }
+        assert_eq!(tickets_sent(&s).len(), 1);
+        assert!(waiting_file(&s).exists());
+    }
+
+    #[test]
+    fn nothing_goes_again_while_everything_is_stopped() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        fs::write(s.rig.bridge.store().dir().join(crate::stop::FILE), "").unwrap();
+        let now = now_ms();
+        for at in [now, now + 2 * MINUTE] {
+            s.threads
+                .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+        }
+        assert_eq!(tickets_sent(&s).len(), 1);
+        assert!(waiting_file(&s).exists());
+        assert_eq!(
+            crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).len(),
+            1
         );
     }
 }

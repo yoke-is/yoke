@@ -17,6 +17,8 @@ export interface Channel {
 export interface ChannelsView {
   channels: Channel[];
   placed: Record<string, string>;
+  /** The channels on the project's server, where a private one can't be opened to everyone again. */
+  on_server?: string[];
 }
 
 /** A project before its channels are read: General alone. */
@@ -36,7 +38,8 @@ export function readChannels(x: unknown): ChannelsView | null {
     }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
   const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
-  return { channels, placed };
+  const there = Array.isArray(v.on_server) ? v.on_server.filter((c): c is string => typeof c === "string") : [];
+  return { channels, placed, ...(there.length ? { on_server: there } : {}) };
 }
 
 /** The channel a message is in: the one it was sent in, or General. Something posted unasked, and
@@ -50,11 +53,6 @@ export function channelOf(t: { id: string; posted?: boolean }, view: ChannelsVie
 /** The messages `channel` shows, in thread order. */
 export function inChannel<T extends { id: string; posted?: boolean }>(turns: readonly T[], view: ChannelsView, channel: string): T[] {
   return turns.filter((t) => channelOf(t, view) === channel);
-}
-
-/** The channel to show: the one chosen, while the project still has it; else General. */
-export function shownChannel(view: ChannelsView, chosen: string | undefined): string {
-  return chosen && view.channels.some((c) => c.id === chosen) ? chosen : GENERAL;
 }
 
 /** How a message names a channel: `#` and its name as one word, "#Design-review". */

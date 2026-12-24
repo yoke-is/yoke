@@ -6,7 +6,7 @@ import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileIma
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
 import { isGuestIn, roleIn } from "../role";
 import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
@@ -14,8 +14,16 @@ import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
+import { withHelpAsk } from "./helpAsk";
+import { beadChip } from "./beadChip";
+import { beadLabel } from "../boardLogic";
+import { chat } from "../chat";
+
+/** A card's name as its pill shows it: task-… or epic-… once the Board knows which. */
+const cardName = (project: string) => (id: string) => beadLabel(id, chat.beadMarks.get(project)?.get(id)?.epic);
 
 const DENSITY_KEY = "yoke.library.view";
+const why = (e: unknown) => plainWords(call, e, { from: "the Library", failed: "something went wrong." });
 type Adder = "paste" | "url" | "record" | "memory-file";
 
 interface Shelf {
@@ -121,6 +129,8 @@ async function load(p: Project, quiet = false) {
   const was = { items: JSON.stringify(s.items), error: s.error };
   try {
     const items = await call<LibraryItem[]>("library_list", { id: p.id });
+    // Anything but a list is no list: other views (a card's Files) draw from what is kept here.
+    if (!Array.isArray(items)) throw { kind: "failed", message: "Yoke couldn't read the Library." };
     // A read that began earlier but came back later has an older list.
     if (turn > r.applied) {
       r.applied = turn;
@@ -133,8 +143,8 @@ async function load(p: Project, quiet = false) {
     // shown says nothing about it.
     if (turn > r.applied) {
       r.failed = true;
-      if (Array.isArray(s.items)) s.error = `${REFRESH_FAILED} ${(e as UiError).message}`;
-      else s.items = e as UiError;
+      if (Array.isArray(s.items)) s.error = `${REFRESH_FAILED} ${why(e)}`;
+      else s.items = { kind: (e as UiError).kind, message: why(e) };
     }
   }
   if (quiet && s.error === was.error && JSON.stringify(s.items) === was.items) return;
@@ -177,7 +187,7 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
     else void load(p);
     return added;
   } catch (e) {
-    s.error = `Couldn't add ${label}: ${(e as UiError).message}`;
+    s.error = `Couldn't add ${label}: ${why(e)}`;
     return null;
   } finally {
     s.saving.splice(s.saving.indexOf(label), 1);
@@ -215,7 +225,7 @@ async function makeMemories(p: Project, item: LibraryItem, justAdded = false) {
     s.found = { title: item.title, count };
   } catch (e) {
     const failure = justAdded ? `${added}Finding memories failed.` : `Couldn't find memories in ${item.title}.`;
-    s.error = `${failure} ${(e as UiError).message}`;
+    s.error = `${failure} ${why(e)}`;
     // Re-read the source version before the host confirms another attempt.
     void load(p);
   } finally {
@@ -241,7 +251,7 @@ async function remove(p: Project, item: LibraryItem) {
   // Stamped before the core's own clock starts, so Undo is never offered past the core's day.
   const at = Date.now();
   // The Remove button goes with its card: focus moves on rather than dropping to the page.
-  const shown = Array.isArray(s.items) ? matching(s.items, inputs(p).search.value).map((i) => i.id) : [];
+  const shown = Array.isArray(s.items) ? matching(s.items, inputs(p).search.value, cardName(p.id)).map((i) => i.id) : [];
   let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
@@ -256,7 +266,7 @@ async function remove(p: Project, item: LibraryItem) {
     s.downloaded = undefined;
     next = focusAfterRemove(shown, item.id);
   } catch (e) {
-    s.error = `Couldn't remove ${item.title}: ${(e as UiError).message}`;
+    s.error = `Couldn't remove ${item.title}: ${why(e)}`;
   }
   render();
   // Focus the person moved elsewhere while this ran stays where they put it.
@@ -276,7 +286,7 @@ async function openItem(p: Project, item: LibraryItem) {
     s.downloaded = undefined;
   } catch (e) {
     s.downloaded = undefined;
-    s.error = `Couldn't open ${item.title}: ${(e as UiError).message}`;
+    s.error = `Couldn't open ${item.title}: ${why(e)}`;
   }
   render();
 }
@@ -290,7 +300,7 @@ async function downloadItem(p: Project, item: LibraryItem) {
     s.copied = undefined;
   } catch (e) {
     s.downloaded = undefined;
-    s.error = `Couldn't download ${item.title}: ${(e as UiError).message}`;
+    s.error = `Couldn't download ${item.title}: ${why(e)}`;
   }
   render();
 }
@@ -316,9 +326,9 @@ function startEdit(p: Project, i: LibraryItem) {
       },
       (err) => {
         if (!readAnswers(s.editing, i.id, read)) return;
-        e.words = { failed: (err as UiError).message };
+        e.words = { failed: why(err) };
         s.editing = undefined;
-        s.error = `Couldn't read ${i.title} to edit it: ${(err as UiError).message}`;
+        s.error = `Couldn't read ${i.title} to edit it: ${why(err)}`;
         render();
       },
     );
@@ -362,7 +372,7 @@ async function saveEdit(p: Project, i: LibraryItem) {
     s.downloaded = undefined;
   } catch (err) {
     e.saving = false;
-    s.error = `Couldn't save ${i.title}: ${(err as UiError).message}`;
+    s.error = `Couldn't save ${i.title}: ${why(err)}`;
   }
   render();
 }
@@ -382,7 +392,7 @@ async function undoEdit(p: Project) {
     s.error = undefined;
   } catch (err) {
     s.edited ??= was;
-    s.error = `Couldn't undo the change to ${was.title}: ${(err as UiError).message}`;
+    s.error = `Couldn't undo the change to ${was.title}: ${why(err)}`;
   }
   render();
 }
@@ -418,7 +428,7 @@ async function undoRemove(p: Project) {
     await load(p);
   } catch (e) {
     s.removed = setAside(s.removed, item.id);
-    s.error = `Couldn't bring ${item.title} back: ${(e as UiError).message}`;
+    s.error = `Couldn't bring ${item.title} back: ${why(e)}`;
     render();
   }
 }
@@ -615,6 +625,11 @@ export function leaveLibrary() {
   discardTake();
 }
 
+function libraryViews(views: Node): HTMLElement {
+  const name = h("span", { class: "lib-muted" }, "View");
+  return withHelpAsk(h("div", { class: "lib-tools" }, name, views), name, "the Library's views");
+}
+
 function adderBar(p: Project, s: Shelf): HTMLElement {
   const f = inputs(p);
   const toggle = (a: Adder) => () => {
@@ -628,7 +643,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
     b.setAttribute("aria-expanded", String(s.adder === a));
     return b;
   };
-  return h(
+  const adders = h(
     "div",
     { class: "lib-adders", role: "group", "aria-label": "Add to the Library" },
     button([icon(Upload), "Upload files"], () => f.file.click(), "lib-add"),
@@ -638,6 +653,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
     memoryAllowed(p) ? tab("memory-file", MemoryIcon, "Find memories in a file") : null,
     f.file,
   );
+  return withHelpAsk(adders, adders, "adding to the Library");
 }
 
 function adderPanel(p: Project, s: Shelf): HTMLElement | null {
@@ -680,7 +696,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
         h("audio", { controls: "", src: done.url, class: "lib-take" }),
         h("span", { class: "lib-muted" }, clock(done.length)),
         button("Save to Library", () => void saveTake(p), "lib-btn primary"),
-        button("Discard", () => (discardTake(), render()), "lib-btn"),
+        button("Discard", () => (discardTake(), render()), "lib-btn danger"),
       );
     }
     if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
@@ -723,7 +739,9 @@ function openLink(url: string) {
 
 function meta(p: Project, i: LibraryItem): HTMLElement {
   const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), i.added_by, when(i.added_at)].filter(Boolean);
-  return h("span", { class: "lib-meta" }, bits.join(" · "), memoryAction(p, i));
+  // Added on a task or epic: its pill names the card and opens it.
+  const card = i.card ? h("span", { class: "lib-card" }, beadChip(i.card, p.id)) : null;
+  return h("span", { class: "lib-meta" }, bits.join(" · "), card, memoryAction(p, i));
 }
 
 /** How many lists the project had read when an item was first missing from one, by project/id. */
@@ -754,7 +772,7 @@ export function openLibraryItem(project: string, item: string) {
   // A search that hides the item would make the click look like it did nothing.
   const f = fields.get(project);
   const i = libraryItem(project, item);
-  if (f && i && typeof i !== "string" && !matching([i], f.search.value).length) f.search.value = "";
+  if (f && i && typeof i !== "string" && !matching([i], f.search.value, cardName(project)).length) f.search.value = "";
   setView("library");
 }
 
@@ -832,7 +850,7 @@ function readContent(p: Project, i: LibraryItem) {
     .then((c) => {
       contents.set(i.id, previewOf(i) === "text" ? new TextDecoder().decode(fromBase64(c.data)) : `data:${c.mime};base64,${c.data}`);
     })
-    .catch((e) => contents.set(i.id, { error: (e as UiError).message }))
+    .catch((e) => contents.set(i.id, { error: why(e) }))
     .finally(() => {
       previews.delete(i.id);
       render();
@@ -1046,7 +1064,7 @@ export function libraryView(p: Project): HTMLElement {
     views.append(b);
   }
   const all = Array.isArray(s.items) ? s.items : [];
-  const shown = matching(all, f.search.value);
+  const shown = matching(all, f.search.value, cardName(p.id));
   const may = rights(p);
   let body: HTMLElement;
   if (s.items === "loading") body = h("p", { class: "lib-note" }, "Loading the Library…");
@@ -1083,7 +1101,7 @@ export function libraryView(p: Project): HTMLElement {
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
     isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add && state.joined?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Owner nor the host added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.") : null,
     ...status,
-    h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
+    libraryViews(views),
     body,
   );
   main.addEventListener("dragover", (ev) => {

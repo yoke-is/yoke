@@ -106,6 +106,28 @@ it.each([{ status: 'sent' }, { status: 'failed', error: "app isn't an agent in t
   expect(wire.filter(f => f.type === 'send')).toHaveLength(2);
   g.stop();
 });
+it('tells the host it came on each connection once let in, sealed with the room key for the host alone', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const wire: any[] = [];
+  const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null, readyState: 1 } as unknown as WebSocket;
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm' }, { fetch, token: async () => 'test-access', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
+  await store.write('A', g.record); await g.connect(); socket.onopen!({} as Event);
+  const here = () => wire.filter(f => f.type === 'presence');
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: false, access: 'viewer' });
+  expect(here()).toHaveLength(0);
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'viewer' });
+  expect(here()).toHaveLength(1);
+  // The relay passes a guest's presence starting with this to the host alone.
+  expect(here()[0].body.startsWith('lib-here.')).toBe(true);
+  expect(open(key, 'guest', 'presence', room, here()[0].body).id).toBe('lib-here');
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'viewer' });
+  expect(here()).toHaveLength(2);
+  // Not on a socket still opening: the relay hasn't heard who it is yet.
+  (socket as any).readyState = 0;
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'viewer' });
+  expect(here()).toHaveLength(2);
+  g.stop();
+});
 it('reads a single-use invite that carries a one-time token in place of the room key', () => {
   const token = encode(new Uint8Array(32).fill(7));
   expect(parseLink(`${relay}/join/${room}#i=abc&w=${token}`, relay, [relay])).toEqual({ room, relay, key: '', secret: 'abc', key_token: token });
@@ -318,6 +340,52 @@ it('detects a silent socket at 60s and reconnects with backoff and token refresh
     await new Promise<void>(resolve => { const tick = () => refreshes.length > 2 ? resolve() : setImmediate(tick); tick(); });
     expect(refreshes).toEqual([false, false, true]);
   } finally { g.stop(); vi.useRealTimers(); }
+});
+
+it('reconnects at 60s of silence without waiting for the browser to finish closing the socket', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  const sockets: WebSocket[] = [];
+  // On a dead network close() waits for the relay's answer: Chrome reports the end a minute later.
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm', last_seq: 7 }, { fetch, token: async () => 'test', socket: () => {
+    const socket = { send: vi.fn(), close: vi.fn(), onclose: null } as unknown as WebSocket; sockets.push(socket); return socket;
+  }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now() });
+  const settled = (done: () => boolean) => new Promise<void>(resolve => { let left = 200; const tick = () => done() || !left-- ? resolve() : setImmediate(tick); tick(); });
+  try {
+    await store.write('A', g.record); await g.connect();
+    await vi.advanceTimersByTimeAsync(61000); await settled(() => sockets.length > 1);
+    expect(sockets).toHaveLength(2);
+    sockets[1].onopen!({} as Event);
+    expect(JSON.parse(vi.mocked(sockets[1].send).mock.calls[0][0] as string)).toEqual({ type: 'auth', token: 'test', since: 7 });
+    // What the given-up socket still says neither ends the new one nor counts as hearing from it.
+    sockets[0].onclose?.({ code: 1006, reason: '' } as CloseEvent); await vi.advanceTimersByTimeAsync(5000);
+    expect(sockets).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(45000);
+    sockets[0].onmessage!({ data: '{"type":"presence"}' } as MessageEvent);
+    await vi.advanceTimersByTimeAsync(14000); await settled(() => sockets.length > 2);
+    expect(sockets).toHaveLength(3);
+  } finally { g.stop(); vi.useRealTimers(); }
+});
+
+it('shows at once a host message that another tab stored first', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  await store.write('A', { room, relay, key: encode(key), name: 'A', member: 'm', admitted: true, access: 'collaborator' });
+  const shown: string[][] = [[], []];
+  const tabs = (await Promise.all([store.rooms('A'), store.rooms('A')])).map(([saved], i): GuestRoom => {
+    const tab: GuestRoom = new GuestRoom(store, 'A', saved, { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, stale: () => {}, now: () => 1000, changed: () => { shown[i] = Object.keys(tab.record.events ?? {}); } });
+    return tab;
+  });
+  const event = (id: string, seq: number) => ({ type: 'event', from: 'host-id', seq, body: seal(key, 'host', 'event', room, id, new TextEncoder().encode(JSON.stringify({ text: id }))) });
+  for (const tab of tabs) await tab.onFrame({ type: 'hello', host: 'host-id', member: 'm', admitted: true, access: 'collaborator' });
+  await tabs[0].onFrame(event('e1', 1));
+  await tabs[1].onFrame(event('e1', 1));
+  expect(shown).toEqual([['e1'], ['e1']]);
+  // The second tab reads the store for something else before the frame reaches it.
+  await tabs[0].onFrame(event('e2', 2));
+  await tabs[1].flush();
+  await tabs[1].onFrame(event('e2', 2));
+  expect(shown[1]).toEqual(['e1', 'e2']);
+  for (const tab of tabs) tab.stop();
 });
 
 for (const entry of links) it(`shared native parse vector: ${entry.link}`, () => {

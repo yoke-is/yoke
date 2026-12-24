@@ -9,6 +9,7 @@ import { button, focusKeyed, h } from "../dom";
 import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import type { Project } from "../logic";
 import { isGuestIn, viewerIn } from "../role";
+import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../settingsFront";
 import { waitingAsks } from "../thread";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { agentLogWorld, agentMessage } from "./chatView";
@@ -24,16 +25,18 @@ let openFor: string | null = null;
 let over: object | null = null;
 
 /** Whether the log has the right-hand column. A task opened after it, from one of its pills say,
- *  takes the column until it closes. */
+ *  takes the column until it closes, and so do a channel's settings. */
 export function agentChatLogOpen(project: string): boolean {
   const task = chatTaskRequest(project);
-  return openFor === project && (task === null || task === over);
+  return openFor === project && !settingsInFront(project) && (task === null || task === over);
 }
 
 /** Opens the log for `project`, leaving it open if it already is. */
 export function openAgentChatLog(project: string): void {
   if (agentChatLogOpen(project)) return;
   openFor = project;
+  putSettingsBehind(project);
+  hidePanels(project, "person");
   over = chatTaskRequest(project);
   render();
 }
@@ -48,6 +51,12 @@ export function agentChatLogButton(p: Project, label = AGENT_CHAT_LOG_TITLE, unr
   if (unread) b.append(h("span", { class: "unread-badge", "aria-hidden": "true" }, unread > 99 ? "99+" : String(unread)));
   return withContext(focusKeyed(b, `agent-log:${p.id}`), controlContext("Show what the agents in this project said to each other", p));
 }
+
+/** Closes the log without drawing, for a panel that takes the column in its place. */
+export function hideAgentChatLog(): void {
+  openFor = null;
+}
+onHide("log", (project) => { if (openFor === project) hideAgentChatLog(); });
 
 function closeAgentChatLog(): void {
   const project = openFor;

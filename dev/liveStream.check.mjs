@@ -45,6 +45,8 @@ try {
   await open({});
   await dialogOpen();
   await dialog.waitFor();
+  assert.equal(await visibility.inputValue(), 'members', 'A new stream is for project members');
+  await visibility.selectOption('anyone');
   assert.equal(await hide.isChecked(), true);
   assert.equal(await hide.isDisabled(), true, 'Hide is locked on for anyone with the link');
   await shot('live-stream-anyone-hide-locked.png');
@@ -117,6 +119,24 @@ try {
   await dialog.getByText(/^Opens a read-only view of the whole project, live\./).waitFor();
   assert.equal(await setLive.isVisible(), false);
   await shot('live-stream-set-live-done.png');
+
+  // The server ends the stream by itself after its 7 days: the bar says so, never Live, until dismissed.
+  await open({});
+  await dialogOpen();
+  await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
+  await bar.getByText('Live · 0 watching', { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.evaluate(async () => {
+    const { endStreamsByServer } = await import('/dev/mockStreams.ts');
+    endStreamsByServer('mock-stream-project', true);
+    window.dispatchEvent(new CustomEvent('yoke:live-streams', { detail: 'mock-stream-project' }));
+  });
+  await bar.getByText('The live stream ended', { exact: true }).waitFor();
+  await bar.getByText('It ran for its 7 days.', { exact: true }).waitFor();
+  assert.equal(await bar.getByText(/^Live/).count(), 0, 'an ended stream never reads as live');
+  await shot('live-stream-ended.png');
+  await bar.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await bar.waitFor({ state: 'hidden' });
 
   assert.deepEqual(errors, []);
   console.log(`live stream screenshots in ${output}`);

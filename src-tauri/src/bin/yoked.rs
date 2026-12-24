@@ -122,6 +122,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         confirm: Arc::new(yoked::confirm::Owner),
         new_key: yoked::key::NodeKey::replace,
         budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
+        talks: Mutex::default(),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
     // Held until the process ends: a second yoked leaves the socket and files to the first.

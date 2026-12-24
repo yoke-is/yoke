@@ -95,6 +95,13 @@ export interface ControllerOptions {
   send: (text: string) => void | Promise<void>;
   /** Whether Send may go with no words, because the message carries something else (an attachment). */
   canSendEmpty?: () => boolean;
+  /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
+   *  and neither Send, a pause nor a push to talk moves them until this is false. */
+  waits?: () => boolean;
+  /** Where words are being said: read as each utterance starts, and handed to `onWords` when its
+   *  words reach the draft, which can be after the person has gone elsewhere. */
+  place?: () => string | undefined;
+  onWords?: (place: string) => void;
   onChange?: (v: VoiceView) => void;
   /** Called when the draft changes from outside the text box (a partial, or a send); the
    *  composer replaces the box's text and puts the caret at the end. */
@@ -234,8 +241,8 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "thread">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "thread">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -246,7 +253,7 @@ export class VoiceController {
    *  it began and ended. Null whenever no hold is live. */
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
-  private heldTexts: { text: string; unchecked?: Unchecked }[] = [];
+  private heldTexts: { text: string; unchecked?: Unchecked; places: string[] }[] = [];
   /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
    *  succeeded), sending the draft as it stands then, as pressing Send would. */
   private sending = false;
@@ -303,6 +310,40 @@ export class VoiceController {
 
   view(): VoiceView {
     return this.s;
+  }
+
+  /** The words are about to be for somewhere else: a send asked for but not started, by a press, a
+   *  pause, a spoken "send it" or a push to talk, doesn't go there. The words stay in the draft. */
+  holdSend(): void {
+    // An utterance under way was said here too, and goes on elsewhere.
+    const here = this.o.place?.();
+    if (this.s.speaking && here !== undefined) this.said.at(-1)?.push(here);
+    this.sendQueued = false;
+    this.pttSendPending = false;
+    this.command = null;
+    if (this.s.draft.trim()) this.s.pauseWontSend = true;
+    this.timer = noteManualSend(this.timer);
+    this.updateCountdown();
+    this.changed();
+  }
+
+  /** Where each utterance not yet in the draft was said, oldest first: more than one place when
+   *  the person moved while speaking. */
+  private said: string[][] = [];
+  /** Where the latest one was said: words heard after its end are still its own. */
+  private lastSaid: string[] | null = null;
+  /** The mic opened and nothing has been said since. A session that Stop ended never says its last
+   *  utterance is over, and what the session before said comes before anything said in this one. */
+  private newSession = false;
+  private here(): string[] {
+    const place = this.o.place?.();
+    return place === undefined ? [] : [place];
+  }
+  private saidIn(): string[] {
+    return this.said[0] ?? this.lastSaid ?? this.here();
+  }
+  private placed(places = this.saidIn()): void {
+    for (const place of new Set(places)) this.o.onWords?.(place);
   }
 
   async init(): Promise<void> {
@@ -494,8 +535,10 @@ export class VoiceController {
   /** "It was me": the latest held words go into the draft, where they wait for Send; a
    *  countdown already running for the draft stops. */
   claimHeld(): void {
-    const text = this.heldTexts.pop()?.text;
-    if (text === undefined) return;
+    const held = this.heldTexts.pop();
+    if (!held) return;
+    const { text } = held;
+    this.placed(held.places);
     this.showHeld();
     this.log("held-claimed");
     this.s.draft = joinTranscript(this.s.draft, text);
@@ -690,6 +733,10 @@ export class VoiceController {
         this.s.speaking = e.speaking;
         this.log(e.speaking ? "speaking-on" : "speaking-off");
         if (e.speaking) {
+          if (this.newSession) this.said = [];
+          this.newSession = false;
+          this.lastSaid = this.here();
+          this.said.push(this.lastSaid);
           this.timer = noteSpeechResumed(this.timer);
           // Hold, don't cancel: only words (a partial) undo the command, not a cough.
           if (this.command) this.command.at = null;
@@ -708,10 +755,11 @@ export class VoiceController {
           const unchecked = e.voice.unchecked;
           if (unchecked) this.log("held-unchecked", { words: wordCount(e.text) });
           else this.log("held-not-you", { words: wordCount(e.text), score: Math.round(e.voice.score * 100) });
-          this.heldTexts.push({ text: e.text.trim(), ...(unchecked ? { unchecked } : {}) });
+          this.heldTexts.push({ text: e.text.trim(), ...(unchecked ? { unchecked } : {}), places: this.saidIn() });
           this.showHeld();
           break;
         }
+        this.placed();
         this.utteranceFrom ??= this.s.draft.length;
         this.command = null;
         this.s.draft = joinTranscript(this.s.draft, e.text);
@@ -724,6 +772,9 @@ export class VoiceController {
         this.log("speech-end", { words: wordCount(this.s.draft) });
         // A segment that decoded to nothing leaves no partial: drop its live words.
         this.s.interim = "";
+        // One cut at 8 s goes on from where the person is now.
+        if (this.said.length > 1 || !this.s.speaking) this.said.shift();
+        else this.said = [(this.lastSaid = this.here())];
         // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
         if (this.s.speaking) {
           this.log("arm-skipped-speaking");
@@ -753,6 +804,7 @@ export class VoiceController {
         this.log("final", { words: wordCount(e.text) });
         this.s.speaking = false;
         this.s.interim = "";
+        this.said = [];
         for (const w of this.finalWaiters.splice(0)) w();
         break;
       case "warning":
@@ -852,6 +904,7 @@ export class VoiceController {
           this.s.starting = true;
           this.changed();
           try {
+            this.newSession = true;
             await this.o.backend.start({ judge });
             this.judging = judge;
             this.s.listening = true;
@@ -951,6 +1004,14 @@ export class VoiceController {
     }
     const text = this.s.draft.trim();
     if (!text && !this.o.canSendEmpty?.()) return;
+    if (this.o.waits?.()) {
+      this.command = null;
+      this.s.pauseWontSend = true;
+      this.timer = noteManualSend(this.timer);
+      this.updateCountdown();
+      this.changed();
+      return;
+    }
     this.sending = true;
     const era = this.handOffs;
     this.s.draft = "";

@@ -40,12 +40,17 @@ pub fn socket_path(dir: &Path) -> PathBuf {
     dir.join(contract::CALL_SOCKET)
 }
 
-/// Listen on `dir/call.sock`, mode 0600, replacing a stale one.
+/// Listen on `dir/call.sock`, mode 0600, replacing a stale one. It is bound beside that path and
+/// renamed over it, so the path never goes missing: the app takes a missing socket to mean no node
+/// ever ran here, so it would stop warning that this one's agents may still be running, and could
+/// take up to a minute to send a waiting Stop again. The name beside it is no longer than the
+/// socket's own, since macOS caps a socket path's length.
 pub fn listen(dir: &Path) -> io::Result<UnixListener> {
-    let path = socket_path(dir);
-    let _ = std::fs::remove_file(&path);
-    let l = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let fresh = dir.join("call.new");
+    let _ = std::fs::remove_file(&fresh);
+    let l = UnixListener::bind(&fresh)?;
+    std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&fresh, socket_path(dir))?;
     Ok(l)
 }
 
@@ -406,6 +411,46 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    /// The app's follower reads a missing socket as no node ever having run here, and stops
+    /// looking for one to come back and take a waiting Stop.
+    #[test]
+    fn a_node_starting_again_never_leaves_its_socket_missing() {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Barrier;
+        let d = tempfile::tempdir().unwrap();
+        let old = listen(d.path()).unwrap();
+        let path = socket_path(d.path());
+        drop(old);
+        let (done, looking) = (AtomicBool::new(false), Barrier::new(2));
+        let (looks, missing) = std::thread::scope(|s| {
+            let watch = s.spawn(|| {
+                let (mut looks, mut missing) = (0, 0);
+                looking.wait();
+                while !done.load(Ordering::Relaxed) {
+                    looks += 1;
+                    missing += usize::from(!path.exists());
+                }
+                (looks, missing)
+            });
+            looking.wait();
+            // Unwrapped once the watch is told to end, or a failure here would leave it running.
+            let starts: Vec<_> = (0..500).map(|_| listen(d.path()).map(drop)).collect();
+            done.store(true, Ordering::Relaxed);
+            starts.into_iter().for_each(|s| s.unwrap());
+            watch.join().unwrap()
+        });
+        assert!(looks > 100, "the watch looked only {looks} times");
+        assert_eq!(missing, 0);
+        // The last one is what a client reaches, its mode set, with nothing left beside it.
+        let l = listen(d.path()).unwrap();
+        let now = std::fs::metadata(&path).unwrap();
+        assert_eq!(now.mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+        UnixStream::connect(&path).unwrap();
+        l.accept().unwrap();
     }
 
     #[test]

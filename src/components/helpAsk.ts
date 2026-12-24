@@ -17,6 +17,10 @@ export function withHelpAsk<E extends HTMLElement>(control: E, beside: HTMLEleme
   const ask = iconButton(HelpAskIcon, `Ask about ${what}`, () => {
     if (!askAbout(control)) toast("Open a project to ask its Concierge about this.");
   }, "help-ask");
+  // The parsed SVG keeps its source's line breaks as text, which would join the heading's name.
+  for (const node of [...ask.querySelectorAll("svg *"), ask.querySelector("svg")]) {
+    for (const child of [...node?.childNodes ?? []]) if (child.nodeType === Node.TEXT_NODE && !child.textContent?.trim()) child.remove();
+  }
   ask.hidden = !asksAbout();
   control.classList.add("help-ask-host");
   beside.append(ask);

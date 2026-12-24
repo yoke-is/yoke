@@ -15,8 +15,9 @@ vi.mock("../voice/composer", () => ({
   createVoiceComposer: (opts: { send: (text: string) => void | Promise<void> }) => (composerSend = opts.send, {
     el: document.createElement("div"),
     focus: () => {},
+    refresh: () => {},
     destroy: () => {},
-    controller: { noteRoomConversation: noted, release: async () => {} },
+    controller: { noteRoomConversation: noted, release: async () => {}, holdSend: () => {} },
   }),
 }));
 
@@ -27,12 +28,15 @@ describe("selection popover", () => {
   // A failed assertion mustn't leave fake timers for the next test.
   afterEach(() => { vi.useRealTimers(); });
 
-  it("tells the person when the selection contains redactions", async () => {
+  it("says nothing about screening secrets, with or without redactions", async () => {
     const { openPopover } = await import("./popover");
     app.state.projects = [p];
-    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 }, "[Selected in Yoke]\n[REDACTED SECRET]", () => {});
-    expect(pop.el.textContent).toContain("This selection contains [REDACTED SECRET] markers");
-    await pop.close();
+    for (const block of ["[Selected in Yoke]\nhello", "[Selected in Yoke]\n[REDACTED SECRET]"]) {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 }, block, () => {});
+      expect(pop.el.textContent).not.toMatch(/screened|may miss secrets|markers/);
+      expect(pop.el.querySelector('[role="status"]')).toBeNull();
+      await pop.close();
+    }
   });
 
   it("looks up what an answer names as its own project's", async () => {
@@ -174,6 +178,57 @@ describe("selection popover", () => {
       choose(p.id, "general");
       Object.assign(app.state, { view: undefined });
       app.call.mockImplementation(async () => null);
+    }
+  });
+
+  it("asks where to send when its channel goes, and sends nothing until the person chooses", async () => {
+    const { openPopover } = await import("./popover");
+    const { choose } = await import("../components/channelsPanel");
+    app.state.projects = [p];
+    const general = { id: "general", name: "General", at: 0 };
+    const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    try {
+      choose(p.id, "c1");
+      sent.mockClear();
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] secret", () => {});
+      await vi.waitFor(() => expect(composerSend).not.toBeNull());
+      Object.assign(app.state, { joined: joined([general]) });
+      await expect(composerSend!("What is this?")).rejects.toMatchObject({ message: "secret is gone, or you’re not in it any more." });
+      expect(sent).not.toHaveBeenCalled();
+      expect(pop.el.querySelector(".words-for-said")?.textContent).toContain("secret is gone");
+      pop.el.querySelector<HTMLButtonElement>('.words-for [data-to="general"]')!.click();
+      expect(pop.el.querySelector(".words-for")).toBeNull();
+      await composerSend!("What is this?");
+      expect(sent.mock.calls.map((c) => [c[1], c[6]])).toEqual([["What is this?", "general"]]);
+      await pop.close();
+    } finally {
+      choose(p.id, "general");
+      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
+    }
+  });
+
+  it("choosing another channel doesn't send the opening question there", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    const { choose } = await import("../components/channelsPanel");
+    app.state.projects = [p];
+    const general = { id: "general", name: "General", at: 0 };
+    const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    choose(p.id, "c1");
+    sent.mockClear();
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] our secret", () => {});
+      Object.assign(app.state, { joined: joined([general]) });
+      await vi.advanceTimersByTimeAsync(600);
+      pop.el.querySelector<HTMLButtonElement>('.words-for [data-to="general"]')!.click();
+      await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 4);
+      expect(sent).not.toHaveBeenCalled();
+      await pop.close();
+    } finally {
+      choose(p.id, "general");
+      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
     }
   });
 

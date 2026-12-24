@@ -52,6 +52,8 @@ function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLEl
     "section",
     { class: "agent-prompt", "aria-label": `${who} is waiting on you`, "data-ask": ask.id },
     h("h3", {}, `${who} is waiting on you`),
+    // Says the program on that agent's screen asks this, so it isn't read as a message to another agent.
+    h("p", { class: "source" }, ask.options?.length ? `Asked on ${who}'s terminal. Pick an answer here and Yoke presses it there.` : `Asked on ${who}'s terminal.`),
     about.length ? h("pre", { class: "about" }, about.join("\n")) : null,
     h("p", { class: "question" }, ask.question),
     ask.options?.length ? h(

@@ -489,7 +489,15 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
             b.store()
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
         }
-        (ActionKind::Added, _) => b.store().remove_project(&a.project)?,
+        (ActionKind::Added, _) => {
+            // Undo doesn't ask, so it deletes only an empty Library; Remove asks first.
+            if crate::project_forget::library_held(b, &a.project)? {
+                return Err(BridgeError::Invalid(
+                    "Its Library has items, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first.".into(),
+                ));
+            }
+            crate::project_forget::remove_unasked(b, &a.project)?
+        }
         (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer, _) => {
             return Err(BridgeError::Invalid("there's nothing to undo".into()))
         }
@@ -867,6 +875,45 @@ mod tests {
         let left = rig.bridge.store().load_projects().unwrap().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, "yoke");
+    }
+
+    #[test]
+    fn undoing_an_add_turns_its_memory_off_and_clears_what_remove_would() {
+        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed};
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        seed(&rig.bridge, &p.id, false);
+        seed(&rig.bridge, "yoke", true);
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        undo(&rig.bridge, &a.id).unwrap();
+        assert_forgotten(&rig.bridge, &p.id);
+        assert_kept(&rig.bridge, "yoke", true);
+        // Its preview sites are taken down as Remove's are: the request waits until it's done.
+        let pending = rig.bridge.store().pending_preview_cleanup().unwrap();
+        assert_eq!(
+            pending.get(&p.id).map(String::as_str),
+            Some(crate::relay::base().as_str()),
+            "{pending:?}"
+        );
+        assert!(!pending.contains_key("yoke"), "{pending:?}");
+    }
+
+    #[test]
+    fn undoing_an_add_whose_library_has_items_is_refused_and_changes_nothing() {
+        use crate::project_forget::tests::{assert_kept, seed};
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        seed(&rig.bridge, &p.id, true);
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        let e = undo(&rig.bridge, &a.id).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Its Library has items, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first."
+        );
+        assert!(rig.bridge.store().get_project(&p.id).is_ok());
+        assert_kept(&rig.bridge, &p.id, true);
+        // Still offered, for once the Library is emptied.
+        assert_eq!(last_undoable(&rig.bridge, &p.id).unwrap().unwrap().id, a.id);
     }
 }
 

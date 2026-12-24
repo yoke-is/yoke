@@ -18,7 +18,6 @@ try {
       new URL(route.request().url()).origin === mock.origin ? route.continue() : route.abort());
     const page = await context.newPage();
     page.setDefaultTimeout(8_000);
-    await page.addInitScript(() => localStorage.setItem('yoke.secret-share.visibility', 'members'));
     await page.goto(mock.href);
     await page.locator('html[data-mock-ready]').waitFor();
     await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);

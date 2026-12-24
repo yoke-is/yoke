@@ -1,7 +1,7 @@
 import { startsOnArrival, staySignedOut } from "./arrival";
 import { browserEnv, type WebAuthConfig } from "./auth";
-import { createWebClient, takeSignInInvite } from "./client";
-import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
+import { createWebClient, takeSignInInvite, takeSignInLink } from "./client";
+import { keepSharedItem, takeKeptSharedItem, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
 import { showCount } from "./attention";
 import "./shell.css";
@@ -36,6 +36,11 @@ function browserFile(args: Record<string, unknown>) {
 }
 
 async function bootWeb() {
+  // Taken before anything that can fail or be left waiting, so an abandoned sign-in leaves nothing
+  // for whoever uses this tab next.
+  const invite = takeSignInInvite(sessionStorage);
+  const link = takeSignInLink(sessionStorage);
+  const item = takeKeptSharedItem(sessionStorage);
   const response = await fetch("/web-config.json", { redirect: "error" });
   if (!response.ok) throw new Error("Web configuration unavailable");
   const { issuer, clientId, relay, trustedRelays } = await response.json() as Omit<WebAuthConfig, "redirect"> & { trustedRelays: string[] };
@@ -49,34 +54,46 @@ async function bootWeb() {
   };
   const client = await createWebClient({ issuer, clientId, relay, redirect: location.origin + callbackPath }, env, transport, trustedRelays, async message => window.confirm(message), undefined, callback ? null : initialInvite);
   let sharedItem = initialSharedItem;
-  const takePendingSharedItem = () => {
-    const pending = env.session.getItem(SHARED_ITEM_AFTER_SIGN_IN);
-    env.session.removeItem(SHARED_ITEM_AFTER_SIGN_IN);
-    return parseSharedItem(pending);
-  };
-  const arrival = { path, sharedItem: !!initialSharedItem, cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
+  const arrival = { path, cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
+  let finishing = false, declined = false;
   client.auth.onSignedOut((_sub, here) => {
     staySignedOut({ ...arrival, cookie: document.cookie }, here);
-    takePendingSharedItem();
-    location.replace("/");
+    takeKeptSharedItem(env.session);
+    // Declining an account switch ends the sign-in below before anything is on screen. Loading the
+    // page again would only lose the invite.
+    if (finishing && here) declined = true;
+    else location.replace("/");
   });
 
-  if (startsOnArrival(arrival)) {
+  // Only Back from the sign-in page is the same person returning to the link they had.
+  const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+  const back = !callback && !initialInvite && !initialSharedItem && entry?.type === "back_forward";
+  const returned = back ? invite ?? link : null;
+  if (back && !returned) sharedItem = item;
+  if (returned) client.restoreInvite(returned);
+  else if (startsOnArrival({ ...arrival, sharedItem: !!sharedItem })) {
     notice("Signing you in…", "status");
     return client.auth.beginSignIn();
   }
 
   let resumeJoin: string | null = null;
   if (callback) {
-    const invite = takeSignInInvite(env.session);
-    const item = takePendingSharedItem();
+    finishing = true;
     try {
       await client.finishSignIn(callback);
+      if (declined) return location.replace("/");
       resumeJoin = invite;
-      sharedItem = invite ? null : item;
-    } catch {
-      notice("Sign-in didn't finish. Try signing in again.");
-      client.restoreInvite(invite);
+      sharedItem = invite || link ? null : item;
+      client.restoreInvite(link);
+    } catch (error) {
+      const e = error as { declined?: boolean; stray?: boolean; message: string };
+      notice(`Sign-in didn't finish. ${e.declined ? e.message : "Try signing in again."}`);
+      client.restoreInvite(invite ?? link);
+      // Held by this page alone, for the same person's next try. A callback this tab never asked
+      // for isn't theirs.
+      if (!invite && !link && !e.stray) sharedItem = item;
+    } finally {
+      finishing = false;
     }
   }
 
@@ -88,14 +105,14 @@ async function bootWeb() {
         return item as T;
       }
       case "auth_sign_in": {
-        takePendingSharedItem();
-        if (sharedItem) env.session.setItem(SHARED_ITEM_AFTER_SIGN_IN, sharedItemFragment(sharedItem));
+        takeKeptSharedItem(env.session);
+        if (sharedItem) keepSharedItem(env.session, sharedItem);
         try { return await client.invoke<T>(cmd, args); }
-        catch (error) { takePendingSharedItem(); throw error; }
+        catch (error) { takeKeptSharedItem(env.session); throw error; }
       }
       case "auth_cancel_sign_in": {
         sharedItem = null;
-        takePendingSharedItem();
+        takeKeptSharedItem(env.session);
         return client.invoke<T>(cmd, args);
       }
       case "app_mode": return client.invoke<T>(cmd, { ...args, ...((resumeJoin || sharedItem) && { stay: true }) });

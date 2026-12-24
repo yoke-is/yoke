@@ -328,12 +328,13 @@ describe("@ a cook", () => {
     expect(call.mock.calls.filter(([c, a]) => c === "chat_send" && (a as { text: string }).text === m.GO_ON).length).toBe(1);
   });
 
-  it("asks the same cook again", async () => {
+  it("asks again about the same message, without sending a new one", async () => {
     const m = await load();
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     const again = [...m.draw().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!;
     again.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix it", cook: "codex-1" }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_ask_again", { id: "p", message: "m1", text: "@codex-1 fix it" }));
+    expect(call.mock.calls.some(([c]) => c === "chat_send")).toBe(false);
   });
 
   it("offers this project's cooks at the start and middle of a host draft", async () => {
@@ -387,6 +388,27 @@ describe("@ a cook", () => {
     const context = encodeReply({ id: "q1", source: "reply|q1|q1.md", from: "Builder", text: "Which branch should I use?" });
     await m.sendMessage(p as never, "main, please", context);
     expect(call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ text: "main, please", cook: "codex-1" }));
+  });
+
+  it("sends to a researcher only when the host @-mentions it, and to the Concierge what follows its words", async () => {
+    const m = await load();
+    app.state.status = new Map([["p", { ...status, agents: [...status.agents, { name: "researcher-1", role: "researcher", state: "idle", active: null }] }]]);
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@researcher-1 look into it", to: "p", label: "researcher-1", cook: "researcher-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch did you mean?" },
+    ]);
+    const recipients = () => call.mock.calls.filter(([c]) => c === "chat_send").map(([, a]) => a!.cook ?? "Concierge");
+    const { encodeReply } = await import("../replyLogic");
+    await m.sendMessage(p as never, "main");
+    await m.sendMessage(p as never, "researcher-1, can you look again?");
+    await m.sendMessage(p as never, "main, please", encodeReply({ id: "q1", source: "reply|q1|q1.md", from: "researcher-1", text: "Which branch did you mean?" }));
+    expect(recipients()).toEqual(["Concierge", "Concierge", "Concierge"]);
+    await m.sendMessage(p as never, "@researcher-1 main");
+    expect(recipients().at(-1)).toBe("researcher-1");
+    // Naming both reaches both.
+    await m.sendMessage(p as never, "@AD why is @researcher-1 answering?");
+    expect(recipients().slice(-2)).toEqual(["Concierge", "researcher-1"]);
   });
 
   it("names the agent a draft will reach before it is sent, as the send then reaches it", async () => {
