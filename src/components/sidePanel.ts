@@ -113,7 +113,8 @@ export function sidePanel(o: SidePanelOptions, ...content: (Node | null)[]): HTM
   show(savedWidth(o.name));
   requestAnimationFrame(() => range(live(o.name, panel)));
   edge.addEventListener("focus", () => range(live(o.name, panel)));
-  const current = () => widths.get(o.name) ?? live(o.name, panel).getBoundingClientRect().width;
+  // The width on screen: a picked one can be wider than this window draws.
+  const current = () => live(o.name, panel).getBoundingClientRect().width;
   const apply = (px: number) => { const w = clampPanelWidth(px, available()); widths.set(o.name, w); show(w, live(o.name, panel)); };
   const save = () => { const w = widths.get(o.name); if (w != null) try { localStorage.setItem(storageKey(o.name), String(w)); } catch { /* Resizing still works without persistence. */ } };
   edge.addEventListener("pointerdown", (down) => {

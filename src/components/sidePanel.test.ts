@@ -74,6 +74,18 @@ it("resizes from its inner edge by dragging and with the arrow keys, and remembe
   expect(mount().panel.style.getPropertyValue("--side-panel-w")).toBe("2264px");
 });
 
+it("starts from the width on screen when this window draws less than the picked one", () => {
+  store.set("yoke.side-panel.test.main", "2264");
+  const { panel, edge } = mount();
+  panel.getBoundingClientRect = () => box(216, 1200);
+  edge.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 216, bubbles: true }));
+  window.dispatchEvent(new PointerEvent("pointermove", { clientX: 236 }));
+  window.dispatchEvent(new PointerEvent("pointerup", {}));
+  expect(panel.style.getPropertyValue("--side-panel-w")).toBe("964px");
+  edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  expect(panel.style.getPropertyValue("--side-panel-w")).toBe("968px");
+});
+
 it("keeps the width between its limits and leaves the view beside it its minimum", () => {
   expect(clampPanelWidth(100, 1200)).toBe(280);
   expect(clampPanelWidth(3000, 2328)).toBe(2264);
