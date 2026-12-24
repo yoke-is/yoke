@@ -16,9 +16,11 @@
 //! includes an interrupted message, which waits for a person's Ask again, one a pause cut off while
 //! its agent is still paused or held, and the lead's while it is paused or held after its turn
 //! started (its ticket completes as the turn starts). Nothing goes while a helper has the message
-//! either. A retry whose own send fails is tried again after the gap that follows. Once a copy of
-//! the words arrived before a pause cut it off, or may have arrived, they say from then on that they
-//! may be a second copy (known limit: not after Yoke restarts, which forgets it).
+//! either. An automatic retry to another Mac waits while its agent's screen reports a blocked
+//! state, shows a prompt, or can't be read. A retry whose own send fails is tried again after the
+//! gap that follows. Once a copy of the words arrived before a pause cut it off, or may have arrived,
+//! they say from then on that they may be a second copy (known limit: not after Yoke restarts, which
+//! forgets it).
 
 use super::*;
 
