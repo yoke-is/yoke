@@ -7708,6 +7708,10 @@ pub(crate) mod tests {
         /// Each cancel: the message and the member who asked.
         pub cancelled: RefCell<Vec<(String, String)>>,
         pub deleted: RefCell<Vec<(String, String)>>,
+        /// Each edit made: the message and its new words, sent to `app` before.
+        pub edited: RefCell<Vec<(String, String)>>,
+        /// Set: an edit let through fails with this.
+        pub edit_fails: RefCell<Option<String>>,
         /// Each new agent: its name and runtime.
         pub hired: RefCell<Vec<(String, String)>>,
         /// Set: new agents' starts are held here, unfinished, for the test to finish.
@@ -7805,6 +7809,20 @@ pub(crate) mod tests {
             self.cancelled
                 .borrow_mut()
                 .push((message.into(), member.into()));
+            Ok(())
+        }
+        fn edit(
+            &self,
+            message: &str,
+            text: &str,
+            _member: &str,
+            may: &dyn Fn(Option<&str>) -> Result<(), String>,
+        ) -> Result<(), String> {
+            may(Some("app"))?;
+            if let Some(e) = self.edit_fails.borrow().clone() {
+                return Err(e);
+            }
+            self.edited.borrow_mut().push((message.into(), text.into()));
             Ok(())
         }
         fn delete(&self, message: &str, member: &str) -> Result<(), String> {
@@ -11221,6 +11239,70 @@ pub(crate) mod tests {
         rig.bridge.set_front_desk(&p, None).unwrap();
         assert!(matches!(ask(&mut h), Ack::Sent { .. }));
         assert_eq!(tickets(), ["desk", "sous"]);
+    }
+
+    #[test]
+    fn a_members_edit_goes_only_where_a_new_message_would_go_without_approve() {
+        use crate::risk::{save, Autonomy, Definitions};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let host_at = |level| {
+            let autonomy = Some(level);
+            let defs = Definitions {
+                autonomy,
+                ..Default::default()
+            };
+            save(d.path(), &defs).unwrap();
+            defs
+        };
+        let app_at = |level, defs: &Definitions, changes| {
+            let setting = crate::agent_autonomy::Setting {
+                level: Some(level),
+                approves: Vec::new(),
+            };
+            crate::agent_autonomy::set(d.path(), defs, "P", "app", setting, "h", true, changes)
+                .unwrap();
+        };
+        let edit = |h: &HostRoom| h.edit_send("m1", "M", "new words", &sous);
+        let held = Err(EDIT_HELD.to_string());
+
+        // Open to the agent that has it, not to the Concierge that passes the edit on.
+        let defs = host_at(Autonomy::Teammate);
+        app_at(Autonomy::Yolo, &defs, 0);
+        assert_eq!(edit(&h), held);
+        // Open to the Concierge, not to the agent.
+        let defs = host_at(Autonomy::Yolo);
+        app_at(Autonomy::Teammate, &defs, 1);
+        assert_eq!(edit(&h), held);
+        assert!(sous.edited.borrow().is_empty() && gate_entries(d.path()).is_empty());
+        app_at(Autonomy::Yolo, &defs, 2);
+        assert_eq!(edit(&h), Ok(Answer::Edited));
+        assert_eq!(gate_entries(d.path()).len(), 1);
+
+        // It counts against the agent's day, and one that fails is given back.
+        let one = crate::request_cap::Limit { per_day: Some(1) };
+        crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
+        *sous.edit_fails.borrow_mut() = Some("no".into());
+        assert_eq!(edit(&h), Err("no".into()));
+        *sous.edit_fails.borrow_mut() = None;
+        assert_eq!(edit(&h), Ok(Answer::Edited));
+        assert!(edit(&h).is_err_and(|e| e != EDIT_HELD));
+        assert_eq!(sous.edited.borrow().len(), 2);
+
+        // One still waiting for the host's Approve, and any once the chat is on the server.
+        let off = crate::request_cap::Limit { per_day: None };
+        crate::request_cap::set(d.path(), "P", off, "Dan", 1).unwrap();
+        let defs = host_at(Autonomy::Teammate);
+        app_at(Autonomy::Teammate, &defs, 3);
+        let body = serde_json::json!({"text": "hi"});
+        let out = h.on_frame(send(&h, 1, "m1", "M", body), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held { error: None }]);
+        assert_eq!(edit(&h), Err(EDIT_WAITING.into()));
+        sous.moved.set(true);
+        assert_eq!(edit(&h), Err(EDIT_MOVED.into()));
+        assert_eq!(sous.edited.borrow().len(), 2);
     }
 
     #[test]

@@ -9951,6 +9951,17 @@ pub(crate) mod tests {
         share(&mut h, &mut g, &mut seq);
         assert_eq!(texts(&g), ["", ""]);
         assert_eq!(notices().len(), before + 2);
+        // A Viewer changes nothing, whatever their own Yoke still believes.
+        h.room.auto_approve = true;
+        let relay = people(crate::room::RoomRole::Viewer, Collaborator);
+        h.refresh(&relay).unwrap();
+        let ask = edit(&sam_said, "back again");
+        let (a, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+        let said = g.answer(&a);
+        assert!(
+            matches!(&said, Some(Err(e)) if e.contains("Only an Owner or Collaborator")),
+            "{said:?}"
+        );
         let kept = std::fs::read_to_string(&g.path).unwrap();
         for words in ["Ship Monday", "Ship Tuesday", "make it blue", "make it red"] {
             assert!(!kept.contains(words), "{words}");
