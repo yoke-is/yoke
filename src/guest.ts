@@ -160,7 +160,7 @@ const joinedName = () => state.projects.find((p) => p.id === state.joined?.room)
 /** Pick up the invite Yoke was opened with, and any that arrives while it runs. */
 export async function watchJoinLinks() {
   // Listening first, so a link that lands between the two isn't missed.
-  if (browserGuest) await listen<{ room: string }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room));
+  if (browserGuest) await listen<{ room: string; why?: string | null }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room, payload.why));
   await listen("join-link", () => void takeJoinLink());
   await takeJoinLink();
 }
@@ -630,13 +630,19 @@ async function refreshGuest() {
   const v = await call<GuestView | null>("guest_view").catch(() => null);
   if (!v || v.room !== room || state.joined?.room !== room || leavePending) return;
   // A join cut short has just finished: the list had no such project until now.
-  if (browserGuest && v.member && !state.projects.some((p) => p.id === room)) {
+  if (browserGuest && !state.joined.member && v.member) {
     becomeGuest(v);
     state.selected = room;
     await loadProjects();
     if (state.joined?.room !== room) return;
   }
-  if (browserGuest && state.selected !== room) return;
+  if (browserGuest && state.selected !== room) {
+    if (!v.member) {
+      state.joined = v;
+      render();
+    }
+    return;
+  }
   state.joined = v;
   if (leavesOnItsOwn(v)) {
     // Nothing more to tell someone who is out.
@@ -906,13 +912,18 @@ function forgetGuestRoom(room: string) {
   state.projects = state.projects.filter(p => p.id !== room);
 }
 
-/** Another tab already removed the saved room. Forget this tab's view of that room. */
-function forgetBrowserRoom(room: string) {
+/** The saved room is gone: another tab removed it, or the join it was finishing by itself was
+ *  refused, and `why` then shows in the Join form. Forget this tab's view of it. */
+function forgetBrowserRoom(room: string, why?: string | null) {
   if (openingRoom === room) {
     ++browserOpen;
     openingRoom = null;
   }
   const active = state.joined?.room === room;
+  if (why && (active || !state.joined)) {
+    joinError = why;
+    webStep = "join";
+  }
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetGuestRoom(room);
   if (state.selected === room) state.selected = null;

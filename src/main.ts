@@ -229,7 +229,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     main = h(
       "main",
       { class: "empty" },
-      h("p", {}, !state.loaded ? "Loading…" : browserGuest && state.joined && !state.joined.member ? "Opening your project…" : "No projects."),
+      h("p", {}, !state.loaded ? "Loading…"
+        : !browserGuest || !state.joined || state.joined.member ? "No projects."
+        : state.joined.problem ? "Yoke couldn't join this project yet. Trying again…" : "Opening your project…"),
       state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
       state.loaded && !browserGuest ? button("Host setup", () => void startSetup(), "link") : null,

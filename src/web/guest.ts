@@ -121,16 +121,22 @@ export class GuestRoom {
     const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) })
       .catch(() => { throw new Error("Yoke couldn't join this project just now. Try again."); });
     if (!r.ok) {
-      if (r.status === 403 || r.status === 410) await this.store.removePending(this.sub, pending);
       const code = await r.json().then(v => v?.error).catch(() => '');
       const message = code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : "Yoke couldn't join this project just now. Try again.";
-      throw new Error(message);
+      const refused = r.status === 403 || r.status === 410;
+      if (refused) {
+        // Whoever finds the join gone says why, so the reason comes first.
+        this.problem = message;
+        await this.store.removePending(this.sub, pending);
+      }
+      throw Object.assign(new Error(message), { refused });
     }
     const reply = await r.json();
     if (typeof reply.member !== 'string' || typeof reply.name !== 'string') throw new Error("Yoke couldn't join this project just now. Try again.");
     try {
       this.record = await this.store.commitJoin(this.sub, pending, { access: reply.role, admitted: !!reply.admitted, member: reply.member, name: reply.name });
     } catch (e) { this.stoppedWriting(e); throw e; }
+    this.problem = null;
     await this.env.persist();
   }
   async connect(refresh = false) {
@@ -175,7 +181,11 @@ export class GuestRoom {
     // The key came: connect again at once, so the relay replays what came while waiting for it.
     if (this.rejoin) { this.rejoin = false; void this.connect(); return; }
     if ((code === 4003 || (code === 4001 && reason === 'unauthorized')) && this.record.secret) {
-      try { await this.redeem(); this.retry(); } catch (e) { this.problem = (e as Error).message; this.env.changed(); } return;
+      try { await this.redeem(); this.retry(); } catch (e) {
+        this.problem = (e as Error).message; this.env.changed();
+        if (!(e as { refused?: boolean }).refused) this.retry();
+      }
+      return;
     }
     if (code === 4005 || code === 4004 || code === 4003 || (code === 4001 && reason === 'unauthorized')) {
       this.library.stop(); this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004; this.env.changed(); return;

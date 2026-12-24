@@ -59,8 +59,9 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
     if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites } });
     if (redeem && url.origin === relay && url.pathname === `/api/rooms/${'a'.repeat(32)}/redeem`) {
       seen.redeem.push(JSON.parse(request.postData()).invite);
-      if (redeem === 'fails once' && seen.redeem.length === 1) return down ? route.abort() : route.fulfill({ status: 503, headers: cors, json: {} });
-      return redeem !== 'used'
+      const answer = Array.isArray(redeem) ? redeem[seen.redeem.length - 1] : redeem;
+      if (answer === 'fails') return down ? route.abort() : route.fulfill({ status: 503, headers: cors, json: {} });
+      return answer === 'ok'
         ? route.fulfill({ headers: cors, json: { member: 'arrival-member', name: person.name, role: 'viewer', admitted: false } })
         : route.fulfill({ status: 403, headers: cors, json: { error: 'invite_used_or_unknown' } });
     }
@@ -87,7 +88,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
   if (redeem) await context.routeWebSocket(`${relay.replace(/^http/, 'ws')}/api/rooms/${'a'.repeat(32)}/ws`, socket => socket.onMessage(message => {
     if (JSON.parse(String(message)).type !== 'auth') return;
     // As the relay does, someone it never took in is turned away.
-    if (redeem === 'fails once' && seen.redeem.length < 2) return void socket.close({ code: 4003, reason: 'not a member' });
+    if (Array.isArray(redeem) && !redeem.slice(0, seen.redeem.length).includes('ok')) return void socket.close({ code: 4003, reason: 'not a member' });
     socket.send(JSON.stringify({ type: 'hello', member: 'arrival-member', host: 'arrival-host', admitted: false, access: 'viewer' }));
   }));
   const open = async () => {
@@ -343,7 +344,7 @@ async function check(name, browser, viewport) {
       // The join's own request fails: that is said in plain words, and trying again, by pressing
       // Join or by loading the page again, opens the project.
       const when = `invite, the join ${down ? "can't be sent" : 'fails'}, then ${next}`;
-      const { open, seen, done, context } = await profile(browser, viewport, 1797500000, { redeem: 'fails once', down });
+      const { open, seen, done, context } = await profile(browser, viewport, 1797500000, { redeem: ['fails', 'ok'], down });
       const page = await open();
       await page.goto(invite);
       await pressContinue(page);
@@ -360,6 +361,29 @@ async function check(name, browser, viewport) {
       }
       await page.locator('main.chat').getByText('Waiting to be let in').waitFor({ timeout: 15_000 }).catch(async () => assert.fail(`${when}: the project isn't open: ${(await page.locator('main').first().innerText()).slice(0, 200)}`));
       assert.deepEqual(seen.redeem, [secret, secret], `${when}: tried twice`);
+      await done();
+    }
+    for (const next of ['Join', 'reload']) for (const then of ['fails', 'used']) {
+      // The second try goes wrong too: one that may still work is tried again by itself, and says
+      // so; a refusal brings the form back with its reason.
+      const when = `invite, the join fails, then ${next}, then ${then}`;
+      const { open, seen, done } = await profile(browser, viewport, 1797500000, { redeem: ['fails', then, 'ok'] });
+      const page = await open();
+      await page.goto(invite);
+      await pressContinue(page);
+      await holds(page, when);
+      await page.waitForLoadState('networkidle');
+      if (next === 'Join') await page.locator('.web-start-join form button[type=submit]').click();
+      else await page.reload();
+      if (then === 'fails') {
+        await page.locator('main.empty').getByText("Yoke couldn't join this project yet. Trying again…").waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: it isn't said`));
+        await page.locator('main.chat').getByText('Waiting to be let in').waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the project isn't open`));
+        assert.deepEqual(seen.redeem, [secret, secret, secret], `${when}: tried until it joined`);
+      } else {
+        await page.locator('.web-start-join .error').getByText("This invite was already used, or isn't valid. Ask the host for a new link.").waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: no reason in the form`));
+        await page.waitForTimeout(1500);
+        assert.deepEqual(seen.redeem, [secret, secret], `${when}: a refusal isn't tried again`);
+      }
       await done();
     }
     for (const pasted of [false, true]) {
