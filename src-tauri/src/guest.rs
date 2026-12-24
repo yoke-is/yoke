@@ -9959,7 +9959,7 @@ pub(crate) mod tests {
         let (a, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
         let said = g.answer(&a);
         assert!(
-            matches!(&said, Some(Err(e)) if e.contains("Only an Owner or Collaborator")),
+            matches!(&said, Some(Err(e)) if e.contains("who has been let in can edit a message")),
             "{said:?}"
         );
         let kept = std::fs::read_to_string(&g.path).unwrap();

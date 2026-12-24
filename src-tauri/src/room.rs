@@ -1575,6 +1575,8 @@ pub const EDIT_WAITING: &str =
     "The host hasn't approved that message yet. Cancel it and send it again";
 /// Why an invited person's edit is refused where their messages wait for the host's Approve.
 pub const EDIT_HELD: &str = "New words need the host's Approve here, so this message can't be changed. Send what changed as a new message";
+/// Why the host turns down an edit from anyone but an admitted Owner or Collaborator.
+pub const EDIT_ROLE: &str = "Only an Owner or Collaborator who has been let in can edit a message";
 /// Why the host turns down a cancel from anyone but an admitted Owner or Collaborator.
 pub const CANCEL_ROLE: &str =
     "Only an Owner or Collaborator who has been let in can cancel a message";
@@ -2849,6 +2851,8 @@ impl HostRoom {
         } else if !allowed(self) {
             let why = if accountable {
                 ACCOUNTABLE_ROLE
+            } else if matches!(a.ask, OwnerAsk::Edit { .. }) {
+                EDIT_ROLE
             } else if cancel {
                 CANCEL_ROLE
             } else if steer {
@@ -11302,6 +11306,42 @@ pub(crate) mod tests {
         assert_eq!(edit(&h), Err(EDIT_WAITING.into()));
         sous.moved.set(true);
         assert_eq!(edit(&h), Err(EDIT_MOVED.into()));
+        assert_eq!(sous.edited.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_members_edit_finds_the_message_their_request_became_and_its_channel() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let edit = |h: &HostRoom, id: &str| h.edit_send("m1", id, "new words", &sous);
+        let body = serde_json::json!({"text": "hi"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", body.clone()), &sous, &sam());
+        let [Ack::Sent { message }] = &acks(&h, &out)[..] else {
+            panic!("not sent");
+        };
+        assert_ne!(message, "c1");
+        // By the id their Yoke gave it as by the thread's.
+        for id in ["c1", message.as_str()] {
+            assert_eq!(edit(&h, id), Ok(Answer::Edited));
+        }
+        let made = (message.clone(), "new words".to_string());
+        assert_eq!(*sous.edited.borrow(), [made.clone(), made]);
+
+        // One the host declined was never sent, so its edit says why.
+        h.room.auto_approve = false;
+        h.on_frame(send(&h, 2, "m1", "c2", body), &sous, &sam());
+        h.discard("m1", "c2", &sous).1.unwrap();
+        h.room.auto_approve = true;
+        assert_eq!(edit(&h, "c2"), Err(DECLINED.into()));
+
+        // In a private channel they aren't in any more, under either id.
+        let people = Some(vec!["m2".to_string()]);
+        let (ours, _) = crate::channels::add(d.path(), "P", "Ours", None, people, "Dan").unwrap();
+        crate::channels::place(d.path(), "P", message, &ours.id).unwrap();
+        for id in ["c1", message.as_str()] {
+            assert_eq!(edit(&h, id), Err(CHANNEL_GONE.into()));
+        }
         assert_eq!(sous.edited.borrow().len(), 2);
     }
 
