@@ -369,7 +369,8 @@ def listed(folder, cwd):
     # A bare repo is its own .git.
     if not any(there(place / ".git") or there(place / "HEAD") and there(place / "objects") for place in (near, *near.parents)):
         return []
-    rows = worktrees(run(["git", "-C", str(near), "worktree", "list", "--porcelain", "-z"], cwd))
+    # git refuses a repo of another login of this Mac unless told that it may. This only reads its list.
+    rows = worktrees(run(["git", "-c", "safe.directory=*", "-C", str(near), "worktree", "list", "--porcelain", "-z"], cwd))
     if not rows:
         raise subprocess.SubprocessError("git lists no worktree")
     return rows
@@ -414,20 +415,16 @@ class ProjectReader(Reader):
             for place in places:
                 if in_checkout(place, seen["worktrees"]):
                     raise ValueError(f"{why} has its folder in it: {place}")
-        # A build folder can be a link into another repo's worktree, so every repo's are looked at.
-        sharing = [tree["path"] for tree in seen["worktrees"]]
-        for folder in dict.fromkeys([str(self.root), *folders]):
+        # A build folder can be a link into another repo's worktree, so every repo's are looked at, whether
+        # its project has a swarm open now, or an agent, or not.
+        places, trees = dict.fromkeys([str(self.root), *folders, *homes, *self.beside, *self.unsure]), [tree["path"] for tree in seen["worktrees"]]
+        for folder in places:
             try:
-                sharing += [folder, *(tree["path"] for tree in listed(folder, self.root))]
+                trees += [tree["path"] for tree in listed(folder, self.root)]
             except subprocess.SubprocessError as error:
-                raise ValueError(f"git can't list the worktrees of an agent's folder: {folder}") from error
-        # Nor need a project have an agent, or a swarm open now, for a link of its own to lead here.
-        for folder in dict.fromkeys([*homes, *self.beside, *self.unsure]):
-            try:
-                sharing += [folder, *(tree["path"] for tree in listed(folder, self.root))]
-            except subprocess.SubprocessError as error:
-                raise ValueError(f"git can't list the worktrees of another project's folder: {folder}") from error
-        return {**seen, "agents": [*folders, *map(one_name, folders)], "waiting": waiting, "sharing": list(dict.fromkeys(sharing))}
+                whose = "an agent's" if folder in folders else "another project's"
+                raise ValueError(f"git can't list the worktrees of {whose} folder: {folder}") from error
+        return {**seen, "agents": [*folders, *map(one_name, folders)], "waiting": waiting, "trees": trees, "sharing": list(dict.fromkeys([*trees, *places]))}
 
     def cited(self, snapshot, tree):
         pr = merged_pr(snapshot, tree)
@@ -494,27 +491,48 @@ def package_links(folder):
     return links
 
 
+def links_near(checkout):
+    """The links in a checkout and in the folders right inside it. One around the person's home has none:
+    macOS asks them before anything looks in some of the folders there."""
+    if not os.path.isdir(checkout) or under(os.path.realpath(Path.home()), os.path.realpath(checkout)):
+        return []
+    links, inside = [], [checkout]
+    for folder in inside:
+        with contextlib.suppress(FileNotFoundError), os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    links.append(entry.path)
+                elif folder == checkout and entry.name not in (".git", *ARTIFACTS) and entry.is_dir(follow_symlinks=False):
+                    inside.append(entry.path)
+    return links
+
+
 def leads(snapshot):
-    """(worktree, where it leads) for each worktree's build folders and the links in its packages, which
-    worktrees can share a copy of. Read once for each snapshot."""
+    """(worktree, where it leads, whether only a link into a worktree counts) for each worktree's build
+    folders, the links in its packages, which worktrees can share a copy of, and its other links. Read
+    once for each snapshot."""
     if "leads" not in snapshot:
         found, copies = [], {}
-        for folder in snapshot.get("sharing") or [tree["path"] for tree in snapshot["worktrees"]]:
+        trees = snapshot.get("trees") or [tree["path"] for tree in snapshot["worktrees"]]
+        for folder in dict.fromkeys(trees):
+            found += [(folder, one_name(link), True) for link in links_near(folder)]
+        for folder in snapshot.get("sharing") or trees:
             for name in ARTIFACTS:
                 real = one_name(os.path.join(folder, name))
                 if name == "node_modules" and real not in copies:
                     copies[real] = [one_name(link) for link in package_links(real)]
-                found += [(folder, to) for to in (real, *copies.get(real, []))]
+                found += [(folder, to, False) for to in (real, *copies.get(real, []))]
         snapshot["leads"] = found
     return snapshot["leads"]
 
 
 def used_elsewhere(snapshot, artifact):
     """Whether another worktree's build folder, or a link in its packages, leads to this one, into it or
-    to a folder around it."""
+    to a folder around it, or any other link near its top leads into this worktree."""
     artifact = str(artifact)
     own = [artifact.removesuffix("/" + name) for name in ARTIFACTS]
-    return any(folder not in own and (under(real, artifact) or under(artifact, real)) for folder, real in leads(snapshot))
+    return any(folder not in own and (any(under(real, one) for one in own) if into else under(real, artifact) or under(artifact, real))
+               for folder, real, into in leads(snapshot))
 
 
 def reason(reader, snapshot, tree, now, idle_seconds):

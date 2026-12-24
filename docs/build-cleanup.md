@@ -57,10 +57,11 @@ only when all of this holds:
   scheduled command with its folder in it, and none of their waiting tickets or schedules names it, its branch
   or its tasks (when its name or its branch's has an accent or another letter beyond a-z in it, or no letter
   or digit, they have no waiting ticket or schedule at all: it can't be told which of them name it);
-- no build folder in another worktree, of any repo that a project in Yoke or a swarm on that Mac has its
-  folder in, or that the agents of an open swarm work in, nor a link right inside its `node_modules`, as
-  `npm link` leaves, leads to it, into it or to a folder around it, and no checkout or mounted disk is
-  inside it;
+- in every other worktree, of any repo that a project in Yoke or a swarm on that Mac has its folder in, or
+  that the agents of an open swarm work in: neither `src-tauri/target`, `node_modules` nor a link right
+  inside `node_modules`, as `npm link` leaves, leads to it, into it or to a folder around it, and no other
+  link at the top of that worktree or in a folder there leads into this one;
+- no checkout or mounted disk is inside it;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
@@ -77,6 +78,10 @@ folders. Source files, branches and the worktrees themselves stay.
 - An agent that starts in a worktree in the instant after the last check can find its build output
   gone; the next build makes it again.
 - A task whose tracker isn't in the project's folder or beside it isn't recognised.
+  Neither is one written another way than Yoke or bd writes it, such as `app_a1`.
+- A link deeper in another worktree than the places above, or in one that was moved by hand and that git no
+  longer lists, isn't seen. If it leads to a build folder that goes, building that one again fixes it. Nor
+  is any link looked for in a checkout that holds your whole home folder, beyond those fixed places.
 - A schedule that sends a ticket shows its name, not its words, until the ticket is sent. Until then only
   its name can keep a worktree.
 - A suspended swarm doesn't say where its agents work. Only the checkout its own folder is in waits; if one

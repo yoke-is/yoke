@@ -1635,6 +1635,40 @@ class ProjectTest(unittest.TestCase):
         self.assertIn(f"git can't list the worktrees of another project's folder: {user}", report["failed"][0])
         self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(self.home / "gone")]))["done"], "would-remove")
 
+    def test_any_link_near_the_top_of_another_worktree_counts(self):
+        path = self.worktree("done", "app-a1b")
+        user = self.home / "user"
+        subprocess.run(["git", "init", "-q", str(user)], check=True)
+        (user / "relay" / "deep").mkdir(parents=True)
+        build = path / "src-tauri" / "target"
+        for place, to, seen in (("target", build, True), ("relay/node_modules", build, True), ("built", build / "debug", True), ("other", path, True),
+                                ("relay/deep/target", build, False), ("around", self.home, False), (".git/target", build, False)):
+            (user / place).symlink_to(to)
+            self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(user)]))["done"], "another worktree uses it" if seen else "would-remove", place)
+            (user / place).unlink()
+        # One that can't be looked in may hold such a link.
+        (user / "relay").chmod(0)
+        report = cleanup.project(self.folder, beside=[str(user)])
+        (user / "relay").chmod(0o700)
+        for row in (row for row in report["items"] if row["worktree"] == str(path)):
+            self.assertEqual((row["action"], row["unchecked"]), ("skip", True))
+            self.assertIn(str(user / "relay"), row["reason"])
+        # A checkout around someone's home isn't searched: macOS asks them about folders there.
+        (user / "target").symlink_to(build)
+        self.assertEqual(cleanup.links_near(str(user)), [str(user / "target")])
+        for home in (user, user / "relay"):
+            with patch.object(cleanup.Path, "home", return_value=home):
+                self.assertEqual(cleanup.links_near(str(user)), [])
+
+    def test_a_repo_of_another_login_is_listed(self):
+        real = subprocess.run
+        def as_theirs(args, **kw):
+            return real(args, **{**kw, "env": {**kw["env"], "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}})
+        with patch.object(cleanup, "run", self.real_run), patch.object(cleanup.subprocess, "run", as_theirs):
+            with self.assertRaises(subprocess.CalledProcessError):
+                cleanup.run(["git", "-C", str(self.repo), "status"], "/")
+            self.assertEqual([tree["path"] for tree in cleanup.listed(str(self.repo), "/")], [str(self.repo)])
+
     def test_a_link_from_a_worktree_of_a_bare_repo_counts(self):
         path = self.worktree("done", "app-a1b")
         bare, later = self.home / "b.git", self.home / "later"
