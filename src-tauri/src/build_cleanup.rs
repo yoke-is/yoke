@@ -118,6 +118,9 @@ pub struct Run {
     pub unconfirmed: Option<String>,
     #[serde(default)]
     pub problem: Option<String>,
+    /// A checkout was left alone, since a project whose tasks aren't in bd uses it.
+    #[serde(default)]
+    pub left_alone: bool,
     /// The other names, each a Mac and a path, that projects have this same folder saved under.
     #[serde(default)]
     pub also: Vec<(String, String)>,
@@ -135,6 +138,7 @@ impl Run {
             free_after: None,
             unconfirmed: None,
             problem: None,
+            left_alone: false,
             also: also.to_vec(),
         }
     }
@@ -406,6 +410,9 @@ struct Report {
     /// Checkouts that couldn't be checked, and why. The others were.
     #[serde(default)]
     failed: Vec<String>,
+    /// Those a project whose tasks aren't in bd uses.
+    #[serde(default)]
+    left_alone: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Item {
@@ -631,10 +638,7 @@ fn sort_out(
         let Ok(here) = mac(first) else {
             return (elsewhere, unsure);
         };
-        for s in saved.iter().filter(|s| at(s) != at(first)) {
-            if matches!(here.folders.get(&s.folder), Some(None)) {
-                continue;
-            }
+        for s in saved {
             let (its_mac, asked) = match mac(s) {
                 Ok(there) => (Some(&there.mac), there.login == here.login),
                 Err(_) => (known.get(&s.host), false),
@@ -755,6 +759,7 @@ fn clean(
         Ok(look) => look,
         Err(NoReport::Refused(e) | NoReport::Lost(e)) => return failed(run, e),
     };
+    run.left_alone = !look.left_alone.is_empty();
     // What couldn't be checked holds up nothing else, and is told once the rest is done.
     let mut unchecked = look.failed;
     unchecked.extend(look.items.iter().flatten().filter_map(Item::trouble));
@@ -1388,6 +1393,19 @@ mod tests {
     }
 
     #[test]
+    fn a_checkout_left_alone_for_another_project_is_said_not_read_as_nothing_to_clear() {
+        for (left, said) in [("[]", false), (r#"["acme/app"]"#, true)] {
+            let d = tempfile::tempdir().unwrap();
+            let mut w = fake(&[]);
+            let look = format!(r#"{{"mode":"dry-run","items":[],"left_alone":{left}}}"#);
+            w.look = Some(Ok(look));
+            w.tick(d.path(), 1000).unwrap();
+            let run = run_of(d.path());
+            assert_eq!((run.outcome, run.left_alone), (Outcome::Done, said));
+        }
+    }
+
+    #[test]
     fn a_folder_that_could_not_be_checked_leaves_the_others_cleared_and_the_run_unfinished() {
         let unchecked = r#"{"worktree":"/a","artifact":"node_modules","action":"skip","reason":"no permission","unchecked":true}"#;
         let found = r#"{"worktree":"/b","artifact":"node_modules","action":"would-remove"}"#;
@@ -1946,8 +1964,11 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         let groups = sort_out(&w, &saved(&w.targets), &|| false).unwrap();
         let one = &groups[0].target;
         assert_eq!(one.folder, "/p");
-        assert_eq!(one.elsewhere, ["/linear"]);
-        assert_eq!(one.unsure, ["/asleep", "/asleep linear", "/login"]);
+        assert_eq!(one.elsewhere, ["/gone", "/linear"]);
+        assert_eq!(
+            one.unsure,
+            ["/asleep", "/asleep linear", "/login", "/not here"]
+        );
         // The removal is told as the look is.
         let removal = Removal {
             worktree: "/p/wt/a",
@@ -1958,7 +1979,7 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
             let said = script(one, only);
             let said = said.split("<<").next().unwrap();
             let told =
-                " --elsewhere /linear --unsure /asleep --unsure '/asleep linear' --unsure /login ";
+                " --elsewhere /gone --elsewhere /linear --unsure /asleep --unsure '/asleep linear' --unsure /login --unsure '/not here' ";
             assert!(said.contains(told), "{said}");
         }
     }

@@ -14,6 +14,8 @@ export interface CleanupRun {
   free_after: number | null;
   /** A worktree whose removal started and whose end wasn't seen. */
   unconfirmed: string | null;
+  /** A checkout was left alone, since a project whose tasks aren't in Beads uses it. */
+  left_alone?: boolean;
 }
 export interface CleanupState {
   pause: "stopped" | "autonomy" | "unreadable_autonomy" | null;
@@ -46,5 +48,6 @@ export function runLine(r: CleanupRun, nowMs: number): string {
   const disk = n && r.free_before !== null && r.free_after !== null
     ? ` Free disk went from ${gb(r.free_before)} to ${gb(r.free_after)}.` : "";
   const unsure = r.unconfirmed ? ` Yoke couldn't confirm the removal in ${r.unconfirmed.split("/").pop()}.` : "";
-  return `${r.project} on ${r.host === "local" ? "this Mac" : r.host}, ${ago(nowMs - r.at * 1000)}: ${what}${disk}${unsure}`;
+  const alone = r.left_alone ? " A checkout was left alone: a project whose tasks aren't in Beads uses it." : "";
+  return `${r.project} on ${r.host === "local" ? "this Mac" : r.host}, ${ago(nowMs - r.at * 1000)}: ${what}${disk}${unsure}${alone}`;
 }

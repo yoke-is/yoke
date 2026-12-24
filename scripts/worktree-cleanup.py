@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+from urllib.parse import unquote
 import re
 import shutil
 import signal
@@ -237,6 +238,15 @@ class Reader:
                 "issues": {row["id"]: row for row in issues}, "prs": prs, "tickets": tickets,
                 "paths": paths}
 
+    def holds(self, tree):
+        """Whether the folder there is the worktree git lists: one deleted by hand stays listed, and
+        another clone's, or another of this repo's, can have its place since."""
+        def told(place, *more):
+            said = run(["git", "-C", str(place), "rev-parse", "--git-common-dir", *more], self.root).rstrip("\n").split("\n")
+            return [os.path.realpath(os.path.join(place, said[0])), *said[1:]]
+        return told(tree["path"], "HEAD", "--symbolic-full-name", "HEAD") == [
+            *told(self.repo), tree["head"], f"refs/heads/{tree['branch']}" if tree["branch"] else "HEAD"]
+
     def checkout(self, path):
         status_args = ["git", "-C", str(path), "status", "--porcelain=v1", "--untracked-files=all"]
         if self._quarantine is not None:
@@ -287,6 +297,11 @@ def tracked(folder):
     return rows
 
 
+def plain(text):
+    """Words without what a shell, a link or a branch name puts between them."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
 def swarm(folder, swarms):
     """The folders the agents of these swarms run in, and the words of the tickets that aren't over."""
     each = [one_swarm(folder, which) for which in swarms]
@@ -312,7 +327,7 @@ def one_swarm(folder, which):
         if ticket.get("status") not in ("completed", "interrupted"):
             if not isinstance(ticket.get("text"), str):
                 raise ValueError("a waiting ticket's words are unavailable")
-            waiting.append(ticket["text"].lower())
+            waiting.append(" ".join(map(plain, (ticket["text"], unquote(ticket["text"])))))
     return folders, waiting
 
 
@@ -410,8 +425,11 @@ class ProjectReader(Reader):
         if not cited:
             raise Kept("its commits cite no task")
         path = tree["path"]
-        names = {Path(path).name.lower(), *(key.lower() for key in cited), *([tree["branch"].lower()] if tree["branch"] else [])}
-        if any(re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", words) for name in names for words in snapshot["waiting"]):
+        # Yoke writes app-a1 as task-a1, bug-a1 and so on: what follows the prefix is enough.
+        names = {Path(path).name, *(key.rpartition("-")[2] for key in cited), *([tree["branch"]] if tree["branch"] else [])}
+        if snapshot["waiting"] and not all(map(str.isascii, names)):
+            raise Kept("a waiting ticket may name it")  # it can be written in more ways than one
+        if any(re.search(r"(?<![a-z0-9])" + plain(name) + r"(?![a-z0-9])", words) for name in names for words in snapshot["waiting"]):
             raise Kept("a waiting ticket names it")
         if any(under(folder, path) for folder in snapshot["agents"]):
             raise Kept("an agent's folder is in it")
@@ -475,6 +493,8 @@ def reason(reader, snapshot, tree, now, idle_seconds):
             return "work is not a closed task"
     if merged_pr(snapshot, tree) is None:
         return "checkout does not match a merged PR"
+    if not reader.holds(tree):
+        return "another checkout is in its place"
     latest = reader.checkout(path)
     if latest is None:
         return "dirty checkout"
@@ -727,15 +747,16 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
 
 def checkouts(folder, swarms, elsewhere=()):
     """(main checkout, GitHub repo, its worktrees) of each repo with worktrees that the project's
-    folder or one of its agents' folders is in, and what is wrong with those that can't be read. A
-    repo hosted elsewhere is left out: its merged PRs can't be read. So is one with the folder of a
-    project whose tasks are kept elsewhere."""
-    found, unread = {}, []
+    folder or one of its agents' folders is in, what is wrong with those that can't be read, and those
+    left alone for the folder of a project whose tasks are kept elsewhere. A repo hosted elsewhere is
+    left out: its merged PRs can't be read."""
+    found, unread, left_alone, seen = {}, [], [], set()
     for one in dict.fromkeys([str(folder), *swarm(folder, by_name(swarms))[0]]):
         try:
             rows = listed(one, folder)
-            if len(rows) < 2 or rows[0]["path"] in found:
+            if len(rows) < 2 or rows[0]["path"] in seen:
                 continue
+            seen.add(rows[0]["path"])
             # The address may hold a sign-in, so only the repo's name leaves this line.
             address = run(["git", "-C", rows[0]["path"], "remote", "get-url", "origin"], folder).strip()
         except (OSError, subprocess.SubprocessError) as error:
@@ -744,11 +765,13 @@ def checkouts(folder, swarms, elsewhere=()):
             continue
         match = re.fullmatch(r"(?:https://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+/[\w.-]+?)(?:\.git)?/?", address)
         try:
-            if match and not any(in_checkout(place, rows) for place in elsewhere):
+            if match and any(in_checkout(place, rows) for place in elsewhere):
+                left_alone.append(match.group(1))
+            elif match:
                 found[rows[0]["path"]] = match.group(1), {row["path"] for row in rows[1:]}
         except (OSError, ValueError) as error:
             unread.append(f"{match.group(1)}: {error}")
-    return [(Path(path), *rest) for path, rest in found.items()], unread
+    return [(Path(path), *rest) for path, rest in found.items()], unread, left_alone
 
 
 def places(folders):
@@ -929,11 +952,11 @@ def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=No
     time, and one told to end still reports what it had removed, with "ended"."""
     if apply and (only is None or manifest is None):
         raise ValueError("removing needs one worktree and a manifest")
-    report = {"mode": "apply" if apply else "dry-run", "items": [], "failed": []}
+    report = {"mode": "apply" if apply else "dry-run", "items": [], "failed": [], "left_alone": []}
     try:
         with alone():
             clear_stops(stop)
-            repos, unread = checkouts(folder, swarms, elsewhere)
+            repos, unread, report["left_alone"] = checkouts(folder, swarms, elsewhere)
             if only is not None:
                 # Another repo's trouble is the look's to tell, and no reason to end the removals.
                 repos = [row for row in repos if only in row[2]]

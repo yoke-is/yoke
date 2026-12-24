@@ -9,7 +9,7 @@ whether it is on and what the last run on each Mac did.
 Deleting counts as a high-risk action, so it runs only while Autonomy lets those go without asking:
 at Senior and YOLO, unless **Ask before other actions at** is set to High or lower. It never runs on
 a Mac that has joined someone else's project as a guest, or in a checkout that holds the folder of a
-project whose tasks aren't in bd.
+project whose tasks aren't in bd, which Settings says.
 Several projects can work in one checkout. So on each Mac every swarm that is open there counts,
 whichever project it is of. A suspended swarm can't be asked, so the checkout its folder is in waits
 until it is open again or removed with `kitchen close`. For all of these a folder around the checkout, such
@@ -44,6 +44,7 @@ only when all of this holds:
 - the worktree is inside the checkout an agent works in, or inside the project's folder, and git has it
   under the name macOS itself uses (`/Users/...`, not `/System/Volumes/Data/Users/...`), since processes are
   found by that name;
+- its folder is still that worktree, not one another clone has put in its place since;
 - its latest commit is exactly the head of a merged GitHub PR;
 - the commits it adds to that PR's base branch cite at least one task, and every task they cite is
   closed, in the project's tracker or one in a folder beside it (if one of those can't be read, nothing
@@ -51,7 +52,9 @@ only when all of this holds:
   isn't recognised);
 - it has no uncommitted or untracked files and isn't locked;
 - no process of yours works in it or has a file in it open, no swarm open on that Mac lists an agent with
-  its folder in it, and none of their waiting tickets names it, its branch or its tasks;
+  its folder in it, and none of their waiting tickets names it, its branch or its tasks (when its name or its
+  branch's has an accent or another letter beyond a-z in it, no ticket is waiting at all: such a name can be
+  written in many ways);
 - no build folder in another worktree, of any repo the project's agents work in, is a link to it, into it
   or to a folder around it, and no checkout or mounted disk is inside it;
 - for `node_modules`, neither it nor the checkout changed in the last two days.

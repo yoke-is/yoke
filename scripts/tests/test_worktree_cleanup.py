@@ -49,6 +49,9 @@ def setUpModule():
 
 
 class FakeReader:
+    def holds(self, tree):
+        return True
+
     def __init__(self, root, tree):
         self.root, self.tree = root, tree
         self.managed, self.disk = (root,), root
@@ -1135,6 +1138,74 @@ class ProjectTest(unittest.TestCase):
             target.mkdir()
             (target / "CACHEDIR.TAG").touch()
 
+    def test_a_folder_another_checkout_has_taken_over_is_not_the_worktree_listed_there(self):
+        path = self.worktree("done", "app-a1b")
+        other = self.worktree("other", "app-open")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        target = path / "src-tauri" / "target"
+        # Another clone's worktree, at a path this repo still lists.
+        taken = self.home / "clone"
+        self.git("clone", "-q", str(self.repo), str(taken))
+        shutil.rmtree(path)
+        self.git("-C", str(taken), "worktree", "add", "-qb", "live", str(path))
+        target.mkdir(parents=True)
+        (target / "CACHEDIR.TAG").touch()
+        self.assertEqual(self.reasons()["done"], "another checkout is in its place")
+        report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(self.reasons(report)["done"], "another checkout is in its place")
+        self.assertTrue(target.exists())
+        # Even at the same commit, on a branch of the same name.
+        shutil.rmtree(path)
+        self.git("-C", str(taken), "worktree", "prune")
+        self.git("-C", str(taken), "worktree", "add", "-qB", "done", str(path), "origin/done")
+        self.assertEqual(self.reasons()["done"], "another checkout is in its place")
+        # Or one of this repo's own, moved there by hand, with or without a branch.
+        reader = cleanup.ProjectReader(self.folder, self.repo, "acme/app")
+        tree = next(tree for tree in cleanup.worktrees(self.git("worktree", "list", "--porcelain", "-z")) if tree["path"] == str(other))
+        self.assertTrue(reader.holds(tree))
+        self.git("checkout", "-q", "--detach", at=other)
+        self.assertTrue(reader.holds({**tree, "branch": None}))
+        self.assertFalse(reader.holds({**tree, "branch": None, "head": self.git("rev-parse", "main")}))
+        shutil.rmtree(path)
+        other.rename(path)
+        self.assertEqual(self.reasons()["done"], "another checkout is in its place")
+
+    def test_a_waiting_ticket_counts_however_it_writes_the_name(self):
+        # One with other than plain letters can be written in more ways than can be listed.
+        names = {"my feature": ("my\\ feature", "my%20feature", "My_Feature"), "caf\u00e9": ("cafe\u0301", "caf\\303\\251", "somewhere")}
+        for n, (name, written) in enumerate(names.items()):
+            path = self.worktree(f"b{n}", "app-a1b")
+            moved = path.with_name(name)
+            self.git("worktree", "move", str(path), str(moved))
+            self.waiting = []
+            self.assertEqual(self.reasons()[moved.name], "would-remove")
+            for words in (name, *written):
+                self.waiting = [{"status": "queued", "text": f"cd /x/{words} && cargo test"}]
+                with self.subTest(words=ascii(words)):
+                    self.assertEqual(self.reasons()[moved.name], "a waiting ticket names it" if name.isascii() else "a waiting ticket may name it")
+        # Its task, as Yoke writes one for a person.
+        for words in ("Reopen task-a1b.", "see bug-A1B"):
+            self.waiting = [{"status": "queued", "text": words}]
+            self.assertEqual(self.reasons()["my feature"], "a waiting ticket names it")
+        self.waiting = [{"status": "queued", "text": "cd /x/my-features && cargo test"}]
+        self.assertEqual(self.reasons()["my feature"], "would-remove")
+
+    def test_a_worktree_with_no_commit_or_no_repo_is_kept_without_trouble(self):
+        self.worktree("done", "app-a1b")
+        broken = self.worktree("broken", "app-open", merged=False)
+        (broken / ".git").write_text("gitdir: /nowhere\n")
+        empty = self.worktree("empty", "app-open", merged=False)
+        self.git("checkout", "-q", "--orphan", "new", at=empty)
+        report = self.look()
+        self.assertEqual((report["failed"], self.unchecked(report)), ([], []))
+        self.assertEqual(self.reasons(report)["done"], "would-remove")
+
+    def test_a_checkout_many_agents_work_in_is_told_of_once(self):
+        path = self.worktree("done", "app-a1b")
+        self.agents += [{"agent": {"name": f"n{n}", "cwd": str(place)}} for n, place in enumerate((path, self.repo / "src"))]
+        report = cleanup.project(self.folder, elsewhere=[str(self.repo)])
+        self.assertEqual((report["failed"], report["left_alone"]), ([], ["acme/app"]))
+
     def test_a_worktree_that_cannot_be_opened_does_not_refuse_the_run(self):
         self.worktree("done", "app-a1b")
         self.second_repo()
@@ -1485,7 +1556,7 @@ class ProjectTest(unittest.TestCase):
         path = self.worktree("done", "app-a1b")
         for place in (path, self.repo, self.home):
             report = cleanup.project(self.folder, elsewhere=[str(place)])
-            self.assertEqual((report["items"], report["failed"]), ([], []), place)
+            self.assertEqual((report["items"], report["failed"], report["left_alone"]), ([], [], ["acme/app"]), place)
             report = cleanup.project(self.folder, unsure=[str(place)])
             self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: a project Yoke can't tell enough about has its folder in it: {place}"]))
             report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl", unsure=[str(place)])

@@ -18,6 +18,7 @@ describe("what a cleanup did", () => {
   it("never reads as done when it wasn't", () => {
     const one = [run().cleared[0]];
     expect(runLine(run({ cleared: [] }), NOW)).toBe("App on this Mac, 3 h ago: nothing to clear.");
+    expect(runLine(run({ cleared: [], left_alone: true }), NOW)).toBe("App on this Mac, 3 h ago: nothing to clear. A checkout was left alone: a project whose tasks aren't in Beads uses it.");
     expect(runLine(run({ cleared: [], outcome: "failed" }), NOW)).toBe("App on this Mac, 3 h ago: couldn't check everything. Yoke tries again later.");
     expect(runLine(run({ cleared: one, outcome: "stopped" }), NOW)).toContain("cleared 1 folder, then stopped.");
     expect(runLine(run({ cleared: one, outcome: "failed", unconfirmed: "/a/two" }), NOW))
