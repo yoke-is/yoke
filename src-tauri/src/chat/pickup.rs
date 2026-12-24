@@ -506,7 +506,12 @@ impl Threads {
                         let waits_its_turn = m.unwatched
                             && !over
                             && matches!(why, Why::Held("paused") | Why::Limit(_));
-                        if again && lasting(wait.since) && !m.noted && !waits_its_turn {
+                        // Kept, it goes again shortly and is looked for there. A note now would
+                        // end that, so it's made only once sending it has failed for as long.
+                        let goes_again = matches!(why, Why::Unclear)
+                            && looks.over.get(&m.id).is_some_and(|at| !lasting(*at));
+                        let held_back = waits_its_turn || goes_again;
+                        if again && lasting(wait.since) && !m.noted && !held_back {
                             self.not_picked_up(thread, &m, now, why, over)?;
                         }
                     }
@@ -3005,7 +3010,39 @@ pub(crate) mod tests {
             assert_eq!(again, expected, "{:?}", s.notes());
             assert_eq!(left_notes(&s), usize::from(!there), "{:?}", s.notes());
             assert_eq!(kept(&s).contains(&"m2".to_string()), there);
+            // Sent on without a word to the person, it is still looked for where it went.
+            if there {
+                assert_eq!(s.notes(), Vec::<String>::new());
+                s.says(&[("eng-2", idle())], &[("t2", "eng-2", "queued")]);
+                s.threads.looks.lock().unwrap().clear();
+                s.looks(750, 780);
+                let notes = s.notes();
+                assert!(notes[0].contains("eng-2 isn't working"), "{notes:?}");
+            }
         }
+    }
+
+    #[test]
+    fn a_joined_message_that_cant_be_sent_on_for_five_minutes_is_noted() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        s.rig
+            .kitchen_cases(r#"  ticket) echo "ERR_KITCHEN unknown kitchen k" >&2; exit 1 ;;"#);
+        s.says(&[("eng-2", idle())], &[("t1", "eng", "failed")]);
+        let poll = |seconds| {
+            s.look(seconds);
+            settle(&s, s.sent + seconds * 1000);
+        };
+        (600..900).step_by(30).for_each(poll);
+        assert!(sent_again(&s).len() > 1);
+        assert_eq!(s.notes(), Vec::<String>::new());
+        poll(900);
+        let notes = s.notes();
+        assert!(
+            notes.len() == 1 && notes[0].contains("Can't tell whether eng-2"),
+            "{notes:?}"
+        );
     }
 
     #[test]
