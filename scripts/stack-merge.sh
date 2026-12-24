@@ -121,6 +121,72 @@ if [ "$has_message" -eq 1 ] && git merge-base --is-ancestor "$main_sha" "$mine";
   echo "stack-merge: $main is already in your branch, so the message you passed went unused"
 fi
 
+main_merge() {
+  git rev-list --first-parent --merges --parents "$1" | awk -v m="$2" 'NF == 3 && $3 == m && !c { c = $1 } END { print c }'
+}
+# Each merge must preserve the work held before it. Only after checking an older merge
+# can its main parent replace the base PR as the baseline for the next comparison.
+checked_merges=0
+check_transition() {
+  local main_sha=$1 before=$2 tip=$3 base=$base unchecked= held prior held_bases
+  if ! git merge-base --is-ancestor "$base" "$before"; then
+    unchecked="your branch didn't hold the base PR's last head before it merged $main"
+  fi
+  if [ -z "$unchecked" ]; then
+    held_bases=$(git merge-base --all "$before" "$main_sha" || true)
+    for held in $held_bases; do
+      if ! git merge-base --is-ancestor "$held" "$head"; then
+        if [[ $held_bases == *$'\n'* ]]; then
+          unchecked="your branch has multiple shared bases with main"
+          break
+        fi
+        prior=$(main_merge "$before" "$held")
+        if [ -z "$prior" ]; then
+          unchecked="your branch already held commits of main that the base PR's head lacks"
+          break
+        fi
+        echo "stack-merge: checking earlier merge $prior"
+        if ! check_transition "$held" "$(git rev-parse "$prior^1")" "$prior"; then
+          unchecked="earlier merge $prior did not preserve the branch's work"
+          break
+        fi
+        base=$held
+      fi
+    done
+  fi
+  if [ -n "$unchecked" ]; then
+    echo "stack-merge: not checked: $unchecked. Read this diff yourself: it should show all of your own changes and nothing else:"
+    echo "  git diff $main_sha $tip"
+    return 1
+  fi
+  if [ "$(changes "$main_sha" "$tip")" != "$(changes "$base" "$before")" ]; then
+    echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
+    echo "  $(compare "$before" "$tip")"
+    echo "a line that differs can be one the merge needed, such as a field main's code now requires: read each one"
+    return 1
+  fi
+  checked_merges=$((checked_merges + 1))
+}
+
+# A verified main already in the branch is the base of its next merge, including
+# the files to re-merge: the original PR head would resurrect main's reverted edits.
+file_base=$base
+held=$(git merge-base --all "$mine" "$main_sha" || true)
+if [[ -n $held && $held != *$'\n'* ]] &&
+  ! git merge-base --is-ancestor "$main_sha" "$mine" &&
+  ! git merge-base --is-ancestor "$held" "$head"; then
+  prior=$(main_merge "$mine" "$held")
+  if [ -n "$prior" ]; then
+    echo "stack-merge: checking earlier merge $prior"
+    if ! check_transition "$held" "$(git rev-parse "$prior^1")" "$prior"; then
+      echo "stack-merge: not checked: earlier merge $prior did not preserve the branch's work"
+      echo "$build"
+      exit 1
+    fi
+    file_base=$held
+  fi
+fi
+
 conflicted=0
 if git merge-base --is-ancestor "$mine" "$main_sha"; then
   if [ "$has_message" -eq 0 ]; then
@@ -149,7 +215,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
     # takes main's squashed copy as a fresh add and brings it back.
     if ! git cat-file -e "$mine:$f" 2>/dev/null; then
       [ -n "$(git --literal-pathspecs ls-files -- "$f")" ] || continue
-      if [ "$(git rev-parse -q --verify "$main_sha:$f" || true)" = "$(git rev-parse -q --verify "$base:$f" || true)" ]; then
+      if [ "$(git rev-parse -q --verify "$main_sha:$f" || true)" = "$(git rev-parse -q --verify "$file_base:$f" || true)" ]; then
         git --literal-pathspecs rm -q -f -- "$f"; echo "kept deleted, as your branch has it: $f"
       else
         left+=("$f (your branch deleted it and main changed it since the base PR: keep it, or git rm it)")
@@ -163,8 +229,8 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
       continue
     fi
     ours=$(mktemp); theirs=$(mktemp); old=$(mktemp)
-    if git show "$mine:$f" >"$ours" 2>/dev/null && git show "$main_sha:$f" >"$theirs" 2>/dev/null && git show "$base:$f" >"$old" 2>/dev/null; then
-      status=0; git merge-file -L mine -L "$base" -L "$main" "$ours" "$old" "$theirs" || status=$?
+    if git show "$mine:$f" >"$ours" 2>/dev/null && git show "$main_sha:$f" >"$theirs" 2>/dev/null && git show "$file_base:$f" >"$old" 2>/dev/null; then
+      status=0; git merge-file -L mine -L "$file_base" -L "$main" "$ours" "$old" "$theirs" || status=$?
       if [ "$status" -eq 0 ]; then
         if [ "$clash" -eq 1 ]; then
           echo "resolved against the base PR's head: $f"
@@ -184,7 +250,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
       left+=("$f (added or deleted on one side: left as git left it)")
     fi
     rm -f "$ours" "$theirs" "$old"
-  done < <({ git diff -z --name-only --diff-filter=U; git diff -z --no-renames --name-only "$base" "$mine"; } | sort -zu)
+  done < <({ git diff -z --name-only --diff-filter=U; git diff -z --no-renames --name-only "$file_base" "$mine"; } | sort -zu)
   [ "$conflicted" -eq 1 ] || echo "stack-merge: $main merged with no conflicts"
   if [ ${#left[@]} -gt 0 ]; then
     echo "stack-merge: still conflicted; resolve these by hand, git add them and commit:"
@@ -206,44 +272,6 @@ if git merge-base --is-ancestor "$main_sha" "$mine"; then
   merged=$(git rev-list --first-parent --merges --parents "$mine" | awk -v m="$main_sha" '$3 == m && !c { c = $1 } END { print c }')
   if [ -n "$merged" ]; then before=$(git rev-parse "$merged^1"); tip=$merged; else unchecked="$main is already in your branch, and not by a merge this can check"; fi
 fi
-# Each merge must preserve the work held before it. Only after checking an older merge
-# can its main parent replace the base PR as the baseline for the next comparison.
-checked_merges=0
-check_transition() {
-  local main_sha=$1 before=$2 tip=$3 base=$base unchecked= held prior held_bases
-  if ! git merge-base --is-ancestor "$base" "$before"; then
-    unchecked="your branch didn't hold the base PR's last head before it merged $main"
-  fi
-  if [ -z "$unchecked" ]; then
-    held_bases=$(git merge-base --all "$before" "$main_sha" || true)
-    for held in $held_bases; do
-      if ! git merge-base --is-ancestor "$held" "$head"; then
-        if [[ $held_bases == *$'\n'* ]]; then
-          unchecked="your branch has multiple shared bases with main"
-          break
-        fi
-        prior=$(git rev-list --first-parent --merges --parents "$before" | awk -v m="$held" 'NF == 3 && $3 == m && !c { c = $1 } END { print c }')
-        if [ -z "$prior" ] || ! check_transition "$held" "$(git rev-parse "$prior^1")" "$prior"; then
-          unchecked="your branch already held commits of main that the base PR's head lacks"
-          break
-        fi
-        base=$held
-      fi
-    done
-  fi
-  if [ -n "$unchecked" ]; then
-    echo "stack-merge: not checked: $unchecked. Read this diff yourself: it should show all of your own changes and nothing else:"
-    echo "  git diff $main_sha $tip"
-    return 1
-  fi
-  if [ "$(changes "$main_sha" "$tip")" != "$(changes "$base" "$before")" ]; then
-    echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
-    echo "  $(compare "$before" "$tip")"
-    echo "a line that differs can be one the merge needed, such as a field main's code now requires: read each one"
-    return 1
-  fi
-  checked_merges=$((checked_merges + 1))
-}
 if [ -n "$unchecked" ]; then
   echo "stack-merge: not checked: $unchecked. Read this diff yourself: it should show all of your own changes and nothing else:"
   echo "  git diff $main_sha HEAD"
@@ -255,6 +283,7 @@ if [ "$tip" != HEAD ]; then
   later=$(git rev-list --count "$merged..HEAD")
   [ "$later" -eq 0 ] || echo "stack-merge: the $later commit(s) on your branch since that merge aren't part of this check"
 fi
+checked_merges=0
 if check_transition "$main_sha" "$before" "$tip"; then
   if [ "$tip" = HEAD ]; then what="the diff against $main"; else what="that merge's diff against $main"; fi
   if [ "$checked_merges" -gt 1 ]; then

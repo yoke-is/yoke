@@ -3,8 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { setImmediate as yieldToRunner } from "node:timers/promises";
+import { afterEach, expect, it } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
+
+// Synchronous Git fixtures block the worker; let it handle runner messages between tests.
+afterEach(() => yieldToRunner());
 
 const script = fileURLToPath(new URL("./stack-merge.sh", import.meta.url));
 const env = gitFixtureEnv({
@@ -101,6 +105,34 @@ it("checks successive merges of main without flagging earlier main changes", () 
       expect(git("diff", "--name-only", "main", "HEAD")).toBe("board.ts");
       expect(run().status).toBe(0);
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(["revert", "restore"])("keeps main's %s on a successive merge", (kind) => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    if (kind === "restore") {
+      git("switch", "-q", "main");
+      git("rm", "-q", "src/keep.ts");
+      git("commit", "-qm", "delete file");
+      git("switch", "-q", "stack");
+    }
+    const run = () => spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run().status).toBe(0);
+    git("switch", "-q", "main");
+    const path = kind === "restore" ? "src/keep.ts" : "mock.ts";
+    const content = kind === "restore" ? "keep\n" : "mock\n";
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+    git("add", path);
+    git("commit", "-qm", "restore old content");
+    git("switch", "-q", "stack");
+    const merged = run();
+    expect(merged.status, merged.stdout).toBe(0);
+    expect(readFileSync(join(dir, path), "utf8")).toBe(content);
+    expect(git("diff", "--name-only", "main", "HEAD")).toBe("board.ts");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -220,13 +252,15 @@ it.each(["main", "main~1"])("merging main a second time after %s, never passes w
     expect(spawnSync("bash", [script, baseHead, first], { cwd: dir, encoding: "utf8", env }).status).toBe(0);
     git("checkout", "-q", "main", "--", "board.ts");
     git("commit", "-q", "--amend", "--no-edit");
+    const earlier = git("rev-parse", "HEAD");
     git("switch", "-q", "main");
     writeFileSync(join(dir, "src/keep.ts"), "keep, a third PR\n");
     git("commit", "-qam", "a third PR");
     git("switch", "-q", "stack");
     for (const run of ["the merge", "again"]) {
       const { status, stdout } = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
-      expect(stdout, run).toContain("not checked: your branch already held commits of main that the base PR's head lacks");
+      expect(stdout, run).toContain(`checking earlier merge ${earlier}`);
+      expect(stdout, run).toContain(`not checked: earlier merge ${earlier} did not preserve`);
       expect(status, run).toBe(1);
     }
   } finally {
