@@ -133,7 +133,7 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
   // The button that had focus is about to go: the line that takes its place gets the keyboard.
   const above = drewAllAfterPress(l.win, hidden) ? (l.earlier.previousElementSibling as HTMLElement | null)?.dataset.msg : undefined;
   l.list.replaceChildren(...(lines.length
-    ? [...drawn.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows, fresh)), ...(hidden > 0 ? [l.earlier] : [])]
+    ? [...drawn.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows, fresh, "log:")), ...(hidden > 0 ? [l.earlier] : [])]
     : [h("p", { class: "note" }, "No messages between agents yet.")]));
   rereadPrPills(l.list);
   // Re-inserting the list resets its scroll; put it back once it is on screen again.
