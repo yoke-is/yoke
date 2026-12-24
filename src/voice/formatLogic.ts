@@ -161,8 +161,8 @@ function holding(spans: readonly FormatSpan[], f: Format, p: Line, caret: boolea
 
 /** The draft with the markers of `gone` off. Formats those kept apart can then run into each other
  *  (`*~~**a** b~~*` would leave `***a** b*`), and words that were code can hold a format's
- *  marker. So the ones that break take whichever of their markers keep every format reading as
- *  it did. Null where none do. */
+ *  marker. So the bold and italic there take whichever of their markers keep every format
+ *  reading as it did. Null where none do. */
 function withoutFormats(text: string, spans: readonly FormatSpan[], gone: FormatSpan[], sel: Line): DraftEdit | null {
   const off = gone.flatMap((s) => takeOff(text, s));
   const removed = new Uint8Array(text.length);
@@ -192,9 +192,10 @@ function withoutFormats(text: string, spans: readonly FormatSpan[], gone: Format
     if (!edit) return null;
     const drawn = new Set(formatSpans(text.slice(0, edit.start) + edit.insert + text.slice(edit.end)).map((s) => `${s.kind} ${s.start} ${s.end}`));
     runs.forEach((r, i) => {
-      const broken = new Set(r.keep.filter((s) => !drawn.has(`${s.kind} ${place[s.start]} ${place[s.end]}`)));
-      r.done = broken.size ? null : picks[i];
-      if (!combo && broken.size) r.swap = r.keep.filter((s) => s.kind !== "del" && broken.has(s)).slice(0, most);
+      const reads = (s: FormatSpan) => drawn.has(`${s.kind} ${place[s.start]} ${place[s.end]}`);
+      r.done = r.keep.every(reads) ? picks[i] : null;
+      // The broken ones first; one that reads well may have to make room for another's new marker.
+      if (!combo && !r.done) r.swap = [...r.keep.filter((s) => !reads(s)), ...r.keep.filter(reads)].filter((s) => s.kind !== "del").slice(0, most);
     });
     if (runs.every((r) => r.done)) return edit;
     if (runs.some((r) => !r.done && combo + 1 >= 1 << r.swap.length)) return null;

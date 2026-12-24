@@ -209,6 +209,7 @@ describe("inline formats", () => {
     // Words that were code can hold the marker of a format round them.
     expect(press("**run `src/**/|*.ts` now**", "code")).toBe("__run src/**/|*.ts now__");
     expect(press("*see `2*[3]` now*", "code")).toBe("_see 2*[3] now_");
+    expect(press("*__one__ two `a|*b`*", "code")).toBe("_**one** two a|*b_");
     // Each line finds its own.
     expect(press("[*~~**a** b~~*\n*~~**a** my_var~~*]", "del")).toBe("_[**a** b_\n*__a__ my_var*]");
     expect(press("*a*~~*[b]*~~", "del")).toBe("_a_*[b]*");
@@ -221,6 +222,8 @@ describe("inline formats", () => {
     const words = ["Owner:", "Sam", "npm", "my_var", "(today)", "2", "ok.", "`a*b`"];
     let offs = 0;
     let refused = 0;
+    let codes = 0;
+    let kept = 0;
     for (let i = 0; i < 2500; i++) {
       let text = Array.from({ length: 1 + next(2) }, () => Array.from({ length: 1 + next(4) }, () => words[next(words.length)]).join(" ")).join("\n");
       const plain = text;
@@ -236,7 +239,9 @@ describe("inline formats", () => {
         if (code) {
           const e = toggleFormat(text, code.start + 1, code.end - 1, "code");
           const kinds = (t: string) => formatSpans(t).map((s) => s.kind).filter((k) => k !== "code").sort().join();
-          if (e) expect(kinds(text.slice(0, e.start) + e.insert + text.slice(e.end)), JSON.stringify(text)).toBe(kinds(text));
+          codes++;
+          if (!e) kept++;
+          else expect(kinds(text.slice(0, e.start) + e.insert + text.slice(e.end)), JSON.stringify(text)).toBe(kinds(text));
         }
         const was = formatsAt(text, from, to).has(f);
         const e = toggleFormat(text, from, to, f);
@@ -255,6 +260,9 @@ describe("inline formats", () => {
     expect(offs).toBeGreaterThan(1500);
     // Now and then no markers work, and the format stays on.
     expect(refused).toBeLessThan(offs / 100);
+    expect(codes).toBeGreaterThan(1500);
+    // A `*` in the code and a `_` beside it in one italic leave no marker for it.
+    expect(kept).toBeLessThan(codes / 10);
   });
 
   it("takes the whole of a code block the selection cuts through into a new one", () => {
