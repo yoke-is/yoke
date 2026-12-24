@@ -279,6 +279,18 @@ it("Share this Project reads again after a failed read, and drops a link that ha
   app.render.mockReset();
 });
 
+it("a change during the read under way doesn't lose the look at which links still open", async () => {
+  const p = { id: "p", name: "Yoke" } as Project;
+  let answer!: (l: VideoLink[]) => void;
+  does.video_links = () => new Promise<VideoLink[]>((r) => { answer = r; });
+  videoLinkRows(p);
+  openedVideoLinks("p");
+  window.dispatchEvent(new CustomEvent("yoke:video-links", { detail: "p" }));
+  answer([video()]);
+  await settle();
+  expect(calls("video_links")).toEqual([{ id: "p" }, { id: "p", check: true }]);
+});
+
 it("Share this Project lists each shared video and follows an upload", async () => {
   const p = { id: "p", name: "Yoke" } as Project;
   const rows = () => videoLinkRows(p)?.map((r) => [...r.children].map((c) => c.textContent).join(" | "));
