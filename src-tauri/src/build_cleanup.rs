@@ -196,6 +196,8 @@ pub struct Shown {
     pub folders: usize,
     /// Whether a run is under way.
     pub running: bool,
+    /// The projects in bd whose folder is left alone, since one that isn't uses it too.
+    pub left_out: Vec<String>,
     /// The latest run of each folder that still has a project.
     pub runs: Vec<Run>,
 }
@@ -203,7 +205,18 @@ pub struct Shown {
 /// What Settings shows.
 pub fn shown(busy: &Busy, stopped: bool, dir: &Path, saved: &[Saved]) -> Result<Shown> {
     let (mut folders, mut runs) = (0, Vec::<Run>::new());
-    for (_, run) in names(saved, &latest(dir)?) {
+    let last = latest(dir)?;
+    let names = names(saved, &last);
+    let mut left_out = Vec::new();
+    for s in saved.iter().filter(|s| s.beads) {
+        let run = names.iter().find(|(name, _)| *name == s.place());
+        let looked_at =
+            run.is_some_and(|(_, run)| run.is_none_or(|r| r.outcome != Outcome::LeftOut));
+        if !looked_at && !left_out.contains(&s.project) {
+            left_out.push(s.project.clone());
+        }
+    }
+    for (_, run) in names {
         match run {
             // Told once, whichever of its names it goes by here.
             Some(run) if run.outcome == Outcome::LeftOut || runs.contains(run) => continue,
@@ -215,6 +228,7 @@ pub fn shown(busy: &Busy, stopped: bool, dir: &Path, saved: &[Saved]) -> Result<
     Ok(Shown {
         pause: pause(stopped, dir),
         folders,
+        left_out,
         running: busy.running.load(Ordering::SeqCst),
         runs,
     })
@@ -2026,7 +2040,18 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         assert!(w.calls().is_empty());
         assert_eq!(w.placed.get(), 1);
         assert_eq!((settings(&w).folders, settings(&w).runs.len()), (0, 0));
+        assert_eq!(settings(&w).left_out, ["App"]);
         w.targets.pop();
+        assert!(settings(&w).left_out.is_empty());
+        // Saved under the very same name by both, it is never looked at, and still said.
+        let mut one = saved(&w.targets);
+        one.push(Saved {
+            project: "Garden".into(),
+            beads: false,
+            ..one[0].clone()
+        });
+        let same = shown(&Busy::default(), false, d.path(), &one).unwrap();
+        assert_eq!((same.folders, same.left_out), (0, vec!["App".to_string()]));
         assert_eq!((settings(&w).folders, settings(&w).runs.len()), (1, 0));
         w.tick(d.path(), 1002).unwrap();
         assert_eq!(w.calls(), ["local look"]);

@@ -1190,6 +1190,41 @@ class ProjectTest(unittest.TestCase):
         self.waiting = [{"status": "queued", "text": "cd /x/my-features && cargo test"}]
         self.assertEqual(self.reasons()["my feature"], "would-remove")
 
+    def test_a_task_cited_as_yoke_writes_one_for_people_counts(self):
+        cites = {"open": "app-a1b\n\nPart of task-open", "kind": "Bead: app-a1b. Continues in bug-OPEN", "unknown": "app-a1b and task-zzz9",
+                 "dash": "app-a1b\n\nStill open: app\u2011open", "closed": "Done: task-a1b"}
+        for name, words in cites.items():
+            self.worktree(name, words)
+        self.assertEqual(self.reasons(), {"open": "work is not a closed task", "kind": "work is not a closed task", "dash": "work is not a closed task",
+                                          "unknown": "its commits cite a task no tracker here has", "closed": "would-remove"})
+
+    def test_a_link_in_another_worktrees_packages_counts_as_a_use(self):
+        path = self.worktree("done", "app-a1b")
+        target = path / "src-tauri" / "target"
+        packages = self.worktree("open", "app-open", merged=False) / "node_modules"
+        (packages / "@scope").mkdir(parents=True)
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        for link, to in ((packages / "lib", target), (packages / "@scope" / "lib", target / "debug"), (packages / "whole", path)):
+            link.symlink_to(to)
+            with self.subTest(link=link.name):
+                self.assertEqual(self.reasons()["done"], "another worktree uses it")
+            link.unlink()
+
+    def test_a_package_link_in_the_folder_itself_is_no_other_worktrees_use(self):
+        path = self.worktree("done", "app-a1b")
+        modules = path / "node_modules"
+        (modules / "real").mkdir(parents=True)
+        (modules / ".package-lock.json").touch()
+        (modules / "alias").symlink_to("real")
+        with patch.object(cleanup.time, "time", return_value=time.time() + 3 * cleanup.DAY):
+            self.assertEqual([row["action"] for row in self.look()["items"] if "artifact" in row], ["would-remove"] * 2)
+
+    def test_git_listing_no_worktree_is_trouble_not_nothing_to_clear(self):
+        self.worktree("done", "app-a1b")
+        with patch.object(cleanup, "run", side_effect=lambda args, cwd: "" if "worktree" in args else self.fake_run(args, cwd)):
+            report = self.look()
+        self.assertEqual((report["items"], report["failed"]), ([], ["code: git can't read this checkout"]))
+
     def test_a_worktree_with_no_commit_or_no_repo_is_kept_without_trouble(self):
         self.worktree("done", "app-a1b")
         broken = self.worktree("broken", "app-open", merged=False)

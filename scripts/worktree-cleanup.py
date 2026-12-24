@@ -24,6 +24,8 @@ import unicodedata
 
 DAY = 24 * 60 * 60
 ARTIFACTS = ("src-tauri/target", "node_modules")
+# What Yoke writes in place of a task id's prefix (src/beadReferenceLogic.ts).
+KINDS = ("task", "epic", "bug", "feature", "chore")
 # The file each tool leaves in what it made. A directory without it may hold something a person put
 # there, whatever its name and .gitignore say, so it is kept.
 MADE_BY = {"src-tauri/target": "CACHEDIR.TAG", "node_modules": ".package-lock.json"}
@@ -339,7 +341,10 @@ def listed(folder, cwd):
     near = next(place for place in (real, *real.parents) if (info := there(place)) and stat.S_ISDIR(info.st_mode))
     if not any(there(place / ".git") for place in (near, *near.parents)):
         return []
-    return worktrees(run(["git", "-C", str(near), "worktree", "list", "--porcelain", "-z"], cwd))
+    rows = worktrees(run(["git", "-C", str(near), "worktree", "list", "--porcelain", "-z"], cwd))
+    if not rows:
+        raise subprocess.SubprocessError("git lists no worktree")
+    return rows
 
 
 def in_checkout(folder, trees):
@@ -406,12 +411,14 @@ class ProjectReader(Reader):
             raise Kept("this checkout doesn't have the merged PR's base branch")
         text = run([*git, "log", "--format=%B", tree["head"], "--not", ref, "--"], self.root)
         # People write ids in any case, and run them into other words: app-a1-notes is app-a1.
+        # Yoke writes it task-a1 or bug-a1 for a person to read, whatever its project is called.
         ids = {}
         for key in snapshot["issues"]:
-            ids.setdefault(key.lower(), []).append(key)
-        prefixes = sorted({key.rpartition("-")[0] for key in ids} - {""}, key=len, reverse=True)
-        shaped = r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9][\w-]*(?:\.\d+)*" if prefixes else r"(?!)"
-        cited, words, at = set(), text.lower(), 0
+            for name in (key, *(f"{kind}-{key.rpartition('-')[2]}" for kind in KINDS)):
+                ids.setdefault(name.lower(), set()).add(key)
+        prefixes = sorted({key.rpartition("-")[0] for key in ids} - {""} | set(KINDS), key=len, reverse=True)
+        shaped = r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9][\w-]*(?:\.\d+)*"
+        cited, words, at = set(), re.sub("[\u2010-\u2015\u2212]", "-", text.lower()), 0
         while match := re.compile(shaped).search(words, at):
             word = match.group()
             known = next((word[:end] for end in range(len(word), 0, -1)
@@ -425,7 +432,7 @@ class ProjectReader(Reader):
         if not cited:
             raise Kept("its commits cite no task")
         path = tree["path"]
-        # Yoke writes app-a1 as task-a1, bug-a1 and so on: what follows the prefix is enough.
+        # Whatever stands before it, what follows the prefix is enough.
         names = {Path(path).name, *(key.rpartition("-")[2] for key in cited), *([tree["branch"]] if tree["branch"] else [])}
         if snapshot["waiting"] and not all(map(str.isascii, names)):
             raise Kept("a waiting ticket may name it")  # it can be written in more ways than one
@@ -436,15 +443,32 @@ class ProjectReader(Reader):
         return sorted(cited)
 
 
+def leads(snapshot):
+    """(name, where it leads) of each worktree's build folders and of the links right inside
+    node_modules, where npm puts a package that is somewhere else. Read once for each snapshot."""
+    if "leads" not in snapshot:
+        names = []
+        for folder in snapshot.get("sharing") or [tree["path"] for tree in snapshot["worktrees"]]:
+            for name in ARTIFACTS:
+                names.append(os.path.join(folder, name))
+                info = there(names[-1])
+                inside = [names[-1]] if name == "node_modules" and info and stat.S_ISDIR(info.st_mode) else []
+                while inside:
+                    with os.scandir(inside.pop()) as entries:
+                        for entry in entries:
+                            if entry.is_symlink():
+                                names.append(entry.path)
+                            elif entry.name.startswith("@") and entry.is_dir(follow_symlinks=False):
+                                inside.append(entry.path)
+        snapshot["leads"] = [(name, one_name(name)) for name in names]
+    return snapshot["leads"]
+
+
 def used_elsewhere(snapshot, artifact):
-    """Whether another worktree's build folder leads to this one, into it or to a folder around it."""
-    for folder in snapshot.get("sharing") or [tree["path"] for tree in snapshot["worktrees"]]:
-        for name in ARTIFACTS:
-            path = os.path.join(folder, name)
-            real = one_name(path)
-            if path != str(artifact) and (under(real, str(artifact)) or under(str(artifact), real)):
-                return True
-    return False
+    """Whether another worktree's build folder, or a link in one, leads to this one, into it or to a
+    folder around it."""
+    artifact = str(artifact)
+    return any(not under(name, artifact) and (under(real, artifact) or under(artifact, real)) for name, real in leads(snapshot))
 
 
 def reason(reader, snapshot, tree, now, idle_seconds):

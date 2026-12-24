@@ -37,6 +37,12 @@ describe("what a cleanup did", () => {
     expect(cleanupStatus({ ...none, running: true })).toBe("On, once a day. It is running now.");
     expect(cleanupStatus({ ...none, pause: "stopped" })).toBe("Paused while everything is stopped.");
   });
+  it("names a project whose folder is left alone", () => {
+    const on = { pause: null, folders: 1, running: false, runs: [run()] };
+    expect(cleanupStatus({ ...on, left_out: ["App"] })).toBe("On, once a day. Left alone: App. A project whose tasks aren't in Beads uses the same folder.");
+    expect(cleanupStatus({ ...on, left_out: ["App", "Garden"] })).toBe("On, once a day. Left alone: App, Garden. A project whose tasks aren't in Beads uses the same folder.");
+    expect(cleanupStatus({ ...on, left_out: [] })).toBe("On, once a day.");
+  });
   it("says a run is under way, the first one too", () => {
     for (const runs of [[], [run()]]) expect(cleanupStatus({ pause: null, folders: 1, running: true, runs })).toBe("On, once a day. It is running now.");
   });

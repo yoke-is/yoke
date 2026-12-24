@@ -55,8 +55,9 @@ only when all of this holds:
   its folder in it, and none of their waiting tickets names it, its branch or its tasks (when its name or its
   branch's has an accent or another letter beyond a-z in it, no ticket is waiting at all: such a name can be
   written in many ways);
-- no build folder in another worktree, of any repo the project's agents work in, is a link to it, into it
-  or to a folder around it, and no checkout or mounted disk is inside it;
+- no build folder in another worktree, of any repo that agents on that Mac work in, nor a link right inside
+  its `node_modules`, as `npm link` leaves, leads to it, into it or to a folder around it, and no checkout or
+  mounted disk is inside it;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
@@ -73,6 +74,9 @@ folders. Source files, branches and the worktrees themselves stay.
 - An agent that starts in a worktree in the instant after the last check can find its build output
   gone; the next build makes it again.
 - A task whose tracker isn't in the project's folder or beside it isn't recognised.
+- A suspended swarm doesn't say where its agents work. Only the checkout its own folder is in waits; if one
+  of its agents used a worktree of another checkout, that one's build output can go while it is suspended,
+  and the next build makes it again.
 
 ## The record
 

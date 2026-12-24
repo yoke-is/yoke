@@ -21,6 +21,8 @@ export interface CleanupState {
   pause: "stopped" | "autonomy" | "unreadable_autonomy" | null;
   /** How many folders qualify. */
   folders: number;
+  /** The projects in Beads whose folder is left alone, since one that isn't uses it too. */
+  left_out?: string[];
   /** A run is under way. */
   running: boolean;
   runs: CleanupRun[];
@@ -33,7 +35,7 @@ const PAUSED = {
 };
 
 export const cleanupStatus = (s: CleanupState): string =>
-  s.pause ? `${PAUSED[s.pause]}${s.running ? " The run under way is still ending." : ""}` : `On, once a day.${s.running ? " It is running now." : s.runs.length ? "" : s.folders ? " It hasn't run yet." : " It checks folders whose projects all keep their tasks in Beads, and there are none yet."}`;
+  s.pause ? `${PAUSED[s.pause]}${s.running ? " The run under way is still ending." : ""}` : `On, once a day.${s.running ? " It is running now." : s.runs.length ? "" : s.folders ? " It hasn't run yet." : " It checks folders whose projects all keep their tasks in Beads, and there are none yet."}${s.left_out?.length ? ` Left alone: ${s.left_out.join(", ")}. A project whose tasks aren't in Beads uses the same folder.` : ""}`;
 
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
