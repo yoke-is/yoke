@@ -15,6 +15,7 @@ try {
     await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator('nav.side button.add').filter({ hasText: /^Memory$/ }).click();
+    await page.locator('.mem-view-switch button').filter({ hasText: 'Graph' }).click();
     await page.locator('.mem-project-tag').first().waitFor({ timeout: 15000 });
     await page.waitForTimeout(500);
     const found = await page.evaluate(() => {
