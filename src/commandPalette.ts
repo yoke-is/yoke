@@ -25,7 +25,7 @@ import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
 import { openReport } from "./components/reportProblem";
 import { openShortClip } from "./components/shortClip";
 import { focusSettingsSection } from "./settings";
-import { featuresIn, roleIn } from "./role";
+import { featuresIn, ideasIn, roleIn } from "./role";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
@@ -74,7 +74,7 @@ function destinations(): PaletteEntry[] {
       const now = Date.now();
       for (const c of channelsOf(p.id).channels) entries.push({ id: `chat:${p.id}:${c.id}`, label: channelTag(c.name), detail: c.at ? `${p.name} · ${shortDate(c.at, now)}` : p.name, keywords: `${c.name} chat channel`, target: { kind: "chat", project: p.id, channel: c.id } });
     }
-    action("chat", "Open Chat", p.name, "discuss"); action("board", "Open Board", p.name, "tasks build");
+    action("chat", "Open Chat", p.name, "discuss"); if (ideasIn(p.id)) action("ideas", "Open Ideas", p.name, "discuss think brainstorm"); action("board", "Open Board", p.name, "tasks build");
     action("library", "Open Library", p.name, "files links recordings");
     if (featuresIn(p.id).memory) action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
@@ -210,7 +210,7 @@ function activate(entry: PaletteEntry) {
   else if (t.kind === "inbox") searchInbox(t.query);
   else {
     const p = selectedProject();
-    if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); if (p && t.action === "chat") keepInlineSketch(p.id); }
+    if (["chat", "ideas", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "ideas" | "board" | "library" | "memory"); if (p && t.action === "chat") keepInlineSketch(p.id); }
     else if (t.action === "settings") setMode({ kind: "settings" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();

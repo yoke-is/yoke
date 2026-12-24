@@ -54,6 +54,9 @@ export function accessIn(id: Id): Access {
 /** What the viewer sees in project `id` beyond Build. */
 export const featuresIn = (id: Id): Features => onServer(id) ? ON_SERVER : featuresFor(accessIn(id));
 
+/** Whether project `id`'s ideas show here: only on the Mac that hosts it. */
+export const ideasIn = (id: Id): boolean => !!id && roleIn(id) === "host";
+
 /** The projects this Mac hosts, without the one it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));
 

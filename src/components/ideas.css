@@ -1,0 +1,65 @@
+/* Discuss's Ideas: the list beside the open idea, or one at a time in a narrow window. */
+.window > main.ideas { display: flex; flex-direction: column; overflow: hidden; container: ideas / inline-size; }
+.ideas .muted { color: var(--muted); }
+.ideas .error { color: var(--danger); }
+.idea-bar { display: flex; flex: none; align-items: center; gap: 12px; padding: 8px 20px; border-bottom: 1px solid var(--rule); }
+.idea-bar h1 { margin: 0; font-size: 15px; font-weight: 600; }
+.idea-bar p { flex: 1; min-width: 0; margin: 0; font-size: 13px; }
+.ideas .btn { display: inline-flex; flex: none; align-items: center; gap: 6px; white-space: nowrap; }
+.ideas .idea-quiet { background: var(--white); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); font-weight: 500; }
+.ideas .idea-quiet:hover:not(:disabled) { background: var(--side); }
+.idea-said { flex: none; margin: 0; padding: 8px 20px; border-bottom: 1px solid var(--rule); font-size: 13px; overflow-wrap: anywhere; }
+.idea-columns { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(230px, 33%) minmax(0, 1fr); }
+.idea-columns.no-list { grid-template-columns: minmax(0, 1fr); }
+.idea-list { min-height: 0; overflow-y: auto; padding: 4px 8px 20px; border-right: 1px solid var(--rule); background: #fafaf8; }
+.idea-list h3 { margin: 16px 8px 6px; font-size: 13px; font-weight: 600; }
+.idea-list h3 span { margin-left: 4px; color: var(--muted); font-weight: 400; }
+.idea-row { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 9px 8px; border-radius: var(--radius-control); text-align: left; cursor: pointer; }
+.idea-row:hover { background: var(--side); }
+.idea-row[aria-current] { background: #e3e1da; }
+.idea-row-title { font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.idea-row time { color: var(--muted); font-size: 12px; line-height: 20px; white-space: nowrap; }
+.idea-row-words { grid-column: 1 / -1; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.idea-row-by { display: flex; grid-column: 1 / -1; min-width: 0; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; }
+.idea-row-by .member-avatar { display: inline-flex; flex: none; width: 20px; height: 20px; align-items: center; justify-content: center; font-size: 9px; }
+.idea-row-count { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; }
+.idea-page-side { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
+.idea-back { display: none; }
+.idea-open { display: flex; min-height: 0; flex: 1; flex-direction: column; }
+.idea-open > header { display: grid; flex: none; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px 12px; padding: 18px 24px 0; }
+.idea-open > header h2 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.idea-open > header p { grid-column: 1 / -1; margin: 0; font-size: 13px; }
+.idea-form { display: flex; flex-direction: column; gap: 10px; max-width: 620px; padding: 18px 24px; overflow-y: auto; }
+.idea-form h2 { margin: 0 0 4px; font-size: 20px; font-weight: 600; }
+.idea-form :is(input, textarea) { box-sizing: border-box; width: 100%; padding: 9px 11px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; }
+.idea-form textarea { resize: vertical; }
+.idea-form .error { margin: 0; font-size: 13px; }
+.idea-actions { display: flex; gap: 8px; }
+.idea-empty { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; }
+.idea-empty :is(h2, p) { margin: 0; }
+.idea-empty h2 { font-size: 17px; font-weight: 600; }
+.idea-empty p { max-width: 380px; color: var(--muted); }
+
+/* The open idea's sections are the task card's, laid in the page instead of over the Board. */
+.board-view.idea-board { flex: 1; height: auto; margin: 0; background: var(--white); }
+.board-view.idea-board > div { flex: 1; min-height: 0; }
+.board-view.idea-board .drawer { position: static; width: auto; height: 100%; border: 0; box-shadow: none; }
+.board-view.idea-board .task-panel-content { padding: 14px 24px 24px; }
+.board-view.idea-board .drawer .desc { font-size: 14px; }
+.board-view.idea-board .drawer .task-section > h3 { color: var(--ink); font-size: 13.5px; }
+.board-view.idea-board .canvas-panel { width: 100%; border-left: 0; box-shadow: none; }
+.board-view.idea-board .idea-sketch-add { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; padding: 4px 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); cursor: pointer; }
+.board-view.idea-board .idea-sketch-add:hover { background: var(--side); }
+
+@container ideas (max-width: 620px) {
+  .idea-bar { padding: 8px 14px; }
+  .idea-bar p { visibility: hidden; height: 0; }
+  .idea-columns { grid-template-columns: minmax(0, 1fr); }
+  .idea-list { border-right: 0; }
+  .ideas:not(.idea-picked) .idea-page-side, .idea-picked .idea-list { display: none; }
+  .idea-back { display: block; flex: none; align-self: flex-start; padding: 12px 14px 0; }
+  .idea-open > header { grid-template-columns: minmax(0, 1fr); padding: 10px 14px 0; }
+  .idea-open > header .btn { grid-row: 3; justify-self: start; }
+  .idea-form { padding: 10px 14px; }
+  .board-view.idea-board .task-panel-content { padding: 12px 14px 20px; }
+}

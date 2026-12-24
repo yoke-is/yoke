@@ -206,6 +206,9 @@ function asUiError(e: unknown): UiError {
 export interface DetailPresentation {
   close(): void;
   showLabel(label: string): void;
+  /** Draws the task as an idea: its words, sketches, files and Discussion fill the element, with no
+   *  task fields. The view around it draws its title. A task named on it opens through `openTask`. */
+  idea?: { openTask(id: string): void };
 }
 
 class Board {
@@ -416,7 +419,10 @@ class Board {
      *  tells when they're on a task's Informed list; null until the agents are known. */
     private readonly informedAgents: () => string[] | null = () => [],
   ) {
-    if (presentation) {
+    if (presentation?.idea) {
+      this.el.classList.add("idea-board");
+      this.el.setAttribute("aria-label", "Idea");
+    } else if (presentation) {
       this.el.classList.add("task-panel", "panel");
       this.el.setAttribute("aria-label", "Task details panel");
     }
@@ -460,6 +466,13 @@ class Board {
     }, AGE_TICK_MS);
   }
 
+  /** Stop polling while the element is out of the window, keeping its drafts and open canvas; `start`
+   *  goes on from there. */
+  pause() {
+    window.clearInterval(this.timer);
+    window.clearInterval(this.ageTimer);
+  }
+
   stop() {
     this.stopped = true;
     document.removeEventListener("click", this.closeFilters, true);
@@ -467,8 +480,7 @@ class Board {
     this.filtersEl.remove();
     stopTaskPanelResize(this.el);
     this.stopPillOverflow();
-    window.clearInterval(this.timer);
-    window.clearInterval(this.ageTimer);
+    this.pause();
     // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
     for (const key of [...this.previews.keys()]) this.forgetPreview(key);
@@ -500,10 +512,13 @@ class Board {
       this.stale = false;
       this.error = null;
       if (changed) this.render();
-      if (!this.room && this.commentsStale()) void this.readLastComments();
-      if (!this.room && this.blockedStale()) void this.readBlockedComments();
-      this.land(beads);
-      this.landShared(beads);
+      // Lanes and landings are the Board's; an idea's page has neither.
+      if (!this.presentation?.idea) {
+        if (!this.room && this.commentsStale()) void this.readLastComments();
+        if (!this.room && this.blockedStale()) void this.readBlockedComments();
+        this.land(beads);
+        this.landShared(beads);
+      }
       this.onBeads(beads, read);
       // The host's latest Accountable choices came with these tasks.
       if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
@@ -1101,8 +1116,10 @@ class Board {
   }
 
   /** False when the canvas couldn't save, so the panel stays open. */
-  private async close(): Promise<boolean> {
+  async close(): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
+    // An idea's page stays: only its canvas closes.
+    if (this.presentation?.idea) return true;
     // An unsent post goes with its card: nothing else would show it, or keep it through a restart.
     if (this.detail) this.discussionDrafts.delete(this.detail.id);
     this.detail = null;
@@ -1120,7 +1137,7 @@ class Board {
     if (this.opening || (this.canvas?.bead === id && (canvas === undefined || this.canvas.canvas === canvas))) return;
     const active = document.activeElement;
     if (this.canvas && !(await this.closeCanvas())) return;
-    const kind = (this.beads ?? []).find((b) => b.id === id)?.issue_type === "epic" ? "epic" : "task";
+    const kind = this.presentation?.idea ? "idea" : (this.beads ?? []).find((b) => b.id === id)?.issue_type === "epic" ? "epic" : "task";
     const name = canvas ?? newCanvasId();
     const opening = (this.opening = {});
     // A canvas just closed may still be saving: its file is read once that save lands.
@@ -1283,6 +1300,8 @@ class Board {
       return;
     }
     if (this.detail?.id === bead) this.detail.data = d;
+    // No agent works on an idea, so there is nobody to tell.
+    if (this.presentation?.idea) return this.render();
     const rel = canvasPath(bead, canvas);
     const c = [...d.comments].reverse().find((x) => x.text.includes(rel));
     if (!c || !(await this.tell(commentTicket(d.bead, c.author || "Someone", c.text)))) this.toast("Added, but couldn't tell the Concierge.");
@@ -1430,6 +1449,7 @@ class Board {
     })) : null;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => void this.close());
+    if (this.presentation?.idea) return h("div", { class: "drawer-head" }, h("h2", { class: "task-title" }, data && !("kind" in data) ? data.bead.title : "Sketch"), h("span", { class: "drawer-actions" }, close));
     return h("div", { class: "drawer-head" }, this.idChip(id, data, heading, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
@@ -1629,10 +1649,12 @@ class Board {
     if (!this.presentation && known.length === 0) {
       nodes.push(h("p", { class: "board-hint" }, this.server ? "No tasks yet." : "No tasks. Ask the Concierge."));
     }
-    if (this.presentation && this.error) nodes.push(this.errorState(this.error));
+    // The list beside an idea says when the tasks can't be read.
+    if (this.presentation && !this.presentation.idea && this.error) nodes.push(this.errorState(this.error));
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
     if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
-    if (this.detail) nodes.push(h("div", { class: "task-panel-shade", "aria-hidden": "true" }), this.drawer(this.detail.id, this.snapshot ? this.shared(this.detail.id) : this.detail.data));
+    if (this.detail && this.presentation?.idea) nodes.push(this.ideaPage(this.detail.id, this.detail.data));
+    else if (this.detail) nodes.push(h("div", { class: "task-panel-shade", "aria-hidden": "true" }), this.drawer(this.detail.id, this.snapshot ? this.shared(this.detail.id) : this.detail.data));
     if (this.blocking) nodes.push(this.reasonPrompt(this.blocking));
     if (this.stopping) nodes.push(this.stopPrompt(this.stopping));
     if (this.note) {
@@ -2657,6 +2679,34 @@ class Board {
     return panel;
   }
 
+  /** An idea's page: a task's own sections, without the fields that are for work under way. */
+  private ideaPage(id: string, data: BeadDetail | UiError | null): HTMLElement {
+    let body: (HTMLElement | null)[];
+    if (data === null) body = [h("p", { class: "muted" }, "Loading…")];
+    else if ("kind" in data) body = [h("p", { class: "error" }, data.message)];
+    else {
+      const b = data.bead;
+      const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
+      const comments = this.withPosted(id, data.comments);
+      const ids = attachedCanvases(id, comments);
+      const add = h("button", { type: "button", class: "task-canvas-toggle idea-sketch-add" }, icon(CanvasIcon, 14), "Add a sketch");
+      add.addEventListener("click", () => void this.openCanvas(id));
+      body = [
+        this.detailError ? this.taskRefreshNote(id, this.detailError) : null,
+        b.description ? h("div", { class: "desc" }, ...this.mediaProse(b.description)) : null,
+        this.mediaSection(data),
+        this.taskSection(ids.length ? `Sketches (${ids.length})` : "Sketches", ...(ids.length ? [this.canvasThumbs(id, ids)] : []), add),
+        this.filesSection(b),
+        // The comment that attaches a sketch is told by the sketch itself, above.
+        this.discussionSection(b, byId, splitComments(comments).comments.filter((c) => !attachedCanvases(id, [c]).length)),
+      ];
+    }
+    const page = h("div", { class: "drawer idea-page" }, h("div", { class: "task-panel-content", "data-scroll-scope": `idea:${this.project.id}:${id}` }, ...body));
+    for (const text of page.querySelectorAll<HTMLElement>(".desc, .card-comment .text")) decorateMessageReferences(text, (m) => this.links.show(m));
+    if (this.canvas) page.hidden = true;
+    return page;
+  }
+
   private async create(title: string): Promise<boolean> {
     try {
       const id = await this.call<string>("bead_create", { id: this.project.id, title });
@@ -2714,7 +2764,7 @@ class Board {
   private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
     const size = sizeOf(b);
     const { open, ...pillOptions } = options;
-    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, open ?? (() => void this.open(b.id)), { stopPropagation: true, ...pillOptions });
+    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, open ?? (() => this.presentation?.idea ? this.presentation.idea.openTask(b.id) : void this.open(b.id)), { stopPropagation: true, ...pillOptions });
     if (size) pill.querySelector<HTMLElement>(".pill-size")!.title = `Size ${size.code}: ${size.meaning}`;
     return pill;
   }
@@ -3047,7 +3097,7 @@ class Board {
     // A redraw compares the chat's part alone: comments change only with a read, which redraws.
     this.drawnDiscussion = discussionSignature(chatLines);
     const lines = withComments(chatLines, comments ?? []);
-    const kind = isEpic(b) ? "epic" : "task";
+    const kind = this.presentation?.idea ? "idea" : isEpic(b) ? "epic" : "task";
     const filed = citedMessages(this.beads ?? []);
     const list = h("ol", { class: "discussion-list" }, ...lines.map((l) => {
       // A task cites the message its ask came in, so its pill sits under that message.
@@ -3073,7 +3123,7 @@ class Board {
   private discussionBox(id: string, epic: boolean, holder: string | null): HTMLElement | null {
     const discuss = this.links.discuss;
     if (!discuss || this.links.mayDiscuss?.() === false) return null;
-    const about = `Message about this ${epic ? "epic" : "task"}`;
+    const about = `Message about this ${this.presentation?.idea ? "idea" : epic ? "epic" : "task"}`;
     const text = h("textarea", { name: "discussion", rows: "3", placeholder: `${about}…`, "aria-label": about });
     text.value = this.discussionDrafts.get(id) ?? "";
     text.addEventListener("input", () => {
@@ -3136,7 +3186,7 @@ class Board {
       this.render();
       void read;
     });
-    return h("p", { class: "task-refresh-note", role: "status", title: e.message }, `Couldn't refresh this task (${refreshReason(e, this.project.kitchen.host)}). Showing the last copy. `, retry);
+    return h("p", { class: "task-refresh-note", role: "status", title: e.message }, `Couldn't refresh this ${this.presentation?.idea ? "idea" : "task"} (${refreshReason(e, this.project.kitchen.host)}). Showing the last copy. `, retry);
   }
 
   private errorState(e: UiError): HTMLElement {
@@ -3248,6 +3298,53 @@ export function boardView(
 export function stopBoard() {
   current?.stop();
   current = null;
+}
+
+type BoardArgs = ConstructorParameters<typeof Board>;
+/** Each project's idea page. It outlives the view, so a half-written post and a drawing not added yet
+ *  are there on the way back. */
+const ideaBoards = new Map<string, { board: Board; running: boolean }>();
+
+/** The page of idea `id`, polling while shown. Call `pauseIdeaPages` when it isn't. */
+export function ideaPage(id: string, ...args: BoardArgs): HTMLElement {
+  const [project] = args;
+  let held = ideaBoards.get(project.id);
+  if (held && held.board.project.folder !== project.folder) {
+    held.board.stop();
+    held = undefined;
+  }
+  if (!held) ideaBoards.set(project.id, (held = { board: new Board(...args), running: false }));
+  pauseIdeaPages(project.id);
+  if (held.running) held.board.chatChanged();
+  else {
+    held.running = true;
+    held.board.start();
+  }
+  if (held.board.openTask !== id) void held.board.open(id);
+  return held.board.el;
+}
+
+/** Close the sketch open on the project's idea page. False when it holds a drawing not kept yet,
+ *  which stays open and says so. */
+export function closeIdeaSketch(project: string): Promise<boolean> {
+  return ideaBoards.get(project)?.board.close() ?? Promise.resolve(true);
+}
+
+/** Stop the idea pages' polls, but for `shown`'s. */
+export function pauseIdeaPages(shown?: string) {
+  for (const [project, held] of ideaBoards) {
+    if (project === shown || !held.running) continue;
+    held.running = false;
+    held.board.pause();
+  }
+}
+
+/** Drop the idea pages of projects no longer in Yoke. */
+export function dropIdeaPages(keep: ReadonlySet<string>) {
+  for (const [project, held] of ideaBoards) if (!keep.has(project)) {
+    held.board.stop();
+    ideaBoards.delete(project);
+  }
 }
 
 /** Open a bead's card on the shown board (the chat's bead chips use this). */
