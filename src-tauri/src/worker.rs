@@ -2793,6 +2793,7 @@ printf 'credential remains remote' > "$HOME/signed-in"
         )
         .unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        link_node(&bin);
         let root = dir.path().join(".local/share/yoke-worker");
         let stale = root.join("auth.claude.stale1");
         std::fs::create_dir_all(&stale).unwrap();
@@ -2909,13 +2910,17 @@ IFS= read -r code
             "df",
             &format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho \"disk 99999999 0 {FAKE_FREE_KB} 1% /\"\n"),
         );
-        // The sign-in runs a real Node script; the probe counts only Node 18 or later as ready.
+        link_node(&bin);
+        root
+    }
+    /// Puts this Mac's Node in `bin`, wherever it is installed: the worker's scripts run real Node
+    /// ones on a PATH that may not reach it. The probe counts only Node 18 or later as ready.
+    fn link_node(bin: &std::path::Path) {
         let path = std::env::var("PATH").unwrap_or_default();
         let node = node_18_on(&path).unwrap_or_else(|| {
             panic!("these worker tests need Node 18 or later on PATH; none in {path}")
         });
         std::os::unix::fs::symlink(node, bin.join("node")).unwrap();
-        root
     }
     /// Runs a script as the worker would, in `home`, seeing only the worker's own tools and the
     /// system's: none of this Mac's Homebrew or ~/.local tools.
@@ -3652,6 +3657,7 @@ printf '%s\n' "$!" > "$1/helper""#,
     #[test]
     fn a_supervisor_blocked_at_startup_says_what_kitchen_says() {
         let (dir, bridge, stop, target, log) = reuse_rig(&[]);
+        link_node(&dir.path().join(".local/bin"));
         let blocked = serde_json::json!({"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"blocked","backend":"claude","blocked":{"id":"startup","since":4_000_000_000_u64,"reason":"Claude may be waiting at a popup: check with kitchen peek."}}]}).to_string();
         let kitchen = dir.path().join("kitchen");
         let before = std::fs::read_to_string(&kitchen).unwrap();
