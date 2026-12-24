@@ -4421,7 +4421,6 @@ impl HostRoom {
             .map(|m| m.id.clone())
             .collect();
         self.unlisted = Some(unlisted);
-        (self.room.came).retain(|id, _| list.iter().any(|m| m.id == *id));
         if fresh {
             for id in std::mem::take(&mut self.unchecked_leaves) {
                 if !list.iter().any(|m| m.id == id && m.admitted) {
@@ -12699,6 +12698,18 @@ pub(crate) mod tests {
         assert_eq!(h.room.came.get("m2").map(|c| c.at), Some(5));
         h.merge(vec![]);
         assert!(h.room.came.is_empty());
+    }
+
+    #[test]
+    fn someone_with_no_name_the_member_list_leaves_out_keeps_how_they_came_in_while_they_stay() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.on_frame(relay_frame(NAMELESS_IN), &sous, &FakeMembers(vec![]));
+        h.room.members[0].admitted = true;
+        h.merge(Vec::new());
+        assert_eq!(h.room.members.len(), 1);
+        assert_eq!(h.room.came.get("m2"), Some(&by_email_invite()));
     }
 
     #[test]
