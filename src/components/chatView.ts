@@ -43,12 +43,11 @@ import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "..
 import { initials } from "../memberAvatarsLogic";
 import { photoKey, rosterKey } from "../ownerRoster";
 import { memberAvatar, photoAt } from "../photos";
-import { ownPhoto } from "../profile";
-import { agentFace, asFace, ownName, ownSpeaker } from "./messageFace";
 import { signedInPerson } from "../signin";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
+import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
 import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
@@ -848,8 +847,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     isGuestIn(p.id) ? rosterKey(p.id) : photoKey(roomMembers(p) ?? []),
     !!photoAt(state.joined?.host?.photo),
     // The viewer's own, on theirs.
-    ownName(viewerIn(p.id)),
-    ownPhoto(),
+    ownSpeakerKey(viewerIn(p.id)),
   ]);
 }
 

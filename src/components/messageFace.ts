@@ -16,7 +16,7 @@ export function asFace(el: HTMLElement): HTMLElement {
 }
 
 /** The viewer's name as the project knows it, from their sign-in when there is one; empty when neither says. */
-export const ownName = (author: Author): string => signedInPerson()?.name.trim() || author.name.trim();
+const ownName = (author: Author): string => signedInPerson()?.name.trim() || author.name.trim();
 
 /** The viewer's own picture and name, with "you" beside it so their messages can be told apart in words. */
 export function ownSpeaker(author: Author): Child[] {
@@ -27,6 +27,9 @@ export function ownSpeaker(author: Author): Child[] {
     name ? h("span", { class: "who-you" }, "you") : null,
   ];
 }
+
+/** What `ownSpeaker` draws from, for a message kept between redraws: the photo loads after the first. */
+export const ownSpeakerKey = (author: Author) => [ownName(author), ownPhoto()];
 
 /** An agent's mark: what runs it, or a dot when that isn't known (it has left, or Yoke has no mark for it). */
 export function agentFace(kind: Kind | null | undefined): HTMLElement {
