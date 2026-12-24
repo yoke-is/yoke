@@ -22,6 +22,7 @@ import { threadLinked } from "./threadLogic";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
 import { videoLinkRows } from "./components/videoLinks";
+import { VIDEO_LINKS_CHANGED } from "./components/videoShare";
 import { Check, ChevronDown, Globe, History, Link, Mail, Users, Video, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
@@ -276,7 +277,10 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
   run(p, async () => {
     const v = await call<RoomView | null>("room_act", { id: p.id, act, ...args });
     // Its canvases stop being shared; a room opened later starts again from the files.
-    if (act === "close") void import("./canvas/live").then((m) => m.hostClosed(p.id));
+    if (act === "close") {
+      void import("./canvas/live").then((m) => m.hostClosed(p.id));
+      window.dispatchEvent(new CustomEvent(VIDEO_LINKS_CHANGED, { detail: p.id }));
+    }
     return v;
   });
 

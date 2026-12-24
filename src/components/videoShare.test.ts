@@ -8,7 +8,7 @@ const clipboard = vi.hoisted(() => ({ write: vi.fn(async (_text: string) => {}) 
 vi.mock("./copyButton", async (original) => ({ ...(await original<object>()), writeClipboard: clipboard.write }));
 import type { Project } from "../logic";
 import { stopped } from "../stopSignal";
-import { forgetVideoLinks, LIST_POLL_MS, videoLinkRows } from "./videoLinks";
+import { forgetVideoLinks, LIST_POLL_MS, openedVideoLinks, videoLinkRows } from "./videoLinks";
 import { NOT_REDACTED, openVideoShare, VIDEO_POLL_MS, type VideoLink } from "./videoShare";
 
 const PATH = "/data/screen-videos/Yoke-video-1.mp4";
@@ -186,10 +186,67 @@ it("asks before revoking a link that opens, and Keep link leaves it", async () =
   expect(shown("Revoke link")!.disabled).toBe(false);
 });
 
-it("opening it asks whether the link still opens; a failed read opens nothing", async () => {
+it("draws at once, then drops a link the server says has ended", async () => {
+  let answer!: (l: VideoLink[]) => void;
+  does.video_links = (a) => a.check ? new Promise<VideoLink[]>((r) => { answer = r; }) : [video()];
   await open();
-  expect(calls("video_links")[0]).toEqual({ id: "p", check: PATH });
-  dialog()!.dispatchEvent(new Event("cancel"));
+  expect(address().value).toBe(URL);
+  expect(calls("video_links")).toEqual([{ id: "p" }, { id: "p", check: true, path: PATH }]);
+  answer([]);
+  await settle();
+  expect(address().value).toBe("");
+  expect(status()).toBe("This video's link has ended. Share it again for a new one.");
+  expect(shown("Share video")).toBeDefined();
+});
+
+it("the check's late answer doesn't undo what the person did meanwhile", async () => {
+  let answer!: (l: VideoLink[]) => void;
+  let now = [video()];
+  does.video_links = (a) => a.check ? new Promise<VideoLink[]>((r) => { answer = r; }) : now;
+  does.video_link_visibility = () => { now = [video({ visibility: "anyone" })]; };
+  await open();
+  choose("anyone");
+  await settle();
+  answer([video()]);
+  await settle();
+  expect(select().value).toBe("anyone");
+});
+
+it("pressed again while it opens or is open, there is one dialog", async () => {
+  openVideoShare("p", PATH);
+  openVideoShare("p", PATH);
+  await settle();
+  openVideoShare("p", PATH);
+  await settle();
+  expect(document.querySelectorAll(".video-share")).toHaveLength(1);
+});
+
+it("an unconfirmed change shows neither choice as made, and either can be chosen", async () => {
+  links = [video({ unconfirmed: true, url: null })];
+  await open();
+  expect(select().value).toBe("");
+  expect(dialog()!.textContent).toContain("treat it as open to anyone");
+  expect(dialog()!.textContent).not.toContain("Only signed-in members");
+  does.video_link_visibility = () => { links = [video()]; };
+  choose("members");
+  await settle();
+  expect(calls("video_link_visibility")).toEqual([{ id: "p", path: PATH, visibility: "members" }]);
+  expect(select().value).toBe("members");
+  expect([...select().options].map((o) => o.value)).toEqual(["members", "anyone"]);
+});
+
+it("Dismiss takes a video that couldn't be shared off the list", async () => {
+  links = [video({ status: "failed", url: null, problem: "No space." })];
+  await open();
+  does.video_link_revoke = () => { links = []; };
+  press("Dismiss");
+  await settle();
+  expect(calls("video_link_revoke")).toEqual([{ id: "p", path: PATH }]);
+  expect(shown("Dismiss")).toBeUndefined();
+  expect(status()).toBe("");
+});
+
+it("a failed read opens nothing", async () => {
   does.video_links = () => { throw { kind: "failed", message: "Yoke couldn't read the video links saved on this Mac." }; };
   await open();
   expect(dialog()).toBeNull();
@@ -203,6 +260,22 @@ it("a read answered with nothing isn't asked again at once", async () => {
   videoLinkRows(p);
   await settle();
   expect(calls("video_links")).toHaveLength(1);
+  app.render.mockReset();
+});
+
+it("Share this Project reads again after a failed read, and drops a link that has ended", async () => {
+  const p = { id: "p", name: "Yoke" } as Project;
+  app.render.mockImplementation(() => void videoLinkRows(p));
+  does.video_links = () => { throw { kind: "failed", message: "no" }; };
+  openedVideoLinks("p");
+  await settle();
+  expect(calls("video_links")).toHaveLength(1);
+  expect(videoLinkRows(p)).toBeNull();
+  does.video_links = (a) => a.check ? [] : [video()];
+  openedVideoLinks("p");
+  await settle();
+  expect(calls("video_links").slice(1)).toEqual([{ id: "p" }, { id: "p", check: true }]);
+  expect(videoLinkRows(p)).toBeNull();
   app.render.mockReset();
 });
 

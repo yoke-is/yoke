@@ -39,7 +39,7 @@ const ENDED: &str = "This link has ended. Share the video again for a new one.";
 const UNAVAILABLE: &str = "Video links aren't available yet. The video stays on this Mac.";
 const NO_SHARING: &str = "This project's sharing isn't available.";
 const OLD_SERVER: &str = "This link is on a server Yoke no longer uses.";
-const SHARE_AGAIN: &str = "share the video again";
+pub const SHARE_AGAIN: &str = "share the video again";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -627,25 +627,59 @@ impl VideoLinks {
         }
     }
 
-    /// Whether the relay still has the link to the video at `path`; one that ran out is forgotten.
+    /// Ask the relay whether the links of `project`'s videos still open, or only that of the one at
+    /// `path`; one that ran out is forgotten. The first it can't ask about ends the look, so a
+    /// relay out of reach is waited for once.
     pub fn check(
         &self,
         project: &str,
-        path: &str,
+        path: Option<&str>,
         base: &str,
         token: &Token,
         may_send: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        let video = self.video(path)?;
-        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(link) = self.find(project, &video, State::Live)? else {
-            return Ok(());
+        let video = path.map(|path| self.video(path)).transpose()?;
+        let links = {
+            let _running = self.running();
+            self.load()?
         };
-        let api = link.api(base, token)?;
-        match api.missing_video_chunks(&link.id, may_send) {
-            Err(VideoError::Gone) => self.drop_record(&link),
-            _ => Ok(()),
+        let asked = links.into_iter().filter(|l| {
+            l.project == project
+                && l.state == State::Live
+                && video.as_ref().is_none_or(|v| *v == l.video)
+        });
+        for link in asked {
+            // Not while a change to it is on its way; the change says what became of it.
+            let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+            let api = link.api(base, token)?;
+            match api.missing_video_chunks(&link.id, may_send) {
+                Ok(_) => {}
+                Err(VideoError::Gone) => self.drop_record(&link)?,
+                Err(error) => return Err(words(error)),
+            }
         }
+        Ok(())
+    }
+
+    /// The relay deleted `room`, and every video link in it: forget them here, uploads too.
+    pub fn room_ended(&self, room: &str) -> Result<(), String> {
+        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let mut running = self.running();
+        let (ended, kept): (Vec<_>, Vec<_>) =
+            self.load()?.into_iter().partition(|link| link.room == room);
+        if ended.is_empty() {
+            return Ok(());
+        }
+        self.save(&kept)?;
+        for link in ended {
+            if link.made {
+                self.log(&link, "video_revoke", SHARE_AGAIN);
+            }
+            if let Some(upload) = running.uploads.remove(&(link.project, link.video)) {
+                upload.over.store(true, Ordering::SeqCst);
+            }
+        }
+        Ok(())
     }
 
     fn find(&self, project: &str, video: &str, state: State) -> Result<Option<Saved>, String> {

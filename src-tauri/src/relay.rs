@@ -820,7 +820,9 @@ fn video_error(error: ureq::Error) -> VideoError {
         ),
         (429, _) => VideoError::Later(SHARING_THROTTLED.into()),
         (401, _) => VideoError::Later(SIGN_IN_REFUSED.into()),
-        (400 | 403, _) => {
+        // Only the relay's own answer is final: a network's block page has no code, and another
+        // account's refusal ends with the right sign-in.
+        (400, code) if code.starts_with("bad_") => {
             eprintln!("yoke: the relay refused a video link ({status} {code})");
             VideoError::Refused(SHARING_FAILED.into())
         }

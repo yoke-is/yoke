@@ -49,13 +49,22 @@ export function openVideoShare(id: string, path: string): void {
   signedIn("share this video", () => void open(id, path));
 }
 
+/** One dialog at a time: a second press while the first is read opens nothing. */
+let opening = false;
+
 async function open(id: string, path: string) {
-  const read = async (check?: string) => (await call<VideoLink[]>("video_links", { id, ...(check ? { check } : {}) })).find((l) => l.path === path);
+  if (opening || document.querySelector(".video-share")) return;
+  opening = true;
+  await show(id, path).finally(() => { opening = false; });
+}
+
+async function show(id: string, path: string) {
+  const read = async (check = false) => (await call<VideoLink[]>("video_links", { id, ...(check ? { check, path } : {}) })).find((l) => l.path === path);
   let link: VideoLink | undefined;
   let membersApart = false;
   try {
     [link, membersApart] = await Promise.all([
-      read(path),
+      read(),
       // Only the wording depends on it.
       call<boolean>("item_share_members_apart", { id }).catch(() => false),
     ]);
@@ -77,6 +86,7 @@ async function open(id: string, path: string) {
   const select = h("select", { "aria-label": "Visibility" },
     h("option", { value: "members" }, membersApart ? "Only you" : "Project members only"),
     h("option", { value: "anyone" }, "Anyone with the link"));
+  const unsure = h("option", { value: "", disabled: "", hidden: "" }, "Choose who can open it");
   const who = h("p", { class: "secret-share-muted" });
   const warning = h("p", { class: "video-share-warning" }, NOT_REDACTED);
   const progress = h("progress", { "aria-label": "Upload" });
@@ -105,6 +115,7 @@ async function open(id: string, path: string) {
     void run("Couldn't revoke the link. Try again.", () => call("video_link_revoke", { id, path }));
   }, "btn danger");
   const keep = button("Keep link", () => { asking = false; draw(); revoke.focus(); }, "btn");
+  const dismiss = button("Dismiss", () => void run("Couldn't dismiss it. Try again.", () => call("video_link_revoke", { id, path })), "btn");
   const close = button("Close", finish, "btn");
   const uploading = h("section", { class: "secret-share-section" }, progress,
     h("p", { class: "secret-share-muted" }, "You can close this: the upload goes on, and Share this Project shows the link when it's ready."));
@@ -121,7 +132,7 @@ async function open(id: string, path: string) {
         h("div", { class: "secret-share-access-row" },
           h("span", { class: "secret-share-label" }, icon(Shield), "Who can open it"), select), who),
       warning, uploading, ready),
-    h("footer", {}, status, h("div", {}, revoke, keep, share, close)));
+    h("footer", {}, status, h("div", {}, revoke, keep, dismiss, share, close)));
 
   function draw() {
     const now = link?.status;
@@ -130,12 +141,17 @@ async function open(id: string, path: string) {
     if (!none) title.value = link!.title;
     // Changed only before the upload starts or once the link opens.
     select.disabled = busy || now === "uploading" || now === "revoking";
-    if (!none) select.value = link!.visibility;
-    who.textContent = select.value === "anyone"
-      ? "Anyone who gets the link can watch it, without signing in."
-      : membersApart
-        ? "Only you can open it. This project's members joined it on another server, so they can't sign in to its links."
-        : "Only signed-in members of this project can open it.";
+    // Either may be in force, so neither shows as chosen, and either can be chosen.
+    if (link?.unconfirmed) select.prepend(unsure);
+    else unsure.remove();
+    if (!none) select.value = link!.unconfirmed ? "" : link!.visibility;
+    who.textContent = !select.value
+      ? "Until it's confirmed, treat it as open to anyone with the link."
+      : select.value === "anyone"
+        ? "Anyone who gets the link can watch it, without signing in."
+        : membersApart
+          ? "Only you can open it. This project's members joined it on another server, so they can't sign in to its links."
+          : "Only signed-in members of this project can open it.";
     uploading.hidden = now !== "uploading";
     if (now === "uploading") {
       progress.max = link!.total;
@@ -145,6 +161,8 @@ async function open(id: string, path: string) {
     address.value = link?.url ?? "";
     share.hidden = !none;
     share.disabled = busy;
+    dismiss.hidden = now !== "failed";
+    dismiss.disabled = busy;
     if (now !== "live") asking = false;
     revoke.hidden = none;
     revoke.disabled = busy;
@@ -235,6 +253,18 @@ async function open(id: string, path: string) {
   document.body.append(dialog);
   dialog.showModal();
   poll();
+  if (link?.status === "live") {
+    const before = actions;
+    read(true).then((now) => {
+      if (closed || busy || before !== actions) return;
+      link = now;
+      draw();
+      if (now) return;
+      status.textContent = "This video's link has ended. Share it again for a new one.";
+      window.dispatchEvent(new CustomEvent(VIDEO_LINKS_CHANGED, { detail: id }));
+      // Without an answer it stays as this Mac knows it.
+    }, () => {});
+  }
   // Only a picture: without it, the dialog works the same.
   call<string>("screen_video_frame", { path }).then((src) => {
     frame.src = src;

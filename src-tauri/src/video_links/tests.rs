@@ -666,11 +666,11 @@ fn a_link_that_ran_out_is_no_longer_offered() {
     let path = recorded(dir.path(), "1", &film(5));
     share(&links, &relay, &path);
     live(&links);
-    let check = || links.check(PROJECT, &path, &relay.base, &token(), &|| true);
+    let check = || links.check(PROJECT, Some(&path), &relay.base, &token(), &|| true);
     check().unwrap();
     // An answer that isn't the relay's own says nothing about the link.
     relay.rule(|_, _| Some(Some((404, "a proxy's page"))));
-    check().unwrap();
+    check().unwrap_err();
     assert_eq!(only(&links).status, Status::Live);
     relay.plain();
     for link in relay.fake.lock().unwrap().links.values_mut() {
@@ -678,6 +678,74 @@ fn a_link_that_ran_out_is_no_longer_offered() {
     }
     check().unwrap();
     assert!(links.list(PROJECT).unwrap().is_empty());
+}
+
+#[test]
+fn opening_share_forgets_every_link_that_ran_out_and_asks_once_while_the_relay_is_away() {
+    let (dir, relay) = (tempfile::tempdir().unwrap(), Relay::new());
+    let links = launch(dir.path());
+    for name in ["1", "2"] {
+        let path = recorded(dir.path(), name, &film(5));
+        share(&links, &relay, &path);
+        until("it is up", || {
+            let all = links.list(PROJECT).unwrap();
+            all.iter().all(|l| l.status == Status::Live)
+        });
+    }
+    let check = || links.check(PROJECT, None, &relay.base, &token(), &|| true);
+    relay.rule(|_, _| Some(None));
+    let asked = relay.asked().len();
+    assert!(check().is_err());
+    assert_eq!(links.list(PROJECT).unwrap().len(), 2, "nothing was learned");
+    let after = relay.asked().split_off(asked);
+    let tries = after.iter().filter(|a| a.starts_with("GET"));
+    assert!(tries.count() <= 2, "one link asked about, retried at most");
+    relay.plain();
+    for held in relay.fake.lock().unwrap().links.values_mut() {
+        held.ended = true;
+    }
+    check().unwrap();
+    assert!(links.list(PROJECT).unwrap().is_empty());
+}
+
+#[test]
+fn a_deleted_room_takes_its_videos_and_their_uploads_with_it() {
+    let (dir, relay) = (tempfile::tempdir().unwrap(), Relay::new());
+    let links = launch(dir.path());
+    let whole = recorded(dir.path(), "1", &film(5));
+    share(&links, &relay, &whole);
+    live(&links);
+    relay.rule(|_, sub| (sub == "/chunks/2").then_some(None));
+    let cut = recorded(dir.path(), "2", &film(6));
+    share(&links, &relay, &cut);
+    until("chunk 2 is tried", || relay.count("PUT /chunks/2") > 1);
+    let place = (PROJECT.to_string(), links.video(&cut).unwrap());
+    let upload = links.running().uploads[&place].clone();
+
+    links.room_ended("another room").unwrap();
+    assert_eq!(links.list(PROJECT).unwrap().len(), 2);
+    links.room_ended(ROOM).unwrap();
+    assert!(links.list(PROJECT).unwrap().is_empty());
+    assert!(upload.over());
+    assert_eq!(relay.count("DELETE"), 0, "the room took them with it");
+    let ended = actions(dir.path());
+    let ended = ended
+        .iter()
+        .filter(|a| *a == "video_revoke: share the video again");
+    assert_eq!(ended.count(), 2);
+}
+
+#[test]
+fn a_refusal_without_the_relays_own_word_is_tried_again() {
+    let (dir, relay) = (tempfile::tempdir().unwrap(), Relay::new());
+    let links = launch(dir.path());
+    let path = recorded(dir.path(), "1", &film(5));
+    relay.rule(|method, _| (method == "PUT").then_some(Some((403, "a proxy's page"))));
+    share(&links, &relay, &path);
+    until("it says why it waits", || only(&links).problem.is_some());
+    assert_eq!(only(&links).status, Status::Uploading);
+    relay.plain();
+    live(&links);
 }
 
 #[test]
