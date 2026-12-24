@@ -310,6 +310,26 @@ it("brings a support ticket back at its newest message once the settings over it
   expect(body().scrollTop).toBe(900);
 });
 
+it("brings a conversation with the Yoke team back at its newest message once the settings over it close", async () => {
+  support.openSupportConversation(1);
+  expect(draw()).toBe("support-dm");
+  await flush();
+  const body = () => document.querySelector<HTMLElement>('[data-panel="support-dm"] .side-panel-body')!;
+  Object.defineProperty(body(), "scrollHeight", { value: 900 });
+  // Someone reading back stays where they are across a redraw.
+  body().scrollTop = 200;
+  draw();
+  await flush();
+  expect(body().scrollTop).toBe(200);
+  settings();
+  expect(draw()).toBe("channel-settings");
+  close();
+  expect(draw()).toBe("support-dm");
+  body().scrollTop = 0;
+  await flush();
+  expect(body().scrollTop).toBe(900);
+});
+
 it("gives a task opened after the settings the column, and keeps their choices for when it closes", () => {
   channels.channelsPanel(p, [], new Set(), [], [{ id: "m1", label: "Mark" }]);
   const isPrivate = () => document.querySelector(".channel-access-private")!.getAttribute("aria-pressed");
