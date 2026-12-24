@@ -351,13 +351,6 @@ impl Threads {
                 &project, &agent, &words, context, from, message, thread, self, false,
             )
         };
-        // Held back by a Stop, not failed: it is due again after Resume.
-        if retry.is_some()
-            && matches!(sent, Err(BridgeError::NotDelivered(_)))
-            && crate::remote_recovery::running(bridge).is_err()
-        {
-            return Ok(None);
-        }
         // Lost after the ticket command ran, the words may have been queued.
         if resent
             && matches!(
@@ -368,6 +361,10 @@ impl Threads {
             )
         {
             self.may_have_arrived(thread, message);
+        }
+        // Held back or cut off by a Stop, not failed: it is due again after Resume.
+        if retry.is_some() && sent.is_err() && crate::remote_recovery::running(bridge).is_err() {
+            return Ok(None);
         }
         let sent = sent?;
         // A retry is Yoke's doing, not the person's: it never counts as them writing.
@@ -779,30 +776,53 @@ mod tests {
         }
     }
 
+    /// Presses Stop, once, while the first SSH call whose script holds `words` still connects.
+    fn stop_while_connecting(s: &Swarm, words: &str) {
+        let dir = s.rig.dir.path();
+        let real = dir.join("ssh-real");
+        fs::rename(dir.join("ssh"), &real).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+s=$(cat)
+case "$s" in *'{words}'*) [ -e {once} ] || {{ : > {once}; : > '{stop}'; sleep 2; }} ;; esac
+printf '%s\n' "$s" | {real} "$@"
+"#,
+            once = dir.join("connecting").display(),
+            stop = stop_file(s).display(),
+            real = real.display(),
+        );
+        fs::write(dir.join("ssh"), script).unwrap();
+        let mode = fs::metadata(&real).unwrap().permissions();
+        fs::set_permissions(dir.join("ssh"), mode).unwrap();
+    }
+
     #[test]
     fn a_stop_pressed_while_a_retry_connects_to_another_mac_keeps_it_from_going() {
-        for status in ["failed", "delivered"] {
+        for (status, note) in [("failed", true), ("delivered", false)] {
             let s = Swarm::on("box");
             s.message("m1", "t0");
             s.says(&[("sous", idle())], &[("t0", "sous", status)]);
-            // Stop comes after the last check, before the other Mac has the ticket command.
-            let dir = s.rig.dir.path();
-            let real = dir.join("ssh-real");
-            fs::rename(dir.join("ssh"), &real).unwrap();
-            let script = format!(
-                "#!/bin/sh\ns=$(cat)\ncase \"$s\" in *'Fix the login page'*) [ -e {gone} ] || {{ : > {gone}; : > '{stop}'; sleep 2; }} ;; esac\nprintf '%s\\n' \"$s\" | {real} \"$@\"\n",
-                gone = dir.join("connecting").display(),
-                stop = stop_file(&s).display(),
-                real = real.display(),
-            );
-            fs::write(dir.join("ssh"), script).unwrap();
-            let mode = fs::metadata(&real).unwrap().permissions();
-            fs::set_permissions(dir.join("ssh"), mode).unwrap();
-            let sent = went(&s, [10]);
-            assert!(stop_file(&s).exists(), "{status}: Stop was pressed");
-            assert_eq!(sent, Vec::<u64>::new(), "{status}");
-            assert_eq!(retry_lines(&s), Vec::<u8>::new(), "{status}");
+            stop_while_connecting(&s, "Fix the login page");
+            assert_eq!(after_resume(&s), vec![40], "{status}");
+            // Cut off on its way, the words may have arrived all the same.
+            assert_eq!(tickets(&s)[0].contains(MAYBE_SENT), note, "{status}");
         }
+    }
+
+    #[test]
+    fn a_stop_pressed_while_a_joining_retry_connects_leaves_it_kept_to_go_again() {
+        let s = Swarm::on("box");
+        s.message("m1", "t0");
+        let tickets_now = [("t0", "sous", "failed"), ("t9", "sous", "queued")];
+        s.says(&[("sous", idle())], &tickets_now);
+        let dir = s.rig.bridge.store().dir();
+        crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t9").unwrap();
+        stop_while_connecting(&s, crate::waiting::DIR);
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        assert!(stop_file(&s).exists(), "Stop was pressed");
+        let folder = (s.rig.dir.path()).join(crate::waiting::folder(&s.project.id, "sous"));
+        assert!(!folder.exists(), "nothing for the agent to read");
+        assert_eq!(crate::waiting::ticket_of(dir, "m1").as_deref(), Some("t9"));
     }
 
     #[test]
