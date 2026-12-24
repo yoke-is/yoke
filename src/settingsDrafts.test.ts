@@ -167,6 +167,16 @@ it("words put back to the old ones while others are being saved stay, unsaved, o
   expect([back.box("guidelines").value, back.notes()]).toEqual(["Short.", ["Not saved yet."]]);
 });
 
+it("words put back during a save stay when reading what was saved fails", async () => {
+  const { s, done } = await saving();
+  s.type("guidelines", "Short.");
+  refuse = "get_settings";
+  await done();
+  refuse = null;
+  await s.press("Save", s.box("plow_home").closest("section")!);
+  expect([s.box("guidelines").value, s.notes()]).toEqual(["Short.", ["Not saved yet."]]);
+});
+
 it("Discard while a save is under way brings back the old words, which the save doesn't replace", async () => {
   const { s, done } = await saving();
   await s.press("Discard", s.el.querySelector(".unsaved:not([hidden])")!);
@@ -254,6 +264,32 @@ it("an update accepted before Settings was left leaves the words typed since alo
     store.clear();
     vi.resetModules();
   }
+});
+
+it("an accepted update read back after Settings was left leaves the words typed since alone", async () => {
+  data.updates = [{ id: "s1#1", scan: "s1", target: "Instructions for new agents", replace: null, text: "Added.", why: "", source: "", state: "pending" }];
+  const s = await open();
+  let done!: () => void;
+  const gate = new Promise<void>((r) => (done = r));
+  const base = call.getMockImplementation()!;
+  let held = false;
+  call.mockImplementation(async (cmd, args) => {
+    if (cmd === "get_settings" && !held) {
+      held = true;
+      await gate;
+    }
+    return base(cmd, args);
+  });
+  s.el.querySelector<HTMLButtonElement>('button[aria-label="Accept update 1"]')!.click();
+  await settle();
+  expect(held).toBe(true);
+  await leave();
+  (await open()).type("instructions", "Newer");
+  await leave();
+  done();
+  await settle();
+  call.mockImplementation(base);
+  expect((await open(true)).box("instructions").value).toBe("Newer");
 });
 
 it("a box saved here follows what is saved elsewhere afterwards", async () => {

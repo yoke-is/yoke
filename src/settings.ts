@@ -253,14 +253,17 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   // Once left, Settings keeps nothing more: its words were kept as they were typed, and one opened
   // since may hold newer ones.
   const left = () => view !== el;
+  /** Whether it read what is saved now. */
   const load = async (beforeDraw?: () => void) => {
-    if (left()) return;
+    let fresh = false;
+    if (left()) return fresh;
     const read = ++reads;
     try {
       const now = await call<SettingsData>("get_settings");
-      if (left()) return;
+      if (left()) return fresh;
       // An older read may come back last.
-      if (read === reads) {
+      fresh = read === reads;
+      if (fresh) {
         data = now;
         instructionsSaved = data.instructions;
         for (const box of boxes) box.loaded();
@@ -272,6 +275,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     settingsLoaded = true;
     beforeDraw?.();
     draw();
+    return fresh;
   };
 
   const save = async (fn: () => Promise<unknown>, done: string, beforeDraw?: () => void) => {
@@ -282,10 +286,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     } catch (e) {
       status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't save that." });
     }
-    await load(beforeDraw);
+    const fresh = await load(beforeDraw);
     saves--;
     if (left()) reload?.();
-    else if (!saving()) for (const box of boxes) box.loaded();
+    // The save is over for the boxes only once they have seen what it saved.
+    else if (fresh && !saving()) for (const box of boxes) box.loaded();
   };
 
   // Inputs that keep their text across redraws.
