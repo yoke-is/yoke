@@ -2389,6 +2389,7 @@ impl Threads {
                     continue;
                 }
                 let mut from = None;
+                let mut asked = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
                         if let Err(error) = self.held_agent_note(thread, &post) {
@@ -2396,9 +2397,12 @@ impl Threads {
                         }
                         continue;
                     }
-                    if let Some((text, cook)) = agent::channel_post(bridge, project, &post.text) {
+                    if let Some((channel, text, cook)) =
+                        agent::channel_post(bridge, project, &post.text)
+                    {
                         self.held_agent_sent(thread, &post);
                         post.text = text;
+                        asked = Some(channel);
                         from = cook;
                     } else {
                         match self.agent_outbox(bridge, project, &post, deliver) {
@@ -2413,7 +2417,16 @@ impl Threads {
                         continue;
                     }
                 }
-                let (goes, text) = channel_post::split(&post.text);
+                let (mut goes, text) = channel_post::split(&post.text);
+                // A request's channel is used as it says it, never written into the text and read
+                // back. Its text naming one as well leaves it unclear which is meant.
+                let in_text = asked.is_none();
+                if let Some(channel) = asked {
+                    goes = match goes {
+                        channel_post::Goes::General => channel_post::Goes::To(channel),
+                        _ => channel_post::Goes::Unreadable,
+                    };
+                }
                 if goes != channel_post::Goes::General {
                     // Without the channels, a private one's post could go to everyone: it waits.
                     let view = match &mut channels {
@@ -2427,6 +2440,11 @@ impl Threads {
                         },
                     };
                     let found = match &goes {
+                        channel_post::Goes::To(name)
+                            if in_text && channel_post::cut_short(view, name) =>
+                        {
+                            Err(format!("\"{name}\" may be only part of a channel's name: name the channel in an agent-chat request instead"))
+                        }
                         channel_post::Goes::To(name) => {
                             channel_post::find(view, name, from.as_deref())
                         }
@@ -5497,15 +5515,55 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::AgentChat { .. })));
         assert_eq!(
-            channel_post::plain(
-                "product",
-                Some("birch"),
-                "<!-- yoke:needs-answer -->\nShip it?"
-            ),
-            "<!-- yoke:channel product -->\n<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?"
+            channel_post::signed(Some("birch"), "<!-- yoke:needs-answer -->\nShip it?"),
+            "<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?"
         );
-        let said = channel_post::plain("product", Some("birch"), "Hi.");
-        assert_eq!(channel_post::split(&said).1, "**birch:**\n\nHi.");
+        assert_eq!(
+            channel_post::signed(Some("birch"), "Hi."),
+            "**birch:**\n\nHi."
+        );
+    }
+
+    #[test]
+    fn a_private_channel_whose_name_ends_a_marker_never_has_its_post_shown_in_general() {
+        let (rig, p, outbox, t) = channel_rig();
+        let dir = rig.bridge.store().dir();
+        let name = "General --> Finance";
+        let people = Some(vec!["m1".to_string()]);
+        let (made, _) = crate::channels::add(dir, &p.id, name, None, people, "Ana").unwrap();
+        let id = made.id;
+        let poll = |post: String| {
+            fs::write(outbox.join("post.md"), post).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                .unwrap();
+            posted(&rig, &p, &t)
+        };
+        let ask = |channel: &str, text: &str| {
+            let request =
+                serde_json::json!({"from": agent::chief(&p), "text": text, "channel": channel});
+            format!("{}\n{request}", agent::MARKER)
+        };
+        // Written as a marker the name reads as General's, so it goes nowhere.
+        assert_eq!(
+            poll(format!("<!-- yoke:channel {name} -->\nThe secret.")),
+            []
+        );
+        let why = fs::read_to_string(outbox.join("sent/post.md.why")).unwrap();
+        assert!(
+            why.contains("may be only part of a channel's name"),
+            "{why}"
+        );
+        // Nor does a request whose text names another channel.
+        assert_eq!(
+            poll(ask(&id, "<!-- yoke:channel general -->\nThe secret.")),
+            []
+        );
+        let there = |text: &str| (name.to_string(), text.to_string());
+        assert_eq!(poll(ask(&id, "By id.")), [there("By id.")]);
+        assert_eq!(
+            poll(ask(name, "By name.")),
+            [there("By id."), there("By name.")]
+        );
     }
 
     fn plow_rig() -> (crate::bridge::tests::Rig, Project, PathBuf, PathBuf) {

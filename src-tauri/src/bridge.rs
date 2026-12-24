@@ -2618,13 +2618,20 @@ impl KitchenBridge {
 
     /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
     /// message)` with a `<file>.msg` naming the message it came for and a `<file>.why` telling
-    /// its writer why it wasn't shown and how to say more.
+    /// its writer why it wasn't shown and how to say more: in the channel of `thread` the message
+    /// was in, by its id, so that following the note can't put a private channel's in General.
+    /// While the channels can't be read, nothing moves.
     pub(crate) fn set_aside_late_replies(
         &self,
+        thread: &str,
         project: &Project,
         files: &[(String, String, String)],
     ) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
         check_id(&project.id)?;
+        let placed = crate::channels::view(self.store().dir(), thread)?.placed;
         let mut args = vec![project.id.clone()];
         for (slot, file, message) in files {
             check_id(message)?;
@@ -2633,10 +2640,11 @@ impl KitchenBridge {
                     "not a reply file for {slot}: {file}"
                 )));
             }
-            args.push(format!("{file}:{message}"));
-        }
-        if files.is_empty() {
-            return Ok(());
+            let channel = placed.get(message).map_or("", String::as_str);
+            if !channel.is_empty() {
+                check_id(channel)?;
+            }
+            args.push(format!("{file}:{message}:{channel}"));
         }
         let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
         let out = self.run_script(&project.kitchen.host, &script)?;
@@ -3399,17 +3407,25 @@ for slot; do
 done
 "#;
 
-/// `$1` is the project id and each argument after it `<file>:<message id>`: the file moves to
-/// `late/`, with a `<file>.msg` naming the message and a `<file>.why` saying why it wasn't shown.
-/// One already gone is skipped.
+/// `$1` is the project id and each argument after it `<file>:<message id>:<channel id>`, the last
+/// empty for General: the file moves to `late/`, with a `<file>.msg` naming the message and a
+/// `<file>.why` saying why it wasn't shown. One already gone is skipped.
 const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; p=$1; shift
 mkdir -p "$d/late" || exit 1
 for pair; do
-  n=${pair%%:*}; id=${pair#*:}
+  n=${pair%%:*}; id=${pair#*:}; c=${id#*:}; id=${id%%:*}
   [ -e "$d/$n" ] || continue
   mv -f "$d/$n" "$d/late/$n" || exit 1
   printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
-  printf 'Yoke did not show this: msg-%s already had its final answer or was cancelled. To say more, write a new file to ~/.yoke/outbox/%s/. A plain post shows in General. If the message was in another channel, write these two lines in the file instead:\n<!-- yoke:agent-chat -->\n{"from":"YOUR_ROSTER_NAME","channel":"NAME","text":"YOUR WORDS"}\n' "$id" "$p" > "$d/late/$n.why" || exit 1
+  {
+    printf 'Yoke did not show this: msg-%s already had its final answer or was cancelled. ' "$id"
+    if [ -z "$c" ]; then
+      printf 'To say more, write a new file to ~/.yoke/outbox/%s/.\n' "$p"
+    else
+      printf 'To say more in its channel, write a new file to ~/.yoke/outbox/%s/ with these two lines:\n' "$p"
+      printf '<!-- yoke:agent-chat -->\n{"from":"YOUR_ROSTER_NAME","channel":"%s","text":"YOUR WORDS"}\n' "$c"
+    fi
+  } > "$d/late/$n.why" || exit 1
 done
 "#;
 
@@ -4436,24 +4452,34 @@ pub(crate) mod tests {
         let file = format!("{ID}.3.md");
         fs::write(d.join(&file), "One more thing.").unwrap();
         let gone = format!("{ID}.4.md");
-        let late = [&file, &gone].map(|f| (ID.to_string(), f.clone(), ID.to_string()));
-        rig.bridge.set_aside_late_replies(&project, &late).unwrap();
+        let private = "01MAE3JZDBJZFJE0JR79Q7SHNY";
+        let secret = format!("{private}.md");
+        fs::write(d.join(&secret), "The secret.").unwrap();
+        let dir = rig.bridge.store().dir();
+        let people = Some(vec!["m1".to_string()]);
+        let (made, _) =
+            crate::channels::add(dir, &project.id, "Finance", None, people, "Ana").unwrap();
+        let channel = made.id;
+        crate::channels::place(dir, &project.id, private, &channel).unwrap();
+        let late = [(ID, &file), (ID, &gone), (private, &secret)]
+            .map(|(id, f)| (id.to_string(), f.clone(), id.to_string()));
+        rig.bridge
+            .set_aside_late_replies(&project.id, &project, &late)
+            .unwrap();
         assert!(!d.join(&file).exists());
         let read = |name: String| fs::read_to_string(d.join("late").join(name)).unwrap();
         assert_eq!(read(file.clone()), "One more thing.");
         assert_eq!(read(format!("{file}.msg")), format!("msg-{ID}\n"));
-        let why = read(format!("{file}.why"));
-        assert!(
-            why.contains(&format!("msg-{ID} already had its final answer")),
-            "{why}"
+        let outbox = format!("~/.yoke/outbox/{}/", project.id);
+        assert_eq!(
+            read(format!("{file}.why")),
+            format!("Yoke did not show this: msg-{ID} already had its final answer or was cancelled. To say more, write a new file to {outbox}.\n")
         );
-        assert!(
-            why.contains(&format!("~/.yoke/outbox/{}/", project.id)),
-            "{why}"
+        assert_eq!(read(format!("{secret}.msg")), format!("msg-{private}\n"));
+        assert_eq!(
+            read(format!("{secret}.why")),
+            format!("Yoke did not show this: msg-{private} already had its final answer or was cancelled. To say more in its channel, write a new file to {outbox} with these two lines:\n<!-- yoke:agent-chat -->\n{{\"from\":\"YOUR_ROSTER_NAME\",\"channel\":\"{channel}\",\"text\":\"YOUR WORDS\"}}\n")
         );
-        // An answer to a private channel's message must not be sent to General unawares.
-        let post = "\n<!-- yoke:agent-chat -->\n{\"from\":\"YOUR_ROSTER_NAME\",\"channel\":\"NAME\",\"text\":\"YOUR WORDS\"}\n";
-        assert!(why.ends_with(post), "{why}");
         assert!(!d.join("late").join(format!("{gone}.why")).exists());
     }
 
