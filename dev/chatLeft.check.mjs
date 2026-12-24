@@ -64,6 +64,17 @@ const measure = (page, scope) => page.evaluate((scope) => {
   };
 }, scope);
 
+/** Why a message can't be read aloud, put among its actions as listenButton.ts puts it: whether it
+ *  makes `scope` scroll sideways, and whether the time and the words stay clear below it. */
+const noticeFits = (page, scope, key) => page.locator(`${scope} [data-msg="${key}"]`).evaluate((m, scope) => {
+  const notice = Object.assign(document.createElement('span'), { className: 'listen-notice', textContent: 'Credit-based AI is paused: no credits left. It resumes when credits are added.' });
+  m.querySelector('.who-tools').prepend(notice);
+  const list = m.closest(scope), n = notice.getBoundingClientRect(), at = m.querySelector('.who-at').getBoundingClientRect();
+  const got = { over: list.scrollWidth - list.clientWidth, clear: n.bottom <= at.top + 1 && at.bottom <= m.querySelector('.reply-body p').getBoundingClientRect().top };
+  notice.remove();
+  return got;
+}, scope);
+
 async function run(engine, view, width, theme) {
   const name = `${engine.name()}-${view}-${width}-${theme}`;
   const browser = await engine.launch({ headless: true });
@@ -100,17 +111,7 @@ async function run(engine, view, width, theme) {
       await page.keyboard.press('Escape');
       const covered = await last.evaluate((m) => { const n = m.querySelector('.who b').getBoundingClientRect(), a = m.querySelector('.who-tools').getBoundingClientRect(); return a.left < n.right && n.left < a.right && a.top < n.bottom - 1 && n.top + 1 < a.bottom; });
       assert.equal(covered, false, `${name}: the actions leave the name clear`);
-      // Why a message can't be read aloud goes among the actions, where listenButton.ts puts it.
-      const told = await page.locator('.thread [data-msg="note2#0"]').evaluate((m) => {
-        const notice = Object.assign(document.createElement('span'), { className: 'listen-notice', textContent: 'Credit-based AI is paused: no credits left. It resumes when credits are added.' });
-        m.querySelector('.who-tools').prepend(notice);
-        const n = notice.getBoundingClientRect(), t = m.closest('.thread');
-        const at = m.querySelector('.who-at').getBoundingClientRect();
-        const got = { over: t.scrollWidth - t.clientWidth, clear: n.bottom <= at.top + 1 && at.bottom <= m.querySelector('.reply-body p').getBoundingClientRect().top };
-        notice.remove();
-        return got;
-      });
-      assert.deepEqual(told, { over: 0, clear: true }, `${name}: the read-aloud notice fits over the time and the words`);
+      assert.deepEqual(await noticeFits(page, '.thread', 'note2#0'), { over: 0, clear: true }, `${name}: the read-aloud notice fits over the time and the words`);
     }
     await page.locator('.thread .thread-bar[data-thread="stop"]').click();
     await page.locator('.thread-list [data-msg^="stop#"]').waitFor();
@@ -118,6 +119,7 @@ async function run(engine, view, width, theme) {
     if (out) await page.locator('.thread-panel').screenshot({ path: `${out}/${name}-thread${tag}.png` });
     if (!channel) return;
     const thread = await measure(page, '.thread-list');
+    assert.deepEqual(await noticeFits(page, '.thread-list', thread.rows[1].key), { over: 0, clear: true }, `${name}: the notice fits in the thread too`);
     console.log(`${name}: ${JSON.stringify(channel.rows.map((r) => [r.key, r.name, r.you, r.photo]))}`);
     const mine = view === 'host' ? ['stop'] : ['build'];
     assert.deepEqual(channel.rows.map((r) => r.key.replace(/#.*/, '')), ['pause', 'stop', 'note1', 'note2', 'build'], `${name}: every message in the channel`);

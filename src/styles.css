@@ -706,13 +706,14 @@ main.chat.narrow .msg.spoken .who-tools > :is(.msg-menu, .reaction-add) { positi
 main.chat.narrow .msg.spoken .who-tools :is(.items, .reaction-picker) { left: auto; right: 0; }
 /* Why a message can't be read aloud is a sentence beside its button: the row grows to hold it. */
 .msg.spoken > .who:has(.listen-notice) { height: auto; min-height: var(--face); flex-wrap: wrap; }
-main.chat .msg.spoken > .who > .who-tools:has(.listen-notice) { position: static; flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
+.msg.spoken > .who > .who-tools:has(.listen-notice) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
+main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position: static; }
 /* Its padding is for hover: the name itself starts where the words do. */
 .msg.spoken > .who > .person-pill { margin-left: -2px; }
 .msg.spoken > .who > .who-at { position: absolute; left: 0; bottom: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; }
 .msg.spoken > .who > .msg-face { position: absolute; top: 0; left: calc(-1 * var(--words)); display: grid; place-items: center; width: var(--face); height: var(--face); border-radius: var(--radius-control); font-size: 13px; }
 .msg.spoken .msg-face > .face { border-radius: inherit; }
-.msg.spoken > .who > .msg-face.kind { background: color-mix(in srgb, var(--ok) 12%, var(--white)); color: var(--ok); }
+.msg.spoken > .who > .msg-face.kind { background: var(--side); color: var(--ink-2); }
 .msg-face.kind > svg { width: 22px; height: 22px; }
 .msg-face.kind:empty::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
 /* What says how a message stands lines up with its words. */
