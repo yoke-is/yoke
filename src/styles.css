@@ -1702,8 +1702,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .merge-review, .merge-source { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; background: var(--ink); color: var(--white); }
 .merge-ask.unavailable { background: var(--warn-wash); border-color: var(--warn-edge); }
 .merge-ask.unavailable .icon { color: var(--warn-mark, #b05e00); }
-.merge-ask.handled { background: none; border-color: var(--rule); }
-.merge-ask.handled .merge-ask-title { text-decoration: line-through; }
 @media (max-width: 700px) { .merge-ask { flex-wrap: wrap; } .merge-ask-about { flex-basis: 100%; } .merge-ask-actions { flex-direction: row; } }
 .inbox .inbox-item { display: grid; grid-template-columns: max-content max-content max-content max-content minmax(0, 1fr) auto; gap: 10px; align-items: baseline; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-control); background: none; text-align: left; cursor: pointer; }
 .inbox .inbox-item:hover, .inbox .inbox-item:focus-visible { background: var(--side); }
@@ -1717,6 +1715,14 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-kind { display: inline-flex; align-self: center; color: var(--muted); }
 .hands-list h3 .inbox-kind, .hands-live h3 .inbox-kind { margin-right: 6px; vertical-align: -2px; }
 .inbox .inbox-empty { margin-top: 18px; }
+/* Marked handled: the Undo right after, in sight however far down the row was, and the list to put
+   items back from (components/inboxHandled.ts). */
+.inbox .inbox-handled-note { position: sticky; top: -28px; z-index: 2; margin-top: 6px; margin-bottom: 0; padding: 6px 0; box-shadow: -12px 0 0 var(--white); background: var(--white); color: var(--muted); overflow-wrap: anywhere; }
+.inbox .inbox-handled-row { display: flex; align-items: baseline; gap: 10px; padding: 6px 8px; }
+.inbox .inbox-handled-about { flex: 1; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.inbox .inbox-handled-about .hands-settled { display: block; font-size: 12px; }
+.inbox .inbox-handled-back { flex: none; font-size: 12px; }
+.inbox .inbox-handled-toggle[aria-expanded="false"]::after { transform: none; }
 /* After the kind icon: the item's priority. */
 .inbox .inbox-prio { align-self: center; }
 @media (max-width: 700px) { .inbox .inbox-item { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-who, .inbox .inbox-text { grid-column: 1 / -1; } .inbox .inbox-item > .inbox-ago { grid-column: 4; grid-row: 1; } }
@@ -1763,7 +1769,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .hands-list > li { padding: 12px; border: 1px solid var(--rule); border-radius: 6px; }
 .hands-list h3 { margin: 0 0 4px; font-size: 14px; }
 .hands-list ol { padding-left: 20px; }
-.hands-list .handled h3 { text-decoration: line-through; }
 .hands-list > li > button { border-radius: 4px; padding: 5px 10px; background: var(--ink); color: var(--white); }
 .inbox-card h2 { margin: 0 32px 2px 0; font-size: 16px; }
 .inbox-card-part { margin: 12px 0; }

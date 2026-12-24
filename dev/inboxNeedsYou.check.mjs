@@ -32,8 +32,27 @@ try {
     assert.match(await hands.textContent(), /Finish signing in.*Complete the browser's sign-in/);
     await page.screenshot({ path: `${out}/${width}-2-inbox${tag}.png`, fullPage: true });
     await hands.getByRole('button', { name: 'Mark handled' }).first().click();
-    await hands.getByRole('button', { name: 'Undo' }).waitFor();
+    // It leaves the list, with an Undo in sight that has the keyboard, and Handled keeps it.
+    const note = page.locator('.inbox-handled-note');
+    await note.waitFor();
+    assert.equal(await hands.locator('[data-hands-id="sign-in"]').count(), 0, 'the handled item left the list');
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Undo');
+    const handled = page.locator('.inbox-handled');
+    assert.equal(await handled.locator('.inbox-handled-row').isVisible(), false, 'Handled starts closed');
+    await handled.locator('.inbox-handled-toggle').click();
+    assert.match(await handled.locator('.inbox-handled-row').innerText(), /Finish signing in[\s\S]*Put back/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing overflows');
     await page.screenshot({ path: `${out}/${width}-3-handled${tag}.png`, fullPage: true });
+    // It stays gone after a restart, and Put back returns it.
+    await page.reload();
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
+    await handled.locator('.inbox-handled-toggle').click();
+    assert.equal(await note.count(), 0, 'the Undo ended');
+    assert.equal(await hands.locator('[data-hands-id="sign-in"]').count(), 0);
+    await handled.getByRole('button', { name: /^Put back/ }).click();
+    await hands.locator('[data-hands-id="sign-in"]').waitFor();
+    assert.equal(await handled.count(), 0);
     await tasks.locator('.inbox-item').first().click();
     await page.locator('main.board').waitFor();
     await page.screenshot({ path: `${out}/${width}-4-task-opened${tag}.png` });

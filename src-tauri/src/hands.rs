@@ -34,6 +34,10 @@ pub struct Item {
     /// Why Yoke marked this item handled on its own, until someone marks it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<String>,
+    /// When a handled item was marked so, in ms. Read from the log of changes for the window,
+    /// never saved here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handled_at: Option<u64>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
@@ -74,7 +78,12 @@ fn path(bridge: &KitchenBridge) -> std::path::PathBuf {
 fn load(bridge: &KitchenBridge) -> Result<Saved> {
     Ok(store::read_json(&path(bridge))?.unwrap_or_default())
 }
-fn snapshot(saved: Saved) -> Snapshot {
+fn snapshot(mut saved: Saved) -> Snapshot {
+    for change in &saved.changes {
+        if let Some(item) = saved.items.get_mut(&change.id).filter(|i| i.done) {
+            item.handled_at = change.done.then_some(change.at);
+        }
+    }
     Snapshot {
         items: saved.items.into_values().collect(),
         problem: saved.problem,
@@ -151,8 +160,18 @@ pub(crate) fn collect(
             active: true,
             task: None,
             settled: None,
+            handled_at: None,
         },
     );
+    if handled {
+        saved.changes.push(Change {
+            id: id.into(),
+            done: true,
+            at: crate::chat::now_ms(),
+            who: YOKE.into(),
+            reason: Some("It asks for what was already marked handled.".into()),
+        });
+    }
     store::write_json(&path(bridge), &saved)?;
     Ok(())
 }
@@ -498,6 +517,7 @@ mod tests {
             active: true,
             task: None,
             settled: None,
+            handled_at: None,
         };
         assert_eq!(task_of(&item("task/p/yoke-760w.1")), Some("760w.1"));
         assert_eq!(task_of(&item("task/p/my-proj-7gx9l")), Some("7gx9l"));
@@ -562,6 +582,28 @@ mod tests {
         collect(&rig.bridge, "b", "p", source, need("Open Accounts.")).unwrap();
         collect(&rig.bridge, "a", "p", source, need("Open Accounts.")).unwrap();
         assert_eq!(active(&rig.bridge), [("a".into(), true)]);
+    }
+
+    #[test]
+    fn a_handled_item_says_when_even_after_a_restart_and_a_reworded_repeat() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = "task/p/yoke-human";
+        let at = |id: &str| {
+            let items = read(&rig.bridge).unwrap().items;
+            items.into_iter().find(|i| i.id == id).unwrap().handled_at
+        };
+        collect(&rig.bridge, "a", "p", source, need("Open Accounts.")).unwrap();
+        assert_eq!(at("a"), None);
+        let before = crate::chat::now_ms();
+        set_done(&rig.bridge, "a", true).unwrap();
+        assert!(at("a").is_some_and(|t| t >= before));
+        let kept = std::fs::read_to_string(path(&rig.bridge)).unwrap();
+        assert!(!kept.contains("handled_at"), "the log of changes holds it");
+        // Reviewed again and found to ask the same: handled, as of now.
+        collect(&rig.bridge, "b", "p", source, need("Open Accounts.")).unwrap();
+        assert!(at("b").is_some_and(|t| t >= at("a").unwrap()));
+        set_done(&rig.bridge, "b", false).unwrap();
+        assert_eq!(at("b"), None);
     }
 
     #[test]

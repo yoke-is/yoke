@@ -18,8 +18,9 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
-import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
+import { handledHands, handsCount, handsSection, handsTaskIds, markTaskHandled, taskHandled } from "./hands";
+import { endHandledNote, handledNote, handledSection } from "./inboxHandled";
+import { handledOrphans, mergeAsks, mergeSection, readMergeAsks, rememberMergeAsks, rereadMergeAsks, waitingOrphans, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
@@ -232,7 +233,7 @@ const nameKnown = () => !!myName;
 
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount() + projectsNeedingYou().length;
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + waitingOrphans().length + projectsNeedingYou().length;
 }
 
 /** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
@@ -495,7 +496,10 @@ export function noteInboxSeen() {
     query = "";
     if (field) field.value = "";
   }
-  if (!inInbox) visit = null;
+  if (!inInbox) {
+    visit = null;
+    endHandledNote();
+  }
   if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
@@ -736,10 +740,11 @@ export function inboxView(): HTMLElement {
   }
   const waiting = waitingTasks();
   readMergeAsks(waiting, now);
-  const asks = mergeAsks(waiting);
+  const asks = mergeAsks(waiting).filter((a) => !taskHandled(a.project, a.id));
   rememberMergeAsks(asks, waiting, now);
   const merging = new Set(asks.map((a) => `${a.project} ${a.id}`));
-  const orphans = orphanMergeAsks(now);
+  const orphans = waitingOrphans(now);
+  const handled = [...handledHands(), ...handledOrphans(now)];
   const isMerge = (t: { project: string; id: string }) => merging.has(`${t.project} ${t.id}`);
   const needing = tasksNeedingYou();
   // One list: a section shows only while something is in it.
@@ -769,8 +774,10 @@ export function inboxView(): HTMLElement {
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, searchField(), markRead),
     filterBar(f),
+    handledNote(handled),
     note,
     ...(sections.length ? sections : [empty]),
+    handledSection(handled),
     // Mentions are found by the host's name, which can't be read yet.
     nameKnown() ? null : h("p", { class: "muted inbox-note" }, "Mentions of you show once Yoke knows your name."),
   );
