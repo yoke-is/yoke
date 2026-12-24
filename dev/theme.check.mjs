@@ -75,6 +75,22 @@ const SCREENS = {
   stopping: ['', (page) => page.evaluate(async () => (await import('/src/components/emergencyStop.ts')).confirmEmergencyStop(() => {}))],
   whatsnew: ['updated=1', (page) => page.locator('.whats-new').waitFor()],
   stopped: ['stopped=key', view('chat')],
+  // The project square in each status colour, on the switcher and in its menu, whatever the mock's agents are doing.
+  squares: ['', async (page) => {
+    await view('chat')(page);
+    await page.locator('.project-switch').click();
+    await page.locator('.project-menu .proj .mono').first().waitFor();
+    await page.evaluate(() => {
+      for (const all of ['.project-switch', '.project-menu li:has(.proj)']) {
+        const one = document.querySelector(all);
+        for (const color of ['green', 'gray', 'red', 'amber']) {
+          const copy = one.cloneNode(true);
+          copy.querySelector('.mono').className = `mono ${color}`;
+          one.parentElement.append(copy);
+        }
+      }
+    });
+  }],
 };
 
 async function screens(scheme) {

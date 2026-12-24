@@ -110,8 +110,8 @@
    above (toneColor: ok green, idle gray, blocked red, problem amber); trash at the top right on hover.
    White reads on red and amber; the lighter squares take a dark letter. */
 .projects li { position: relative; }
-.proj .mono.green { background: var(--ok); color: var(--ink); }
-.proj .mono.gray { background: var(--idle); color: var(--ink); }
+.proj .mono.green { background: var(--ok); color: var(--on-light); }
+.proj .mono.gray { background: var(--idle); color: var(--on-light); }
 .proj .mono.red { background: var(--bad); }
 .proj .mono.amber { background: var(--warn-mark); }
 .projects li > .trash { position: absolute; top: 4px; right: 4px; }
