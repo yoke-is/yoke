@@ -444,7 +444,7 @@ mod tests {
         };
         assert_eq!(
             e.to_string(),
-            "Yoke couldn't move the agent: an agent on box keeps its account until its limit resets."
+            "command failed: Yoke couldn't move the agent: an agent on box keeps its account until its limit resets."
         );
         assert_eq!(rig.calls().len(), before, "{:?}", rig.calls());
     }
