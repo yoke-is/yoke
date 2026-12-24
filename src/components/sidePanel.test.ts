@@ -151,6 +151,6 @@ it("tells a screen reader the widest the edge can go beside this view, not the a
 
 it("caps a saved width in the stylesheets with the same minimum for the view beside it", () => {
   const css = (name: string) => readFileSync(`${__dirname}/../${name}`, "utf8");
-  expect(css("styles.css")).toContain(`.window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - ${VIEW_MIN}px));`);
+  expect(css("styles.css")).toContain(`.side-panel.thread-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - ${VIEW_MIN}px));`);
   expect(css("memory.css")).toContain(`max-width: max(50%, calc(100% - ${VIEW_MIN}px));`);
 });

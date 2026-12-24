@@ -1070,11 +1070,12 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .window.side-open { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) auto; }
 /* A saved width can't cover the main view in a smaller window: VIEW_MIN of it shows (sidePanel.ts),
    or half the space beside the sidebar when that's too narrow for both. */
-.window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 64px)); z-index: 7; }
+.window > .side-panel, .window:not(.compact-guest) > .side-panel.thread-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 64px)); }
+.window > .side-panel { z-index: 7; }
 /* A wide panel lies over the view's right side instead of squeezing it to a strip. */
 .window.side-open:not(.compact-guest) > main { min-width: min(320px, calc((100vw - var(--side-w, 232px)) / 2)); }
 /* A thread is laid over the chat where a task's details go (board.css), at the same width. */
-.window > .side-panel.thread-panel { position: absolute; top: var(--bar-h); right: 0; bottom: 0; z-index: 20; width: var(--side-panel-w, max(420px, 50vw)); box-shadow: -8px 0 24px rgb(var(--shade) / 0.08); }
+.window > .side-panel.thread-panel { position: absolute; top: var(--bar-h); right: 0; bottom: 0; z-index: 20; width: var(--side-panel-w, max(420px, 50vw)); max-width: calc(100vw - var(--side-w, 232px)); box-shadow: -8px 0 24px rgb(var(--shade) / 0.08); }
 .thread-panel::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: calc(100vw - var(--side-w, 232px) - 100%); background: rgb(var(--shade) / 0.10); pointer-events: none; }
 .window.compact-guest > .side-panel.thread-panel { grid-area: auto; width: 100%; max-width: none; }
 .compact-guest .thread-panel::before { display: none; }
