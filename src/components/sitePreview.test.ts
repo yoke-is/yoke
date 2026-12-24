@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 import { open } from "@tauri-apps/plugin-dialog";
+import { keepingFocus } from "../dom";
 import { checksNotice, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
 /** Pick `value` in the section's Access menu, as a person does. */
@@ -126,6 +127,27 @@ it("says why a project with a wrangler config can't deploy, in place of no site 
   expect(view.textContent).not.toContain("No site found");
   expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(true);
 });
+it("a redraw leaves focus on each missing product's own Take down, and on its address while it is taken down", () => {
+  const product = (id: string) => ({ id, url: `https://${id}.example.workers.dev`, state: "up" }) as unknown as Parameters<typeof unlistedSection>[1];
+  const body = document.body.appendChild(document.createElement("div"));
+  let busy = "";
+  const draw = () => keepingFocus(() => body.replaceChildren(...["one", "two", "three"].map(id => unlistedSection("p", product(id), { busy: busy === id }, vi.fn()))));
+  const downs = () => [...body.querySelectorAll<HTMLButtonElement>(".deploy-take-down")];
+  draw();
+  for (const i of [0, 1, 2]) {
+    const before = downs()[i];
+    before.focus();
+    draw();
+    expect(before.isConnected).toBe(false);
+    expect(downs().indexOf(document.activeElement as HTMLButtonElement)).toBe(i);
+  }
+  downs()[1].focus();
+  busy = "two";
+  draw();
+  expect(document.activeElement?.textContent).toBe("two.example.workers.dev");
+  body.remove();
+});
+
 it("offers Take down only while a preview is live", () => {
   const deploy = vi.fn(), down = vi.fn();
   const view = previewSection({ ...idle, value: { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" } }, deploy, down)!;

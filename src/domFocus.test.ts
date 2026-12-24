@@ -38,3 +38,24 @@ it("re-keying an element without a fallback drops the old one", () => {
   focusKeyed(b, "a");
   expect(b.dataset.focusFallback).toBeUndefined();
 });
+
+it("puts the caret back in a new field that says the same, and leaves it alone in one that doesn't", () => {
+  const draw = (value: string) => {
+    const box = focusKeyed(document.createElement("textarea"), "note");
+    box.value = value;
+    document.body.replaceChildren(box);
+    return box;
+  };
+  const first = draw("It ships by hand.");
+  first.focus();
+  first.setSelectionRange(3, 8);
+  let next = first;
+  keepingFocus(() => void (next = draw("It ships by hand.")));
+  expect(next).not.toBe(first);
+  expect(document.activeElement).toBe(next);
+  expect([next.selectionStart, next.selectionEnd]).toEqual([3, 8]);
+  let other = next;
+  keepingFocus(() => void (other = draw("Cleared and written again.")));
+  expect(document.activeElement).toBe(other);
+  expect([other.selectionStart, other.selectionEnd]).not.toEqual([3, 8]);
+});

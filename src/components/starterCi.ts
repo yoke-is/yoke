@@ -1,5 +1,5 @@
 import { call, render } from "../app";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { copyButton } from "./copyButton";
 
@@ -81,9 +81,9 @@ export function ciSection(s: Ci, a: Actions): HTMLElement | null {
     h("section", { class: "deploy-note deploy-ci", "aria-label": "Continuous integration" }, h("h3", {}, "Continuous integration"), ...kids, alert);
   const pending = v.pending;
   if (pending?.url && pending.pr) {
-    const link = h("a", { href: pending.url, class: "deploy-live" }, `${pending.repo} pull request #${pending.pr}`);
+    const link = focusKeyed(h("a", { href: pending.url, class: "deploy-live" }, `${pending.repo} pull request #${pending.pr}`), "ci-pull");
     link.addEventListener("click", e => { e.preventDefault(); a.openUrl(pending.url!); });
-    const closeBtn = button(s.busy === "closing" ? "Closing…" : "Close pull request", a.close, "ci-close");
+    const closeBtn = focusKeyed(button(s.busy === "closing" ? "Closing…" : "Close pull request", a.close, "ci-close"), "ci-close", "ci-pull");
     closeBtn.disabled = !!s.busy;
     return section(
       h("p", {}, "Yoke opened a pull request that adds a starter CI workflow. It runs once you merge it."),
@@ -95,16 +95,16 @@ export function ciSection(s: Ci, a: Actions): HTMLElement | null {
   if (!plan) return v.reason ? section(h("p", {}, v.reason)) : null;
   const where = `${plan.runner === "macos-latest" ? "GitHub's Mac runners" : "GitHub's Linux runners"} (${plan.runner})`;
   if (!s.showing) {
-    const add = button("Add CI", a.show, "ci-add");
+    const add = focusKeyed(button("Add CI", a.show, "ci-add"), "ci-add", "ci-open");
     add.disabled = s.loading;
     return section(
       h("p", {}, `Run this project's tests and build on every push and pull request, on ${where}, using your GitHub account's Actions minutes.`),
       h("div", { class: "deploy-actions" }, add),
     );
   }
-  const openBtn = button(s.busy === "opening" ? "Opening…" : "Open pull request", a.open, "ci-open");
+  const openBtn = focusKeyed(button(s.busy === "opening" ? "Opening…" : "Open pull request", a.open, "ci-open"), "ci-open", "ci-pull");
   openBtn.disabled = !!s.busy || s.loading;
-  const cancel = button("Cancel", a.cancel, "ci-cancel");
+  const cancel = focusKeyed(button("Cancel", a.cancel, "ci-cancel"), "ci-cancel", "ci-add");
   cancel.disabled = !!s.busy;
   return section(
     h("p", {}, `Opens a pull request in ${plan.repo} on a new branch, adding ${plan.path}. Nothing changes on your main branch until you merge it, and nothing is sent until you press Open pull request.`),

@@ -2,7 +2,7 @@ import "../deploy.css";
 import { call, render, setView, swarmPreparing } from "../app";
 import { sendMessage, threadTurns } from "../chat";
 import { stop } from "../stop";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { isRoomConversation, stripMarkers, type Turn } from "../thread";
 import { markdown } from "./markdownView";
 import { plainSentence, type Project } from "../logic";
@@ -85,7 +85,7 @@ function pullRow(pull: Pull, saved: KnightwatchReview | undefined, ask: Ask): HT
   const sending = ask.asking === pull.number;
   const go = !pull.refused && !busy && !current && ask.mode !== "off" && ask.setup?.ready
     ? button(sending ? "Asking…" : saved || pull.review === "failed" ? "Review again" : "Review now", () => ask.review(pull.number), "deploy-kw-review") : null;
-  if (go) { go.disabled = ask.asking !== null; go.setAttribute("aria-label", `${go.textContent} PR #${pull.number}`); }
+  if (go) { focusKeyed(go, `deploy-kw-review:${pull.number}`, `deploy-pull:${pull.number}`); go.disabled = ask.asking !== null; go.setAttribute("aria-label", `${go.textContent} PR #${pull.number}`); }
   return h("li", { "data-pr": String(pull.number) },
     rowHead(pull.number, state, pull.title, go),
     ...(pull.review === "running" ? [h("p", { role: "status" }, "Reviewing on this Mac. This usually takes a few minutes.")]
@@ -100,7 +100,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
   if (ask.mode === "off") return [h("p", {}, "Knightwatch is off for this project. Turn it on in Settings to ask for a review."), error];
   if (!ask.pulls) return [error];
   const setup = ask.setup;
-  const install = button(ask.installing ? "Installing…" : "Install Knightwatch", ask.install, "deploy-kw-install");
+  const install = focusKeyed(button(ask.installing ? "Installing…" : "Install Knightwatch", ask.install, "deploy-kw-install"), "deploy-kw-install");
   install.disabled = ask.installing;
   return [
     h("p", {}, `${ask.mode === "automatic" ? "New commits are reviewed on their own, except on pull requests from forks." : "Reviews run only when you ask."} ${COST} Nothing is posted to GitHub.`),
@@ -144,6 +144,7 @@ function watchNote(p: Project, state: Loaded) {
 /** The person writes the note themselves: how it ships, or a link to where that is written down. */
 function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement {
   const box = h("textarea", { class: "deploy-note-text", rows: "4", "aria-label": "How this project ships", placeholder: "For example: this ships through the release workflow in GitHub Actions, with its link" }) as HTMLTextAreaElement;
+  focusKeyed(box, "deploy-note-text", "deploy-note-write");
   box.value = state.draft ?? "";
   box.addEventListener("input", () => (state.draft = box.value));
   const save = button(state.saving ? "Saving…" : "Save note", () => {
@@ -157,9 +158,10 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
       (e) => { state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
     ).finally(() => { state.saving = false; render(); });
   }, "deploy-note-save");
+  focusKeyed(save, "deploy-note-save", "deploy-note-text");
   save.disabled = !!state.saving;
   return h("details", { class: "deploy-note-write", ...(state.draft ? { open: "" } : {}) },
-    h("summary", {}, "Or write it yourself"),
+    focusKeyed(h("summary", {}, "Or write it yourself"), "deploy-note-write"),
     h("p", {}, "Saved as .yoke/deploy.md in the project. Nothing is deployed."),
     box, save,
     state.saveError ? h("p", { role: "alert" }, state.saveError) : null);
@@ -184,6 +186,7 @@ function savedNote(p: Project, note: string, state: Loaded, refresh: () => void)
   const head = [h("h3", {}, "Project deployment note"), h("p", {}, ".yoke/deploy.md · project guidance, not an executed deployment")];
   if (state.editing !== undefined) {
     const box = h("textarea", { class: "deploy-note-text", rows: "8", "aria-label": "Deployment note" }) as HTMLTextAreaElement;
+    focusKeyed(box, "deploy-note-text");
     box.value = state.editing;
     box.readOnly = busy;
     box.addEventListener("input", () => (state.editing = box.value));
@@ -193,11 +196,15 @@ function savedNote(p: Project, note: string, state: Loaded, refresh: () => void)
       changeNote(p, state, refresh, text, note, note);
     }, "deploy-note-save");
     const cancel = button("Cancel", () => { state.editing = undefined; state.changeError = undefined; render(); }, "deploy-note-cancel");
+    focusKeyed(save, "deploy-note-save", "deploy-note-text");
+    focusKeyed(cancel, "deploy-note-cancel", "deploy-note-edit");
     save.disabled = cancel.disabled = busy;
     return h("section", { class: "deploy-note" }, ...head, box, h("div", { class: "deploy-note-actions" }, save, cancel), error);
   }
   const edit = button("Edit", () => { state.editing = note.trim(); state.changeError = undefined; render(); }, "deploy-note-edit");
   const clear = button(busy ? "Clearing…" : "Clear", () => changeNote(p, state, refresh, "", note, note), "deploy-note-clear");
+  focusKeyed(edit, "deploy-note-edit", "deploy-note-text");
+  focusKeyed(clear, "deploy-note-clear");
   edit.disabled = clear.disabled = busy;
   return h("section", { class: "deploy-note" }, ...head,
     h("div", { class: "deploy-note-body" }, ...markdown(note, undefined, undefined, "", undefined, p.id)),
@@ -210,6 +217,7 @@ function undoNote(p: Project, state: Loaded, refresh: () => void, now: string | 
   const last = state.undo;
   if (!last || now !== last.left) return null;
   const undo = button(state.changing ? "Undoing…" : "Undo", () => changeNote(p, state, refresh, last.was, last.left, undefined), "deploy-note-undo");
+  focusKeyed(undo, "deploy-note-undo");
   undo.disabled = !!state.changing;
   const status = h("p", { class: "deploy-note-undone", role: "status" }, now === null ? "Deployment note cleared." : "Deployment note saved.", " ", undo);
   // With no note there is no note section to say why an Undo failed, so it is said here.
@@ -265,6 +273,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   const value = state.value;
   const reviews = knightwatchAsk(p, refresh);
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
+  focusKeyed(retry, "deploy-refresh");
   retry.disabled = state.loading || state.sending;
   const ask = button(state.sending ? "Sending…" : "Ask Concierge to document deployment", () => {
     if (state.sent || state.sending || state.loading) return;
@@ -281,6 +290,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     }).catch(() => { state.sendError = "The request was not sent. Try again from Chat."; })
       .finally(() => { state.sending = false; render(); });
   }, "deploy-document");
+  focusKeyed(ask, "deploy-document");
   ask.disabled = state.sending || state.loading;
   const showAsk = value?.needs_instructions && !state.sent;
   const reply = conciergeReply(threadTurns(p.id), p.id);
@@ -290,7 +300,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
         h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
         retry),
       showAsk ? ask : null,
-      value?.needs_instructions && state.sent ? button("View request in Chat", () => setView("chat"), "deploy-chat-link") : null,
+      value?.needs_instructions && state.sent ? focusKeyed(button("View request in Chat", () => setView("chat"), "deploy-chat-link"), "deploy-chat-link") : null,
       state.sendError && value?.needs_instructions ? h("p", { role: "alert" }, state.sendError) : null,
       value?.needs_instructions ? writeNote(p, state, refresh) : null),
     sitePreview(p, value?.head_checks),

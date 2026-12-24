@@ -1,0 +1,81 @@
+// Headless check: in the Ship tab, a redraw leaves keyboard focus on the control that had it. It
+// focuses each control the tab shows, in every state the mock reaches, draws the window again and
+// looks where focus is.
+//   python3 scripts/check-ui.py -- node dev/shipFocus.check.mjs
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const SEL = '.deploy-view :is(button, a[href], input, select, textarea, summary)';
+const browser = await chromium.launch({ headless: true });
+const lost = [];
+const seen = new Set();
+
+/** Try each control on screen that can take focus. */
+async function sweep(page, state) {
+  const tried = await page.evaluate(async (sel) => {
+    const { render } = await import('/src/app.ts');
+    const all = () => [...document.querySelectorAll(sel)];
+    const out = [];
+    for (let i = 0; i < all().length; i++) {
+      const el = all()[i];
+      el.focus();
+      if (document.activeElement !== el) continue; // disabled, or folded away
+      render();
+      await new Promise((r) => setTimeout(r, 40));
+      out.push({ name: `${el.className || el.tagName.toLowerCase()} "${(el.getAttribute('aria-label') ?? el.textContent).trim()}"`, replaced: !el.isConnected, kept: document.activeElement === all()[i] });
+    }
+    return out;
+  }, SEL);
+  assert.ok(tried.some((t) => t.replaced), `${state}: the redraw replaced the controls`);
+  for (const t of tried) {
+    seen.add(t.name.split(' "')[0]);
+    if (!t.kept) lost.push(`${state}: ${t.name}`);
+  }
+}
+
+async function open(query) {
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&${query}`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('deploy'));
+  await page.locator('.deploy-refresh', { hasText: 'Refresh' }).waitFor();
+  await page.locator('.deploy-site:not(:disabled)').first().waitFor();
+  return page;
+}
+
+try {
+  await Promise.all([
+    ...['site=several', 'site=unlisted'].map(async (q) => sweep(await open(q), q)),
+    (async () => {
+      const page = await open('site=live&kwsetup');
+      await page.locator('.ci-add').click();
+      await sweep(page, 'CI asked for');
+      await page.locator('.ci-open').click();
+      await page.locator('.ci-close:not(:disabled)').waitFor();
+      await sweep(page, 'CI pull request open');
+    })(),
+    (async () => {
+      const page = await open('shipping=unknown');
+      await page.locator('.deploy-note-write summary').click();
+      const box = page.locator('.deploy-note-text');
+      await box.fill('It ships by hand.');
+      await sweep(page, 'writing a note');
+      await page.locator('.deploy-note-save').click();
+      await page.locator('.deploy-note-edit:not(:disabled)').click();
+      await sweep(page, 'editing the note');
+      await box.fill('It ships by hand, on Fridays.');
+      await page.locator('.deploy-note-save').click();
+      await page.locator('.deploy-note-undo:not(:disabled)').waitFor();
+      await sweep(page, 'note saved');
+    })(),
+  ]);
+  assert.deepEqual(lost, [], 'controls that lose focus on a redraw');
+  // Each kind of control was on screen in some state, so a pass isn't an empty tab's.
+  for (const c of ['deploy-refresh', 'deploy-document', 'deploy-site', 'deploy-roll-back', 'deploy-take-down', 'ci-add', 'ci-open', 'ci-cancel', 'ci-close',
+    'deploy-kw-review', 'deploy-kw-install', 'deploy-note-text', 'deploy-note-save', 'deploy-note-edit', 'deploy-note-clear', 'deploy-note-cancel', 'deploy-note-undo']) {
+    assert.ok(seen.has(c), `${c} was tried`);
+  }
+  console.log(`ok: a redraw leaves focus on each of ${seen.size} kinds of control in the Ship tab`);
+} finally {
+  await browser.close();
+}

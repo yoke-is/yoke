@@ -49,7 +49,10 @@ export function keepingFocus(f: () => void) {
   // Focus that `f` moved on purpose stays where it went; only focus that was lost comes back.
   const now = document.activeElement;
   if (!(el instanceof HTMLElement) || el === document.body || (now && now !== document.body)) return;
-  if (focusAgain(el) === el && field && caret) field.setSelectionRange(caret[0], caret[1]);
+  const to = focusAgain(el);
+  // In a new field the caret goes back only over the same words.
+  const same = to === field || ((to instanceof HTMLInputElement || to instanceof HTMLTextAreaElement) && to.value === field?.value);
+  if (same && caret) (to as HTMLInputElement | HTMLTextAreaElement).setSelectionRange(caret[0], caret[1]);
 }
 
 /** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).
