@@ -1206,6 +1206,11 @@ describe("remote agents", () => {
     expect(folded.querySelector(".agents-unread-mark")).not.toBeNull();
     expect(folded.getAttribute("aria-label")).toMatch(/; Concierge isn't running$/);
     offered("idle");
+    app.state.status.set("ph", { agents: [{ name: "sous", role: "sous", state: "exited", active: null }] });
+    const other = agentsPanelOpener(p as never);
+    expect([other.querySelector(".agents-unread-mark") !== null, other.getAttribute("aria-label")!.split("; ").at(-1)]).toEqual([true, "AP on imac isn't running"]);
+    app.state.status.delete("ph");
+    offered("idle");
     expect(agentsPanelOpener(p as never).querySelector(".agents-unread-mark")).toBeNull();
   });
 
