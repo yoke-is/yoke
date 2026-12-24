@@ -159,7 +159,7 @@ impl HostRoom {
                 msg.channel.as_deref(),
                 sous,
             ),
-            _ => Err("Wait for the host to let you in first.".into()),
+            _ => Err("Wait for the owner to let you in first.".into()),
         };
         match sent {
             Ok((message, mut frames)) => {

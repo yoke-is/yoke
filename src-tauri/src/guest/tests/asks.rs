@@ -805,7 +805,7 @@ fn only_someone_who_may_ask_reaches_the_agent_and_never_past_a_channel_its_perso
     t.h.refresh(&people(Owner, Collaborator)).unwrap();
     let refused = send(&mut t, "v2");
     assert!(
-        matches!(&refused, Ack::Refused { error } if error == "Wait for the host to let you in first."),
+        matches!(&refused, Ack::Refused { error } if error == "Wait for the owner to let you in first."),
         "{refused:?}"
     );
     t.h.admit("m2", &t.sous, &t.relay).1.unwrap();
