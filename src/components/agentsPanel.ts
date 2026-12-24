@@ -5,7 +5,7 @@ import { remoteProblemNote } from "./remoteProblem";
 import { restartNote } from "./kitchenRestart";
 import { restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
-import { clockKey, retireText, retiresIn } from "../autoRetire";
+import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
 import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
@@ -364,8 +364,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const left = idle ? retiresIn(autoRetire, p.id, a.name, drawnAt, !!p.improving) : null;
   const at = left !== null ? String(drawnAt + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
-  // Staffing may retire an agent it added without a countdown on screen, so Keep is offered then too.
-  const keepable = left !== null || (idle && !kept && !!autoRetire.staffed?.has(clockKey(p.id, a.name)));
+  // Staffing, or a later look at one found waiting, may retire an agent without a countdown on screen, so Keep is offered then too.
+  const keepable = left !== null || (idle && !kept && (!!autoRetire.staffed?.has(clockKey(p.id, a.name)) || foundWaiting(autoRetire, p.id, a.name)));
   // Only Claude agents move to another account, so only they can be kept paused on a limit.
   const movesOnLimit = host && (a.backend ?? "claude") === "claude";
   const keptOnLimit = movesOnLimit && keptPaused(p.id, a.name);
@@ -395,7 +395,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
       )
     : null;
   const marked = left !== null
-    ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
+    ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / waitOf(autoRetire, clockKey(p.id, a.name))), h("span", { class: "n", "data-retires-at": at, "data-wait": String(waitOf(autoRetire, clockKey(p.id, a.name))), "data-show": "ring" }, retireText(left, true))))
     : mark;
   // The mark, the arrow and the name are one pill. Closed, all of it opens the row; open, the
   // mark and arrow close it and the name renames. Closed on a task, the mark and arrow open the row
