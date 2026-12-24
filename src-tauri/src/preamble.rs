@@ -640,8 +640,9 @@ who=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0].assignee // empty') || exit 2
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
 if ! sync_or_why push; then \
-if gave_up \"$id\"; then echo \"$id went to $owner first, so this takes the next task.\" >&2; [ -n \"$synced\" ] || echo \"This Mac's copy of the tracker may still name $as on $id. Leave it: $owner holds it on the shared tracker.\" >&2; continue; fi; \
+gave_up \"$id\"; lost=$?; \
 if [ \"$undone\" = no ]; then echo \"No ticket was queued: $id is still claimed by $as here, but the claim could be neither sent nor undone, so this Mac's copy of the tracker may not sync. Tell the lead.\" >&2; exit 2; fi; \
+if [ $lost -eq 0 ]; then echo \"$id went to $owner first, so this takes the next task.\" >&2; [ -n \"$synced\" ] || echo \"This Mac's copy of the tracker may still name $as on $id. Leave it: $owner holds it on the shared tracker.\" >&2; continue; fi; \
 if [ -n \"$undone\" ]; then \
 if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: the claim on $id could not be sent, so it was undone. Run this again.\" >&2; exit 2; fi; \
 again=1; continue 2; fi; \
@@ -2941,11 +2942,13 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
     /// A claim in conflict that can't be undone gets no ticket, and no word that it will be sent.
     #[test]
     fn a_conflicting_claim_that_cant_be_undone_is_said_not_queued() {
-        let (code, out) = refused("\\n", 99, false, 0);
-        assert_eq!(code, 2, "{out}");
-        assert!(out.contains("x-1 is still claimed by nova here"), "{out}");
-        assert!(!out.contains("<ticket>"), "{out}");
-        assert!(!out.contains("next tracker sync"), "{out}");
+        for row in ["\\n", "wren\\n"] {
+            let (code, out) = refused(row, 99, false, 0);
+            assert_eq!(code, 2, "{row}: {out}");
+            assert!(out.contains("x-1 is still claimed by nova here"), "{out}");
+            assert!(!out.contains("<ticket>"), "{row}: {out}");
+            assert!(!out.contains("next tracker sync"), "{row}: {out}");
+        }
     }
 
     /// Claiming again has an end: at a second conflict, or when too little of the 10 minutes
