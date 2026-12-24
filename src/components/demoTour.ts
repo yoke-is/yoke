@@ -37,8 +37,9 @@ export function demoTour(stage: HTMLElement, picture: HTMLElement, steps: readon
   const line = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   line.setAttribute("class", "demo-step-line");
   line.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(line.namespaceURI, "path");
-  line.append(path);
+  const [edge, path] = [0, 1].map(() => document.createElementNS(line.namespaceURI, "path"));
+  edge.setAttribute("class", "demo-line-edge");
+  line.append(edge, path);
   stage.replaceChildren(region, line, card);
   stage.classList.add("demo-tour");
   let index = 0;
@@ -59,7 +60,8 @@ export function demoTour(stage: HTMLElement, picture: HTMLElement, steps: readon
     const left = box.left + stage.clientLeft, top = box.top + stage.clientTop;
     // It stops at the ring, so what the ring is around stays in view.
     const stop = 1 - to.width / 2 / Math.max(Math.hypot(tx - sx, ty - sy), to.width / 2);
-    path.setAttribute("d", `M ${sx - left} ${sy - top} L ${sx + (tx - sx) * stop - left} ${sy + (ty - sy) * stop - top}`);
+    const d = `M ${sx - left} ${sy - top} L ${sx + (tx - sx) * stop - left} ${sy + (ty - sy) * stop - top}`;
+    for (const p of [edge, path]) p.setAttribute("d", d);
   }
   function schedule() {
     cancelAnimationFrame(frame);

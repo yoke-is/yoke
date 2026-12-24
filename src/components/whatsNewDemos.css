@@ -207,10 +207,12 @@
 /* No size container here: it would hold the card's z-index in, under the button that enlarges. */
 .demo-stage.demo-tour { position: relative; container-type: normal; aspect-ratio: auto; }
 .demo-picture { position: relative; aspect-ratio: 16 / 9; }
-/* A capture is a light screenshot in both themes, and so are the ring and line drawn on it. */
+/* A capture is a light screenshot in both themes, so the ring and line on it are dark in both. Each has
+   a paper edge: under a narrow picture, the line crosses the dialog to reach its card. */
 .demo-target { position: absolute; width: 22px; height: 22px; transform: translate(-50%, -50%); border: 2px solid var(--on-light); border-radius: 50%; box-shadow: 0 0 0 2px var(--sheet); pointer-events: none; }
 .demo-step-line { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .demo-step-line path { stroke: var(--on-light); stroke-width: 1.5; fill: none; }
+.demo-step-line .demo-line-edge { stroke: var(--sheet); stroke-width: 4.5; }
 .demo-step-card { position: absolute; z-index: 1; bottom: 8px; left: clamp(8px, calc(var(--point-x) - 110px), calc(100% - 228px)); padding: 26px 10px 8px; background: var(--white); border: 1px solid var(--ink); border-radius: 6px; box-shadow: 0 4px 14px rgb(var(--shade) / 0.14); font-size: 12px; line-height: 1.35; }
 .demo-step-card.card-top { bottom: auto; top: 8px; }
 .card-below .demo-step-card { position: relative; inset: auto; margin: 22px 8px 8px auto; }

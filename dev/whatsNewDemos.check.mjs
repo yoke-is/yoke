@@ -125,8 +125,28 @@ try {
   const dark = await open({ colorScheme: 'dark' });
   assert.equal(await dark.page.evaluate(() => document.documentElement.dataset.theme), 'dark');
   await shot(dark.page, 'whats-new-dark');
-  const marks = await dark.item(0).locator('.demo-stage').evaluate((el) => [getComputedStyle(el.querySelector('.demo-step-line path')).stroke, getComputedStyle(el.querySelector('.demo-target')).borderTopColor]);
+  const marks = await dark.item(0).locator('.demo-stage').evaluate((el) => [getComputedStyle(el.querySelector('.demo-step-line path:last-child')).stroke, getComputedStyle(el.querySelector('.demo-target')).borderTopColor]);
   assert.deepEqual(marks, ['rgb(21, 20, 15)', 'rgb(21, 20, 15)'], 'the line and ring show on a light picture in the dark theme');
+  await dark.page.close();
+
+  // In a narrow window the card is under the picture, and the line crosses the dark dialog to it.
+  const tight = await open({ colorScheme: 'dark', viewport: { width: 400, height: 760 } });
+  const tour = tight.item(0).locator('.demo-stage.card-below');
+  await tour.waitFor();
+  await tour.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await tight.page.waitForTimeout(300);
+  await shot(tight.page, 'whats-new-dark-narrow');
+  const [picture, card] = [await box(tour.locator('.demo-picture')), await box(tour.locator('.demo-step-card'))];
+  const gap = await tight.page.screenshot({ clip: { x: picture.x, y: picture.y + picture.height + 6, width: picture.width, height: card.y - picture.y - picture.height - 12 } });
+  const brightest = await tight.page.evaluate(async (png) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+    const c = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    c.drawImage(image, 0, 0);
+    // The dimmest row's brightest pixel: the line has to show all the way across.
+    const { data } = c.getImageData(0, 0, image.width, image.height);
+    return Math.min(...Array.from({ length: image.height }, (_, y) => Math.max(...Array.from({ length: image.width }, (_, x) => data[(y * image.width + x) * 4]))));
+  }, gap.toString('base64'));
+  assert.ok(brightest > 140, `the line shows between a narrow picture and its card: ${brightest}`);
   console.log(`What's new: demos above their items, ${small}px wide; step cards play once in view (${round.join(', ')})`);
 } finally {
   await browser.close();
