@@ -17,7 +17,7 @@ function events(now) {
   const min = (m) => now - m * 60_000;
   const sent = (id, m, text, author) => ({ type: 'sent', id, at: min(m), to: ID, label: 'AD', text, ...(author ? { author } : {}) });
   return [
-    sent('pause', 41, 'Can we give people a little longer to pause during dictation?', { id: 'm1', name: 'Priya Nair', role: 'guest' }),
+    sent('pause', 41, 'Can we give people a little longer to pause during dictation?', { id: 'm1', name: 'Maximiliana Oluwaseun Featherstonehaugh', role: 'guest' }),
     sent('stop', 27, 'Does Stop still end the recording immediately?'),
     { type: 'reply', id: 'stop', at: min(24), file: 'stop.md', seq: null, is_final: true, text: 'Yes. The button and shortcut both stop recording immediately.', from: 'Cedar' },
     { type: 'posted', id: 'note1', at: min(20), file: 'note1.md', text: 'The countdown change is in review.' },
@@ -37,6 +37,9 @@ const read = (msg) => msg.evaluate((m) => {
     others: controls.filter((c) => !c.classList.contains('copy')).map((c) => Number(getComputedStyle(c).opacity)),
     size: Math.min(...controls.flatMap((c) => { const r = c.getBoundingClientRect(); return [r.width, r.height]; })),
     right: Math.round(box.right - g.right), top: Math.round(g.top - box.top),
+    // Whether the group lies over the name or the time, as far as either is drawn.
+    covers: [...m.querySelectorAll(':scope > .who > :is(b, .person-pill, .who-at)')].filter((el) => { const t = document.createRange(); t.selectNodeContents(el); const a = t.getBoundingClientRect(), b = el.getBoundingClientRect(); return g.left < Math.min(a.right, b.right) && g.top < Math.min(a.bottom, b.bottom) - 4 && g.bottom > a.top + 4; }).map((el) => el.className || 'name'),
+    name: Math.round(m.querySelector(':scope > .who > :is(b, .person-pill)').getBoundingClientRect().width),
     text: [...m.querySelectorAll(':scope > .who > :is(b, .person-pill, .who-at), :scope > :is(.bubble, .reply-body) p, :scope > .bubble')].map(at), height: at(m)[3],
   };
 });
@@ -51,7 +54,7 @@ async function run(engine, width, theme, touch) {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.addInitScript(([key, list]) => localStorage.setItem(key, JSON.stringify(list)), [`yoke-mock-thread-${ID}`, events(Date.now())]);
-    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&agentnames&signedin=1&ownphoto&photos&update=none&members=3${touch ? '&mode=guest' : ''}`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&agentnames&signedin=1&ownphoto&photos&update=none&members=3${touch ? '&mode=guest&access=owner' : ''}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator('.thread [data-msg="note1#0"]').waitFor({ state: 'attached' });
     await page.evaluate(async ([id, keep]) => {
@@ -61,6 +64,18 @@ async function run(engine, width, theme, touch) {
     }, [ID, KEEP]);
     await page.waitForTimeout(700);
     const away = () => (touch ? null : page.mouse.move(2, 2));
+    /** Opens each of the group's menus in turn: all of each stays inside the list. */
+    const opens = async (msg, scope, at) => {
+      for (const [menu, list] of [['.msg-menu', '.items'], ['.reaction-add', '.reaction-picker']]) {
+        const button = msg.locator(`.who-tools > ${menu} > summary`);
+        if (!await button.count()) continue;
+        if (touch) await button.tap(); else { await msg.hover(); await button.click(); }
+        await msg.locator(`${menu} ${list}`).waitFor();
+        const spill = await msg.evaluate((m, [scope, list]) => { const t = m.closest(scope).getBoundingClientRect(), r = m.querySelector(`.who-tools ${list}`).getBoundingClientRect(); return [Math.round(r.left - t.left), Math.round(t.right - r.right)]; }, [scope, list]);
+        assert.ok(spill.every((x) => x >= 0), `${at}: ${list} stays in the list (${spill})`);
+        if (touch) await button.tap(); else await page.keyboard.press('Escape');
+      }
+    };
     const check = async (scope, key) => {
       const at = `${name} ${scope} ${key}`;
       const msg = page.locator(`${scope} .msg.spoken[data-msg="${key}"]`);
@@ -69,10 +84,13 @@ async function run(engine, width, theme, touch) {
       await page.waitForTimeout(250);
       const rest = await read(msg);
       assert.ok(rest.right >= 0 && rest.right <= 2, `${at}: the group ends at the message's right edge (${rest.right}px short)`);
-      assert.ok(rest.top >= -26 && rest.top <= 2, `${at}: it is at the message's top (${rest.top}px)`);
+      assert.ok(rest.top >= -26 && rest.top <= (touch ? 16 : 2), `${at}: it is at the message's top (${rest.top}px)`);
+      assert.deepEqual(rest.covers, [], `${at}: it leaves the name and the time clear`);
       if (touch) {
         assert.ok(all(rest, 1), `${at}: a touch screen shows every action (${rest.opacity})`);
         assert.ok(rest.size >= 24, `${at}: each is big enough to tap (${rest.size}px)`);
+        if (key === 'pause') assert.ok(rest.name >= 240, `${at}: a long name keeps its row (${rest.name}px)`);
+        await opens(msg, scope, at);
         return;
       }
       assert.ok(all(rest, 0), `${at}: hidden at rest (${rest.opacity})`);
@@ -103,9 +121,8 @@ async function run(engine, width, theme, touch) {
       await away();
       await page.waitForTimeout(250);
       assert.ok(all(await read(msg), 1), `${at}: all show while the menu is open`);
-      const spill = await msg.evaluate((m, scope) => { const t = m.closest(scope).getBoundingClientRect(), r = m.querySelector('.msg-menu .items').getBoundingClientRect(); return r.left < t.left || r.right > t.right; }, scope);
-      assert.equal(spill, false, `${at}: the menu stays in the list`);
       await page.keyboard.press('Escape');
+      await opens(msg, scope, at);
       await page.evaluate(() => document.activeElement?.blur());
     };
     const shot = async (what, where) => { if (out) await page.locator(where).screenshot({ path: `${out}/${name}-${what}${tag}.png` }); };

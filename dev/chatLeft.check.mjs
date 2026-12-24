@@ -13,7 +13,7 @@ const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 
 function events(now) {
   const min = (m) => now - m * 60_000;
-  const priya = { id: 'm1', name: 'Priya Nair', role: 'guest' };
+  const priya = { id: 'm1', name: 'Al', role: 'guest' };
   const sam = { id: 'user_sam', name: 'Sam Ortiz', role: 'guest' };
   const sent = (id, m, text, author) => ({ type: 'sent', id, at: min(m), to: ID, label: 'AD', text, ...(author ? { author } : {}) });
   const done = (id, m, text, from) => ({ type: 'reply', id, at: min(m), file: `${id}.md`, seq: null, is_final: true, text, ...(from ? { from } : {}) });
@@ -22,7 +22,7 @@ function events(now) {
     sent('pause', 41, 'Can we give people a little longer to pause during dictation?', priya),
     done('pause', 38, 'I filed yoke-7k2.6 to extend the countdown.'),
     sent('stop', 27, 'Does Stop still end the recording immediately?\n\nI want to be **sure** before the demo.'),
-    done('stop', 24, 'Yes. The button and shortcut both stop recording immediately.', 'Cedar'),
+    done('stop', 24, 'Yes. The button and shortcut both stop recording immediately.', 'Bo'),
     posted('note1', 20, 'The countdown change is in review.'),
     posted('note2', 18, 'The review passed. It ships with the next release.'),
     sent('build', 12, 'I tried the new build on my laptop. Two seconds feels right.', sam),
