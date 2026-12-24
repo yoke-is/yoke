@@ -16,7 +16,7 @@ const lines = (...l: string[]) => l.map((x) => `${x}\n`).join("");
 
 // Runs the compare command a run printed, in `dir`, and returns the changed lines it shows.
 function flaggedLines(stdout: string, dir: string) {
-  const compare = stdout.split("\n").find((l) => l.startsWith("  diff <("));
+  const compare = stdout.split("\n").find((l) => l.startsWith("  diff -a <("));
   expect(compare, "the run printed no compare command").toBeDefined();
   const shown = spawnSync("bash", ["-c", compare!.trim()], { cwd: dir, encoding: "utf8", env }).stdout;
   return shown.split("\n").filter((l) => /^[<>]/.test(l));
@@ -247,6 +247,7 @@ it("run again after a binary file clash was resolved with the stack's copy, flag
     expect(run.stdout).toContain("this checks the merge that brought it in");
     expect(run.stdout).not.toContain("stack-merge: checked");
     expect(run.status).toBe(1);
+    expect(run.stdout).toContain("these files' changes differ:\n  icon.bin\n");
     expect(flaggedLines(run.stdout, dir)).not.toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -270,6 +271,95 @@ it("never takes an earlier merge of main that dropped the stack's work for its c
     expect(run.stdout).toContain("your branch holds a copy of the base PR's last head");
     expect(run.stdout).toContain("stack-merge: not checked:");
     expect(run.status).toBe(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Git reads a file as text when its first 8000 bytes hold no NUL, so one later on reaches the diff as it is.
+it.each([
+  ["another file's edit", "board.ts"],
+  ["nothing but the NUL", "log.txt"],
+])("run again after a merge that lost %s, flags it beside a text file with a late NUL byte", (_, lost) => {
+  const log = (end: string) => `${"a line of the log\n".repeat(600)}${end}\n`;
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" }, "  a", { "log.txt": log("end") });
+  try {
+    writeFileSync(join(dir, "log.txt"), log("end\0mine"));
+    git("commit", "-qam", "stack's log");
+    expect(git("diff", "--numstat", "HEAD~1", "HEAD")).toBe("1\t1\tlog.txt");
+    expect(spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env }).status).toBe(0);
+    if (lost === "board.ts") git("checkout", "-q", "main", "--", "board.ts");
+    else writeFileSync(join(dir, "log.txt"), log("endmine"));
+    git("commit", "-qa", "--amend", "--no-edit");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).not.toContain("stack-merge: checked");
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain(`these files' changes differ:\n  ${lost}\n`);
+    expect(flaggedLines(run.stdout, dir)).not.toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each([0, 1])("never takes a merge that dropped the stack's work for its copy of a base PR's head that merged main itself, with %i empty commits after it", (empty) => {
+  const { dir, git } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    git("switch", "-q", "base");
+    git("merge", "-q", "--no-edit", "main");
+    const baseHead = git("rev-parse", "HEAD");
+    git("switch", "-qC", "stack", "main~2");
+    git("commit", "-q", "--allow-empty", "-m", "so the copies get SHAs of their own");
+    git("cherry-pick", "base~2", "base~1");
+    writeFileSync(join(dir, "own.ts"), "own\n");
+    git("add", "own.ts");
+    git("commit", "-qm", "own work");
+    git("merge", "-q", "--no-edit", "-X", "theirs", "main");
+    git("rm", "-q", "own.ts");
+    git("commit", "-q", "--amend", "--no-edit");
+    for (let i = 0; i < empty; i++) git("commit", "-q", "--allow-empty", "-m", "nothing");
+    expect(git("diff", baseHead, "HEAD")).toBe("");
+    git("switch", "-q", "main");
+    writeFileSync(join(dir, "src/keep.ts"), "keep, a third PR\n");
+    git("commit", "-qam", "a third PR");
+    git("switch", "-q", "stack");
+    const before = git("rev-parse", "HEAD");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).not.toContain("stack-merge: checked");
+    expect(run.stdout).toContain("stack-merge: nothing merged");
+    expect(run.status).toBe(2);
+    expect(git("rev-parse", "HEAD")).toBe(before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("run again on copies of the base PR with no work of their own, finds the copy and not the merge of main", () => {
+  const made = fixture({ "mock.ts": "mock, other PR\n" });
+  const { dir, git, baseHead } = made;
+  try {
+    const { copy } = copyBase(made);
+    // Only the squash is on main, so the merge holds the same files as the base PR's head.
+    for (const run of ["the merge", "again"]) {
+      const { status, stdout } = spawnSync("bash", [script, baseHead, "main~1"], { cwd: dir, encoding: "utf8", env });
+      expect(stdout, run).toContain(`using ${copy}, whose files are all the same`);
+      expect(stdout, run).toContain("stack-merge: checked");
+      expect(status, run).toBe(0);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("says the diff to read can show other PRs when the branch holds a newer main than the one given", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    expect(spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env }).status).toBe(0);
+    const run = spawnSync("bash", [script, baseHead, "main~1"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(1);
+    const [, ...read] = run.stdout.split("\n").find((l) => l.startsWith("  git diff "))!.trim().split(" ");
+    expect(git(...read)).toContain("+mock, other PR");
+    expect(run.stdout).not.toContain("nothing else");
+    expect(run.stdout).toContain("it should show all of your own changes, and other PRs' only if your branch holds a newer main than main~1:");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

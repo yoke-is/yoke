@@ -17,7 +17,7 @@
 # fast-forward there is no merge to check. It can't check a branch that already held commits of main
 # BASE_HEAD lacks, or didn't hold BASE_HEAD, before it merged MAIN. It compares changed lines, so it
 # can miss a line doubled because main and your branch both had it and BASE_HEAD didn't, such as a
-# cherry-picked one.
+# cherry-picked one. It also can't see work of yours that an earlier merge on your branch dropped.
 # Exit: 0 merged and checked; 1 conflicts left, or the check failed or could not be made;
 # 2 usage or setup, or copies of the base PR's commits it can't match to BASE_HEAD.
 #
@@ -54,11 +54,13 @@ base=$(git rev-parse "$base^{commit}"); head=$base; main_sha=$(git rev-parse "$m
 cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "stack-merge: commit or set aside your changes first"; exit 2; }
 # Changed lines only: blob ids and line numbers differ between the two diffs even when the work is the same.
-# --binary, or any two changes to a binary file would look alike.
-keep="grep -v -e '^index ' -e '^@@'"
-changes() { git diff --binary -U0 "$1" "$2" | eval "$keep"; }
+# --binary, or any two changes to a binary file would look alike. grep -a, or a NUL byte in a text
+# file's diff turns all of it into one "Binary file matches" line.
+keep="LC_ALL=C grep -a -v -e '^index ' -e '^@@'"
+# FROM TO [FILE]
+changes() { git --literal-pathspecs diff --binary -U0 "$1" "$2" ${3:+-- "$3"} | eval "$keep"; }
 # MINE [TIP]: the merged tip against MAIN, beside MINE against the base PR's head.
-compare() { echo "diff <(git diff --binary -U0 $main_sha ${2:-HEAD} | $keep) <(git diff --binary -U0 $base $1 | $keep)"; }
+compare() { echo "diff -a <(git diff --binary -U0 $main_sha ${2:-HEAD} | $keep) <(git diff --binary -U0 $base $1 | $keep)"; }
 # Git merges text, not code: a hunk that merged cleanly can still call what the other side changed.
 build="before you push, build and test the merged tree (npm run test:affected, and scripts/cargo-slot.sh clippy --all-targets for Rust): a hunk that merged with no conflict can still call code that main or the base PR changed"
 
@@ -83,11 +85,21 @@ merge() {
 
 # The branch may hold its own copies of the base PR's commits under other SHAs, and merging the real
 # head on top of those conflicts in every file they touch. A commit with the very same tree stands
-# in for the head, since everything below reads only the files in it. Copies without such a commit
+# in for the head, since everything below reads only the files in it. Not one that got that tree from
+# a merge, though: a merge of main that dropped your work, or found none, can hold those files too. Copies without such a commit
 # stop here: taking one that also holds your own work as the base would drop that work.
 if ! git merge-base --is-ancestor "$base" HEAD; then
   tree=$(git rev-parse "$base^{tree}")
-  copy=$(git log --format='%T %H' HEAD "^$base" "^$main_sha" | awk -v t="$tree" '$1 == t && !c { c = $2 } END { print c }')
+  # Newest first. A commit whose parent has the same tree got it from that parent.
+  copy=$(git log --format='%T %H %P' HEAD "^$base" "^$main_sha" | awk -v t="$tree" '
+    $1 == t { c[++n] = $2; parent[$2] = $3; merge[$2] = NF > 3 }
+    END {
+      for (i = 1; i <= n; i++) {
+        from = c[i]
+        while (!merge[from] && (parent[from] in parent)) from = parent[from]
+        if (!merge[from]) { print c[i]; exit }
+      }
+    }')
   if [ -n "$copy" ]; then
     echo "stack-merge: your branch holds a copy of the base PR's last head $base: using $copy, whose files are all the same"
     base=$copy
@@ -200,8 +212,9 @@ fi
 # Your work is what you changed on top of the base PR; after the merge, main plus that same work.
 # A branch that already held main merged nothing this run, and its work now holds main's other PRs,
 # so the check goes back to the merge that brought this main in.
-before=$mine; tip=HEAD; unchecked=
+before=$mine; tip=HEAD; unchecked=; others="nothing else"
 if git merge-base --is-ancestor "$main_sha" "$mine"; then
+  others="other PRs' only if your branch holds a newer main than $main"
   merged=$(git rev-list --first-parent --merges --parents "$mine" | awk -v m="$main_sha" '$3 == m && !c { c = $1 } END { print c }')
   if [ -n "$merged" ]; then before=$(git rev-parse "$merged^1"); tip=$merged; else unchecked="$main is already in your branch, and not by a merge this can check"; fi
 fi
@@ -218,7 +231,7 @@ if [ -z "$unchecked" ]; then
   done
 fi
 if [ -n "$unchecked" ]; then
-  echo "stack-merge: not checked: $unchecked. Read this diff yourself: it should show all of your own changes and nothing else:"
+  echo "stack-merge: not checked: $unchecked. Read this diff yourself: it should show all of your own changes, and $others:"
   echo "  git diff $main_sha HEAD"
   echo "$build"
   exit 1
@@ -228,12 +241,24 @@ if [ "$tip" != HEAD ]; then
   later=$(git rev-list --count "$merged..HEAD")
   [ "$later" -eq 0 ] || echo "stack-merge: the $later commit(s) on your branch since that merge aren't part of this check"
 fi
-if [ "$(changes "$main_sha" "$tip")" = "$(changes "$base" "$before")" ]; then
+# FILE, or every file without one. Compared as bytes: a shell variable drops the NULs.
+same() { cmp -s <(changes "$main_sha" "$tip" "$@") <(changes "$base" "$before" "$@"); }
+if same; then
   if [ "$tip" = HEAD ]; then what="the diff against $main"; else what="that merge's diff against $main"; fi
   echo "stack-merge: checked, $what equals the diff against the base PR's head"
   echo "$build"
 else
-  echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
+  # Named here, since the compare shows a binary file as lines of data with no name.
+  differ=()
+  while IFS= read -r -d '' f; do
+    same "$f" || differ+=("$f")
+  done < <({ git diff -z --no-renames --name-only "$main_sha" "$tip"; git diff -z --no-renames --name-only "$base" "$before"; } | sort -zu)
+  echo "stack-merge: the diff against $main differs from the diff against the base PR's head"
+  if [ ${#differ[@]} -gt 0 ]; then
+    echo "these files' changes differ:"
+    printf '  %s\n' "${differ[@]}"
+  fi
+  echo "compare:"
   echo "  $(compare "$before" "$tip")"
   echo "a line that differs can be one the merge needed, such as a field main's code now requires: read each one"
   echo "$build"
