@@ -314,8 +314,8 @@ reaches the relay: the host's Mac keeps each link's key in `item-shares.json`, a
 it from the fragment.
 
 A message's link is created with a card preview: POST `{visibility, sealed, preview: {name, text}}`.
-Unlike the snapshot it is plain text, so the item page's `og:title` ("Message from <name>") and
-`og:description` show it to any chat app that unfurls the link. The host's Mac redacts and cuts it
+Unlike the snapshot it is plain text, so the item page's `og:title` ("<name>: <text>", since iMessage
+draws no description) shows it to any chat app that unfurls the link. The host's Mac redacts and cuts it
 before sending: `name` 1 to 80 characters, `text` 1 to 140, trimmed, with no control, format or
 private-use character, and nothing else in `preview` (400 `bad_share` otherwise). It is set only
 with the link, kept through PUT and PATCH, and deleted with the link, by DELETE or account deletion.
