@@ -235,8 +235,9 @@ reads no body; the error itself goes only to the Worker's log.
 
 `GET /m/<project id>/<message id>` names one message by its two ids (Yoke's 26-character ULIDs) and
 nothing else: no room key, invite secret or token. The page reads nothing about either id and stores
-nothing, so it is the same whether or not the project or message exists and whoever opens it. On a
-phone or tablet it says to open the link on a Mac; elsewhere its button opens
+nothing, so it is the same whether or not the project or message exists and whoever opens it. On an
+iPhone whose Yoke claims these links (`applinks`, under Push) the app opens instead of the page. On a
+phone that loads the page it says to open the link in Yoke; elsewhere its button opens
 `yoke://message?project=<id>&id=<id>`, and Yoke opens the message when that Mac holds the project
 (`src/messageLinkPage.ts`). An id of any other shape gets a bare 404.
 
@@ -380,7 +381,8 @@ refuses it. Alerts for one room replace each other on the phone
 
 `GET /.well-known/apple-app-site-association` names the same team and app under
 `webcredentials`, which is how Apple lets the iPhone app claim an https address on
-this host for its sign-in. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
+this host for its sign-in, and under `applinks` for `/m/*` alone, so a tapped message
+link opens in the app. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
 are set. That address is `/signed-in/iphone`: iOS hands it to the app, so its page
 shows only when that didn't happen, and asks the person to log in again.
 

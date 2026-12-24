@@ -3,12 +3,14 @@
 
 import type { PushEnv } from "./push";
 
-/** The file Apple reads to let the iPhone app claim this host for its sign-in. The team and bundle
+/** The file Apple reads to let the iPhone app claim this host for its sign-in, and message links
+ *  (`/m/…`) alone among its pages: every other yoke.is link still opens in the browser. The team and bundle
  *  id are the ones push uses; without both, no app may claim it. */
 export function appleAppSiteAssociation(env: Pick<PushEnv, "APNS_TEAM_ID" | "APNS_TOPIC">): Response {
   const team = env.APNS_TEAM_ID?.trim(), app = env.APNS_TOPIC?.trim();
   if (!team || !app) return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json", "cache-control": "no-store" } });
-  return new Response(JSON.stringify({ webcredentials: { apps: [`${team}.${app}`] } }), {
+  const id = `${team}.${app}`;
+  return new Response(JSON.stringify({ webcredentials: { apps: [id] }, applinks: { details: [{ appIDs: [id], components: [{ "/": "/m/*" }] }] } }), {
     headers: { "content-type": "application/json", "cache-control": "public, max-age=3600", "x-content-type-options": "nosniff" },
   });
 }

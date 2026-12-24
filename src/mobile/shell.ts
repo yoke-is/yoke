@@ -24,6 +24,8 @@ export interface ShellState {
   stop: Stop;
   /** What the Mac has said; null until the app core has been read. */
   control: Mirror | null;
+  /** Where a tapped message link is, while its message can't show. */
+  opening: string | null;
 }
 
 export interface ShellActions {
@@ -51,6 +53,7 @@ export function shellView(s: ShellState, act: ShellActions): HTMLElement {
       h("div", { class: "head-row" }, h("h1", {}, title), ...stopButtons(s, act, "ask")),
       h("p", { class: `link ${s.link.kind}` }, linkLine(s.link)),
       stopBar(s, act),
+      s.opening ? h("p", { class: "opening", role: "status" }, s.opening) : null,
     ),
     h("main", { class: "phone-page" }, page(s, act)),
     h(

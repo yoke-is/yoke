@@ -1,0 +1,88 @@
+// The iPhone app's real page opened by a message link (https://yoke.is/m/<project>/<message>), with a
+// stand-in for its Rust core: at launch, while running, before the Mac answers, and for a message or
+// project the phone doesn't have.
+// python3 scripts/check-ui.py -- node dev/phoneMessageLink.check.mjs [OUT_DIR]
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { chromium, webkit } from 'playwright-core';
+
+const url = new URL('/mobile.html', process.env.YOKE_MOCK_URL).href;
+const out = process.argv[2];
+if (out) await mkdir(out, { recursive: true });
+
+/** In the page: answers `invoke` as src-tauri-ios does. `start` is what the launch finds. */
+function core(start) {
+  const at = Date.now() - 3600_000;
+  const events = [];
+  for (let i = 0; i < 20; i++) {
+    events.push({ type: 'sent', id: `m${i}`, at: at + i * 60_000, text: `Where are we on bed ${i + 1}?`, to: 'p1', label: 'Garden plan', author: { name: 'Sam', role: 'host' } });
+    events.push({ type: 'reply', id: `m${i}`, at: at + i * 60_000 + 30_000, file: `m${i}.1.md`, seq: 1, is_final: true, text: `Bed ${i + 1} is dug.` });
+  }
+  const full = { version: 2, projects: [{ id: 'p1', name: 'Garden plan', agents: [{}] }, { id: 'p2', name: 'Kitchen', agents: [] }], boards: {}, threads: { p1: events }, asks: [] };
+  const mirror = start.answered ? full : { version: 1, projects: null, boards: {}, threads: {}, asks: [] };
+  let link = start.link;
+  const on = {};
+  const callbacks = [];
+  const emit = (event, payload) => (on[event] ?? []).forEach((id) => callbacks[id]({ event, id: 0, payload }));
+  window.core = {
+    tap: (to) => { link = to; emit('message-link', null); },
+    answer: () => emit('control', structuredClone(full)),
+  };
+  const answers = {
+    account_state: () => ({ kind: 'signed_in', person: { sub: 'u1', name: 'Sam', email: 'sam@example.com' } }),
+    link_state: () => ({ kind: 'connected', mac: 'studio' }),
+    control_state: () => structuredClone(mirror),
+    take_message_link: () => { const l = link; link = null; return l; },
+    'plugin:app|version': () => '0.1.0',
+    'plugin:event|listen': ({ event, handler }) => ((on[event] ??= []).push(handler), handler),
+  };
+  window.__TAURI_INTERNALS__ = { transformCallback: (f) => callbacks.push(f) - 1, invoke: async (cmd, args) => answers[cmd]?.(args) ?? null };
+}
+
+for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
+  const browser = await type.launch();
+  const launch = async (start) => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true });
+    page.on('pageerror', (e) => { throw e; });
+    await page.addInitScript(core, start);
+    await page.goto(url);
+    return page;
+  };
+  const shot = async (page, name) => out && page.screenshot({ path: `${out}/${engine}-${name}.png` });
+  /** The linked line, all of it between the header and the text box. */
+  const inView = async (page, text) => {
+    const line = page.locator('.line.linked');
+    await line.waitFor();
+    assert.match(await line.textContent(), text);
+    const [l, list] = [await line.boundingBox(), await page.locator('.chat-page').boundingBox()];
+    assert.ok(l.y >= list.y && l.y + l.height <= list.y + list.height, `${text} is in view`);
+  };
+
+  let page = await launch({ answered: true, link: { project: 'p1', message: 'm4' } });
+  await inView(page, /Bed 5 is dug\./);
+  await page.getByRole('textbox', { name: 'Message' }).waitFor();
+  await shot(page, 'opened');
+  await page.evaluate(() => window.core.tap({ project: 'p1', message: 'm0' }));
+  await page.getByText('Bed 1 is dug.').and(page.locator('.linked *')).first().waitFor();
+  await inView(page, /Bed 1 is dug\./);
+  await page.evaluate(() => window.core.tap({ project: 'p1', message: 'gone' }));
+  await page.getByText("That message isn't on this phone.").waitFor();
+  assert.equal(await page.locator('.linked').count(), 0);
+  await shot(page, 'not-here');
+  await page.evaluate(() => window.core.tap({ project: 'p9', message: 'm1' }));
+  await page.getByText("That message is in a project that isn't in Yoke on studio.").waitFor();
+  await shot(page, 'no-project');
+  await page.getByRole('button', { name: 'Kitchen' }).tap();
+  await page.getByText('No messages yet').waitFor();
+  await page.getByRole('button', { name: 'Projects' }).tap();
+  assert.equal(await page.locator('.opening').count(), 0, 'the note goes once they open something else');
+  await page.close();
+
+  page = await launch({ answered: false, link: { project: 'p1', message: 'm4' } });
+  await page.getByText('That message opens here once studio answers.').waitFor();
+  await shot(page, 'waiting');
+  await page.evaluate(() => window.core.answer());
+  await inView(page, /Bed 5 is dug\./);
+  await browser.close();
+  console.log(`${engine}: ok`);
+}

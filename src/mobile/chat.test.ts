@@ -103,6 +103,47 @@ describe("the phone's chat", () => {
   });
 });
 
+describe("a tapped message link's message", () => {
+  const events = ["m1", "m2", "m3"].map((id, i) => ({ type: "sent", id, at: i + 1, text: `Say ${id}`, to: "p1", label: "yoke" }));
+  const linked = (el: HTMLElement) => [...el.querySelectorAll(".linked .bubble")].map((b) => b.textContent);
+  const note = (el: HTMLElement) => el.querySelector<HTMLElement>(".chat-note")!;
+
+  it("is marked when the chat has it, one at a time", () => {
+    const { chat } = mount();
+    chat.update(base({ events }));
+    chat.reveal("m2");
+    expect(linked(chat.el)).toEqual(["Say m2"]);
+    expect(note(chat.el).hidden).toBe(true);
+    chat.reveal("m1");
+    expect(linked(chat.el)).toEqual(["Say m1"]);
+  });
+
+  it("says it isn't here, and shows it when the Mac sends it", () => {
+    const { chat } = mount();
+    chat.update(base({ events: events.slice(0, 1) }));
+    chat.reveal("m3");
+    expect(note(chat.el).hidden).toBe(false);
+    expect(note(chat.el).textContent).toContain("open the link on your Mac");
+    chat.update(base({ events }));
+    expect(note(chat.el).hidden).toBe(true);
+    expect(linked(chat.el)).toEqual(["Say m3"]);
+  });
+
+  it("no longer moves the chat once the person writes, or opens another project", () => {
+    for (const leave of ["write", "switch"]) {
+      const { chat, tap, type } = mount();
+      chat.reveal("m3");
+      if (leave === "write") {
+        type("hi");
+        tap("Send");
+      } else chat.update(base({ project: { id: "p2", name: "other" } }));
+      expect(note(chat.el).hidden).toBe(true);
+      chat.update(base({ events }));
+      expect(linked(chat.el)).toEqual([]);
+    }
+  });
+});
+
 describe("a message's Markdown on the phone", () => {
   it("shows markup as text and a link's address, with nothing to tap", () => {
     const el = phoneMarkdown("**Done** <img src=x>\n\n- [the PR](https://example.com/1)\n- https://yoke.is");

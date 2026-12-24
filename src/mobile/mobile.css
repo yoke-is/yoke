@@ -59,6 +59,11 @@ html.scanning, html.scanning body { background: transparent; }
 .chat-head h1 { flex: 1; min-width: 0; font-size: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-back { min-height: 44px; font-size: 15px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .chat-page { padding: 12px 16px; }
+/* A tapped message link: where it is, and the message it opened. */
+.opening { margin: 10px 0 0; font-size: 15px; }
+.chat-note { margin: 0; padding: 10px 20px; border-bottom: 1px solid var(--rule); background: var(--side); font-size: 15px; }
+.chat-note[hidden] { display: none; }
+.line.linked .bubble { margin-top: 6px; outline: 2px solid var(--amber); outline-offset: 4px; border-radius: 6px; }
 .chat-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
 .chat-none { padding-top: 18vh; text-align: center; color: var(--muted); }
 .line { display: flex; flex-direction: column; align-items: flex-start; }

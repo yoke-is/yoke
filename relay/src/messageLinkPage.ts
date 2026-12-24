@@ -1,9 +1,11 @@
 // A message link (`/m/<project id>/<message id>`) names a message by its ids alone: no room key,
 // invite secret or token. The page reads nothing about either id, so it looks the same whether
 // or not the project or the message exists, and whoever opens it: it only hands the ids to Yoke
-// on the reader's Mac, which opens the message there if it holds the project.
+// on the reader's Mac, which opens the message there if it holds the project. An iPhone with Yoke
+// opens the link in the app and never loads this page (`applinks` in iphone.ts).
 
 const ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+const IPHONE = /\b(iPhone|iPad|iPod)\b/;
 /** A phone or tablet whose browser says so. iPadOS asking for the desktop site says Macintosh,
  *  and gets the Mac's page, whose note covers it. */
 const PHONE = /\b(iPhone|iPad|iPod|Android)\b/;
@@ -28,10 +30,10 @@ export function messageLinkPage(path: string, userAgent: string | null): Respons
   if (rest.length || !ULID.test(project) || !ULID.test(message)) return new Response(null, { status: 404 });
   const token = nonce();
   const body = PHONE.test(userAgent ?? "")
-    ? `<h1>Open on your Mac</h1><p>This message opens in Yoke on your Mac. Open this link there.</p>`
+    ? `<h1>Open in Yoke</h1><p>This message opens in Yoke on your Mac${IPHONE.test(userAgent ?? "") ? ", or in Yoke for iPhone paired with it" : ""}. This page can't show it.</p>`
     : `<h1>A message in Yoke</h1><p>Yoke opens it on the Mac that holds the project.</p>
 <a href="yoke://message?project=${project}&amp;id=${message}">Open in Yoke</a>
-<p class="note">On an iPhone or iPad, open this link on your Mac.</p>`;
+<p class="note">On an iPhone or iPad without Yoke, open this link on your Mac.</p>`;
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
