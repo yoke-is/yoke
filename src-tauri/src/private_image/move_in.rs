@@ -1,10 +1,11 @@
 //! Copies a moved project's own files into their private images, and checks the copies: the
 //! project's into the project's image, and direct messages and unsent sketches into the account's,
-//! so someone taken out of a project keeps those. Originals are only read here, never changed or
-//! deleted, and stay the ones in use.
+//! so someone taken out of a project keeps those. Copying only reads the originals, which stay the
+//! ones in use.
 //!
-//! Of a file that holds several projects at once, only the project's part is copied ([`shared`]). The
-//! tracker isn't in these lists.
+//! Of a file that holds several projects at once, only the project's part is copied ([`shared`]), and
+//! [`take_out`] then rewrites the original without it. No original is deleted here. The tracker isn't
+//! in these lists.
 
 mod shared;
 

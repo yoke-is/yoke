@@ -604,28 +604,161 @@ fn the_nodes_log_still_counts_on_from_its_last_number() {
     assert_eq!(log.append(json!({"kind": "outbox"})).unwrap(), 8);
 }
 
+/// What `take_out` leaves of the shared file `path` holding `was`, and what the image has of it.
+fn cut_from(path: &str, was: &str) -> (String, String) {
+    let (d, keys, disk, p) = stand_ins();
+    a_mac(d.path());
+    put(d.path(), path, was);
+    let sources = listed(d.path());
+    drop(copy_in(&p, &keys, &disk, "p-1", &sources).unwrap());
+    put_in_use(&p);
+    take_out(&p, &disk, &sources).unwrap();
+    let image = std::fs::read_to_string(p.at.join("files").join(held(path)));
+    let left = std::fs::read_to_string(d.path().join("mac").join(path)).unwrap();
+    (left, image.unwrap_or_default())
+}
+
+const READINGS: &str = "data/readings.jsonl";
+const DEPLOYS: &str = "data/deploys.jsonl";
+const PHONE: &str = "data/phone-actions.jsonl";
+const NODE: &str = "yoke/yoked/log/2026-12-23.jsonl";
+
 #[test]
-fn a_line_cut_short_goes_with_the_project_it_names_and_any_other_stays() {
-    for (torn, ours) in [
-        (r#"{"project":"p-1","comment":"one's wo"#, true),
-        (r#"{"project":"p-10","comment":"p-1"#, false),
-        (r#"{"comment":"wor"#, false),
+fn a_line_cut_short_goes_with_the_project_its_own_fields_name() {
+    let reply = format!(
+        r#"{{"at":9,"ev":{{"file":"{M1}.md","kind":"reply","project":null,"text":"one's wo"#
+    );
+    for (path, torn) in [
+        (READINGS, r#"{"project":"p-1","comment":"one's wo"#),
+        (
+            READINGS,
+            r#"{"project":"p-1","comment":"a \"p-2\" {\"project\":\"p-2\""#,
+        ),
+        (READINGS, r#"{"project":"p-1""#),
+        (READINGS, r#"{"project":"p-1","comment"#),
+        (READINGS, r#"{"project":"p-1","n":1"#),
+        (READINGS, r#"{"project":"p-1","options":[{"a":[1,"b"#),
+        (DEPLOYS, r#"{"project":"p-1.shop","product":"one's sh"#),
+        (PHONE, r#"{"ack":null,"command":{"ask":"tk1","text":"one's"#),
+        // Joined through its room, the node knows the project by that.
+        (
+            NODE,
+            r#"{"seq":9,"ev":{"project":"room-1","text":"one's wo"#,
+        ),
+        (NODE, r#"{"at":9,"ev":{"agent":"a-1","text":"one's wo"#),
+        (NODE, &reply),
     ] {
-        let (d, keys, disk, p) = stand_ins();
-        a_mac(d.path());
-        let whole = "{\"project\":\"p-2\"}\n";
-        put(d.path(), "data/readings.jsonl", format!("{whole}{torn}"));
-        let sources = listed(d.path());
-        drop(copy_in(&p, &keys, &disk, "p-1", &sources).unwrap());
-        put_in_use(&p);
-        take_out(&p, &disk, &sources).unwrap();
-        let image = std::fs::read_to_string(p.at.join("files/app/readings.jsonl"));
-        let left = std::fs::read_to_string(d.path().join("mac/data/readings.jsonl")).unwrap();
-        match ours {
-            true => assert_eq!((image.unwrap().as_str(), left.as_str()), (torn, whole)),
-            false => assert_eq!((image.is_err(), left), (true, format!("{whole}{torn}"))),
+        // The node ends such a line when it next starts.
+        for end in ["", "\n"] {
+            let (whole, torn) = ("{\"project\":\"p-2\"}\n", format!("{torn}{end}"));
+            assert_eq!(
+                cut_from(path, &format!("{whole}{torn}")),
+                (whole.into(), torn.clone()),
+                "{torn}"
+            );
         }
     }
+}
+
+#[test]
+fn a_line_that_cant_be_tied_to_exactly_one_project_stays_and_goes_in_no_image() {
+    for (path, line) in [
+        // Another's, with this project's id in its words, a list or another field.
+        (
+            READINGS,
+            r#"{"project":"p-2","comment":"p-1","tell":"two's wo"#,
+        ),
+        (
+            READINGS,
+            r#"{"project":"p-2","about":["p-1"],"tell":"two's wo"#,
+        ),
+        (READINGS, r#"{"project":"p-10","comment":"p-1"#),
+        (
+            NODE,
+            r#"{"seq":9,"ev":{"project":"p-2","agent":"a-1","text":"two's wo"#,
+        ),
+        (
+            DEPLOYS,
+            r#"{"project":"p-2.shop","product":"p-1","by":"two's"#,
+        ),
+        // Stopped before it says whose it is, or partway through that.
+        (READINGS, r#"{"comment":"p-1","tell":"wor"#),
+        (READINGS, r#"{"comment":"wor"#),
+        (READINGS, r#"{"comment":"wor","project":"p-1"#),
+        (READINGS, r#"{"comment":"wor","project"#),
+        (READINGS, r#"{"#),
+        // With another record written straight onto it.
+        (READINGS, r#"{"project":"p-1","comment":"one's wo{"at"#),
+        (
+            READINGS,
+            r#"{"project":"p-1","comment":"one's wo{"project":"p-2","comment":"two's"}"#,
+        ),
+        (
+            READINGS,
+            r#"{"project":"p-1","comment":{"project":"p-2","comment":"two's"}"#,
+        ),
+        (
+            READINGS,
+            r#"{"project":"p-1","comment":{"at":3,"project":"p-2","comment":"two's"}"#,
+        ),
+        (
+            READINGS,
+            r#"{"project":"p-1","list":[{"at":3,"project":"p-2","comment":"two's"}"#,
+        ),
+        (
+            READINGS,
+            r#"{"project":"p-1"}{"project":"p-2","comment":"two's"}"#,
+        ),
+        (
+            PHONE,
+            r#"{"ack":1,"project":"p-1","x":{"ack":1,"command":{"ask":"tk2","text":"two's"}}"#,
+        ),
+        (
+            NODE,
+            r#"{"at":8,"ev":{"agent":"a-1","x":{"at":9,"ev":{"agent":"a-2","text":"two's"}}"#,
+        ),
+    ] {
+        for end in ["", "\n"] {
+            let was = format!("{{\"project\":\"p-2\"}}\n{line}{end}");
+            assert_eq!(cut_from(path, &was), (was, String::new()), "{line}");
+        }
+    }
+}
+
+#[test]
+fn an_event_that_names_its_project_is_that_ones_whichever_agent_it_was() {
+    let was =
+        "{\"at\":9,\"ev\":{\"agent\":\"a-1\",\"project\":\"p-2\",\"task\":\"two's\"},\"seq\":1}\n";
+    assert_eq!(cut_from(NODE, was), (was.into(), String::new()));
+}
+
+#[test]
+fn a_half_written_review_is_the_projects_only_by_its_own_field_or_its_reviews_name() {
+    let d = tempfile::tempdir().unwrap();
+    a_mac(d.path());
+    let left = |name: &str, bytes: &str| {
+        let path = format!("data/reply-reviews/{}.json.7.2.tmp", name.repeat(64));
+        put(d.path(), &path, bytes);
+        d.path().join("mac").join(path)
+    };
+    let ours = [
+        left("e", r#"{"id": "r", "project": "p-1"}"#),
+        left("a", r#"{"id": "r", "verdict": {"reason": "p-2"#),
+    ];
+    let others = [
+        left(
+            "f",
+            r#"{"id": "r", "verdict": {"reason": "p-1"}, "project": "p-2", "ear"#,
+        ),
+        left("b", r#"{"id": "r", "verdict": {"reason": "p-1"}, "sent"#),
+        left(
+            "1",
+            r#"{"id": "r", "verdict": {"reason": "p-1", "project": "p-1"}, "sent"#,
+        ),
+    ];
+    let listed: Vec<PathBuf> = listed(d.path()).into_iter().map(|s| s.from).collect();
+    assert!(ours.iter().all(|p| listed.contains(p)), "{listed:?}");
+    assert!(!others.iter().any(|p| listed.contains(p)), "{listed:?}");
 }
 
 #[test]

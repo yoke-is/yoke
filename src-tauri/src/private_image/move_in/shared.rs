@@ -114,8 +114,8 @@ impl Cut {
             let read = serde_json::from_slice::<Value>(line).ok();
             let ours = match &read {
                 Some(v) => self.owns(v),
-                // Cut short by a kill, it still can't be left behind.
-                None => mentions(line, &self.ids.project),
+                // Cut short by a kill, it goes with the project its whole fields name.
+                None => begun(line).is_some_and(|v| self.owns(&v) && !self.names_another(&v)),
             };
             if !ours {
                 rest.extend_from_slice(line);
@@ -135,10 +135,6 @@ impl Cut {
     fn owns(&self, line: &Value) -> bool {
         let ids = &self.ids;
         match self.shape {
-            Shape::Previews => {
-                let preview = line["project"].as_str().unwrap_or_default();
-                crate::site_deploy::project_of(preview) == ids.project
-            }
             Shape::Phone => {
                 ids.project(&line["project"])
                     || ids.project(&line["command"]["project"])
@@ -147,11 +143,38 @@ impl Cut {
             }
             Shape::Node => {
                 let ev = &line["ev"];
-                ids.project(&ev["project"])
-                    || has(&ids.agents, &ev["agent"])
-                    || ev["kind"] == "reply" && ev["file"].as_str().is_some_and(|f| ids.reply(f))
+                match ev["project"].is_string() {
+                    true => ids.project(&ev["project"]),
+                    false => {
+                        has(&ids.agents, &ev["agent"])
+                            || ev["kind"] == "reply"
+                                && ev["file"].as_str().is_some_and(|f| ids.reply(f))
+                    }
+                }
             }
-            _ => ids.project(&line["project"]),
+            _ => self.is_ours(&line["project"]),
+        }
+    }
+
+    /// Whether what a record has as its `project` is this one.
+    fn is_ours(&self, id: &Value) -> bool {
+        match self.shape {
+            Shape::Previews => {
+                crate::site_deploy::project_of(id.as_str().unwrap_or_default()) == self.ids.project
+            }
+            _ => self.ids.project(id),
+        }
+    }
+
+    /// Whether any `project` in `v`, however deep, is another one: a record written straight onto
+    /// one cut short can read as a part of it.
+    fn names_another(&self, v: &Value) -> bool {
+        match v {
+            Value::Object(o) => o.iter().any(|(k, v)| {
+                k == "project" && v.is_string() && !self.is_ours(v) || self.names_another(v)
+            }),
+            Value::Array(a) => a.iter().any(|v| self.names_another(v)),
+            _ => false,
         }
     }
 
@@ -214,10 +237,60 @@ fn take(list: Option<&mut Value>, ours: impl Fn(&Value) -> bool) -> Vec<Value> {
     mine
 }
 
-/// Whether `line` has `id` as a JSON string.
-fn mentions(line: &[u8], id: &str) -> bool {
-    let id = format!("\"{id}\"");
-    line.windows(id.len()).any(|w| w == id.as_bytes())
+/// The whole fields of a JSON object that stops partway. None of one that is anything else, as when
+/// the next record was written straight onto it: whose that line is can't be told.
+fn begun(line: &[u8]) -> Option<Value> {
+    // The node ends such a line when it next starts.
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    if !serde_json::from_slice::<Value>(line).is_err_and(|e| e.is_eof()) {
+        return None;
+    }
+    // Another record's start, inside what was the value this one stopped at. A quote within a
+    // string has a backslash before it, so no text looks like one.
+    let start = &line[..=line.iter().position(|b| *b == b':')?];
+    if line.windows(start.len()).filter(|w| *w == start).count() > 1 {
+        return None;
+    }
+    // The last two places it could have ended, with what would close it there. The very last can be
+    // after a field's name.
+    let (mut open, mut ends) = (Vec::new(), [None, None]);
+    let (mut text, mut escaped) = (false, false);
+    for (i, b) in line.iter().enumerate() {
+        let end = match (text, *b) {
+            (true, _) if escaped => {
+                escaped = false;
+                continue;
+            }
+            (true, b'\\') => {
+                escaped = true;
+                continue;
+            }
+            (_, b'"') => {
+                text = !text;
+                (!text).then_some(i + 1)
+            }
+            (true, _) => None,
+            (false, b'{' | b'[') => {
+                open.push(if *b == b'{' { b'}' } else { b']' });
+                Some(i + 1)
+            }
+            (false, b'}' | b']') => {
+                open.pop();
+                Some(i + 1)
+            }
+            (false, b',') => Some(i),
+            _ => None,
+        };
+        if let Some(end) = end {
+            ends = [Some((end, open.clone())), ends[0].take()];
+        }
+    }
+    ends.into_iter().flatten().find_map(|(end, open)| {
+        let whole: Vec<u8> = (line[..end].iter().chain(open.iter().rev()))
+            .copied()
+            .collect();
+        serde_json::from_slice(&whole).ok()
+    })
 }
 
 fn read(from: &Path) -> Result<Vec<u8>, String> {
@@ -281,8 +354,9 @@ const PICTURES: [&str; 3] = ["yoke-shots", "yoke-images", "yoke-clips"];
 /// The project's part of every shared file, and its files that aren't named by it. Whose a reply is
 /// comes from the project's thread and its reviews, so list these while both are still in place.
 ///
-/// A record that names no project stays where it is: a review from before they did, its reviewer's
-/// answer, and an answer from the phone to something no longer known.
+/// A record that can't be tied to exactly one project stays where it is and goes into no image: a
+/// review from before they named one, its reviewer's answer, an answer from the phone to something no
+/// longer known, and a line cut short before it says whose it is or with another written onto it.
 pub(super) fn sources(
     roots: &Roots,
     project: &str,
@@ -317,12 +391,18 @@ pub(super) fn sources(
         if !name.ends_with(".json") {
             // What a stopped write or Finder left beside them. A write can stop before the project's id,
             // but is named after its review, which is listed before it.
+            let bytes = read(&roots.app.join(&path))?;
+            let left: Option<Value> = serde_json::from_slice(&bytes)
+                .ok()
+                .or_else(|| begun(&bytes));
             let review = name
                 .split_once(".json.")
                 .map(|(id, _)| format!("reply-reviews/{id}.json"));
-            if review.is_some_and(|r| app.contains(&r))
-                || mentions(&read(&roots.app.join(&path))?, project)
-            {
+            let ours = match left.as_ref().map(|l| &l["project"]) {
+                Some(p) if p.is_string() => ids.project(p),
+                _ => review.is_some_and(|r| app.contains(&r)),
+            };
+            if ours {
                 app.push(path);
             }
             continue;
