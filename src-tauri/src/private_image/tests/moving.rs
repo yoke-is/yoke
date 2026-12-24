@@ -215,7 +215,7 @@ fn a_copy_killed_at_any_step_leaves_the_originals_and_starts_again() {
 #[test]
 fn an_original_that_changed_meanwhile_or_a_copy_that_came_out_wrong_fails_by_name() {
     type Change<'a> = &'a dyn Fn(&Path, &Place);
-    let changes: [(&str, Change); 4] = [
+    let changes: [(&str, Change); 5] = [
         // As long as before, so only its bytes tell.
         ("app/channels/p-1.json", &|_, p| {
             let at = p.at.join("incoming/p-1/app/channels/p-1.json");
@@ -228,6 +228,10 @@ fn an_original_that_changed_meanwhile_or_a_copy_that_came_out_wrong_fails_by_nam
         }),
         ("app/library/p-1/files/new.pdf", &|mac, _| {
             std::fs::write(mac.join("data/library/p-1/files/new.pdf"), "new").unwrap()
+        }),
+        // Gone from a folder that is still there, so only the copy has it.
+        ("app/library/p-1/files/a.pdf", &|mac, _| {
+            std::fs::remove_file(mac.join("data/library/p-1/files/a.pdf")).unwrap()
         }),
         ("app/audit/p-1.jsonl", &|_, p| {
             std::fs::write(p.at.join("incoming/p-1/app/audit/p-1.jsonl"), "bad").unwrap()

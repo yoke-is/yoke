@@ -51,7 +51,7 @@ struct FakeDisk {
     attached: RefCell<std::collections::HashSet<PathBuf>>,
     /// Set: an image left unlocked can't be ejected.
     stays: Cell<bool>,
-    /// How many more times even a forced close or eject is told the volume is busy.
+    /// How many more times an image left unlocked is busy when it is ejected.
     held: Cell<u32>,
 }
 
@@ -101,6 +101,7 @@ impl Disk for FakeDisk {
         if self.busy.get() && !force {
             return Err(Closing::Busy);
         }
+        // One still in its folder counts down the same, forced or not.
         if self.held.get() > 0 {
             self.held.set(self.held.get() - 1);
             return Err(Closing::Busy);
