@@ -33,8 +33,9 @@ export interface OpenTicket {
   error: string | null;
   /** Why the last read for support's answers failed, until one works. */
   readError: string | null;
-  /** Set when yoke.is refused the ticket's link, until the link works again. */
-  linkDead: boolean;
+  /** What to say while the ticket's link no longer works, until it works again. Kept apart from
+   *  `error`: an answer the link refused still didn't go once the link is back. */
+  linkDead: string | null;
   sending: boolean;
   /** Counts the times a ticket was asked for here, so the panel notices one asked for while open. */
   asked: number;
@@ -50,10 +51,9 @@ let sends = 0;
 
 export const openTicket = () => open;
 
-/** The kind of error Yoke gives when a ticket's own link no longer works. */
-const LINK_DEAD = "support-link";
-const isLinkDead = (e: unknown) => (e as UiError)?.kind === LINK_DEAD;
-const words = (e: unknown, other: string) => (e as UiError)?.kind === "support" || isLinkDead(e) ? (e as UiError).message : other;
+const words = (e: unknown, other: string) => (e as UiError)?.kind === "support" ? (e as UiError).message : other;
+/** The words for a ticket's own link no longer working, when that is what `e` says. */
+const deadLink = (e: unknown) => (e as UiError)?.kind === "support-link" ? (e as UiError).message : null;
 
 /** Opens the panel in project `p` for a new ticket, its box starting with `prefill`. */
 export function startTicket(p: Project, prefill: string) {
@@ -65,7 +65,7 @@ export function startTicket(p: Project, prefill: string) {
     return render();
   }
   stopPolling();
-  open = { project: p.id, prefill, ticket: null, error: null, readError: null, linkDead: false, sending: false, asked: 1 };
+  open = { project: p.id, prefill, ticket: null, error: null, readError: null, linkDead: null, sending: false, asked: 1 };
   render();
 }
 
@@ -96,12 +96,12 @@ export async function refreshTicket() {
     if (open === o && sends === before) {
       o.ticket = t;
       o.readError = null;
-      o.linkDead = false;
+      o.linkDead = null;
     }
   } catch (e) {
     if (open === o && sends === before) {
       o.readError = words(e, "Yoke couldn't check for support's answer.");
-      o.linkDead ||= isLinkDead(e);
+      o.linkDead = deadLink(e) ?? o.linkDead;
     }
   } finally {
     reading = false;
@@ -114,7 +114,7 @@ const STOPPED = "Everything is stopped. Resume to send.";
 /** What the panel says went wrong. That everything was stopped isn't said once it is running again. */
 export function ticketError(o: OpenTicket): string | null {
   const send = o.error === STOPPED && connectionsRunning() ? null : o.error;
-  return send ?? o.readError;
+  return o.linkDead ?? send ?? o.readError;
 }
 
 /** Whether everything is stopped, said in `o`'s panel. */
@@ -150,11 +150,11 @@ export function sendTicket(text: string): Promise<boolean> {
         if (open === o) startPolling();
       }
       o.readError = null;
-      o.linkDead = false;
+      o.linkDead = null;
       return true;
     } catch (e) {
       o.error = words(e, "Yoke couldn't send that. Try again.");
-      o.linkDead ||= isLinkDead(e);
+      o.linkDead = deadLink(e) ?? o.linkDead;
       return false;
     } finally {
       o.sending = false;

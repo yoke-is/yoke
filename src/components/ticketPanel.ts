@@ -136,7 +136,7 @@ export function ticketPanel(p: Project): HTMLElement | null {
   const t = o.ticket;
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");
   if (title) title.textContent = t ? t.subject : "New ticket";
-  d.top.replaceChildren(t ? head(t, o.linkDead) : h("p", { class: "note ticket-who-reads" }, WHO_READS));
+  d.top.replaceChildren(t ? head(t, o.linkDead !== null) : h("p", { class: "note ticket-who-reads" }, WHO_READS));
   const messages = t?.messages ?? [];
   d.list.replaceChildren(...messages.map(line));
   d.box.placeholder = t ? "Answer support" : "";

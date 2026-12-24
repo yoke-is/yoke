@@ -68,8 +68,13 @@ it("offers neither to copy a link that stopped working nor says anyone can read 
   app.call.mockRejectedValueOnce(dead);
   expect(await sendTicket("Any news?")).toBe(false);
   expect(shown()).toEqual(gone);
+  // The link works at the next read: the answer still didn't go, and nothing calls the link dead.
+  app.call.mockResolvedValueOnce(made);
+  await refreshTicket();
+  expect(shown()).toEqual({ ...works, error: "Yoke couldn't send that. Try again." });
   app.call.mockResolvedValueOnce(made);
   expect(await sendTicket("Any news?")).toBe(true);
+  expect(shown()).toEqual(works);
   app.call.mockRejectedValueOnce({ kind: "support", message: "Too many messages. Wait a minute, then try again." });
   await refreshTicket();
   expect(shown()).toEqual({ ...works, error: "Too many messages. Wait a minute, then try again." });
