@@ -652,10 +652,13 @@ mod tests {
             (moved.cook.as_str(), moved.to.as_str(), moved.at_percent),
             ("eng1", "spare", Some(100))
         );
-        // Someone else's agent there stays, whatever their shown name.
+        // The same agent under an account that only goes by the person's address stays, in a pass
+        // and when a move of it is asked for.
         crate::owners::tests::sign_in_again(store, &p.id, "eng2", "eng1");
         let out = super::super::move_next(&remote, now, "auto").unwrap();
         assert_eq!(out, super::super::Outcome::Nothing);
+        let refused = remote.apply(&moved, "auto").err().unwrap();
+        assert!(refused.to_string().contains("owner or runtime changed"));
     }
 
     #[test]

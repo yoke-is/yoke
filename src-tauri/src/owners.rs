@@ -169,10 +169,10 @@ pub fn for_window(
 /// Someone's account id changes when they sign in through another Clerk instance or make their
 /// account again. Two facts together prove an earlier account is theirs: it signed in on this Mac
 /// (every account in `owners.json` did, see `current`), and under the address Clerk says `me` has
-/// verified. A shown name proves nothing, except for an account with no saved address (see `older`).
-/// This never changes an owner's record. It decides whose name agents show under ([`for_window`])
-/// and which agents the usage-limit mover may move ([`stamp_mine`]), nothing else.
-fn earlier_accounts(store: &Store, me: &Person) -> Result<BTreeSet<String>> {
+/// verified. A shown name proves nothing, except for an account with no saved address (see `named`).
+/// Only whose name agents show under may rest on that exception; what may be done with them never
+/// does ([`stamp_mine`]). An owner's record never changes.
+fn earlier_accounts(store: &Store, me: &Person) -> Result<Earlier> {
     let email = if me.email_verified {
         me.email.trim()
     } else {
@@ -186,24 +186,32 @@ fn earlier_accounts(store: &Store, me: &Person) -> Result<BTreeSet<String>> {
         keep(&mut all);
     }
     if email.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(Earlier::default());
     }
     let kept = (all.accounts.iter()).filter(|(_, address)| address.eq_ignore_ascii_case(email));
     // An account last here before addresses were kept is known only by its owner records, which
     // hold its address when it had no name. A person can also type an address as their name, so
     // this can be wrong; it never applies to an account recorded since, address read or not.
     let current = all.projects.values().flat_map(BTreeMap::values);
-    let older = current
+    let named = current
         .chain(all.past.values().flatten().map(|p| &p.owner))
         .filter(|o| o.who.name.trim().eq_ignore_ascii_case(email))
         .filter_map(|o| o.who.user_id.as_ref())
         .filter(|id| !all.accounts.contains_key(*id));
-    Ok(kept
-        .map(|(id, _)| id)
-        .chain(older)
-        .filter(|id| **id != me.user_id)
-        .cloned()
-        .collect())
+    let not_now = |id: &&String| **id != me.user_id;
+    Ok(Earlier {
+        verified: kept.map(|(id, _)| id).filter(not_now).cloned().collect(),
+        named: named.filter(not_now).cloned().collect(),
+    })
+}
+
+/// The ids of someone's earlier accounts ([`earlier_accounts`]).
+#[derive(Default)]
+struct Earlier {
+    /// Clerk verified the address they have now for these too, while they were signed in here.
+    verified: BTreeSet<String>,
+    /// Known only by a shown name that reads as that address, which anyone could have typed.
+    named: BTreeSet<String>,
 }
 
 fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
@@ -212,7 +220,7 @@ fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) 
         let Some(id) = a["owner"]["user_id"].as_str().map(String::from) else {
             continue;
         };
-        if theirs.contains(&id) {
+        if theirs.verified.contains(&id) || theirs.named.contains(&id) {
             a["owner"]["same_as"] = me.user_id.as_str().into();
         }
     }
@@ -221,7 +229,8 @@ fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) 
 
 /// [`stamp`] for the usage-limit mover, which moves only the signed-in person's agents: one
 /// recorded under an earlier account of theirs counts as theirs now, so signing in under a new
-/// account id doesn't leave their agents stuck on a full login. Reads who is signed in from
+/// account id doesn't leave their agents stuck on a full login. That takes the same address,
+/// verified for both accounts: a shown name never makes someone's agent theirs. Reads who is signed in from
 /// memory, so ask [`current`] first. A new agent gets no owner here.
 pub fn stamp_mine(store: &Store, project: &str, st: &mut KitchenStatus) -> Result<()> {
     stamp(store, project, st, || None)?;
@@ -229,7 +238,7 @@ pub fn stamp_mine(store: &Store, project: &str, st: &mut KitchenStatus) -> Resul
         return Ok(());
     };
     let theirs = match earlier_accounts(store, &me) {
-        Ok(ids) => ids,
+        Ok(ids) => ids.verified,
         // Their agents recorded under the account signed in now still move.
         Err(e) => {
             eprintln!("yoke: couldn't tell which owners are the same person: {e}");
@@ -626,18 +635,19 @@ pub(crate) mod tests {
     }
 
     /// DROdio signs in on this thread under a new account id, `user_now`, after agents were
-    /// recorded under their earlier one (`user_before`, last here before addresses were kept)
-    /// and under someone else's.
+    /// recorded under their earlier one (`user_before`, the same address verified) and under an
+    /// account known only by its shown name, which is that address (`user_other`).
     pub(crate) fn sign_in_again(s: &Store, project: &str, before: &str, other: &str) -> Who {
         for (cook, name, id) in [
-            ("gone", "dro@example.com", "user_before"),
             (before, "DROdio", "user_before"),
-            (other, "DROdio", "user_other"),
+            (other, "dro@example.com", "user_other"),
         ] {
             hired(s, project, cook, Some(signed_in_as(name, id))).unwrap();
         }
-        retired(s, project, "gone").unwrap();
-        edit(s, |all| all.accounts.clear()).unwrap();
+        edit(s, |all| {
+            all.accounts = [("user_before".into(), "dro@example.com".into())].into();
+        })
+        .unwrap();
         let me = Person {
             user_id: "user_now".into(),
             ..person("DROdio", "dro@example.com")
@@ -661,6 +671,12 @@ pub(crate) mod tests {
         assert_eq!(ids(), [id("user_now"), id("user_other"), None]);
         let kept = &load(&s).unwrap().projects["p"]["before"].who;
         assert_eq!(kept.user_id.as_deref(), Some("user_before"));
+        // The window still shows both under the person's name.
+        let me = SIGNED_IN.with(|p| p.borrow().clone()).unwrap();
+        assert_eq!(
+            marked(&s, &["before", "other"], &me),
+            [id("user_now"), id("user_now")]
+        );
         // An address Clerk hasn't verified proves nothing.
         SIGNED_IN.with(|p| p.borrow_mut().as_mut().unwrap().email_verified = false);
         assert_eq!(ids(), [id("user_before"), id("user_other"), None]);
