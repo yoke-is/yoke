@@ -66,6 +66,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await draw();
     await page.getByRole('button', { name: 'Add to idea' }).click();
     await page.locator('.canvas-status', { hasText: 'Saved in the project folder.' }).waitFor();
+    assert.deepEqual(await page.locator('.idea-board .canvas-tools > button:visible').allTextContents(), [], "an idea's sketch has no Share or Send to agents");
     await page.locator('.idea-board .canvas-panel button.close').click();
     await page.locator('.idea-board .canvas-thumb').waitFor();
 

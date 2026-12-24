@@ -520,6 +520,20 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
+  it("offers Ideas only where the project's tasks can hold them", async () => {
+    const { buildBar } = await import("./toolbar");
+    const projects = app.state.projects;
+    const shown = () => [...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent);
+    try {
+      for (const task_tracker of ["linear", "postgres"]) {
+        app.state.projects = [{ ...p, task_tracker }] as never;
+        expect(shown(), task_tracker).toEqual(["Chat", "Sketch"]);
+      }
+      app.state.projects = [{ ...p, task_tracker: "beads" }] as never;
+      expect(shown()).toEqual(["Chat", "Sketch", "Ideas"]);
+    } finally { app.state.projects = projects; }
+  });
+
   it("offers a Viewer Chat alone on Discuss, since they can't attach a sketch", async () => {
     app.state.role = "guest";
     app.state.joined = { room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };

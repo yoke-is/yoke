@@ -1156,11 +1156,13 @@ class Board {
               .then(() => this.goLive(id, name))
               .catch(() => {}),
           onDiscard: () => void this.closeCanvas(true),
-          onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
+          // An idea is still being talked over: agents don't work from its sketches, and no invite
+          // opens on one, since a guest's tasks leave ideas out.
+          onSent: this.room || kind === "idea" ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
           askHost: this.room && !browserGuest ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
           // Invite people, from this canvas: its link opens on this canvas of this card.
-          onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id, name)),
+          onShare: this.room || kind === "idea" ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id, name)),
           live,
         });
         this.canvas = panel;
