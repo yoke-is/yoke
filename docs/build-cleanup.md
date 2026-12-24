@@ -12,7 +12,8 @@ a Mac that has joined someone else's project as a guest, or in a folder that hol
 Two projects can have one folder saved in two ways: with a slash at the end, through a link, or on one
 Mac under two names. So before a run Yoke asks each Mac which of the saved folders are the same one there, and
 counts those as one folder with every project's agents and tickets. If a Mac doesn't answer, a folder that
-one of its projects may share is left alone and tried again later; so is one that projects under two logins
+one of its projects may share is left alone and tried again later, unless that Mac has already said it is
+another one; so is one that projects under two logins
 of a Mac use.
 The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
 that was asleep, or where something couldn't be checked, is tried again after six hours, and Settings
@@ -70,7 +71,8 @@ take, which are the only ones it does take, with the command that brings each
 back (`npm ci` or `cargo build`), and one for each run, with the disk's own free space
 before and after. The difference is what the disk gained, other programs' writes included; it can be less than
 the folders' sizes, since copies on a Mac share their blocks. One more line marks a removal, by its id, as
-over or told to end; one whose Mac couldn't be reached in time has none. If that log can't be written, nothing is
+over or told to end; one whose Mac couldn't be reached in time has none. A line with a Mac's name and its
+hardware UUID says which Mac that name led to, when that is new and projects are saved under more than one. If that log can't be written, nothing is
 removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`. If a removal is cut off there, by a crash say, the next run
 gives the folder that list names its own name back, notes that there, and checks it again like any other.
 

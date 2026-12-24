@@ -157,6 +157,11 @@ enum Line {
     Ended {
         id: String,
     },
+    /// Which Mac this name led to, kept when that is new, for when it doesn't answer.
+    Mac {
+        host: String,
+        mac: String,
+    },
     Run(Run),
 }
 
@@ -257,6 +262,15 @@ fn latest(dir: &Path) -> Result<BTreeMap<Place, Run>> {
         }
     }
     Ok(last)
+}
+
+/// Which Mac each name last led to.
+fn macs(dir: &Path) -> Result<BTreeMap<String, String>> {
+    let named = lines(dir)?.into_iter().filter_map(|line| match line {
+        Line::Mac { host, mac } => Some((host, mac)),
+        _ => None,
+    });
+    Ok(named.collect())
 }
 
 fn lines(dir: &Path) -> Result<Vec<Line>> {
@@ -371,8 +385,9 @@ fn send(args: &str) -> String {
     // `exec`, so ending the call ends the look itself and not only the shell around it.
     format!(
         "PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin\"; export PATH\n\
-py=$(command -v python3) || exit {NO_PYTHON}\n\
-[ \"$py\" != /usr/bin/python3 ] || xcode-select -p >/dev/null 2>&1 || exit {NO_PYTHON}\n\
+no_python() {{ ioreg -rd1 -c IOPlatformExpertDevice; exit {NO_PYTHON}; }}\n\
+py=$(command -v python3) || no_python\n\
+[ \"$py\" != /usr/bin/python3 ] || xcode-select -p >/dev/null 2>&1 || no_python\n\
 mkdir -p \"$HOME/.yoke\" || exit 1\n\
 exec nice -n 10 \"$py\" -I - {args} <<'YOKE_BUILD_CLEANUP'\n{SCRIPT}\nYOKE_BUILD_CLEANUP\n"
     )
@@ -489,11 +504,20 @@ struct Here {
     unread: BTreeSet<String>,
 }
 
-/// Asks `host` which folder each of these is there; `None` when `cancelled` ended it.
+/// Which Mac one with no Python is, which it says in place of an answer.
+fn hardware(out: &Output) -> Option<&str> {
+    let (_, id) = out.stdout.split_once("\"IOPlatformUUID\" = \"")?;
+    let (id, _) = id.split_once('"')?;
+    (out.code == Some(NO_PYTHON)).then_some(id)
+}
+
+/// Asks `host` which folder each of these is there; `None` when `cancelled` ended it. Which Mac it
+/// is goes in `macs`, even when it can't say more.
 fn ask(
     world: &dyn World,
     host: &str,
     folders: &BTreeSet<&str>,
+    macs: &mut BTreeMap<String, String>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<Here>> {
     let quoted: Vec<_> = folders.iter().map(|f| sh_quote(f)).collect();
@@ -508,12 +532,19 @@ fn ask(
                 .all(|f| h.folders.contains_key(*f) || h.unread.contains(*f))
     };
     match serde_json::from_str::<Here>(&out.stdout) {
-        Ok(here) if told(&here) => Ok(Some(here)),
-        _ => Err(match report(&out, "places") {
-            Err(NoReport::Refused(e) | NoReport::Lost(e)) => e,
-            Ok(_) => "the check's report makes no sense".into(),
-        }),
+        Ok(here) if told(&here) => {
+            macs.insert(host.to_lowercase(), here.mac.clone());
+            return Ok(Some(here));
+        }
+        _ => {}
     }
+    if let Some(mac) = hardware(&out) {
+        macs.insert(host.to_lowercase(), mac.into());
+    }
+    Err(match report(&out, "places") {
+        Err(NoReport::Refused(e) | NoReport::Lost(e)) => e,
+        Ok(_) => "the check's report makes no sense".into(),
+    })
 }
 
 /// One folder on one Mac, with every project saved in it.
@@ -528,9 +559,11 @@ struct Group {
 
 /// Sorts the projects by the folder each is in, as the Macs themselves tell it; `None` when
 /// `cancelled` ended it. Two names of one folder, or of one Mac, can't be told to be that from here.
+/// `known` is which Mac each name last led to, and is brought up to date.
 fn sort_out(
     world: &dyn World,
     saved: &[Saved],
+    known: &mut BTreeMap<String, String>,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Vec<Group>> {
     let folders: BTreeSet<&str> = saved.iter().map(|s| s.folder.as_str()).collect();
@@ -539,7 +572,7 @@ fn sort_out(
         let name = s.host.to_lowercase();
         if let std::collections::btree_map::Entry::Vacant(mac) = macs.entry(name) {
             // Every Mac is asked about every folder, since any of them may be this one.
-            mac.insert(match ask(world, &s.host, &folders, cancelled) {
+            mac.insert(match ask(world, &s.host, &folders, known, cancelled) {
                 Ok(None) => return None,
                 Ok(Some(here)) => Ok(here),
                 Err(e) => Err(e),
@@ -581,9 +614,11 @@ fn sort_out(
         {
             return Some("projects under two logins of that Mac use this folder".into());
         }
-        // It could be this same Mac under another name.
+        // It could be this same Mac under another name, unless that name led to another one.
         let other = saved.iter().find(|s| {
+            let named = known.get(&s.host.to_lowercase());
             untold(s).is_some()
+                && named.is_none_or(|mac| *mac == here.mac)
                 && (here.unread.contains(&s.folder)
                     || here.folders.get(&s.folder).and_then(|f| f.as_deref()) == Some(folder))
         })?;
@@ -887,7 +922,19 @@ fn clean_due(
     if wanted.is_empty() {
         return Ok(());
     }
-    let Some(groups) = sort_out(world, &saved, paused) else {
+    let before = macs(dir)?;
+    let mut known = before.clone();
+    let groups = sort_out(world, &saved, &mut known, paused);
+    // With one name there is no other it could be.
+    let several = saved
+        .iter()
+        .any(|s| !s.host.eq_ignore_ascii_case(&saved[0].host));
+    for (host, mac) in known {
+        if several && before.get(&host) != Some(&mac) {
+            append(dir, &Line::Mac { host, mac })?;
+        }
+    }
+    let Some(groups) = groups else {
         return Ok(());
     };
     for group in groups {
@@ -1078,7 +1125,16 @@ mod tests {
             if script.contains(" --places ") {
                 self.placed.set(self.placed.get() + 1);
                 if let Some(here) = self.here {
-                    return here(host).map(out);
+                    // A Mac with no Python says which one it is, and nothing else.
+                    let code = |o: Output| Output {
+                        code: Some(if o.stdout.starts_with('{') {
+                            0
+                        } else {
+                            NO_PYTHON
+                        }),
+                        ..o
+                    };
+                    return here(host).map(|said| out(said).map(code));
                 }
                 let folders: Vec<_> = self.targets.iter().map(|t| t.folder.as_str()).collect();
                 let folders: Vec<_> = folders.iter().map(|f| (*f, Some(*f))).collect();
@@ -1782,7 +1838,8 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         rig.project("box", "", "");
         let live = Live(&rig.bridge);
         let projects = live.projects().unwrap();
-        let sorted = |saved: &[Saved]| sort_out(&live, saved, &|| false).unwrap();
+        let sorted =
+            |saved: &[Saved]| sort_out(&live, saved, &mut BTreeMap::new(), &|| false).unwrap();
         let groups = sorted(&projects);
         let at: Vec<_> = groups
             .iter()
@@ -1975,5 +2032,77 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
                 .iter()
                 .all(|r| r.problem.is_none() || due(Some(r), 1000 + RETRY)));
         }
+    }
+
+    #[test]
+    fn a_mac_known_to_be_another_holds_up_no_folder_here_while_it_doesnt_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let both = |host: &str| Ok(places(host, 501, &[("/p", Some("7"))], &[]));
+        let asleep: fn(&str) -> Result<String> = |host| match host {
+            "local" => Ok(places("local", 501, &[("/p", Some("7"))], &[])),
+            _ => Err("asleep".into()),
+        };
+        let looks = |here: fn(&str) -> Result<String>, now: i64| {
+            let mut w = fake(&[]);
+            w.targets = vec![target("local", "/p"), target("Studio", "/p")];
+            w.here = Some(here);
+            w.tick(d.path(), now).unwrap();
+            w.calls()
+        };
+        // Until it has answered once, it could be this one.
+        assert!(looks(asleep, 1000).is_empty());
+        let mut now = 1000 + DAY;
+        assert_eq!(looks(both, now), ["local look", "Studio look"]);
+        now += DAY;
+        assert_eq!(looks(asleep, now), ["local look"]);
+        // Its name leads to this Mac now, and then doesn't answer.
+        now += DAY;
+        let one: fn(&str) -> Result<String> =
+            |_| Ok(places("local", 501, &[("/p", Some("7"))], &[]));
+        assert_eq!(looks(one, now), ["local look"]);
+        now += DAY;
+        assert!(looks(asleep, now).is_empty());
+        // Kept only when it changes.
+        let log = fs::read_to_string(d.path().join(LOG)).unwrap();
+        assert_eq!(log.matches(r#""event":"mac""#).count(), 3, "{log}");
+    }
+
+    #[test]
+    fn a_mac_with_no_python_holds_up_only_its_own_folder() {
+        for (mac, calls) in [("other", &["local look"][..]), ("local", &[])] {
+            let d = tempfile::tempdir().unwrap();
+            let mut w = fake(&[]);
+            w.targets = vec![target("local", "/p"), target("studio", "/p")];
+            w.here = Some(if mac == "other" {
+                |host| match host {
+                    "local" => Ok(places("local", 501, &[("/p", Some("7"))], &[])),
+                    _ => Ok("  \"IOPlatformUUID\" = \"other\"\n".into()),
+                }
+            } else {
+                |host| match host {
+                    "local" => Ok(places("local", 501, &[("/p", Some("7"))], &[])),
+                    _ => Ok("  \"IOPlatformUUID\" = \"local\"\n".into()),
+                }
+            });
+            w.tick(d.path(), 1000).unwrap();
+            assert_eq!(w.calls(), calls, "{mac}");
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_real_mac_with_no_python_says_which_one_it_is() {
+        let script = format!("command() {{ return 1; }}\n{}", send("--places /"));
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        let out = Output {
+            code: out.status.code(),
+            stdout: String::from_utf8(out.stdout).unwrap(),
+            stderr: String::new(),
+        };
+        assert_eq!(out.code, Some(NO_PYTHON));
+        assert_eq!(hardware(&out).map(str::len), Some(36), "{}", out.stdout);
     }
 }
