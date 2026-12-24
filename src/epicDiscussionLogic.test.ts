@@ -64,6 +64,16 @@ describe("discussionOf", () => {
     expect(discussionOf(posts, "yoke-7k2").map((l) => l.text)).toEqual(["is this done?", "@otter check it"]);
   });
 
+  it("shows a message to several agents once, with each one's answer", () => {
+    const to = (cook: string) => ({ cook, label: cook, group_id: "g1" });
+    const thread = turns([sent("01A", 1, "@otter @ash re: yoke-ep1 thoughts?", to("otter")), sent("01B", 1, "@otter @ash re: yoke-ep1 thoughts?", to("ash")), reply("01B", 2, "Ship it."), reply("01A", 3, "Wait.")]);
+    expect(discussionOf(thread, "yoke-ep1").map((l) => [l.key, l.who, l.sends])).toEqual([
+      ["01A", "Owner", ["01A", "01B"]],
+      ["01A#0", "otter", undefined],
+      ["01B#0", "ash", undefined],
+    ]);
+  });
+
   it("changes its signature when a line is added or reworded", () => {
     const one = discussionOf(turns([sent("01A", 1, "re: yoke-ep1 a")]), "yoke-ep1");
     const two = discussionOf(turns([sent("01A", 1, "re: yoke-ep1 a"), reply("01A", 2, "b")]), "yoke-ep1");
@@ -129,6 +139,14 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-7k2", "@otterr check?", cooks, false, "otter").message).toBe("re: task-7k2 @otterr check?");
     // An epic's holder gets it the same way.
     expect(discussionMessage("yoke-ep1", "what's left?", cooks, true, "ash").message).toBe("@ash re: epic-ep1 what's left?");
+  });
+
+  it("leaves the holder out when the words name another agent further in", () => {
+    const team = [{ name: "otter" }, { name: "Dragon" }];
+    expect(discussionMessage("yoke-7k2", "Could @dragon look?", team, false, "otter", ["otter", "Dragon"])).toEqual({ message: "re: task-7k2 Could @dragon look?", recipient: "Could @dragon look?" });
+    // A name in code asks no one, and one the message doesn't reach leaves it with the holder.
+    expect(discussionMessage("yoke-7k2", "What is `@Dragon`?", team, false, "otter", ["Dragon"]).message).toBe("@otter re: task-7k2 What is `@Dragon`?");
+    expect(discussionMessage("yoke-7k2", "Tell @Dana too", team, false, "otter", ["Dragon"]).message).toBe("@otter re: task-7k2 Tell @Dana too");
   });
 
   const cooks = [{ name: "otter" }];

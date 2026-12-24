@@ -15,11 +15,15 @@ import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
 import { accessIn, isGuestIn, onServer, roleIn, viewerIn } from "../role";
 import { newMessageId } from "../messageIdLogic";
-import { beadMentions } from "../thread";
+import { beadMentions, mentionKey } from "../thread";
+import { isPersonMention } from "../peopleMentionLogic";
+import { isGroupMention, reachesAgents } from "../groupMentionLogic";
+import type { CardMentions } from "../cardComposer";
 import { taskMedia } from "../taskMediaLogic";
-import { memoryChip, showInChat } from "./chatView";
+import { knownMentions, memoryChip, messageStatus, showInChat, withMentions } from "./chatView";
 import { focusMemory, savedMemory } from "./memoryView";
-import { referTo } from "./composer";
+import { agentIcon, mentionMarks, referTo } from "./composer";
+import { mentionMenu } from "./mentionMenu";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
 import { beadChip } from "./beadChip";
@@ -62,6 +66,33 @@ function informedAgents(p: Project): string[] | null {
   return st.agents.filter((a) => a.role !== "sous").flatMap((a) => [a.name, agentName(p, a, agents.aliases[p.id])]);
 }
 
+/** The @-names the host's message reaches wherever they stand in it: agents, Concierges and the
+ *  groups that hold agents. */
+const reached = (p: Project) =>
+  knownMentions(p).filter((m) => (isGroupMention(m) ? reachesAgents(m.group) : !isPersonMention(m) && !!m.project)).map((m) => m.handle);
+
+/** Names in a card's message box, as the chat's box has them: the @ menu and the pills. */
+function cardMentions(p: Project): CardMentions {
+  // A post here starts with the card it is about, and a Plow chat takes only what starts with its name.
+  const plow = (name: string) => Object.keys(chat.bots.aliases).some((a) => mentionKey(`@${a}`) === mentionKey(name));
+  return {
+    marks: (draft) => mentionMarks(p, draft),
+    agentIcon,
+    menu: (text, box) => mentionMenu({
+      text,
+      box,
+      project: () => p,
+      offers: (c) => c.insert !== null && !plow(c.name),
+      // The chat holds a picked task beside the words; here it is written among them.
+      accept: (c) => (c.bead ? `${c.name.slice(1)} ` : c.insert ?? undefined),
+      write: (draft) => {
+        text.value = draft;
+        text.dispatchEvent(new Event("input", { bubbles: true }));
+      },
+    }),
+  };
+}
+
 export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
   return content(p, {close, showLabel});
 }
@@ -76,13 +107,16 @@ function content(p: Project, presentation?: DetailPresentation) {
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     discussion: (id) => [...discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? []), viewerIn(p.id)), ...sendingLines(stillSending(p), id, viewerIn(p.id))],
+    withMentions: (text, plain) => withMentions(p, text, plain),
+    messageStatus: (sends) => messageStatus(p, sends),
+    cardMentions: cardMentions(p),
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
     mayDiscuss: () => accessIn(p.id) !== "viewer",
     cardFiles: (id, epic) => cardFiles(p, id, epic),
     cardFilesKey: (id) => cardFilesKey(p, id),
     cardTiles: (id) => cardTiles(p, id),
     discuss: async (id, words, epic, holder) => {
-      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
+      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder, isGuestIn(p.id) ? [] : reached(p));
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
       return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId())) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
