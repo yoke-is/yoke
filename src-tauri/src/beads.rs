@@ -630,14 +630,9 @@ fn version_of(out: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
-/// What changes whenever the project's embedded Dolt store does: each database's manifest
-/// bytes plus the name and length of every file beside it (a write appends to the journal),
-/// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads. Nor
-/// `journal.idx`, an index of the journal that Dolt rewrites (shrinking it) without a write,
-/// or the empty `LOCK` file, which holds no data.
-/// None unless `<folder>/.beads/metadata.json` says the store is embedded and nothing points
-/// bd elsewhere (a redirect, `BEADS_DIR`, `BEADS_DOLT_*`), so bd always runs.
-fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
+/// The `noms` folder of each embedded Dolt database in `<folder>/.beads`, sorted. None unless
+/// its metadata.json says the store is embedded and nothing points bd elsewhere.
+pub(crate) fn embedded_stores(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
     use std::fs;
     let beads = folder.join(".beads");
     if beads.join("redirect").exists()
@@ -654,11 +649,6 @@ fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
     if metadata.get("dolt_mode")?.as_str()? != "embedded" {
         return None;
     }
-    let mut key = folder.as_os_str().as_encoded_bytes().to_vec();
-    for name in ["config.yaml", "metadata.json"] {
-        key.push(0);
-        key.extend(fs::read(beads.join(name)).unwrap_or_default());
-    }
     let mut dbs: Vec<_> = fs::read_dir(beads.join("embeddeddolt"))
         .ok()?
         .filter_map(|e| Some(e.ok()?.path().join(".dolt/noms")))
@@ -668,6 +658,25 @@ fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
         return None;
     }
     dbs.sort();
+    Some(dbs)
+}
+
+/// What changes whenever the project's embedded Dolt store does: each database's manifest
+/// bytes plus the name and length of every file beside it (a write appends to the journal),
+/// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads. Nor
+/// `journal.idx`, an index of the journal that Dolt rewrites (shrinking it) without a write,
+/// or the empty `LOCK` file, which holds no data.
+/// None unless `<folder>/.beads/metadata.json` says the store is embedded and nothing points
+/// bd elsewhere (a redirect, `BEADS_DIR`, `BEADS_DOLT_*`), so bd always runs.
+fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
+    use std::fs;
+    let beads = folder.join(".beads");
+    let dbs = embedded_stores(folder)?;
+    let mut key = folder.as_os_str().as_encoded_bytes().to_vec();
+    for name in ["config.yaml", "metadata.json"] {
+        key.push(0);
+        key.extend(fs::read(beads.join(name)).unwrap_or_default());
+    }
     for noms in dbs {
         key.push(0);
         key.extend(noms.as_os_str().as_encoded_bytes());
