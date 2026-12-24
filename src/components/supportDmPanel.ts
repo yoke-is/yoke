@@ -9,7 +9,7 @@ import { putSettingsBehind, settingsInFront } from "../settingsFront";
 import { hideAgentChatLog } from "./agentChatLogPanel";
 import { closeAgentPanel } from "./agentPanel";
 import { closePersonPanel } from "./personPanel";
-import type { SupportConversation, SupportMessage } from "../supportDmLogic";
+import { founderOf, type SupportConversation, type SupportMessage } from "../supportDmLogic";
 import { FINDING, toTeam } from "../sendDm";
 import { selfDmPanel } from "./selfDmPanel";
 import { sidePanel } from "./sidePanel";
@@ -142,12 +142,15 @@ export function supportDmPanel(): HTMLElement | null {
   const c = openConversation();
   // Tied to the account, so one person's unsent words never show for the next.
   const key = `${supportAccount()}:${c ? `c${c.id}` : o.to ? `to${o.to.handle}` : "finding"}`;
-  // The same panel, with what is typed in it, only while it is the same conversation: found once the
-  // team list came, or made by the site on the first send to that member.
+  // What is typed while the team is looked up is for the founder, whom Help's words name.
+  const with_ = c?.as === "user" ? c.with : c ? null : o.to;
+  const founder = !!with_?.handle && founderOf([{ handle: with_.handle, name: with_.name }]) !== null;
+  // The same panel, with what is typed in it, only while it is the same conversation: the founder's
+  // once the team list came, or made by the site on the first send to that member.
   const mine = (k: string) => `${supportAccount()}:${k}`;
   // One drawn before anyone was known is the signed-in person's own once they are.
   if (drawn?.key.startsWith("null:") && supportAccount()) drawn.key = mine(drawn.key.slice("null:".length));
-  const same = drawn && (drawn.key === key || drawn.key === mine("finding") && o.to !== null
+  const same = drawn && (drawn.key === key || drawn.key === mine("finding") && founder
     || (drawn.key === mine(`to${o.to?.handle}`) && c?.as === "user" && c.with.handle === o.to?.handle));
   if (!same) {
     if (drawn) keepWords(drawn);
@@ -156,7 +159,7 @@ export function supportDmPanel(): HTMLElement | null {
   const d = drawn!;
   d.key = key;
   const to = c?.as === "user" ? c.with.handle : o.to?.handle;
-  d.draft = mine(to ? `to${to}` : c ? `c${c.id}` : `finding${o.conversation ?? ""}`);
+  d.draft = mine(founder ? "founder" : to ? `to${to}` : c ? `c${c.id}` : o.conversation === null ? "founder" : `finding${o.conversation}`);
   // Not while a send from this box is out: once it goes, only its own words may leave the box.
   if (!d.sending) {
     const why = restoreWords(d);

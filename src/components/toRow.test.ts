@@ -15,7 +15,7 @@ vi.mock("../room", () => ({
 const role = vi.hoisted(() => ({ guest: [] as string[] }));
 vi.mock("../role", () => ({ isGuestIn: (id: string) => role.guest.includes(id), admittedOwner: () => null, featuresIn: () => ({ library: false }) }));
 const chat = vi.hoisted(() => ({ turns: [] as unknown[] }));
-vi.mock("../chat", () => ({ chat: { threads: new Map() }, threadTurns: () => chat.turns, writableAgents: () => new Set(), beadPriority: () => null }));
+vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.turns, has: () => true } }, threadTurns: () => chat.turns, writableAgents: () => new Set(), beadPriority: () => null }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
 vi.mock("./hands", () => ({ handsIn: () => [], handsTaskIds: () => new Set() }));
 vi.mock("./libraryView", () => ({ libraryItemsIn: () => [], libraryTile: vi.fn() }));
@@ -23,6 +23,9 @@ vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: () => [] }));
 vi.mock("./agentChatLogPanel", () => ({ hideAgentChatLog: vi.fn() }));
 vi.mock("./agentPanel", () => ({ closeAgentPanel: vi.fn() }));
+
+const who = vi.hoisted(() => ({ id: "user_me" as string | null }));
+vi.mock("../signin", async (real) => ({ ...(await real<object>()), signedInPerson: () => (who.id ? { user_id: who.id } : null) }));
 
 const DRODIO = { handle: "cs_1", name: "DROdio" };
 const ADA = { handle: "cs_2", name: "Ada Park" };
@@ -33,6 +36,7 @@ describe("who Send DM can write to", () => {
   let answers: Record<string, unknown>;
   beforeEach(() => {
     vi.resetModules();
+    who.id = "user_me";
     app.call.mockReset();
     answers = { support_dm_team: { ok: true, members: [DRODIO, ADA] }, self_dm_list: [], dm_conversation: { me: "me", messages: [] }, dm_conversations: { me: "me", conversations: [] } };
     app.call.mockImplementation(async (cmd: string) => {
@@ -184,6 +188,81 @@ describe("who Send DM can write to", () => {
     expect(draw().querySelector("textarea")!.value).toBe("for me");
   });
 
+  it.each([["the lookup is slow", false], ["the lookup fails", true]])("what is typed while the team is looked up again is the founder's alone, when %s", async (_, fails) => {
+    const { s, draw, pick } = await load();
+    await s.writeToFounder(HEY);
+    s.closeSupport();
+    draw();
+    let end!: () => void;
+    app.call.mockImplementationOnce(() => new Promise((_ok, no) => { end = () => no({ kind: "failed", message: "offline" }); }));
+    const finding = s.writeToFounder(HEY);
+    draw();
+    if (fails) {
+      end();
+      await finding;
+    }
+    // Untouched, the greeting names the founder, so it doesn't go along either.
+    await pick("Ada Park");
+    expect(draw().querySelector("textarea")!.value).toBe("");
+    app.call.mockImplementationOnce(() => new Promise(() => {}));
+    void s.writeToFounder(HEY);
+    draw().querySelector("textarea")!.value = "secret for the founder";
+    await pick("Ada Park");
+    expect(draw().querySelector("h3")!.textContent).toBe("Ada Park");
+    expect(draw().querySelector("textarea")!.value).toBe("");
+    await pick("DROdio");
+    expect(draw().querySelector("textarea")!.value).toBe("secret for the founder");
+  });
+
+  it("words typed to someone in a project are shown to no other account", async () => {
+    const { s, pick } = await load();
+    const { dmPanel } = await import("./dmPanel");
+    await s.writeToFounder(HEY);
+    await pick("Sam Ortiz · Demo");
+    const box = () => dmPanel(app.state.projects[0] as never)!.querySelector("textarea")!;
+    expect(box().value).toBe("");
+    box().value = "early";
+    who.id = "user_bo";
+    expect(box().value).toBe("");
+    who.id = "user_me";
+    expect(box().value).toBe("early");
+  });
+
+  it("words typed before the sign-in is known are back once it is, in a conversation closed meanwhile", async () => {
+    who.id = null;
+    const { draw } = await load();
+    const { openDm, closeDm } = await import("../dm");
+    openDm("p", "user_sam");
+    draw().querySelector("textarea")!.value = "early";
+    closeDm();
+    who.id = "user_me";
+    openDm("p", "user_sam");
+    expect(draw().querySelector("textarea")!.value).toBe("early");
+  });
+
+  it("words typed to a person while a message is on its way stay in the box", async () => {
+    const { s, draw, pick } = await load();
+    await s.writeToFounder(HEY);
+    await pick("Sam Ortiz · Demo");
+    let sent!: (v: unknown) => void;
+    app.call.mockImplementationOnce(() => new Promise((ok) => { sent = ok; }));
+    const box = draw().querySelector("textarea")!;
+    box.value = "Lunch?";
+    draw().querySelector<HTMLButtonElement>(".dm-send")!.click();
+    box.value = "Or dinner?";
+    sent(null);
+    await settle();
+    expect(draw().querySelector("textarea")!.value).toBe("Or dinner?");
+  });
+
+  it("the founder's first Send DM after launch opens their notes, before their messages were ever read", async () => {
+    answers.support_dm_list = { ok: true, member: "cs_1", conversations: [], last: 0, next: null };
+    const { s, draw } = await load();
+    await s.writeToFounder(HEY);
+    expect(chosen(draw())).toBe("Yourself");
+    expect(offered(draw())[0]).toEqual(["Yoke team", ["Ada Park"]]);
+  });
+
   it("a send to a person that fails after another was picked is back in their box with why", async () => {
     const { s, draw, pick } = await load();
     await s.writeToFounder(HEY);
@@ -230,15 +309,22 @@ describe("who Send DM can write to", () => {
     app.state.projects = [{ id: "g", name: "Theirs" }];
     app.state.selected = "g";
     role.guest = ["g"];
-    app.state.joined = { room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" } };
+    app.state.joined = { room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false };
     chat.turns = [{ author: { role: "guest", id: "user_kim", name: "Kim" } }, { author: { role: "guest", id: "user_me", name: "Me" } }, { author: { role: "guest", id: "user_kim", name: "Kim" } }];
     const { s, draw } = await load();
     const { dmLists } = await import("../dm");
     await s.writeToFounder(HEY);
     const people = () => offered(draw()).find(([l]) => l === "People in your projects")?.[1] as string[] | undefined;
-    expect(people()).toHaveLength(2);
-    expect(people()).toContain("Mo · Theirs");
-    app.state.joined = { ...(app.state.joined as object), access: "viewer" };
+    // Someone whose name this Mac doesn't know can't be told from another, so they aren't listed.
+    dmLists.set("g", { me: "user_me", conversations: [{ with: "user_unnamed", unread: 0, last: { id: "0", from: "user_unnamed", to: "user_me", text: "hi", at: 1, delivered: true, when: 1 } }] });
+    expect(people()).toEqual(["Kim · Theirs", "Mo · Theirs"]);
+    const joined = app.state.joined as object;
+    // Still waiting, or taken out: the relay would refuse every message.
+    for (const out of [{ admitted: false }, { removed: true }, { not_let_in: true }]) {
+      app.state.joined = { ...joined, ...out };
+      expect(people(), JSON.stringify(out)).toBeUndefined();
+    }
+    app.state.joined = { ...joined, access: "viewer" };
     expect(people()).toBeUndefined();
     dmLists.set("g", { me: "user_me", conversations: [{ with: "user_host", unread: 0, last: { id: "1", from: "user_host", to: "user_me", text: "hi", at: 1, delivered: true, when: 1 } }] });
     expect(people()).toEqual(["Mo · Theirs"]);

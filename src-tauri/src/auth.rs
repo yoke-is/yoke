@@ -37,6 +37,17 @@ pub enum LocalUser {
     Unresolved,
 }
 
+impl LocalUser {
+    /// Refused unless this is known to be `expected`.
+    fn is(&self, expected: &str) -> Result<(), AuthError> {
+        match self {
+            LocalUser::Known(id) if id == expected => Ok(()),
+            LocalUser::SignedOut => Err(AuthError::SignedOut),
+            _ => Err(AuthError::Account(ACCOUNT_CHANGED.into())),
+        }
+    }
+}
+
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
 /// How `Failed` begins when Clerk didn't answer, or answered with a failure of its own.
@@ -1118,11 +1129,7 @@ pub fn known_person() -> Option<Person> {
 
 /// Refused unless `expected` is who this Mac knows is signed in, without a network call.
 pub fn is_signed_in(expected: &str) -> Result<(), AuthError> {
-    match local_user() {
-        LocalUser::Known(id) if id == expected => Ok(()),
-        LocalUser::SignedOut => Err(AuthError::SignedOut),
-        _ => Err(AuthError::Account(ACCOUNT_CHANGED.into())),
-    }
+    local_user().is(expected)
 }
 
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
@@ -1228,6 +1235,22 @@ pub(crate) mod tests {
             org_name: None,
         });
         *AUTH.lock().unwrap() = Some(a);
+    }
+
+    #[test]
+    fn only_the_person_known_to_be_signed_in_is_taken_as_them() {
+        let known = LocalUser::Known("user_ada".into());
+        assert_eq!(known.is("user_ada"), Ok(()));
+        assert_eq!(
+            known.is("user_bo"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(
+            LocalUser::SignedOut.is("user_ada"),
+            Err(AuthError::SignedOut)
+        );
+        // Not known yet is no yes.
+        assert!(LocalUser::Unresolved.is("user_ada").is_err());
     }
 
     #[test]

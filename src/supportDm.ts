@@ -16,6 +16,8 @@ let conversations: SupportConversation[] = [];
 let last = 0;
 /** This person's handle when they are in the group. */
 let member: string | null = null;
+/** Whether this account's messages were read at all: until then `member` isn't known. */
+let everRead = false;
 /** The group as last looked up for Send DM. */
 let team: SupportMember[] = [];
 /** The account all of the above belongs to: undefined before the first read, null signed out. */
@@ -63,6 +65,7 @@ function sameAccount(): string | null {
     conversations = [];
     last = 0;
     member = null;
+    everRead = false;
     team = [];
     readError = null;
     owner = who;
@@ -125,6 +128,7 @@ export async function refreshSupport(): Promise<string | null> {
       // Signed out, or in as someone else, while the read was out: it isn't theirs.
       if (!page || sameAccount() !== me) return null;
       member = page.member;
+      everRead = true;
       conversations = mergePage(conversations, page.conversations);
       last = Math.max(last, page.last);
       if (page.next === null) break;
@@ -240,6 +244,8 @@ export async function writeToFounder(prefill: string): Promise<void> {
   render();
   try {
     const found = await call<{ members: SupportMember[] }>("support_dm_team", { expectedUser: me });
+    // Whether this person is on the team, the founder included, comes with their messages.
+    if (!everRead) await refreshSupport();
     if (sameAccount() !== me) return;
     team = found.members;
     // Closed, or another conversation opened, while the list was on its way: that stays, and its To

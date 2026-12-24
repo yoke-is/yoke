@@ -59,9 +59,11 @@ function keepWords(d: Drawn, error: string | null = null) {
 
 /** Put kept words back in `d`'s box, before any typed there since. */
 function restoreWords(d: Drawn) {
-  const kept = unsent.get(d.draft);
-  if (!kept || d.sending) return;
-  unsent.delete(d.draft);
+  // Typed before anyone was known, they are the signed-in person's own once they are.
+  const from = [d.draft, `|${d.key}`].find((k) => unsent.has(k));
+  const kept = from === undefined ? undefined : unsent.get(from);
+  if (from === undefined || !kept || d.sending) return;
+  unsent.delete(from);
   d.box.value = d.box.value.trim() ? `${kept.words}\n\n${d.box.value}` : kept.words;
   if (kept.error) showError(d, kept.error);
 }

@@ -2,7 +2,7 @@
 // person's projects, and themselves. Picking one opens that conversation in its place.
 import { render, select, setMode, state } from "../app";
 import { threadTurns } from "../chat";
-import { closeDm, dmLists, dmName, openDm } from "../dm";
+import { closeDm, dmLists, dmName, openDm, UNNAMED } from "../dm";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { isGuestIn } from "../role";
@@ -25,18 +25,20 @@ interface Group {
 }
 
 /** Who this person may write to in `p`, by member id: whoever their Message button would write to.
- *  An invited person's Yoke knows the others by their messages and conversations. */
+ *  An invited person's Yoke knows the others by their messages and conversations; one it has no name
+ *  for can't be told from another in a list, so they aren't in it. */
 function peopleIn(p: Project): string[] {
+  const j = state.joined;
+  if (isGuestIn(p.id) && (!j?.admitted || j.removed || j.not_let_in)) return [];
   const guest = (id: string): Author => ({ id, name: "", role: "guest" });
   const who: Author[] = isGuestIn(p.id)
     ? [
       HOST,
-      ...(state.joined?.server?.people ?? []).filter((m) => m.admitted).map((m) => guest(m.id)),
       ...(dmLists.get(p.id)?.conversations ?? []).map((c) => guest(c.with)),
       ...threadTurns(p.id).flatMap((t) => (t.author?.role === "guest" && t.author.id ? [t.author] : [])),
     ]
     : admittedMembers(p).map((m) => guest(m.id));
-  return [...new Set(who.flatMap((w) => messageTarget(p, w, factsIn(p, w).note) ?? []))];
+  return [...new Set(who.flatMap((w) => messageTarget(p, w, factsIn(p, w).note) ?? []))].filter((id) => dmName(p.id, id) !== UNNAMED);
 }
 
 function openPerson(p: Project, member: string): void {
