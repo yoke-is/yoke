@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, answerPressed, pressedTooLate, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
+import { answerFailed, answerPressed, forPerson, pressedTooLate, promptCandidates, withLead, type AgentPrompt, type PromptRead } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -85,7 +85,8 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   const mine = bump(p.id);
   let found: AgentPrompt[] = [];
   let unread: string[] = [];
-  if (cooks.length) {
+  // One a lead was sent is looked for until it is over, though its agent has gone on: the app keeps it.
+  if (cooks.length || prompts.open.get(p.id)?.some((x) => x.route)) {
     let over = () => {};
     reading.set(p.id, new Promise((r) => (over = r)));
     try {
@@ -128,9 +129,10 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   for (const x of gone) if (!closed.includes(x)) prompts.missed.add(x.id);
   found = [...found, ...kept, ...gone.filter((x) => !closed.includes(x))];
   // An agent's next question takes the place of its last one, so the cards below stay below it.
-  const before = [...(prompts.closed.get(p.id) ?? []), ...closed];
+  // One the lead had was never shown here, so its end isn't either, and it has no place until it is.
+  const before = [...(prompts.closed.get(p.id) ?? []), ...closed.filter(forPerson)];
   for (const x of found) {
-    if (prompts.order.has(x.id)) continue;
+    if (withLead(x) || prompts.order.has(x.id)) continue;
     const last = [...before, ...was.filter((w) => prompts.sending.has(w.id))].find((b) => b.agent === x.agent);
     prompts.order.set(x.id, (last && prompts.order.get(last.id)) ?? ++firstSeen);
   }
@@ -143,7 +145,8 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
     // What the last answer said was about prompts that have moved on,
     // unless it says nothing was pressed and that agent's next question isn't read yet.
     if (late === undefined) prompts.note.delete(p.id);
-    const open = new Set(found.map((x) => x.agent));
+    // One the lead has takes no closed card's place: the person doesn't see it.
+    const open = new Set(found.filter((x) => !withLead(x)).map((x) => x.agent));
     setClosed(p.id, before.filter((x) => !open.has(x.agent)));
     if (closed.length) expireClosed(p.id, closed);
     render();
@@ -165,11 +168,11 @@ export function rereadOpen() {
 }
 
 /** A read changed the prompts only if their set did: one kept for a missed read may come back in another place. */
-const ids = (ps: AgentPrompt[]) => ps.map((x) => x.id).sort().join(" ");
+const ids = (ps: AgentPrompt[]) => ps.map((x) => `${x.id}:${x.route?.at ?? ""}`).sort().join(" ");
 
-/** The prompts that wait on the person: every one on the project's screens but optional offers. */
+/** The prompts that wait on the person: not optional offers, nor those the project's lead has. */
 export function realPrompts(id: string): AgentPrompt[] {
-  return (prompts.open.get(id) ?? []).filter((x) => !x.optional);
+  return (prompts.open.get(id) ?? []).filter(forPerson);
 }
 
 /** Whether the Inbox and a person's panel list the project's prompts: one waits on the person, or
@@ -178,9 +181,14 @@ export function listsPrompts(id: string): boolean {
   return realPrompts(id).length > 0 || prompts.closed.has(id);
 }
 
-/** The kitchen names of the project's agents waiting at a prompt. */
+/** The kitchen names of the project's agents waiting on the person at a prompt. */
 export function waitingAgents(p: Project): string[] {
   return realPrompts(p.id).map((x) => x.agent);
+}
+
+/** The kitchen names of the project's agents whose prompt the project's lead has. */
+export function leadAgents(p: Project): string[] {
+  return (prompts.open.get(p.id) ?? []).filter(withLead).map((x) => x.agent);
 }
 
 /** The kitchen names of the project's agents whose only open prompt is an optional tip. */

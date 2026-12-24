@@ -15,10 +15,10 @@ const HEARTBEAT_WAIT = 12_000;
 /** How long the host may be quiet before an ask is given up. Each part of the answer starts it again. */
 const QUIET = 30_000;
 
-export const LIBRARY_OFFLINE = "The host's Yoke has to be open and online to show its Library; try again.";
-const NO_ANSWER = "The host's Yoke didn't answer. It has to be open, online and up to date; try again.";
-const HOST_UPDATE = 'Ask the host to update Yoke: their Library needs a newer version before you can use it.';
-const OTHER_REPLY = "The host's Yoke answered with something else; try again.";
+export const LIBRARY_OFFLINE = "The owner's Yoke has to be open and online to show its Library; try again.";
+const NO_ANSWER = "The owner's Yoke didn't answer. It has to be open, online and up to date; try again.";
+const HOST_UPDATE = 'Ask the owner to update Yoke: their Library needs a newer version before you can use it.';
+const OTHER_REPLY = "The owner's Yoke answered with something else; try again.";
 
 export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string };
 export interface LibraryReply { header: Record<string, unknown>; bytes: Uint8Array }

@@ -7,9 +7,34 @@ import { agents } from "../agents";
 import { state } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import type { AgentPrompt } from "../promptLogic";
+import { forPerson, type AgentPrompt } from "../promptLogic";
 import { liveCook, openLive } from "./liveView";
 import { isGuestIn } from "../role";
+
+/** Prompts whose agent's screen the person folded open, by id: it stays open when its card is drawn again or closes. */
+const unfolded = new Set<string>();
+
+/** `What willow's screen shows`, folded away under the lead's own words. */
+function screenFold(id: string, who: string, screen: (HTMLElement | null)[]): HTMLElement {
+  const fold = h("details", {}, h("summary", {}, `What ${who}'s screen shows`), ...screen) as HTMLDetailsElement;
+  fold.open = unfolded.has(id);
+  fold.addEventListener("toggle", () => {
+    if (!fold.isConnected) return;
+    if (fold.open) unfolded.add(id);
+    else unfolded.delete(id);
+  });
+  return fold;
+}
+
+/** The project's open prompts a person may see: optional tips and those that wait on them, never one the lead has. */
+const openCards = (id: string): AgentPrompt[] => (prompts.open.get(id) ?? []).filter((x) => x.optional || forPerson(x));
+
+/** The project's lead by its shown name, whose words an escalated prompt carries. */
+function leadName(p: Project): string {
+  const st = state.status.get(p.id);
+  const lead = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
+  return lead ? agentName(p, lead, agents.aliases[p.id]) : "The lead";
+}
 
 /** The project's prompts, the same in every view. One that just closed on its own keeps its place
  *  (class `closed`, no buttons), so the others don't move; it no longer waits on anyone, so no count has it. */
@@ -17,7 +42,7 @@ export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElemen
   if (isGuestIn(p.id)) return [];
   const closed = prompts.closed.get(p.id) ?? [];
   const note = prompts.note.get(p.id) ?? prompts.pressed.get(p.id)?.text;
-  const cards = inOrder([...(prompts.open.get(p.id) ?? []), ...closed]).map((ask) => (closed.includes(ask) ? closedCard(p, ask) : card(p, ask, beforeOpenLive)));
+  const cards = inOrder([...openCards(p.id), ...closed]).map((ask) => (closed.includes(ask) ? closedCard(p, ask) : card(p, ask, beforeOpenLive)));
   return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;
 }
 
@@ -26,13 +51,13 @@ function liveFacts(p: Project, cook: string) {
   if (isGuestIn(p.id)) return { list: [], note: undefined };
   const pressed = prompts.pressed.get(p.id);
   const note = prompts.about.get(p.id)?.includes(cook) ? prompts.note.get(p.id) : undefined;
-  return { list: (prompts.open.get(p.id) ?? []).filter((x) => x.agent === cook), note: note ?? (pressed?.agent === cook ? pressed.text : undefined) };
+  return { list: openCards(p.id).filter((x) => x.agent === cook), note: note ?? (pressed?.agent === cook ? pressed.text : undefined) };
 }
 
 /** Changes when `livePrompts` would draw something else: the view redraws only then, so a read never takes a button from under a press. */
 export function livePromptsKey(p: Project, cook: string, who: string): string {
   const { list, note } = liveFacts(p, cook);
-  return JSON.stringify([who, note, list.map((x) => [x, prompts.sending.has(x.id)])]);
+  return JSON.stringify([who, leadName(p), note, list.map((x) => [x, prompts.sending.has(x.id)])]);
 }
 
 /** The agent's prompts for its live view, every offered option a button, and what the last answer did. */
@@ -101,14 +126,21 @@ function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void, inLive 
   }
   // The lines above the question say what it is about (the command, the file).
   const about = (ask.subject ?? "").split("\n").filter((l) => l.trim() && l.trim() !== ask.question.trim());
+  const said = ask.route?.at === "escalated" ? ask.route : null;
+  const lead = leadName(p);
+  // What the agent's own program shows, as it shows it.
+  const screen = [about.length ? h("pre", { class: "about" }, about.join("\n")) : null, h("p", { class: "question" }, ask.question)];
   return h(
     "section",
     { class: inLive ? "live-prompt" : "agent-prompt", "aria-label": `${who} is waiting on you`, "data-ask": ask.id },
     h("h3", {}, `${who} is waiting on you`),
+    said ? h("p", { class: "doing" }, said.doing) : null,
+    said ? h("p", { class: "why" }, h("b", {}, "Why it needs you: "), said.why) : null,
+    said ? h("p", { class: "recommends" }, h("b", {}, `${lead} recommends: `), said.recommendation) : null,
+    ask.route?.at === "unanswered" ? h("p", { class: "why" }, `${lead} answers these first, but hasn't answered this one.`) : null,
     // Says the program on that agent's screen asks this, so it isn't read as a message to another agent.
-    h("p", { class: "source" }, ask.options?.length ? `Asked on ${who}'s terminal. Pick an answer here and Yoke presses it there.` : `Asked on ${who}'s terminal.`),
-    about.length ? h("pre", { class: "about" }, about.join("\n")) : null,
-    h("p", { class: "question" }, ask.question),
+    said ? null : h("p", { class: "source" }, ask.options?.length ? `Asked on ${who}'s terminal. Pick an answer here and Yoke presses it there.` : `Asked on ${who}'s terminal.`),
+    ...(said ? [screenFold(ask.id, who, screen)] : screen),
     ask.options?.length ? optionButtons(p, ask) : inLive ? h("p", { class: "cut-off" }, ask.multi_select
       ? `This question takes several answers, so it can't be answered with one press. Open ${who}'s terminal, at the top of this view, to tick them and submit.`
       : `The start of this prompt is off the agent's screen, so it has no buttons here. Open ${who}'s terminal, at the top of this view, to read all of it and answer.`,
