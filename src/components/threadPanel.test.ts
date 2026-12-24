@@ -402,6 +402,74 @@ describe("the thread panel", () => {
     }
   });
 
+  it("isn't offered to the host of a project that moved to its server, and is where it hasn't", async () => {
+    const usual = call.getMockImplementation()!;
+    for (const moved of [true, false]) {
+      vi.resetModules();
+      call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? { channels: [{ id: "general", name: "General", agents: null, people: null, by: "Yoke", at: 0 }], placed: {}, moved } : usual(cmd, a));
+      try {
+        const { to } = await start();
+        await flush();
+        await to("a");
+        expect(document.querySelector<HTMLElement>(".also-channel")!.hidden, `moved: ${moved}`).toBe(moved);
+      } finally {
+        call.mockImplementation(usual);
+      }
+    }
+  });
+
+  it("goes with the reply it was picked for, where one pressed after it waited and the first didn't go", async () => {
+    const { draw, to } = await start();
+    const { parkComposer, unparkComposer } = await import("./composer");
+    await to("a");
+    const ends: ((ok: boolean) => void)[] = [];
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send" && !await new Promise<boolean>((done) => ends.push(done))) throw new Error("no");
+      return usual(cmd, a);
+    });
+    try {
+      const press = async (words: string) => {
+        write(words);
+        document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+        await flush();
+      };
+      also().click();
+      await press("For everyone.");
+      const by = {};
+      await parkComposer(by);
+      await unparkComposer(by, async () => {});
+      draw();
+      await flush();
+      await press("Just here.");
+      ends[0](false);
+      await flush();
+      await flush();
+      ends[1]?.(true);
+      await flush();
+      const went = sends().map((s) => [s.text, decodeReply(s.context)?.channel]);
+      expect(went[0]).toEqual(["For everyone.", true]);
+      expect(went.slice(1)).not.toContainEqual(["Just here.", true]);
+      expect(box().value).toContain("For everyone.");
+      expect(also().checked).toBe(true);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
+  it("names the thread in words where its first message is a picture, a link or an agent's post", async () => {
+    const { chat, draw } = await start();
+    for (const [text, words] of [
+      [`![Screen](${png})`, "[Image: Screen]"],
+      ["See [the plan](docs/plan.md)", "See the plan"],
+      ["**birch:**\n\nIt is live.", "birch: It is live."],
+    ]) {
+      chat.threads.set("p", [{ type: "posted", id: "r", at: 1, file: "r.md", text }, { type: "posted", id: "f", at: 6, file: "f.md", text: "More.", answers: "r", also_channel: true }] as never);
+      draw();
+      expect(links().map((l) => l.textContent)).toEqual([`Replied to a thread: ${words}`]);
+    }
+  });
+
   it("keeps the first message, which says an answer is owed, where what asks is under a reply also sent to the channel", async () => {
     const { draw } = await start();
     const { replaceThread } = await import("../chat");

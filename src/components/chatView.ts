@@ -62,7 +62,7 @@ import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, underRoot, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
-import { decodeReply, type ReplyReference } from "../replyLogic";
+import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
@@ -662,7 +662,8 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
 /** Over a reply also sent to the channel: which thread it is in, and the way there. */
 function repliedTo(p: Project, reply: Turn, root: string): HTMLElement {
   const first = threadTurns(p.id).find((t) => t.id === root);
-  const words = first ? firstLine(stripMarkers(first.posted ? first.replies[0].text : sentWithFiles(first.text)), 80) : "";
+  // A post by an agent opens with its name on a line of its own.
+  const words = first ? firstLine(quoteText(first.posted ? first.replies[0].text : sentWithFiles(first.text)).replace(/^([^\n]+:)\n+/, "$1 "), 80) : "";
   const el = focusKeyed(button([h("span", {}, "Replied to a thread:"), " ", h("b", {}, words)], () => {
     setThread(p.id, root, reply.posted ? `${reply.id}#0` : reply.id);
     render();

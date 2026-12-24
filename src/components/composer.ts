@@ -582,8 +582,9 @@ function choosesAlso(p: Project, on: boolean) {
 }
 
 function showAlso(b: Built, p: Project) {
-  // A project on the server has no threads of its own: every reply there is in the channel.
-  b.also.hidden = !placeOf(p.id) || !!onServer(p.id);
+  // The server a project is on, joined or moved there, has no threads: everyone else reads every
+  // reply in the channel.
+  b.also.hidden = !placeOf(p.id) || !!onServer(p.id) || !!channelsOf(p.id).moved;
   const tick = b.also.querySelector("input")!;
   tick.checked = alsoChannel.has(p.id);
   // Until the box has moved, a tick would be for the place it is leaving.
@@ -969,6 +970,10 @@ function build(): Built {
         else drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
         if (!chat.sendError.has(p.id)) chat.sendError.set(p.id, problem);
       };
+      // For this reply alone, and as it was when Send was pressed: one still on its way can come back
+      // with its own meanwhile.
+      const ticked = !!placeOf(p.id) && alsoChannel.has(p.id);
+      choosesAlso(p, false);
       // The controller sends one at a time, but one sent before the box was lent out can still be on
       // its way, with what it carries.
       if (going.has(p.id)) {
@@ -983,6 +988,7 @@ function build(): Built {
         }
         if (current?.id !== p.id || currentChannel(p.id) !== from || placeOf(p.id) !== fromPlace || waitingWords(p.id)) {
           wroteIn(p.id, from);
+          if (ticked) choosesAlso(p, true);
           const message = "The chat moved while your last message was being sent. Check where this one goes, then press Send.";
           if (at === handedOff) {
             handedBack();
@@ -993,14 +999,16 @@ function build(): Built {
           return;
         }
         // All it had was already on its way.
-        if (!text && !carries(p.id)) return;
+        if (!text && !carries(p.id)) {
+          if (ticked) choosesAlso(p, true);
+          return;
+        }
       }
       let ok = false;
       let failed: { error: unknown } | null = null;
       const channel = currentChannel(p.id);
       let mine: Going | null = null;
       let over = () => {};
-      let also = false;
       const settled = () => {
         if (mine && going.get(p.id) === mine) going.delete(p.id);
         over();
@@ -1009,7 +1017,7 @@ function build(): Built {
       // then. Asked once they are in the box again.
       const back = () => {
         wroteIn(p.id, channel);
-        if (also) choosesAlso(p, true);
+        if (ticked) choosesAlso(p, true);
         if (mine) mine.returning = true;
         handedBack(settled);
       };
@@ -1018,9 +1026,6 @@ function build(): Built {
       const chosen = replyFor(p.id);
       const place = placeOf(p.id);
       const reply = answering(p);
-      also = !!place && alsoChannel.has(p.id);
-      // For this reply alone: the next one starts without it.
-      choosesAlso(p, false);
       mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
       going.set(p.id, mine);
       // What is written while it goes is the next message's, unless it was already there: an earlier
@@ -1039,12 +1044,12 @@ function build(): Built {
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw refuse("Steer sends words only. Remove what's attached, or press Enter to queue the message.");
       // What makes this the same send: the words with what's attached, the quote it answers,
       // the channel and whether a reply also goes to it. In another channel it is a new message, even if the first went out after all.
-      const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel, also]);
+      const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel, ticked]);
       const retry = retries.get(p.id);
       const messageId = retry?.same === same && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(also ? { ...reply, channel: true } : reply) : undefined, true, text, sketches, true, messageId, !!place);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(ticked ? { ...reply, channel: true } : reply) : undefined, true, text, sketches, true, messageId, !!place);
       } catch (error) {
         failed = { error };
       }
