@@ -1626,17 +1626,13 @@ fn guest_view(g: GuestState<'_>) -> Option<guest::GuestView> {
 async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        let was = g.with("", |r| (r.j.room.clone(), own_actor(r)));
-        from_room(g.leave())?;
-        // The person's own agents for it end too: nothing lists them once it is gone.
-        if let Ok((room, me)) = was {
-            for (id, name) in node_local::running_in(&store::home(), &room).unwrap_or_default() {
-                if let Err(e) = stop_on_node(b, &room, &id, me.clone()) {
-                    applog::write(&format!("{name} not stopped on leaving: {}", e.message));
-                }
-            }
+        let _held = g.own_agents();
+        if let Ok(me) = g.with("", own_actor) {
+            from_room(g.end_own_agents(&store::home(), &|room, agent| {
+                (stop_on_node(b, room, agent, me.clone()).map(|_| ())).map_err(|e| e.message)
+            }))?;
         }
-        Ok(())
+        from_room(g.leave())
     })
     .await
 }
@@ -8611,8 +8607,10 @@ async fn guest_own_agent_start(
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
         let me = from_room(g.with(&id, own_actor))?;
+        let _held = g.own_agents();
         let folder = from_room(g.work_in(&id, &store::home(), &folder))?;
         let agent = start_on_node(b, &id, &name, &folder, (None, None), me, &unstopped)?;
+        from_room(g.with(&id, |r| r.worked_in()))?;
         Ok(OwnStarted { agent, folder })
     })
     .await

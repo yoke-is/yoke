@@ -1098,13 +1098,21 @@ fn follow(
     }
 }
 
+/// A stand-in node in `home` that lists `agents` to one caller.
+#[cfg(test)]
+pub(crate) fn stand_in_listing(home: &Path, agents: Value) {
+    let dir = contract::dir(home);
+    std::fs::create_dir_all(&dir).unwrap();
+    tests::stand_in(&dir, move |id| Message::ok(id, json!({"agents": agents})));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
 
     /// A stand-in node that answers `connect`, then answers each other request with `answer`.
-    fn stand_in(dir: &Path, answer: fn(&str) -> Message) {
+    pub(super) fn stand_in(dir: &Path, answer: impl Fn(&str) -> Message + Send + 'static) {
         let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
         // one-shot: a test's stand-in node, for one connection.
         std::thread::spawn(move || {

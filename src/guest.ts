@@ -790,7 +790,8 @@ let autoLeaving: string | null = null;
 export function shutOutNote(v: GuestView, project: string): string {
   const host = v.host?.name?.trim() || "The host";
   if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
-  return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
+  const agents = v.folder ? " The agents you started for it on this Mac were stopped." : "";
+  return (v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`) + agents;
 }
 
 /** Leave a project the host shut this guest out of, as Leave does, so the project goes from the

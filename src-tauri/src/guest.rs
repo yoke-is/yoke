@@ -405,6 +405,9 @@ pub struct Joined {
     /// started one there. It stays on this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<String>,
+    /// Yoke made `folder`, and no agent has started in it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    folder_unused: bool,
     /// This Mac's own agents offered to the host's project, and how each stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     offers: Vec<Offer>,
@@ -845,6 +848,7 @@ impl GuestRoom {
             sealed: Vec::new(),
             reads_said: 0,
             folder: None,
+            folder_unused: false,
             offers: Vec::new(),
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
@@ -1218,8 +1222,8 @@ impl GuestRoom {
 
     /// The folder an own agent of this person starts in for the project: the one they `picked`, or
     /// a new one under `home`'s `~/Projects`, named after the project, when they picked none. It is
-    /// kept for their next agent. One made before that is still empty is used again, so tries that
-    /// fail to start an agent don't each make a folder.
+    /// kept for their next agent. One made for an agent that didn't start is used again, so tries
+    /// that fail don't each make a folder.
     fn work_in(&mut self, home: &Path, picked: &str) -> Result<String, String> {
         if !self.may_offer() {
             return Err("Only an Owner who has been let in can bring their own agents.".into());
@@ -1228,28 +1232,28 @@ impl GuestRoom {
         if !picked.is_empty() && !(Path::new(picked).is_absolute() && Path::new(picked).is_dir()) {
             return Err("That folder isn't on this Mac. Choose another.".into());
         }
-        let unused = |f: &&String| {
-            Path::new(f).parent() == Some(&home.join("Projects"))
-                && std::fs::read_dir(f).is_ok_and(|mut all| all.next().is_none())
-        };
-        let folder = match self
-            .j
-            .folder
-            .as_ref()
-            .filter(|_| picked.is_empty())
-            .filter(unused)
-        {
+        let again = (self.j.folder.as_ref())
+            .filter(|f| picked.is_empty() && self.j.folder_unused && Path::new(f).is_dir());
+        let folder = match again {
             Some(made) => made.clone(),
             None => {
                 let name = self.project().name;
-                crate::setup::folder_for_new(home, crate::store::LOCAL, picked, &name)
-                    .map_err(|e| e.to_string())?
-                    .0
+                let (folder, made) =
+                    crate::setup::folder_for_new(home, crate::store::LOCAL, picked, &name)
+                        .map_err(|e| e.to_string())?;
+                self.j.folder_unused = made.is_some();
+                folder
             }
         };
         self.j.folder = Some(folder.clone());
         self.persist();
         Ok(folder)
+    }
+
+    /// An agent started in the folder `work_in` gave.
+    pub fn worked_in(&mut self) {
+        self.j.folder_unused = false;
+        self.persist();
     }
 
     /// The person's Withdraw of their agent `name`: it leaves the project (a waiting offer is
@@ -3140,6 +3144,9 @@ pub struct Guest {
     /// Held for a whole join, and by a sign-in's retry, so neither can save the room it replaced
     /// over the other's.
     joining: Mutex<()>,
+    /// Held while an own agent starts, and while leaving ends them, so none starts for a project
+    /// already left.
+    own_agents: Mutex<()>,
 }
 
 impl Guest {
@@ -3155,6 +3162,7 @@ impl Guest {
             halted: AtomicBool::new(false),
             loops: Mutex::new(Vec::new()),
             joining: Mutex::new(()),
+            own_agents: Mutex::new(()),
         }
     }
 
@@ -3636,6 +3644,32 @@ impl Guest {
             false => crate::node_local::own_agents(&crate::store::home()),
         };
         self.with(room, |r| r.offer(name, &mine))?
+    }
+
+    /// Hold this while starting an agent of this person's own, or leaving.
+    pub fn own_agents(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.own_agents.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// End, with `end` (the room and the agent's id), each agent this person started for the
+    /// joined project, before they leave it: afterwards nothing would list them. Leave only once
+    /// all have ended, so one that hasn't keeps its Stop.
+    pub fn end_own_agents(
+        &self,
+        home: &Path,
+        end: &dyn Fn(&str, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let started = self.with("", |r| r.j.folder.is_some().then(|| r.j.room.clone()));
+        let Ok(Some(room)) = started else {
+            return Ok(());
+        };
+        let running = crate::node_local::running_in(home, &room).map_err(|e| {
+            format!("Yoke couldn't check your agents on this Mac, so you haven't left: {e}")
+        })?;
+        for (id, name) in running {
+            end(&room, &id).map_err(|e| format!("{name} didn't stop, so you haven't left: {e}"))?;
+        }
+        Ok(())
     }
 
     /// The folder an agent of this person's own starts in for joined project `room`
@@ -8211,6 +8245,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn leaving_first_ends_the_agents_started_for_the_project() {
+        use std::cell::RefCell;
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = host_that_joined(d.path());
+        let ended = RefCell::new(Vec::new());
+        let end = |room: &str, id: &str| {
+            ended.borrow_mut().push((room.to_string(), id.to_string()));
+            match id {
+                "a2" => Err("still running".to_string()),
+                _ => Ok(()),
+            }
+        };
+        let home = |agents: serde_json::Value| {
+            let home = tempfile::tempdir().unwrap();
+            crate::node_local::stand_in_listing(home.path(), agents);
+            home
+        };
+        let a = |id: &str, name: &str, project: &str| serde_json::json!({"id": id, "name": name, "life": "running", "project": project});
+        let all = serde_json::json!([a("a1", "scout", ROOM), a("b1", "own", "mine")]);
+        // None was ever started for it here, so the node isn't asked.
+        g.end_own_agents(home(all.clone()).path(), &end).unwrap();
+        assert!(ended.borrow().is_empty());
+        g.with(ROOM, |r| r.j.folder = Some("/tmp/x".into()))
+            .unwrap();
+        g.end_own_agents(home(all).path(), &end).unwrap();
+        assert_eq!(ended.take(), [(ROOM.to_string(), "a1".to_string())]);
+        // One that doesn't end says so by name, and its person stays in the project.
+        let stuck = serde_json::json!([a("a2", "probe", ROOM)]);
+        let e = g.end_own_agents(home(stuck).path(), &end).unwrap_err();
+        assert_eq!(e, "probe didn't stop, so you haven't left: still running");
+        assert_eq!(g.view().unwrap().room, ROOM);
+    }
+
+    #[test]
     fn a_host_may_join_but_only_one_project_at_a_time() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("projects.json"), "[]").unwrap();
@@ -8971,10 +9039,10 @@ pub(crate) mod tests {
         let folder = g.work_in(&home, "").unwrap();
         assert_eq!(Path::new(&folder), made);
         assert!(made.is_dir());
-        // Kept for the next agent. Tried again while nothing is in it, it is the same folder; a
-        // new one after that is another.
+        // Kept for the next agent. Tried again when none started, it is the same folder; a new one
+        // after one did is another, though nothing is in it yet.
         assert_eq!(g.work_in(&home, "").unwrap(), folder);
-        std::fs::write(made.join("notes.md"), "work").unwrap();
+        g.worked_in();
         assert_eq!(g.view(Instant::now()).folder, Some(folder.clone()));
         let saved: Joined = serde_json::from_slice(&std::fs::read(&g.path).unwrap()).unwrap();
         assert_eq!(saved.folder, Some(folder.clone()));

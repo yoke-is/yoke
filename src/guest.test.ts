@@ -1129,6 +1129,13 @@ describe("a guest the host shut out leaves on their own", () => {
   afterEach(() => void vi.stubGlobal("location", realLocation));
   const flush = () => new Promise((r) => setTimeout(r, 0));
 
+  it("says that the agents they started for it here were stopped", async () => {
+    const { shutOutNote } = await import("./guest");
+    const gone = { removed: true, revoked: true, host: { name: "DROdio" } };
+    expect(shutOutNote(view(gone) as never, "Hooli")).toBe("DROdio removed you from Hooli.");
+    expect(shutOutNote(view({ ...gone, folder: "/Users/me/Projects/Hooli" }) as never, "Hooli")).toBe("DROdio removed you from Hooli. The agents you started for it on this Mac were stopped.");
+  });
+
   it("leaves a project the host removed them from, and says who removed them from what", async () => {
     // A Mac that also hosts stays open, so the project leaves its sidebar in place.
     app.state.role = "host";
