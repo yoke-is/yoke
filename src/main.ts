@@ -13,19 +13,21 @@ import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner,
 import { waitingRoom } from "./components/waitingRoom";
 import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
+import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
-import { agentsPanel } from "./components/agentsPanel";
+import { agentsPanel, agentsPanelOpener } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
-import { chatView, dropScrollers, tickClocks } from "./components/chatView";
+import { chatView, dropScrollers, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
+import { threadsListed } from "./threadOpen";
 import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
@@ -65,10 +67,11 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
+import { copyLogsModal } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
 import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
-import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
+import { agentsPanelCollapsed, loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
@@ -232,22 +235,22 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
       state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
-      state.loaded && !browserGuest ? button("Host setup", () => void startSetup(), "link") : null,
+      state.loaded && !browserGuest ? button("Set up this Mac", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
   else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
     const deploy = state.view === "deploy";
-    main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Deploy" : "Shipped"), h("p", { class: "note" }, deploy
-      ? "Deploy settings for this project are on the host’s Mac."
-      : "Shipped products for this project are listed on the host’s Mac."));
+    main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Ship" : "Use"), h("p", { class: "note" }, deploy
+      ? "Deploy settings for this project are on the owner’s Mac."
+      : "Shipped products for this project are listed on the owner’s Mac."));
   }
   else if (waiting && state.view === "board") main = h("main", { class: "board waiting-room" }, waiting);
   else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
-  else markNarrowChat(main = chatView(p));
+  else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : chatView(p));
   if (!stays) withBuildBar(main, p);
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
   if (!stays && p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {
@@ -270,8 +273,12 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (p) keepAgentPanelFor(p.id);
   // A conversation with the Yoke team belongs to no project, so it shows with none on screen too.
   const side = state.mode.kind !== "view" ? null : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
+  // A narrow guest window opens and closes its Agents pane from the bar already, so it has no fold.
+  const compact = state.role === "guest" && compactWidth?.matches === true;
+  // Folded away, the panel the chat would show gives its place to a button in the bar.
+  const folded = !side && !!p && main.classList.contains("chat") && !compact && agentsPanelCollapsed();
   const parts = new Map<string, HTMLElement>();
-  const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") ? agentsPanel(p) : null);
+  const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") && !folded ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   const thread = p && main.classList.contains("chat") ? threadPanel(p, side ? `${side.dataset.panel}|${side.getAttribute("aria-label")}` : "") : null;
   if (p && guest && state.mode.kind === "view") {
@@ -289,7 +296,6 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
-  const compact = state.role === "guest" && compactWidth?.matches === true;
   const route = compact ? JSON.stringify([state.selected, state.view, state.mode.kind]) : null;
   // History and keyboard navigation also reveal the new destination. Poll redraws keep the pane.
   if (guestPane === "projects" && guestRoute !== route) guestPane = null;
@@ -300,7 +306,10 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     go();
     focusGuestPane("projects");
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
-  const bar = compact ? toolbar() : settled(parts, "toolbar", came, toolbar());
+  // The fold's button is part of the bar before it is compared with the last draw's.
+  const freshBar = toolbar();
+  if (folded && p) (freshBar.querySelector(".bar-end") ?? freshBar).append(agentsPanelOpener(p));
+  const bar = compact ? freshBar : settled(parts, "toolbar", came, freshBar);
   if (compact) {
     const agents = side ? null : panel;
     // The log opens from the Agents pane, which comes back when it closes.
@@ -336,7 +345,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const dialog = dialogOverlay(state.mode.kind === "settings");
   const afterDialog = [
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
-    reportModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
+    reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
@@ -415,6 +424,7 @@ function startHosting(loaded: Promise<unknown>) {
 }
 
 async function boot() {
+  startTheme(browserGuest ? undefined : (theme) => void call("set_theme", { theme }).catch((e) => console.warn("couldn't set the window's theme", e)));
   const m = await call<{ mode: "host" | "guest" | "fresh"; room: GuestView | null }>("app_mode");
   // A guest whose room couldn't be opened chooses again.
   state.role = m.mode === "guest" ? "fresh" : m.mode;
