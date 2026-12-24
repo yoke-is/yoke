@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const win = vi.hoisted(() => ({ at: { x: 200, y: 100 }, moved: null as null | (() => void) }));
+const win = vi.hoisted(() => ({ at: { x: 200, y: 100 }, moved: null as null | (() => void), lost: false }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    innerPosition: async () => { const { x, y } = win.at; return { toLogical: (s: number) => ({ x: x / s, y: y / s }) }; },
+    innerPosition: async () => { if (win.lost) throw new Error("no answer"); const { x, y } = win.at; return { toLogical: (s: number) => ({ x: x / s, y: y / s }) }; },
     scaleFactor: async () => 2,
     onMoved: async (fn: () => void) => { win.moved = fn; return () => {}; },
   }),
@@ -33,6 +33,7 @@ beforeEach(() => {
   recording = true;
   win.at = { x: 200, y: 100 };
   win.moved = null;
+  win.lost = false;
   call.mockClear();
 });
 afterEach(async () => {
@@ -99,4 +100,18 @@ it("stays around the same part of the screen when the window moves, hidden while
   expect(outline()!.hidden, "still moving").toBe(true);
   await vi.advanceTimersByTimeAsync(60);
   expect(outline()!.hidden).toBe(false);
+});
+
+it("comes back once the window's place can be read again, and not before", async () => {
+  await record();
+  await settled();
+  win.at = { x: 260, y: 80 };
+  win.lost = true;
+  win.moved!();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(outline()!.hidden, "its old place may be inside the area").toBe(true);
+  win.lost = false;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(outline()!.hidden).toBe(false);
+  expect(at().slice(0, 2)).toEqual(["7px", "37px"]);
 });

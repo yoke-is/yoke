@@ -9,6 +9,9 @@ import type { Area } from "./cameraBubbleLogic";
 
 type Point = { x: number; y: number };
 
+/** How soon to ask again where the window is, when macOS didn't say. */
+const RETRY_MS = 500;
+
 /** Where the page's top left is on the screen, in points; null when it can't be read. */
 async function pageAt(): Promise<Point | null> {
   try {
@@ -67,7 +70,12 @@ export function recordingCamera(area: Area, outline: RecordingOutline): Recordin
       const find = async () => {
         const mine = ++asked;
         const now = await pageAt();
-        if (!now || closed || mine !== asked) return;
+        if (closed || mine !== asked) return;
+        if (!now) {
+          // The outline stays hidden until its place is known, so ask again.
+          setTimeout(() => { if (!closed && mine === asked) void find(); }, RETRY_MS);
+          return;
+        }
         at = { ...area, left: area.left + from.x - now.x, top: area.top + from.y - now.y };
         bubble?.place(at);
         outline.place(at);
