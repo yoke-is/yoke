@@ -892,6 +892,8 @@ export const SCENES = {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
       await settled(page, '.drawer .task-layers:has(.risk-pill)');
+      // Back up to the title, which settling on the tall part below it can scroll away.
+      await settled(page, '.drawer .drawer-head');
       return { selector: '.window', pad: 0 };
     },
   },

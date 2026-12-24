@@ -67,6 +67,21 @@ async function checkLayers(drawer, width) {
     sizes: { title: 22, description: 14.5, discussion: 13, properties: 12.5 },
     beside: width === 1440, above: width === 760, tinted: true, ruled: '1px', quieter: true, cut: [],
   }, `the task's parts read apart at ${width}px`);
+  // At every width the panel can be dragged to, a person's row keeps room for a name.
+  const rooms = await drawer.evaluate(el => {
+    const before = el.style.width;
+    const found = {};
+    for (const wide of [320, 440, 500, 560, 600, 639, 640, 720]) {
+      el.style.width = `${wide}px`;
+      const row = el.querySelector('.assignee-label .arci-row-value') ?? el.querySelectorAll('.arci-row-value')[1];
+      if (el.getBoundingClientRect().width === wide) found[wide] = row.getBoundingClientRect().width;
+    }
+    el.style.width = before;
+    return found;
+  });
+  assert.ok(Object.keys(rooms).length >= 4, `measured ${JSON.stringify(rooms)}`);
+  for (const [wide, room] of Object.entries(rooms)) assert.ok(room >= 80, `a ${wide}px panel leaves ${room}px for a name`);
+  console.log('room for a name by panel width:', JSON.stringify(rooms));
 }
 
 async function checkNarrowTaskHeader(browser) {

@@ -459,10 +459,10 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer button.card-files-add { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12.5px; }
 
 /* The task panel's layers: what it says and what was said about it, beside its quiet properties.
-   A narrow panel puts the properties above, people beside details while both fit. */
+   A narrow panel puts the properties above, people beside details once each has room for names. */
 .board-view .drawer .task-layers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px 28px; align-items: start; }
 .board-view .drawer .task-properties {
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 28px; min-width: 0; padding: 12px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 228px), 1fr)); gap: 16px 28px; min-width: 0; padding: 12px;
   border-radius: 8px; background: var(--side); font-size: 12.5px;
 }
 .board-view .drawer .task-properties :is(.task-section, .task-assignee, dl) { margin: 0; }
@@ -474,6 +474,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .task-properties :is(.assignee-row, .start-now) { min-width: 0; }
 .board-view .drawer .task-properties .start-why { display: block; margin-top: 4px; }
 .board-view .drawer .task-properties .task-person-input::placeholder { color: var(--b-faint); opacity: 1; }
+.board-view .drawer .task-properties .term-help:hover { background: var(--side-sel); }
 .board-view .drawer .task-main { min-width: 0; }
 .board-view .drawer .task-main > :first-child { margin-top: 0; }
 /* The description is the panel's body text, so it needs no visible heading; screen readers keep it. */
@@ -485,12 +486,9 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .card-discussion { padding-top: 20px; border-top: 1px solid var(--b-rule); }
 .board-view .drawer .card-discussion > h3 { color: var(--ink); }
 .board-view .drawer .discussion-line .text { color: var(--b-muted); }
-@container task-drawer (min-width: 440px) {
-  .board-view .drawer .task-properties { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 @container task-drawer (min-width: 640px) {
   .board-view .drawer .task-layers { grid-template-columns: minmax(0, 1fr) 252px; }
-  .board-view .drawer .task-properties { grid-column: 2; grid-row: 1; grid-template-columns: minmax(0, 1fr); }
+  .board-view .drawer .task-properties { grid-column: 2; grid-row: 1; }
   .board-view .drawer .task-main { grid-column: 1; grid-row: 1; }
 }
 /* Beside the properties, an epic's four status columns go two by two, so its tasks' pills fit. */
