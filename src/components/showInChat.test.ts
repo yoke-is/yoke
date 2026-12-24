@@ -8,11 +8,12 @@ vi.mock("../board", () => ({ openBead: vi.fn() }));
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
 describe("showing a message from a card", () => {
-  it("switches to the chat and brings that message into view, highlighted for a moment, once", async () => {
+  it("switches to the chat and brings that message into view, its thread open for a reply, highlighted for a moment, once", async () => {
     vi.useFakeTimers();
     try {
       const { chat } = await import("../chat");
       const { chatView, showInChat, SHOWN_MS, JUMP_MS } = await import("./chatView");
+      const { openThread } = await import("../threadOpen");
       app.state.projects = [p];
       chat.threads.set("p", [
         { type: "sent", id: "m1", at: 1, text: "is yoke-1 done?", to: "p", label: "AD" },
@@ -36,20 +37,20 @@ describe("showing a message from a card", () => {
       for (let i = 0; i < 5; i++) await Promise.resolve();
       const el = draw();
       await Promise.resolve();
-      expect(seen).toEqual(["m1#0"]);
-      const reply = el.querySelector<HTMLElement>('[data-msg="m1#0"]')!;
-      expect(reply.textContent).toContain("yoke-1 shipped.");
-      expect(reply.classList).toContain("shown");
-      expect(el.querySelector('[data-msg="m1"]')?.textContent).toContain("is yoke-1 done?");
+      expect(seen).toEqual(["m1"]);
+      expect(openThread("p")).toMatchObject({ root: "m1", show: "m1#0" });
+      const asked = el.querySelector<HTMLElement>('[data-msg="m1"]')!;
+      expect(asked.textContent).toContain("is yoke-1 done?");
+      expect(asked.classList).toContain("shown");
 
       // A redraw while it's highlighted (a reply arriving) keeps the highlight, and the place: no second jump.
       vi.advanceTimersByTime(SHOWN_MS / 2);
       const again = draw();
       await Promise.resolve();
-      expect(seen).toEqual(["m1#0"]);
-      expect(again.querySelector('[data-msg="m1#0"]')!.classList).toContain("shown");
+      expect(seen).toEqual(["m1"]);
+      expect(again.querySelector('[data-msg="m1"]')!.classList).toContain("shown");
       vi.advanceTimersByTime(SHOWN_MS / 2);
-      expect(again.querySelector('[data-msg="m1#0"]')!.classList).not.toContain("shown");
+      expect(again.querySelector('[data-msg="m1"]')!.classList).not.toContain("shown");
       expect(draw().querySelector(".shown")).toBeNull();
 
       // Showing a message again while it's lit: the first one's timer doesn't put the new highlight out early.
