@@ -48,7 +48,7 @@ pub struct Scope {
     /// ([`crate::room::is_admitted_owner`]): what a merge for them takes depends on it.
     pub owner: bool,
     /// The agents' Mac has the file `keep_busy::PULL_LINE` runs, so the preamble names it instead
-    /// of spelling out the 6.5 KB command in it.
+    /// of spelling out the 7 KB command in it.
     pub next_task_script: bool,
 }
 
@@ -578,16 +578,16 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// so other agents' writes here stay): a claim left in conflict would stop every later sync on
 /// this Mac. Named someone else, it syncs and takes the next task. Named nobody, it starts over
 /// once from the pull, as the other Mac's change may have taken the task out of the work order;
-/// a second conflict, or one more than 4 minutes in, leaves nothing claimed and exits 2. The
-/// revert is an SQL call because `dolt revert` refuses where Dolt has no user name set, and bd
-/// doesn't need one.
+/// a second conflict, or one more than 4 minutes in, leaves nothing claimed and exits 2. A claim
+/// in conflict that can't be undone is named, not queued. The revert is an SQL call because
+/// `dolt revert` refuses where Dolt has no user name set, and bd doesn't need one.
 /// Anything else (no `dolt`, no answer from the remote, no such task there, a push refused with
 /// no conflict) queues the task and says the claim isn't sent yet.
 /// Pushing before queuing means a command cut off between the two leaves a task claimed with no
 /// ticket until someone releases it; queuing first left two cooks on one task, which nothing
 /// noticed.
 /// Each sync gets 150 seconds (`YOKE_SYNC_S`): on a large tracker one takes 5 to 90. The preamble
-/// tells agents to give the command 10 minutes, which covers the room checks and both syncs.
+/// tells agents to give the command 10 minutes, which covers the room checks and both syncs; starting over takes longer only on a slow tracker.
 /// The limit comes from a watchdog in the shell itself: stock macOS has no `timeout`, and a
 /// tool that execs `bd` would skip a shell function standing in for it. The watchdog polls, so
 /// no sleep outlives the sync. A sync cut off takes its children (git) with it: they are listed
@@ -604,7 +604,7 @@ pub fn pull_next() -> String {
     let order = pull_order();
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; {CLAIM_AS}\
-w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
+began=$(date +%s); w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
 while ! said=$({ROOM_OK}); do \
 case $said in 'No room:'*) ;; *) printf '%s\\n' \"$said\" 'No task was claimed: the room check did not pass.'; exit 0;; esac; \
 if [ $n -ge 3 ]; then printf '%s\\n' \"$said\" \"No task was claimed: no room in 3 checks, ${{w}} s apart.\"; exit 0; fi; \
@@ -625,9 +625,9 @@ db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/d
 owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n '2s/^/=/p' | tr -d '\"'); \
 [ -n \"$owner\" ] && [ \"$owner\" != \"=$as\" ] || return 1; owner=${{owner#=}}; [ -n \"$owner$stuck\" ] || return 1; \
 c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
-[ -n \"$c\" ] && (cd \"$db\" && dolt sql -q \"CALL DOLT_REVERT('$c')\" >/dev/null 2>&1) && undone=1; \
-[ -n \"$owner\" ] || return 1; [ -n \"$undone\" ] && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
-began=$(date +%s); again=''; while :; do \
+undone=no; for n in 1 2; do [ -n \"$c\" ] || break; (cd \"$db\" && dolt sql -q \"CALL DOLT_REVERT('$c')\" >/dev/null 2>&1) && undone=yes && break; sleep 2; done; \
+[ -n \"$owner\" ] || return 1; [ $undone = yes ] && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
+again=''; while :; do \
 if ! sync_or_why pull; then \
 if ! o=$(limited bd dolt remote list 2>/dev/null) || printf '%s\\n' \"$o\" | grep -q '^origin '; then \
 printf 'No task was claimed: could not pull the tracker (%s), so a task another Mac has could look free here. Run this again later; if it still fails, tell the lead.\\n' \"$why\" >&2; exit 2; fi; fi; \
@@ -641,8 +641,9 @@ printf '%s\\n' \"$out\" >&2; exit 2; fi; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
 if ! sync_or_why push; then \
 if gave_up \"$id\"; then echo \"$id went to $owner first, so this takes the next task.\" >&2; [ -n \"$synced\" ] || echo \"This Mac's copy of the tracker may still name $as on $id. Leave it: $owner holds it on the shared tracker.\" >&2; continue; fi; \
+if [ \"$undone\" = no ]; then echo \"No ticket was queued: $id is still claimed by $as here, but the claim could be neither sent nor undone, so this Mac's copy of the tracker may not sync. Tell the lead.\" >&2; exit 2; fi; \
 if [ -n \"$undone\" ]; then \
-if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: $id changed on another Mac while this claimed it, so the claim was undone. Run this again.\" >&2; exit 2; fi; \
+if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: the claim on $id could not be sent, so it was undone. Run this again.\" >&2; exit 2; fi; \
 again=1; continue 2; fi; \
 printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
 if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
@@ -2870,7 +2871,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     /// The same with stand-ins, so it runs without bd and Dolt: the shared tracker answers `row`
     /// for the task's owner. A push is refused, and the pull after it conflicts, while this Mac
     /// has a claim made before `conflicts` undos; `offline` refuses pushes alone. `clock` is what
-    /// each reading of the time adds, in seconds.
+    /// each reading of the time adds, in seconds. At 99 `conflicts` the undo itself fails.
     fn refused(row: &str, conflicts: u32, offline: bool, clock: u32) -> (i32, String) {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("embeddeddolt/x")).unwrap();
@@ -2891,7 +2892,7 @@ more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOM
 fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
 bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{READY}';; 'where '*) echo \"$HOME\";; \
 'dolt pull '*) fits;; 'dolt push '*) fits && {can_push};; *--claim) : > \"$HOME/claim\";; esac; }}; \
-dolt() {{ case \"$*\" in *CALL*) more;; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
+dolt() {{ case \"$*\" in *CALL*) [ {conflicts} != 99 ] && more;; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
 kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             can_push = !offline
         );
@@ -2927,9 +2928,24 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             assert!(out.contains("Claimed x-1"), "{row}: {out}");
             assert!(out.contains(unsent), "{row}: {out}");
         }
+        // No such task there, so nothing says the claim lost: it isn't undone.
+        let (code, out) = refused("", 9, false, 0);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(out.contains(unsent), "{out}");
         let (_, out) = refused("wren\\n", 1, false, 0);
         assert!(out.contains("x-1 went to wren first"), "{out}");
         assert!(out.contains("Claimed x-2"), "{out}");
+    }
+
+    /// A claim in conflict that can't be undone gets no ticket, and no word that it will be sent.
+    #[test]
+    fn a_conflicting_claim_that_cant_be_undone_is_said_not_queued() {
+        let (code, out) = refused("\\n", 99, false, 0);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("x-1 is still claimed by nova here"), "{out}");
+        assert!(!out.contains("<ticket>"), "{out}");
+        assert!(!out.contains("next tracker sync"), "{out}");
     }
 
     /// Claiming again has an end: at a second conflict, or when too little of the 10 minutes
@@ -2939,7 +2955,10 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         for (conflicts, clock) in [(9, 0), (1, 241)] {
             let (code, out) = refused("\\n", conflicts, false, clock);
             assert_eq!(code, 2, "{out}");
-            assert!(out.contains("No task was claimed: x-1 changed"), "{out}");
+            assert!(
+                out.contains("No task was claimed: the claim on x-1 could not be sent"),
+                "{out}"
+            );
             assert!(!out.contains("<ticket>"), "{out}");
         }
     }
@@ -3317,7 +3336,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;
         // Measured with the next-task script in place. Until Yoke has written it to a Mac,
-        // tickets there are about 6.5 KB longer.
+        // tickets there are about 7 KB longer.
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
         let mut s = scope("P");
         let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
