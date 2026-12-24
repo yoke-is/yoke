@@ -219,6 +219,7 @@ fn documents() -> Vec<(&'static str, Value, Value, Value)> {
 fn unnamed() -> Vec<String> {
     vec![
         format!("data/reply-reviews/{}.json", "a".repeat(64)),
+        format!("data/reply-reviews/{}.json.7.1.tmp", "a".repeat(64)),
         "data/thumbnails/p-1/100.png".into(),
         "data/thumbnails/p-1.shop/100.png".into(),
         format!("data/sketches/Sketch-{S1}.png"),
@@ -245,6 +246,8 @@ fn left() -> Vec<String> {
     vec![
         format!("data/reply-reviews/{}.json", "b".repeat(64)),
         format!("data/reply-reviews/{}.json", "c".repeat(64)),
+        format!("data/reply-reviews/{}.json.7.1.tmp", "b".repeat(64)),
+        "data/reply-reviews/.DS_Store".into(),
         "data/thumbnails/p-2/100.png".into(),
         "data/thumbnails/p-10/100.png".into(),
         format!("data/sketches/Sketch-{S2}.png"),
@@ -306,6 +309,11 @@ fn a_mac(dir: &Path) -> Vec<Source> {
     ] {
         let path = format!("data/reply-reviews/{}.json", name.repeat(64));
         put(dir, &path, review.to_string());
+    }
+    // A write of one that was stopped partway.
+    for (name, project) in [("a", "p-1"), ("b", "p-2")] {
+        let path = format!("data/reply-reviews/{}.json.7.1.tmp", name.repeat(64));
+        put(dir, &path, format!("{{\"project\": \"{project}\", \"verd"));
     }
     put(
         dir,

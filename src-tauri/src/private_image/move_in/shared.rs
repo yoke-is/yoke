@@ -314,6 +314,13 @@ pub(super) fn sources(
 
     for name in names(roots.app, "reply-reviews")? {
         let path = format!("reply-reviews/{name}");
+        if !name.ends_with(".json") {
+            // What a stopped write or Finder left beside them.
+            if mentions(&read(&roots.app.join(&path))?, project) {
+                app.push(path);
+            }
+            continue;
+        }
         let review = document(roots.app, &path)?;
         if ids.project(&review["project"]) {
             ids.replies

@@ -695,7 +695,13 @@ impl Control {
             }
             return Vec::new();
         }
-        self.note = None;
+        // An ask's id doesn't say whose it is once it is answered.
+        self.note = match &op {
+            Ok(Op::Answer { ask, .. }) => (self.rec.announced.iter())
+                .find(|(id, _)| id == ask)
+                .map(|(_, project)| serde_json::json!({ "project": project })),
+            _ => None,
+        };
         let (ack, mut out) = match op {
             _ if unknown => (
                 Ack::Refused {
@@ -826,8 +832,6 @@ impl Control {
                 let Some(a) = self.asks.iter().find(|a| a.id == ask).cloned() else {
                     return (Ack::AlreadyHandled, Vec::new());
                 };
-                // The ask's id doesn't say whose it is once it is answered.
-                self.note = Some(serde_json::json!({ "project": a.project }));
                 match a.kind {
                     Kind::Prompt => {
                         if a.multi_select {
@@ -4285,6 +4289,9 @@ mod tests {
         }
         let out = again.tick(&h);
         assert_eq!(acks(&again, &out)[0]["status"], "refused");
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["project"], "P");
         assert_eq!(again.rec.last_seq, 1);
         assert!(h.calls().is_empty());
     }
