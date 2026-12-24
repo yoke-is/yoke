@@ -315,8 +315,14 @@ pub(super) fn sources(
     for name in names(roots.app, "reply-reviews")? {
         let path = format!("reply-reviews/{name}");
         if !name.ends_with(".json") {
-            // What a stopped write or Finder left beside them.
-            if mentions(&read(&roots.app.join(&path))?, project) {
+            // What a stopped write or Finder left beside them. A write can stop before the project's id,
+            // but is named after its review, which is listed before it.
+            let review = name
+                .split_once(".json.")
+                .map(|(id, _)| format!("reply-reviews/{id}.json"));
+            if review.is_some_and(|r| app.contains(&r))
+                || mentions(&read(&roots.app.join(&path))?, project)
+            {
                 app.push(path);
             }
             continue;

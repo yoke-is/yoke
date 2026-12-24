@@ -220,6 +220,7 @@ fn unnamed() -> Vec<String> {
     vec![
         format!("data/reply-reviews/{}.json", "a".repeat(64)),
         format!("data/reply-reviews/{}.json.7.1.tmp", "a".repeat(64)),
+        format!("data/reply-reviews/{}.json.7.1.tmp", "d".repeat(64)),
         "data/thumbnails/p-1/100.png".into(),
         "data/thumbnails/p-1.shop/100.png".into(),
         format!("data/sketches/Sketch-{S1}.png"),
@@ -310,10 +311,27 @@ fn a_mac(dir: &Path) -> Vec<Source> {
         let path = format!("data/reply-reviews/{}.json", name.repeat(64));
         put(dir, &path, review.to_string());
     }
-    // A write of one that was stopped partway.
-    for (name, project) in [("a", "p-1"), ("b", "p-2")] {
-        let path = format!("data/reply-reviews/{}.json.7.1.tmp", name.repeat(64));
-        put(dir, &path, format!("{{\"project\": \"{project}\", \"verd"));
+    // Writes of them that were stopped partway: one before it came to the project, one after.
+    for (name, bytes) in [
+        (
+            "a.json.7.1",
+            r#"{"id": "r", "at": 1, "verdict": {"reason": "one's wor"#,
+        ),
+        (
+            "b.json.7.1",
+            r#"{"id": "r", "at": 1, "verdict": {"reason": "two's wor"#,
+        ),
+        (
+            "d.json.7.1",
+            r#"{"id": "r", "at": 1, "verdict": null, "project": "p-1", "earl"#,
+        ),
+    ] {
+        let (name, rest) = name.split_at(1);
+        put(
+            dir,
+            &format!("data/reply-reviews/{}{rest}.tmp", name.repeat(64)),
+            bytes,
+        );
     }
     put(
         dir,
