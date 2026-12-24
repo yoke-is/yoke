@@ -50,6 +50,10 @@ struct Output {
     /// The tag of each agent it had when the node began to follow it, and how long the agent's
     /// output was: that much never goes.
     before: BTreeMap<String, (Option<String>, u64)>,
+    /// Set while the app can't say which project the room is: nothing goes, but `project` and
+    /// `before` are kept, so output goes on from its place once the app names the project again.
+    #[serde(default)]
+    held: bool,
 }
 
 impl Follow {
@@ -73,7 +77,8 @@ impl Follow {
     /// had. One not followed until now goes on after the last event kept of it, if it was followed
     /// before, so none is kept twice. `ids` holds the app's own id of the project each room is; one it doesn't name goes by
     /// its room id. `to` is the pairing now, and `agents` every agent the node has with how long
-    /// its output is.
+    /// its output is. A room `ids` named before and doesn't now is held: it keeps its project and
+    /// place, and nothing goes there until it is named again.
     pub fn set(
         &mut self,
         dir: &Path,
@@ -88,18 +93,25 @@ impl Follow {
         let output = projects
             .iter()
             .map(|room| {
-                let project = ids.get(room).unwrap_or(room);
-                // Followed already, in this pairing, for the same project: its place is kept.
+                let named = ids.get(room);
+                let project = named.unwrap_or(room);
+                // Followed already, in this pairing, and not for another project: its place is
+                // kept.
                 let same = (self.output.get(room))
-                    .filter(|o| self.to == to && o.project == *project)
-                    .filter(|_| self.projects.contains_key(room));
+                    .filter(|o| self.to == to && named.is_none_or(|id| o.project == *id))
+                    .filter(|_| self.projects.contains_key(room))
+                    .map(|o| Output {
+                        held: o.project != *project,
+                        ..o.clone()
+                    });
                 let begun = || Output {
                     project: project.clone(),
                     before: (agents.iter().filter(|(a, _)| a.project == *project))
                         .map(|(a, len)| (a.id.clone(), (a.tag.clone(), *len)))
                         .collect(),
+                    held: false,
                 };
-                (room.clone(), same.cloned().unwrap_or_else(begun))
+                (room.clone(), same.unwrap_or_else(begun))
             })
             .collect();
         let mut dropped = self.dropped.clone();
@@ -126,10 +138,10 @@ impl Follow {
         Ok(())
     }
 
-    /// The followed room that is `project`, as the app names it.
+    /// The followed room that is `project`, as the app names it; none while it is held.
     pub fn room(&self, project: &str) -> Option<&str> {
         (self.output.iter())
-            .find(|(room, o)| o.project == project && self.projects.contains_key(*room))
+            .find(|(room, o)| o.project == project && !o.held && self.projects.contains_key(*room))
             .map(|(room, _)| room.as_str())
     }
 

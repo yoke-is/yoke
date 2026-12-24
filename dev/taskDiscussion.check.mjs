@@ -16,7 +16,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?filed&update=none`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
   const drawer = page.locator(".drawer");
   const section = drawer.locator(".card-discussion");
@@ -42,14 +42,14 @@ try {
   await section.scrollIntoViewIfNeeded();
   await drawer.screenshot({ path: `${out}/task-discussion-posted${tag}.png` });
 
-  await page.getByText("Chat", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label="Discuss"]').click();
   const sentMsg = page.locator(".msg.me").filter({ hasText: "mock data ready" }).last();
   await sentMsg.waitFor();
   assert.match(await sentMsg.textContent(), /re: task-7k2\.7/);
   await sentMsg.screenshot({ path: `${out}/task-discussion-chat${tag}.png` });
 
   // An epic's panel looks the same.
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.locator('button.epic[data-epic="yoke-7k2"]').click();
   await drawer.locator(".card-discussion.epic-discussion").waitFor();
   await drawer.locator(".card-discussion").scrollIntoViewIfNeeded();
