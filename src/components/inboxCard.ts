@@ -19,6 +19,7 @@ import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logi
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
+import { dismissible } from "./dismiss";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
  *  `card` is set on a question asked inside another card's conversation: it opens that one. */
@@ -383,13 +384,7 @@ export function inboxCardOverlay(): HTMLElement | null {
   if (!shown) {
     const dialog = h("div", { class: "whats-new dialog hands inbox-card", role: "dialog", "aria-modal": "true", "aria-label": "What this needs from you" }, closeX(closeInboxCard), h("div", { class: "inbox-card-body" }), h("div", { class: "inbox-card-talk" }));
     shown = h("div", { class: "whats-new-scrim" }, dialog);
-    shown.addEventListener("click", (e) => e.target === shown && closeInboxCard());
-    // Handled here, so the window's Escape doesn't also leave the Inbox.
-    shown.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      closeInboxCard();
-    });
+    dismissible(shown, { close: closeInboxCard });
     const el = shown;
     requestAnimationFrame(() => el.isConnected && el.querySelector<HTMLButtonElement>(".inbox-card-actions button, button")?.focus({ preventScroll: true }));
   }

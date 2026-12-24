@@ -7,6 +7,7 @@ import { button, h } from "../dom";
 import { isRemoteAgent } from "../logic";
 import { type Allocation, type CapacityAnswer, type Shares, badgeText, moveDivider, nextCapacity, parseShare, placeLabels, setShare, shareText, sharesFor } from "../allocationLogic";
 import { closeX } from "./closeX";
+import { dismissible } from "./dismiss";
 import { ownProjects } from "../role";
 
 const KEY = "yoke.allocation";
@@ -107,18 +108,6 @@ export function closeAllocation() {
 // Which labels fit depends on the dialog's width, which follows the window's.
 window.addEventListener("resize", () => open && render(SOON));
 
-document.addEventListener(
-  "keydown",
-  (e) => {
-    // Escape in a share being typed cancels the typing, not the dialog.
-    if (e.key === "Escape" && open && !editing) {
-      e.preventDefault();
-      closeAllocation();
-    }
-  },
-  true,
-);
-
 export function allocationOverlay(): HTMLElement | null {
   if (!open || projects().length < 2) {
     shown = null;
@@ -135,7 +124,8 @@ export function allocationOverlay(): HTMLElement | null {
       body,
     );
     const scrim = h("div", { class: "whats-new-scrim" }, dialog);
-    scrim.addEventListener("click", (e) => e.target === scrim && closeAllocation());
+    // A share being typed is saved as its field is left, and Escape cancels the typing, not the dialog.
+    dismissible(scrim, { close: closeAllocation, unsaved: () => false, keepsEscape: () => !!editing });
     shown = { scrim, body };
   }
   // An edit whose project is gone is dropped.
@@ -150,7 +140,7 @@ const CHAR_PX = 6.6;
 const SMALL_PX = 5.8;
 const PAD_PX = 8;
 // The dialog's width and side padding, as styles.css sets them for .dialog.alloc and .whats-new.
-const barPx = () => Math.max(120, Math.min(640, window.innerWidth - 48) - 44);
+const barPx = () => Math.max(120, Math.min(680, window.innerWidth - 40) - 44);
 
 function draw(body: HTMLElement) {
   const list = projects();

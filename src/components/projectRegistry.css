@@ -1,11 +1,11 @@
 .project-registry {
-  margin: auto; width: min(460px, calc(100vw - 28px)); box-sizing: border-box;
-  max-height: calc(100dvh - 32px); overflow: auto; padding: 22px;
-  border: 1px solid var(--line); border-radius: 10px; color: var(--ink);
+  margin: auto; width: min(var(--dialog-small), calc(100vw - 40px)); box-sizing: border-box;
+  max-height: var(--dialog-height); overflow: auto; padding: 22px;
+  border: 1px solid var(--line); border-radius: var(--dialog-radius); color: var(--ink);
   background: var(--white); line-height: 1.45; overflow-wrap: anywhere;
-  box-shadow: 0 20px 80px #15140f30;
+  box-shadow: var(--dialog-shadow);
 }
-.project-registry::backdrop { background: #15140f45; }
+.project-registry::backdrop { background: var(--dialog-shade); }
 /* Not what is drawn over the dialog: an Ask window or a picture opens inside it (topLayer in modal.ts). */
 .project-registry h2:not(:where(.yk-pop *, .image-scrim *)) { font-size: 18px; margin: 0 32px 12px 0; }
 .project-registry p:not(:where(.yk-pop *, .image-scrim *)) { color: var(--muted); margin: 8px 0 12px; }

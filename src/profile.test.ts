@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("./app", () => app);
 
-const { escapeProfile, openProfile, ownPhoto, profileOverlay, resetProfile } = await import("./profile");
+const { openProfile, ownPhoto, profileOverlay, resetProfile } = await import("./profile");
 const { loadPerson, resetSignIn, shownName, signedInPerson, signOut } = await import("./signin");
 const { h, keepingFocus } = await import("./dom");
 const { stop } = await import("./stop");
@@ -51,6 +51,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const escape = () => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
 const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
 const field = () => dialog()!.querySelector<HTMLInputElement>("input:not([type=file])")!;
 const buttons = () => [...dialog()!.querySelectorAll("button")].map((b) => b.textContent).filter(Boolean);
@@ -320,7 +322,7 @@ describe("the dialog", () => {
     await loadPerson();
     expect(alerts()).toEqual(["You're signed out now. Close this, then log in again."]);
     expect(edits()).toEqual([]);
-    expect(escapeProfile()).toBe(true);
+    escape();
     openProfile();
     expect(dialog()).toBeNull();
   });
@@ -336,14 +338,31 @@ describe("the dialog", () => {
     expect(alerts()).toEqual(["You're signed out now. Close this, then log in again."]);
   });
 
-  it("closes on Cancel, the X and Escape without saving, but not while it is saving", async () => {
-    for (const leave of [() => press("Cancel"), () => dialog()!.querySelector<HTMLElement>(".dialog-x")!.click(), () => expect(escapeProfile()).toBe(true)]) {
+  it("asks before Escape or a click outside loses a typed name, also once a redraw has replaced the dialog", async () => {
+    for (const leave of [escape, () => document.querySelector<HTMLElement>(".whats-new-scrim")!.click()]) {
+      await open();
+      leave();
+      expect([asked(), dialog()]).toEqual([null, null]);
+      await open();
+      field().value = "Ada";
+      field().dispatchEvent(new Event("input", { bubbles: true }));
+      leave();
+      expect(asked()!.querySelector("h2")!.textContent).toBe("Discard your changes?");
+      app.render();
+      expect(field().value).toBe("Ada");
+      asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+      expect([dialog(), edits()]).toEqual([null, []]);
+    }
+  });
+
+  it("closes on Cancel and the X without saving, but not while it is saving", async () => {
+    for (const leave of [() => press("Cancel"), () => dialog()!.querySelector<HTMLElement>(".dialog-x")!.click()]) {
       await open();
       field().value = "Ada";
       leave();
       expect(dialog()).toBeNull();
     }
-    expect([edits(), escapeProfile()]).toEqual([[], false]);
+    expect(edits()).toEqual([]);
     await open();
     expect(field().value).toBe("Ana Lee");
     field().value = "Ada";
@@ -351,7 +370,9 @@ describe("the dialog", () => {
     instead.auth_set_name = () => new Promise((r) => (finish = r as typeof finish));
     await save();
     expect(buttons()).toEqual(["Upload photo", "Cancel", "Saving…"]);
-    expect(escapeProfile()).toBe(true);
+    escape();
+    document.querySelector<HTMLElement>(".whats-new-scrim")!.click();
+    expect(asked()).toBeNull();
     dialog()!.querySelector<HTMLElement>(".dialog-x")!.click();
     expect([dialog() === null, field().readOnly]).toEqual([false, true]);
     // Pressed again, it doesn't save twice, and opening it again keeps the one that is saving.

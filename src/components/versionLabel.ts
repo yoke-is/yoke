@@ -7,6 +7,7 @@ import { call, render } from "../app";
 import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
+import { dismissible } from "./dismiss";
 import { reviewAutonomyAfterUpdate } from "./autonomyReview";
 import { Check } from "lucide";
 import { icon } from "./icons";
@@ -134,14 +135,6 @@ export function upgradeNoticeOpen(): boolean {
   return !!updates.whatsNew || !!promptFor(updates.state, updates.dismissed);
 }
 
-/** Escape, from the app's one Escape handler (shortcuts.ts): an enlarged demo closes first,
- *  then the dialog. True when What's new was open. */
-export function escapeWhatsNew(): boolean {
-  if (!updates.whatsNew) return false;
-  if (!closeDemo()) closeWhatsNew();
-  return true;
-}
-
 function closeWhatsNew() {
   const shown = updates.whatsNew;
   if (!shown) return;
@@ -179,7 +172,7 @@ export function whatsNewModal(): HTMLElement | null {
       h("div", { class: "notes" }, ...releaseNotes(w.notes, w.version)),
     ),
   );
-  scrim.addEventListener("click", (e) => e.target === scrim && closeWhatsNew());
+  dismissible(scrim, { close: closeWhatsNew });
   built = { notes: w, el: scrim };
   return scrim;
 }

@@ -142,7 +142,7 @@ describe("composer attachments", () => {
       const escape = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       const close = () => dialog()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
       const cancel = () => dialog()!.querySelector<HTMLButtonElement>(".draw-foot .btn:not(.primary)")!.click();
-      for (const how of [cancel, close, escape]) {
+      for (const how of [cancel, close]) {
         // Nothing drawn: gone at once.
         icons()[2].click();
         await flush();
@@ -159,7 +159,23 @@ describe("composer attachments", () => {
         how();
         expect(dialog()).toBeNull();
       }
-      expect(destroy).toHaveBeenCalledTimes(6);
+      const outside = () => document.querySelector<HTMLElement>(".draw-scrim")!.click();
+      const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
+      for (const how of [escape, outside]) {
+        icons()[2].click();
+        await flush();
+        how();
+        expect(dialog()).toBeNull();
+        icons()[2].click();
+        await flush();
+        onChange({ text: "{}", empty: false });
+        how();
+        expect(asked()!.querySelector("h2")!.textContent).toBe("Throw this drawing away?");
+        expect(dialog()).not.toBeNull();
+        asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+        expect(dialog()).toBeNull();
+      }
+      expect(destroy).toHaveBeenCalledTimes(8);
       expect(calls("drawing_save")).toHaveLength(0);
       expect(at.messageFor("A", "This").message).toBe("This");
     });

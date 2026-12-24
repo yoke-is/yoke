@@ -1468,7 +1468,9 @@ describe("toolbar", () => {
     d.querySelector(".manual form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@grokRemove"));
     expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "grok", chat: "cht_1" });
+    document.body.append(d);
     esc();
+    d.remove();
     expect(dialogOverlay()).toBeNull();
     add.click();
     const again = dialogOverlay()!;

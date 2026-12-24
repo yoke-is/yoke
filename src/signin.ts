@@ -6,6 +6,7 @@ import { call, render, showNotice } from "./app";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
+import { dismissible } from "./components/dismiss";
 import { lostProjects, lostWith, readLost, type Lost } from "./components/lostProjects";
 import { agreement } from "./projectExportLogic";
 import { browserGuest } from "./platform";
@@ -216,7 +217,7 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
     a.agreed = agree.checked;
     render();
   });
-  return h(
+  return dismissible(h(
     "div",
     { class: "whats-new-scrim" },
     h(
@@ -249,7 +250,7 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
       a.error ? h("p", { class: "error", role: "alert" }, a.error) : null,
       h("div", { class: "actions" }, button("Cancel", close, "btn"), go, unpair),
     ),
-  );
+  ), { close });
 }
 
 /** What Sign out and Remove this Mac say about this Mac's pairing with Yoke's server. */
@@ -366,12 +367,19 @@ function title(what: string): string {
 export function signInOverlay(): HTMLElement | null {
   if (account) return accountDialog(account);
   if (!pending) return null;
+  const asked = pending;
   const frame = (...body: (Node | null)[]) =>
-    h(
+    dismissible(h(
       "div",
       { class: "whats-new-scrim" },
       h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign up or log in" }, closeX(cancel), h("h2", {}, title(pending!.what)), ...body),
-    );
+    ), {
+      close: cancel,
+      stillOpen: () => waiting && pending === asked,
+      // Coming back from the browser with a click on the window mustn't end the sign-in there.
+      unsaved: () => waiting,
+      question: () => ({ title: "Stop signing in?", detail: "The page open in your browser won't sign you in to Yoke.", yes: "Stop signing in" }),
+    });
   // Nothing to offer but closing: a Sign in button here couldn't work.
   if (available === false) return frame(h("p", { class: "help" }, UNAVAILABLE));
   // One browser page serves both: it signs in a known email and signs up a new one. The button says which it opens on.

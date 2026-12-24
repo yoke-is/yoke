@@ -4,6 +4,7 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { closeX } from "./closeX";
+import { dismissible } from "./dismiss";
 import "./projectRegistry.css";
 
 export function memoryStorage(p: Project, change: (apply: () => Promise<void>) => Promise<void>) {
@@ -40,6 +41,7 @@ export function memoryStorage(p: Project, change: (apply: () => Promise<void>) =
         void call("open_url", {url:"https://memory-stack.com/app#today"}).catch(() => { status.textContent = "Open memory-stack.com and choose Settings → API Keys."; });
       })), status);
     modal.addEventListener("close", () => {key.value=""; modal.remove();});
+    dismissible(modal, { close: () => modal.close() });
     document.body.append(modal);
     modal.showModal();
     if (!cloud) key.focus();

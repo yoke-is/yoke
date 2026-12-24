@@ -519,7 +519,6 @@ it("keeps what Hide sensitive data hides behind its ?, and Escape or a press els
   };
   expect(escape(), "the dialog doesn't see it").toBe(true);
   expect(shown()).toEqual([true, "false"]);
-  expect(escape(), "the next one is the dialog's").toBe(false);
   why.click();
   note.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
   expect(note.hidden, "a press on the note keeps it").toBe(false);
@@ -530,10 +529,13 @@ it("keeps what Hide sensitive data hides behind its ?, and Escape or a press els
   expect(shown(), "the ? closes it too").toEqual([true, "false"]);
   // Open when its dialog went: the next Escape is someone else's.
   why.click();
-  dialog.close();
+  dialog.remove();
   const after = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
   document.body.dispatchEvent(after);
   expect(after.defaultPrevented).toBe(false);
+  const next = open(item, service());
+  next.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(next.isConnected, "with the note shut, Escape is the dialog's").toBe(false);
 });
 
 it("changes Hide on a link already made, and says when a message's link had to be made again", async () => {

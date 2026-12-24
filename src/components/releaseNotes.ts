@@ -8,6 +8,8 @@ import { BUNDLED_CAPTURES, type Captures, type Step, captureFor, captureScene } 
 import { DEMO_MARK, notesParts, sectionKey } from "../whatsNewLogic";
 import { h } from "../dom";
 import { closeX } from "./closeX";
+import { dismissible } from "./dismiss";
+import { topModal } from "./modal";
 import { markdown } from "./markdownView";
 import { demo, sectionBanner } from "./whatsNewDemos";
 
@@ -83,7 +85,7 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement, ste
       h("figcaption", {}, ...[...words.childNodes].map((n) => n.cloneNode(true))),
     ),
   );
-  el.addEventListener("click", (e) => e.target === el && closeDemo());
+  dismissible(el, { close });
   dialog.append(el);
   const notes = dialog.querySelector(".whats-new");
   notes?.setAttribute("inert", "");
@@ -104,7 +106,7 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement, ste
 /** Tab goes round the enlarged demo's controls, also from the page's body (a click on the picture
  *  puts focus there); a dialog opened above it keeps its own Tab. */
 function keepTabIn(el: HTMLElement, e: KeyboardEvent) {
-  const top = [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
+  const top = topModal();
   if (!top || !el.contains(top)) return;
   const stops = [...el.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]")];
   const at = stops.indexOf(document.activeElement as HTMLElement);

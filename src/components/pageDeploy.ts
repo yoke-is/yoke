@@ -8,6 +8,7 @@ import { publishedPages } from "../pagePublicationLogic";
 import { connectionsRunning, connectionPauseReason, onStop } from "../stopSignal";
 import type { ChatEvent } from "../thread";
 import { packLine } from "./deployPackLogic";
+import { dismissible } from "./dismiss";
 import { readSite, type DeployEntry, type SiteState } from "./sitePreview";
 import type { PageAccess } from "./pagePreview";
 
@@ -84,7 +85,12 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
         if (!cancelled) status.textContent = deployed ? shareFailed : (error as Error)?.message || "The preview wasn't deployed. Try again.";
       } finally { busy = false; if (!cancelled) controls(); }
     }
-    dialog.addEventListener("cancel", e => { e.preventDefault(); finish(); });
+    dismissible(dialog, {
+      close: finish,
+      // Sharing under way, or a preview up whose link hasn't been shared yet.
+      unsaved: () => (busy && !reading) || !!deployed,
+      question: () => ({ title: "Close without sharing?", detail: "The preview's link won't be posted. Sharing later uploads the build again.", yes: "Close without sharing" }),
+    });
     document.body.append(dialog); dialog.showModal(); controls(); void load();
   });
 }

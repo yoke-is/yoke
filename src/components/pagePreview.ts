@@ -1,5 +1,6 @@
 import { messagePill } from "./messageReference";
 import { button, h } from "../dom";
+import { dismissible } from "./dismiss";
 import { hostOnlyPage, type PageMedia } from "../pageMediaLogic";
 import { onStop, connectionPauseReason } from "../stopSignal";
 import "./pagePreview.css";
@@ -80,7 +81,7 @@ class Viewer {
     this.viewer=h("dialog",{class:"page-live-layer",open:"","aria-label":page.alt,"aria-modal":"false"},
       h("header",{},h("strong",{},page.alt),h("span",{},new URL(page.src).origin)),
       h("div",{class:"page-live-tools"},load,reload,still,expand,external,deploymentButton(page,access,this.status),this.close),this.surface,this.status);
-    this.viewer.addEventListener("cancel",event=>{event.preventDefault();this.collapse();});
+    dismissible(this.viewer,{close:()=>this.collapse(),keepsEscape:()=>!this.expanded});
     live.set(key,this);document.body.append(this.viewer);watch();
     if(typeof ResizeObserver!=="undefined")this.observer=new ResizeObserver(schedule);
   }

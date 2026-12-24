@@ -18,7 +18,7 @@ const attachments = vi.hoisted(() => ({ screenshot: vi.fn(async () => {}) }));
 vi.mock("./components/attachments", () => attachments);
 const sketches = vi.hoisted(() => ({ keep: vi.fn() }));
 vi.mock("./components/inlineSketch", () => ({ keepInlineSketch: sketches.keep }));
-const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, profile: false, account: false, closed: [] as string[] }));
+const overlays = vi.hoisted(() => ({ account: false, closed: [] as string[] }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./components/dialogs", () => dialogs);
@@ -28,20 +28,30 @@ vi.mock("./logic", () => ({ isRemoteAgent: () => false }));
 vi.mock("./commandPalette", () => palette);
 const nav = vi.hoisted(() => ({ goBack: vi.fn(() => true) }));
 vi.mock("./nav", () => nav);
-// Each overlay closes itself (and leaves the page) when asked, as the real ones do.
-const shut = (name: "report" | "whatsNew" | "profile" | "account") => {
+// The menu closes itself when asked, as the real one does.
+const shut = (name: "account") => {
   if (!overlays[name]) return false;
   overlays[name] = false;
   overlays.closed.push(name);
   return true;
 };
-vi.mock("./components/reportProblem", () => ({ escapeReport: () => shut("report") }));
-vi.mock("./components/versionLabel", () => ({ escapeWhatsNew: () => shut("whatsNew") }));
 vi.mock("./components/accountMenu", () => ({ escapeAccountMenu: () => shut("account") }));
-vi.mock("./profile", () => ({ escapeProfile: () => shut("profile") }));
 const settingsMod = vi.hoisted(() => ({ focusSettingsSearch: vi.fn(() => true) }));
 vi.mock("./settings", () => settingsMod);
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
+import { dismissible } from "./components/dismiss";
+
+/** A dialog over the window, as every real one is built; `closed` hears its name. */
+function overlay(name: string, ...content: Node[]) {
+  const box = document.createElement("div");
+  box.setAttribute("aria-modal", "true");
+  box.append(...content);
+  const shade = document.createElement("div");
+  shade.append(box);
+  document.body.append(dismissible(shade, { close: () => { shade.remove(); overlays.closed.push(name); } }));
+}
+/** The window draws the open sheet last, over everything. */
+const drawSheet = () => document.body.append(shortcutSheet()!);
 
 let dispose = () => {};
 let now = 0;
@@ -279,13 +289,15 @@ it("Escape that closes a dialog over a panel leaves the panel open, even when th
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
 });
 
-it("Escape closes only the topmost overlay: the report, then What's new, then the account menu, then the full-window panel", () => {
+it("Escape closes only the topmost overlay, then the account menu, then the full-window panel", () => {
   dispose = installShortcuts();
   app.state.mode = { kind: "settings" };
-  Object.assign(overlays, { report: true, whatsNew: true, account: true, closed: [] });
-  expect(press("Escape").defaultPrevented).toBe(true);
+  Object.assign(overlays, { account: true, closed: [] });
+  overlay("whatsNew");
+  overlay("report");
+  expect(press("Escape", {}, document.body).defaultPrevented).toBe(true);
   expect(overlays.closed).toEqual(["report"]);
-  press("Escape");
+  press("Escape", {}, document.body);
   expect(overlays.closed).toEqual(["report", "whatsNew"]);
   press("Escape");
   expect(overlays.closed).toEqual(["report", "whatsNew", "account"]);
@@ -294,24 +306,27 @@ it("Escape closes only the topmost overlay: the report, then What's new, then th
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
 });
 
-it("Escape closes Edit profile from its own name field, and leaves the panel behind it open", () => {
+it("Escape closes a dialog from its own text field, and leaves the panel behind it open", () => {
   dispose = installShortcuts();
   app.state.mode = { kind: "settings" };
-  Object.assign(overlays, { report: false, whatsNew: false, profile: true, account: false, closed: [] });
+  Object.assign(overlays, { account: false, closed: [] });
   const field = document.createElement("input");
-  document.body.append(field);
+  overlay("profile", field);
   expect(press("Escape", {}, field).defaultPrevented).toBe(true);
   expect(overlays.closed).toEqual(["profile"]);
   expect(app.setMode).not.toHaveBeenCalled();
 });
 
-it("Escape closes the shortcut sheet before an overlay under it, and leaves a native modal to cancel itself", () => {
+it("Escape closes the shortcut sheet before an overlay under it, and leaves a native modal to itself", () => {
   dispose = installShortcuts();
-  Object.assign(overlays, { report: true, whatsNew: false, closed: [] });
+  Object.assign(overlays, { closed: [] });
   press("Slash", { metaKey: true });
-  press("Escape");
+  overlay("report");
+  drawSheet();
+  press("Escape", {}, document.body);
   expect(shortcutSheet()).toBeNull();
   expect(overlays.closed).toEqual([]);
+  document.body.lastElementChild!.remove();
   const dialog = document.createElement("dialog");
   dialog.setAttribute("open", "");
   const confirm = document.createElement("button");
@@ -320,7 +335,7 @@ it("Escape closes the shortcut sheet before an overlay under it, and leaves a na
   expect(press("Escape", {}, confirm).defaultPrevented).toBe(false);
   expect(overlays.closed).toEqual([]);
   dialog.remove();
-  press("Escape");
+  press("Escape", {}, document.body);
   expect(overlays.closed).toEqual(["report"]);
 });
 
@@ -336,7 +351,9 @@ it("Escape closes a side panel, but not under a dialog or the shortcut sheet", a
   expect(onClose).not.toHaveBeenCalled();
   dialog.remove();
   press("Slash", { metaKey: true });
-  press("Escape");
+  drawSheet();
+  press("Escape", {}, document.body);
+  document.body.lastElementChild!.remove();
   expect(onClose).not.toHaveBeenCalled();
   expect(press("Escape").defaultPrevented).toBe(true);
   expect(onClose).toHaveBeenCalledOnce();
@@ -405,8 +422,9 @@ it("one Escape closes an overlay over a side panel and leaves the panel open", a
   dispose = installShortcuts();
   const onClose = vi.fn();
   document.body.append(sidePanel({ name: "t", label: "Test panel", title: "T", onClose }));
-  Object.assign(overlays, { report: true, whatsNew: false, closed: [] });
-  press("Escape");
+  Object.assign(overlays, { closed: [] });
+  overlay("report");
+  press("Escape", {}, document.body);
   expect(overlays.closed).toEqual(["report"]);
   expect(onClose).not.toHaveBeenCalled();
   press("Escape");
@@ -417,7 +435,8 @@ it("⌘/ opens the sheet and Escape closes it", () => {
   dispose = installShortcuts();
   press("Slash", { metaKey: true });
   expect(shortcutSheet()?.textContent).toContain("⌘⇧B");
-  press("Escape");
+  drawSheet();
+  press("Escape", {}, document.body);
   expect(shortcutSheet()).toBeNull();
 });
 

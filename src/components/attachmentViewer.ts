@@ -3,7 +3,9 @@
 import { Copy, Download, MessageSquare, Video } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
+import { confirmDialog } from "./confirmDialog";
 import { writeClipboard } from "./copyButton";
+import { dismissible, typedIn } from "./dismiss";
 import { blogShare } from "./blogShare";
 import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
 import { topLayer } from "./modal";
@@ -105,25 +107,29 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     scrim.remove();
     (typeof opener === "function" ? opener() : opener)?.focus();
   };
-  const key = (e: KeyboardEvent) => {
-    // Removed some other way (the window redrawn under it): Escape is no longer the viewer's.
-    if (!scrim.isConnected) {
-      annotation?.dispose();
-      annotation = null;
-      return document.removeEventListener("keydown", key, true);
-    }
-    if (e.key === "Escape") {
-      if (annotation && e.target instanceof Element && e.target.closest(".excalidraw, .excalidraw-modal-container")) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (annotation) finishAnnotation();
-      else if (share && !share.panel.hidden) share.dismiss();
-      else shut();
-    }
+  // Removed some other way (the window redrawn under it): its editor goes at the next key.
+  const key = () => {
+    if (scrim.isConnected) return;
+    annotation?.dispose();
+    annotation = null;
+    document.removeEventListener("keydown", key, true);
   };
   close.addEventListener("click", shut);
-  scrim.addEventListener("click", (e) => {
-    if (e.target === scrim) shut();
+  const annotated = () => !!annotation?.changed();
+  const discard = { title: "Discard your annotation?", detail: "The image stays as it was.", yes: "Discard" };
+  dismissible(scrim, {
+    close: shut,
+    unsaved: () => annotated() || typedIn(scrim),
+    question: () => (annotated() ? discard : { title: "Discard what you typed?", detail: "Closing this now loses it.", yes: "Discard" }),
+    // Escape ends annotating, or closes Share's options, before it closes the viewer.
+    inner: () => {
+      if (annotated()) confirmDialog({ ...discard, from: document.activeElement as HTMLElement | null, act: () => finishAnnotation() });
+      else if (annotation) finishAnnotation();
+      else if (share && !share.panel.hidden) share.dismiss();
+      else return false;
+      return true;
+    },
+    keepsEscape: (at) => !!annotation && !!at.closest(".excalidraw, .excalidraw-modal-container"),
   });
   // Focus stays in the viewer, including the active editor, Share options or PDF pages.
   const buttons = tools?.buttons ?? (share ? [share.trigger] : []);

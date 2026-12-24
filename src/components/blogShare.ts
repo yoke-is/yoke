@@ -4,6 +4,7 @@
 import { button, h } from "../dom";
 import { plainText, richTextHtml, textToParagraphs } from "../blogShareLogic";
 import type { Call } from "../settings";
+import { holdsUnsaved } from "./dismiss";
 
 export interface Blog {
   id: string;
@@ -74,6 +75,10 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
   save.disabled = true;
 
   const post = () => JSON.stringify([title.value, editor.innerHTML]);
+  // The caption and the post are the same words, which a saved draft keeps.
+  const kept = () => [...savedAs.values()].includes(post());
+  holdsUnsaved(captionField, () => !!caption.value.trim() && !kept());
+  holdsUnsaved(compose, () => !!title.value.trim() && !kept());
   const unsaved = () => picked().filter((b) => savedAs.get(b.id) !== post());
 
   function sync() {

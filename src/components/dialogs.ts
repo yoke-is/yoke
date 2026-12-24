@@ -19,6 +19,7 @@ import { AGENT_TYPES, guestHireText, heldHireText, ownAgentHelp, ownAgentStarted
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
+import { dismissible, keptField } from "./dismiss";
 import { noteLatest } from "./team";
 import type { OwnerOffer } from "../ownerAgentsLogic";
 import { CLAUDE_POINTER, type ProjectAction } from "../teamLogic";
@@ -173,27 +174,14 @@ export function closeDialog() {
   if (back && (!document.activeElement || document.activeElement === document.body)) focusAgain(back);
 }
 
-// Capture: it runs before the live view's own Escape, which then sees the key handled.
-document.addEventListener(
-  "keydown",
-  (e) => {
-    if (e.key !== "Escape" || !open) return;
-    // Escape in Add agent's rename field cancels the rename, not the dialog.
-    if (e.target instanceof HTMLElement && e.target.matches("input.rename")) return;
-    e.preventDefault();
-    closeDialog();
-  },
-  true,
-);
-
 function modal(title: string, ...body: (Node | null)[]): HTMLElement {
   const scrim = h(
     "div",
     { class: "whats-new-scrim" },
     h("div", { class: "whats-new dialog", role: "dialog", "aria-modal": "true", "aria-label": title }, closeX(closeDialog), h("h2", {}, title), ...body),
   );
-  scrim.addEventListener("click", (e) => e.target === scrim && closeDialog());
-  return scrim;
+  // Escape in Add agent's rename field cancels the rename, not the dialog.
+  return dismissible(scrim, { close: closeDialog, keepsEscape: (at) => at.matches("input.rename") });
 }
 
 /** The open dialog. `inSettings` pauses it, kept as it is, unless it belongs over Settings. */
@@ -880,7 +868,8 @@ function botsForm(): HTMLElement {
     return h("li", {}, label, h("span", { class: "chat-name" }, c?.name ?? "", reach), button("Remove", () => void save(() => call("remove_bot_alias", { alias }), `Removed @${alias}.`), "danger"));
   };
   const renameField = (alias: string) => {
-    const input = h("input", { class: "rename", value: alias, "aria-label": `New name for @${alias}`, autocomplete: "off", spellcheck: "false" });
+    // Leaving the field saves the name.
+    const input = keptField(h("input", { class: "rename", value: alias, "aria-label": `New name for @${alias}`, autocomplete: "off", spellcheck: "false" }));
     let done = false;
     const commit = () => {
       if (done) return;

@@ -16,6 +16,7 @@ import { awaitsSignIn, signInAgain, signedIn, signedInPerson } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
+import { keptField } from "./components/dismiss";
 import { icon, iconButton } from "./components/icons";
 import { placeArrivals } from "./components/channelsPanel";
 import { beadLabel } from "./boardLogic";
@@ -674,7 +675,8 @@ function clearSent(key: string) {
 function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   const key = `${p.id}\n${bead ?? ""}`;
   const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
-  to.dataset.draft = key;
+  // The address outlasts the dialog, in emailDrafts.
+  keptField(to).dataset.draft = key;
   to.value = emailDrafts.get(key) ?? "";
   // Sending… keeps the button focusable (aria-disabled, and the submit handler ignores a press),
   // so a keyboard user who pressed it is still on it after the redraw.

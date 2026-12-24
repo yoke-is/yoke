@@ -3,6 +3,7 @@
 import { ClipboardList, Copy, X } from "lucide";
 import { h } from "../dom";
 import { lineCount, summarize } from "../pasteLogic";
+import { dismissible } from "./dismiss";
 import { icon, iconButton } from "./icons";
 import { modal } from "./modal";
 import "../pastedPill.css";
@@ -68,8 +69,8 @@ export function showPasted(text: string, n: number, asText: () => void, from?: H
     body,
   );
   const scrim = h("div", { class: "paste-scrim" }, dialog);
-  scrim.addEventListener("click", (e) => e.target === scrim && close());
-  const release = modal(dialog, { escape: () => close(), from });
+  dismissible(scrim, { close: () => close() });
+  const release = modal(dialog, { from });
   document.body.append(scrim);
   regular.focus();
 }
