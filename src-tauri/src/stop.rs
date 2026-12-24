@@ -1090,6 +1090,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("dm_resend", "send a direct message again"),
     ("dm_send", "send a direct message"),
     ("hands_refresh", "checking tasks for the daily checklist"),
+    ("log_link_make", "make a log link"),
     ("pull_request", "read pull request state"),
     (
         "pull_request_stage",
@@ -1253,7 +1254,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
-    // Channels are a view of the thread kept on this Mac; adding one sends nothing.
+    // Channels are a view of the thread kept on this Mac, so adding one sends nothing. In a project
+    // on its server a change goes there, and `project_channels::server_of` refuses it.
     "channel_add",
     "channel_agents",
     "channel_people",
@@ -1277,6 +1279,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "hands_set_done",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
+    // Which saved Codex accounts it can offer: files on this Mac, and kitchen's own list and help.
+    "codex_accounts",
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_add",
     "library_add_attachment",
@@ -1289,6 +1293,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_open",
     "library_remove",
     "library_restore",
+    // Reads whether this Mac is paired from the node's own file.
+    "node_paired",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_natural_preference",
     "tts_stop",
@@ -1370,6 +1376,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_project",
     "set_badge",
     "set_chief",
+    "set_theme",
     "set_title",
     "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
@@ -1462,6 +1469,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "instruction_updates",
     "knightwatch_settings",
     "list_plow_chats",
+    "log_copy_text",
+    // Deleting a link only takes back what was sent; listing reads this Mac's own file.
+    "log_link_delete",
+    "log_links",
     "log_ui",
     "memories_list",
     "memory_feedback",
