@@ -2063,7 +2063,7 @@ mod tests {
             // The desk only passes work on and has no merge policy to follow.
             assert!(tickets_to(&r, "desk")[0].contains(never), "{role:?} {then}");
             let handed = &tickets_to(&r, "fern")[0];
-            assert_eq!(handed.contains("They are an Owner"), merges, "{handed}");
+            assert_eq!(handed.contains("They are an Admin"), merges, "{handed}");
             assert_eq!(handed.contains(never), !merges, "{handed}");
         }
     }

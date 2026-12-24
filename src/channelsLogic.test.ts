@@ -1,4 +1,4 @@
-import { channelGoneLine } from "./channelsLogic";
+import { channelGoneLine, guestChannels } from "./channelsLogic";
 import { describe, expect, it } from "vitest";
 import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
@@ -18,6 +18,15 @@ const turns = [
 ];
 
 describe("channels", () => {
+  it("keeps thread names and moved state while naming the guest's owner", () => {
+    const result = guestChannels({
+      member: "m-ana", host: { name: "  " }, outbox: [{ id: "local", channel: design.id }],
+      channels: { ...view, moved: true, threads: { m2: "Launch date" }, names: { "m-rui": "Rui" } },
+    })!;
+    expect(result.view).toEqual({ ...view, moved: true, threads: { m2: "Launch date" }, placed: { ...view.placed, local: design.id } });
+    expect(result.people).toEqual([{ id: "host", label: "the owner" }, { id: "m-rui", label: "Rui" }]);
+  });
+
   it("keeps messages in the channel they were sent in", () => {
     expect(inChannel(turns, view, launch.id).map((t) => t.id)).toEqual(["m2", "m5"]);
     expect(inChannel(turns, view, design.id).map((t) => t.id)).toEqual(["m3"]);

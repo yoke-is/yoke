@@ -47,7 +47,8 @@ import { signedInPerson } from "../signin";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
-import { helpCard, helpName, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
+import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
+import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
@@ -969,6 +970,8 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     // each photo loads after those are first drawn.
     isGuestIn(p.id) ? rosterKey(p.id) : photoKey(roomMembers(p) ?? []),
     !!photoAt(state.joined?.host?.photo),
+    // The viewer's own, on theirs.
+    ownSpeakerKey(viewerIn(p.id)),
   ]);
 }
 
@@ -1545,8 +1548,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     })];
     const sent = h(
       "div",
-      { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
+      { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id },
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -1558,7 +1561,6 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined,
           (image, opener) => openChatScreenshot(p, t.id, image, opener),
         ) : null,
-        ...(mine ? sentTools : []),
       ),
       reactionRow(p, t.id),
     );
@@ -1586,21 +1588,27 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // The Concierge's word that two people's asks need one reading: both asks show above its
     // proposal. Only for this project's own work, whose asks are in this thread.
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
+    const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg spoken${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
-        who === HELP ? helpName() : h("b", {}, who),
-        r.isFinal && !help ? answerRole(agentFor(target ?? p, t, r.from)) : null,
-        h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
+        help ? asFace(helpFace())
+          // A Plow chat can answer with a person's words, and nothing here says which it was.
+          : t.bot ? asFace(memberAvatar(initials(who), who, null, null))
+          : agentFace(kindOf(agent?.backend)),
+        h("b", {}, who),
+        r.isFinal && !help ? answerRole(agent) : null,
+        h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.review),
-        r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
-        reactionAdd(p, replyKey),
-        copyButton(copyReply, "Copy message"),
-        ...replyActions(replyKey, copyReply, replies, {
-          share: messageSecretLink(p, replyKey, who, () => display),
-          addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
-        })),
+        h("div", { class: "who-tools" },
+          r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
+          reactionAdd(p, replyKey),
+          copyButton(copyReply, "Copy message"),
+          ...replyActions(replyKey, copyReply, replies, {
+            share: messageSecretLink(p, replyKey, who, () => display),
+            addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
+          }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
