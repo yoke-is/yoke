@@ -265,6 +265,12 @@ async function checkChannels(browser, name, dir, viewport) {
       hostFrame('dm', 8, { kind: 'channels', from: 'smoke-host', to: member, keys: { 'c-plans': [plansKey.toString('base64url')] }, shared: {
         channels: [{ id: 'c-launch', name: 'launch', at: 1 }, { id: 'c-plans', name: 'plans', at: 2, people: [member, 'bo'] }], names: { [member]: person.name, bo: 'Bo' } } }),
     ]);
+    // The first try to join is turned away, so the link waits in the Join form and Join tries it again.
+    let refused = 0;
+    await context.route(`${relay}/api/rooms/${room}/redeem`, route => {
+      if (route.request().method() !== 'POST' || refused++) return route.fallback();
+      return route.fulfill({ status: 403, headers: { 'access-control-allow-origin': origin }, json: { error: 'invite_used_or_unknown' } });
+    });
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -274,6 +280,7 @@ async function checkChannels(browser, name, dir, viewport) {
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
+    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const thread = page.locator('main.chat .thread'), list = page.getByRole('navigation', { name: 'Channels' });
     const shot = view => page.screenshot({ path: `${dir}/${viewport.width}x${viewport.height}-channels-${view}.png` });
     await thread.getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
