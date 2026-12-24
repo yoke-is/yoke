@@ -92,6 +92,30 @@ describe("the thread panel", () => {
     expect(threadReply(p as never, "a"), "the newest answer, which a reply goes to").toMatchObject({ id: "f" });
   });
 
+  it("keeps talking to the agent that was asked after a post, which only the Concierge answers for", async () => {
+    const { chat } = await start();
+    const { threadReply } = await import("./chatView");
+    const post = { type: "posted", id: "f", at: 6, file: "f.md", text: "It is live.", answers: "a" };
+    const target = (...own: object[]) => {
+      chat.threads.set("p", own as never);
+      return threadReply(p as never, "a")!.source;
+    };
+    const birch = sent("a", 1, "Which logo?", { cook: "birch", label: "birch" });
+    expect(target(birch, answer("a", 2, "This one."), post)).toBe("reply|a|a.md");
+    expect(target(birch, post), "not answered yet").toBe("message|a");
+    expect(target(sent("a", 1, "Which logo?"), { ...answer("a", 2, "This one."), from: "birch" }, post), "a helper answered for the Concierge").toBe("posted|f");
+    const plow = { type: "bot", id: "a", at: 1, alias: "ap", role: "me", from: "", text: "Hi" };
+    expect(target(plow, post)).toBe("message|a");
+    expect(target(sent("a", 1, "Which logo?"), post)).toBe("posted|f");
+  });
+
+  it("names the Concierge on a post's face before the agents are read", async () => {
+    const { chat, draw } = await start();
+    chat.threads.set("p", [sent("a", 1, "Which logo?"), { type: "posted", id: "f", at: 6, file: "f.md", text: "It is live.", answers: "a" }] as never);
+    draw();
+    expect(document.querySelector(".thread .thread-faces")!.textContent).toBe("A");
+  });
+
   describe("its secret link", () => {
     const link = () => document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']");
     const quoting = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "Owner", text: "x" }) });

@@ -308,15 +308,23 @@ export function openThreadOf(p: Project, id: string, show?: string): boolean {
   return true;
 }
 
+/** Whether `t` is between a person and this project's Concierge. */
+const withLead = (p: Project, t: Turn) => t.posted || (t.to === p.id && !t.cook && !t.bot);
+
 /** What a message written in the thread under `root` answers: the newest answer there, so it goes to
- *  whoever gave it, else the message the thread hangs from. */
+ *  whoever gave it, else the message the thread hangs from. A posted message goes to the Concierge,
+ *  so a newer one is it only where the thread was with this project's Concierge already. */
 export function threadReply(p: Project, root: string): ReplyReference | null {
   const { groups, threads } = channelThreads(p);
   const top = groups.find(([first]) => first.id === root);
   if (!top) return null;
-  let newest = { at: -Infinity, key: topKey(top, root) };
-  for (const t of [top, ...(threads.under.get(root) ?? [])].flat()) {
-    if (underRoot(t, root)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}` }; });
+  let newest = { at: -Infinity, key: topKey(top, root), lead: withLead(p, top[0]) };
+  const all = [top, ...(threads.under.get(root) ?? [])].flat();
+  for (const t of all) {
+    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}`, lead: withLead(p, t) }; });
+  }
+  if (newest.lead) for (const t of all) {
+    if (t.posted && t.id !== root && t.at >= newest.at) newest = { ...newest, at: t.at, key: `${t.id}#0` };
   }
   const events = chat.threads.get(p.id) ?? [];
   return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
@@ -634,7 +642,7 @@ function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLEle
     return el;
   }
   const agent = agentFor(state.projects.find((x) => x.id === who.turn.to) ?? p, who.turn, who.agent || undefined);
-  const name = agent?.name ?? (who.agent || who.turn.label);
+  const name = agent?.name ?? (who.agent || who.turn.label || conciergeName(p));
   const kind = kindOf(agent?.backend);
   if (!kind) return memberAvatar(initials(name), name, null, null);
   return h("span", { class: "thread-agent", title: name }, kindIcon(kind));
