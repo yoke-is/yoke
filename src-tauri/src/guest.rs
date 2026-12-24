@@ -599,6 +599,13 @@ struct Offer {
     ask: Option<OfferAsk>,
 }
 
+impl Offer {
+    /// Whether messages can reach it: its person added it, and this Mac kept which agent it is.
+    fn added(&self) -> bool {
+        self.chosen && self.node.is_some()
+    }
+}
+
 /// An offer's or a Withdraw's ask, as sent: sent again as it is after a restart, so the host
 /// answers it from its own record of that ask rather than taking it as a new one.
 #[derive(Clone, Serialize, Deserialize)]
@@ -643,8 +650,8 @@ pub enum OfferState {
 pub struct OfferView {
     pub name: String,
     pub runtime: String,
-    /// The person added it from this Mac. One known only from the host's list isn't: it takes no
-    /// messages here until they add it.
+    /// The person added it from this Mac. Not so for one known only from the host's list, or added
+    /// before Yoke kept which agent it is: it takes no messages here until they add it.
     pub chosen: bool,
     #[serde(flatten)]
     pub state: OfferState,
@@ -1212,7 +1219,7 @@ impl GuestRoom {
             .map(|o| OfferView {
                 name: o.name.clone(),
                 runtime: o.runtime.clone(),
-                chosen: o.chosen,
+                chosen: o.added(),
                 state: o.state.clone(),
             })
             .collect()
@@ -1238,8 +1245,8 @@ impl GuestRoom {
             let o = &self.j.offers[at];
             let there = matches!(o.state, OfferState::Approved | OfferState::Waiting);
             let here = (mine.iter()).find(|(n, _)| n.eq_ignore_ascii_case(name));
-            // Known here only from the host's list: from this Add on it is the one on this Mac.
-            if let Some((_, runtime)) = here.filter(|_| !o.chosen && self.may_offer()) {
+            // Not known to be one on this Mac: from this Add on it is.
+            if let Some((_, runtime)) = here.filter(|_| !o.added() && self.may_offer()) {
                 self.j.offers[at].runtime = runtime.clone();
                 // In any other state it is offered afresh, below, which marks and logs it.
                 if there {
@@ -1247,7 +1254,7 @@ impl GuestRoom {
                     self.log_offer("offer", name, runtime);
                 }
                 self.persist();
-            } else if there && !o.chosen {
+            } else if there && !o.added() {
                 // Nothing came of this Add, so it can't look as if it had.
                 return Err(match self.may_offer() {
                     true => NOT_RUNNING_HERE,
@@ -3748,7 +3755,7 @@ impl Guest {
         id: impl FnOnce() -> Result<Option<String>, String>,
     ) -> Result<Vec<OfferView>, String> {
         // Read before the room is held: the node can take a while to answer.
-        let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].chosen);
+        let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].added());
         let mine = if self.with(room, added)? {
             Vec::new()
         } else {
@@ -3759,11 +3766,15 @@ impl Guest {
             let pinned = (r.offer_at(name)).is_ok_and(|at| r.j.offers[at].node.is_some());
             // No message could reach it.
             if node.is_none() && !pinned {
-                return Err("That agent isn't running on this Mac.".into());
+                return Err(match r.may_offer() {
+                    true => NOT_RUNNING_HERE,
+                    false => ONLY_OWNERS_OFFER,
+                }
+                .into());
             }
-            let offers = r.offer(name, &mine)?;
+            r.offer(name, &mine)?;
             r.pin_offer(name, node);
-            Ok(offers)
+            Ok(r.offers())
         })?
     }
 
@@ -9655,7 +9666,9 @@ pub(crate) mod tests {
         assert_eq!(none, "That agent isn't running on this Mac.");
         assert_eq!(said(&g.view(Instant::now()).offers), false);
         let mine = [("scout".to_string(), "claude".to_string())];
-        assert_eq!(said(&g.offer("scout", &mine).unwrap()), true);
+        g.offer("scout", &mine).unwrap();
+        g.pin_offer("scout", Some("node-1".into()));
+        assert_eq!(said(&g.view(Instant::now()).offers), true);
         g.withdraw_offer("scout").unwrap();
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         assert!(h.owner_agents().is_empty());

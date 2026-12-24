@@ -553,7 +553,9 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     *app.live.lock().unwrap() = Some((Arc::clone(&g), Arc::default()));
     let own = || vec![("scout".to_string(), "claude".to_string())];
     let offers = app.offer_from(ROOM, "scout", own, || Ok(Some("node-1".into())));
-    assert_eq!(offers.unwrap()[0].state, OfferState::Approved);
+    let offers = offers.unwrap();
+    assert_eq!(offers[0].state, OfferState::Approved);
+    assert!(offers[0].chosen, "the window is told at once");
     // Added already: what this Mac runs isn't read again.
     app.offer_from(ROOM, "scout", || panic!("read again"), || Ok(None))
         .unwrap();
@@ -587,8 +589,12 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
     let kept = GuestRoom::load(&t.d.path().join("guest")).unwrap().unwrap();
     let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
     *app.live.lock().unwrap() = Some((Arc::clone(&g), Arc::default()));
+    // The window offers Add for it.
+    let shown = || g.lock().unwrap().offers()[0].chosen;
+    assert!(!shown());
+    let own = || vec![("scout".to_string(), "codex".to_string())];
     let add = |id: Result<Option<&str>, &str>| {
-        app.offer_from(ROOM, "scout", Vec::new, || {
+        app.offer_from(ROOM, "scout", own, || {
             id.map(|i| i.map(String::from)).map_err(String::from)
         })
     };
@@ -597,7 +603,19 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
         "That agent isn't running on this Mac."
     );
     assert_eq!(add(Err("two of them")).unwrap_err(), "two of them");
-    add(Ok(Some("node-1"))).unwrap();
+    g.lock().unwrap().j.access = Collaborator;
+    assert_eq!(
+        add(Ok(None)).unwrap_err(),
+        "Only an Owner who has been let in can bring their own agents."
+    );
+    g.lock().unwrap().j.access = Owner;
+    assert!(!shown());
+    let offers = add(Ok(Some("node-1"))).unwrap();
+    // As the one on this Mac is now, which may be of another kind.
+    assert_eq!(
+        (offers[0].chosen, offers[0].runtime.as_str()),
+        (true, "codex")
+    );
     app.live.lock().unwrap().take();
     t.g = Arc::into_inner(g).unwrap();
     t.kim_asks("two", None).unwrap();
