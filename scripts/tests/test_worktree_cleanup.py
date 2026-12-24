@@ -1717,11 +1717,30 @@ class ProjectTest(unittest.TestCase):
         with exclude.open("a") as file:
             file.write(line + "\n")
 
-    def test_a_project_whose_folder_is_inside_a_worktree_is_no_other_worktree(self):
+    def test_a_worktree_with_a_projects_folder_inside_it_is_kept(self):
         path = self.worktree("done", "app-a1b")
-        self.ignore("app/")
+        self.ignore("app")
+        def seen(folder):
+            return self.reasons(cleanup.project(self.folder, beside=[str(folder)]))["done"]
+        self.assertEqual(seen(path / "app"), "would-remove", "a folder no longer there")
         (path / "app").mkdir()
-        self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(path / "app")]))["done"], "would-remove")
+        self.assertEqual(seen(path / "app"), "a project's folder is inside it")
+        (self.home / "link").symlink_to(path / "app")
+        self.assertEqual(seen(self.home / "link"), "a project's folder is inside it")
+        self.assertEqual(seen(path), "would-remove")
+        # Saved through a link in the worktree, it is somewhere else, and what it links to is in use.
+        (path / "app").rmdir()
+        project = self.home / "elsewhere"
+        project.mkdir()
+        (path / "app").symlink_to(project)
+        self.assertEqual(seen(path / "app"), "would-remove")
+        (project / "node_modules").symlink_to(path / "src-tauri" / "target")
+        self.assertEqual(seen(path / "app"), "another worktree uses it")
+
+    def test_a_link_counts_when_the_folder_that_holds_it_has_this_ones_name_in_other_case(self):
+        # Two folders on a disk that tells case apart.
+        leads = {"leads": [("/v/fix", "/v/Fix/src-tauri/target")]}
+        self.assertTrue(cleanup.used_elsewhere(leads, "/v/Fix/src-tauri/target"))
 
     def test_a_worktrees_own_links_dont_keep_it_wherever_it_is(self):
         bare = self.home / "b.git"
@@ -1763,7 +1782,9 @@ class ProjectTest(unittest.TestCase):
     def test_a_repo_of_another_login_is_listed(self):
         real = subprocess.run
         def as_theirs(args, **kw):
-            return real(args, **{**kw, "env": {**kw["env"], "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}})
+            return real(args, **{**kw, "env": {**kw["env"], "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",
+                                                       # Some machines, CI's among them, trust every folder.
+                                                       "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}})
         with patch.object(cleanup, "run", self.real_run), patch.object(cleanup.subprocess, "run", as_theirs):
             with self.assertRaises(subprocess.CalledProcessError):
                 cleanup.run(["git", "-C", str(self.repo), "status"], "/")

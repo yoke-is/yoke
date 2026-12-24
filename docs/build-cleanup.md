@@ -60,7 +60,8 @@ only when all of this holds:
 - in every other worktree, of any repo that a project in Yoke or a swarm on that Mac has its folder in, or
   that the agents of an open swarm work in: no link leads into this one from the top of that worktree, a
   folder there or right inside its `node_modules`, as `npm link` leaves;
-- no other worktree of those is inside this one, and no checkout or mounted disk inside the build folder;
+- no other worktree of those, and no folder of a project or an open swarm, is inside this one, and no
+  checkout or mounted disk inside the build folder;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
@@ -81,7 +82,8 @@ folders. Source files, branches and the worktrees themselves stay.
 - A link deeper in another worktree than the places above, or in one that was moved by hand and that git no
   longer lists, isn't seen. If it leads to a build folder that goes, building that one again fixes it. Nor
   is any link looked for in a checkout that holds your whole home folder, beyond those fixed places.
-- Another worktree that uses a build folder by a setting, such as Cargo's `target-dir`, isn't seen either.
+- Another worktree that uses a build folder by a setting, such as Cargo's `target-dir`, isn't seen either,
+  nor is a link from outside every worktree, such as one in `~/.local/bin`.
 - A schedule that sends a ticket shows its name, not its words, until the ticket is sent. Until then only
   its name can keep a worktree.
 - A suspended swarm doesn't say where its agents work. Only the checkout its own folder is in waits; if one

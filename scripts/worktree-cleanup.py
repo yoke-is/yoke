@@ -543,11 +543,15 @@ def leads(snapshot):
 
 
 def used_elsewhere(snapshot, artifact):
-    """Whether a link in another worktree, or its build folder, leads into this one. A folder inside this one
-    is part of it: `reason` keeps it when that folder is a worktree."""
+    """Whether a link in another worktree, or its build folder, leads into this one."""
     artifact = str(artifact)
     own = [artifact.removesuffix("/" + name) for name in ARTIFACTS]
-    return any(any(under(real, one) for one in own) and not any(under(folder, one) for one in own) for folder, real in leads(snapshot))
+    return any(folder not in own and any(under(real, one) for one in own) for folder, real in leads(snapshot))
+
+
+def holds_one(path, folders):
+    """Whether one of these folders, by whatever name, is inside this worktree. The worktree itself isn't."""
+    return any(under(inner := meant(folder), str(path)) and spelled(inner) != spelled(str(path)) and there(folder) for folder in folders)
 
 
 def reason(reader, snapshot, tree, now, idle_seconds):
@@ -570,7 +574,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
     if not git or not stat.S_ISREG(git.st_mode):
         return "not a linked worktree"
     # Node finds packages in the folders around it, so that one can use this one's with no link to them.
-    if any(under(inner := meant(other), str(path)) and spelled(inner) != spelled(str(path)) and there(other) for other in all_trees(snapshot)):
+    if holds_one(path, all_trees(snapshot)):
         return "another worktree is inside it"
     # lsof writes a control character as a caret and a letter, which a name can also hold as typed, and
     # some versions leave a backslash single: a process there might not be seen.
@@ -606,6 +610,8 @@ def reason(reader, snapshot, tree, now, idle_seconds):
         return "dirty checkout"
     if now - latest < idle_seconds:
         return "checkout used within idle window"
+    if holds_one(path, snapshot.get("sharing", ())):
+        return "a project's folder is inside it"
     return None
 
 
