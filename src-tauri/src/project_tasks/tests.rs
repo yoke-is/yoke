@@ -1423,6 +1423,20 @@ fn a_write_the_server_may_have_taken_says_so() {
     assert!(read
         .why
         .starts_with("Yoke couldn't read the project server's answer"));
+    // Nobody listens there, so no try sent it.
+    let port = {
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        gone.local_addr().unwrap().port()
+    };
+    let token: crate::relay::Token = std::sync::Arc::new(|| Ok("token".to_string()));
+    let unsent = super::Project::new(&format!("http://127.0.0.1:{port}"), "room", token)
+        .ask("POST", "/tasks", Some(json!({ "title": "Water" })))
+        .unwrap_err();
+    assert!(!unsent.maybe_done(), "{unsent:?}");
+    assert_eq!(
+        unsent.why,
+        "Yoke couldn't connect to the project server: Connection Failed."
+    );
     // Nothing was sent, or it was turned away at the first try.
     assert!(!asked_over_http(&[], 0).maybe_done());
     assert!(!asked_over_http(&[REFUSED], 1).maybe_done());

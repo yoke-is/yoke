@@ -371,8 +371,7 @@ fn transfer_tasks_with(
             Ok::<_, BridgeError>(())
         });
         // Those given before a refusal stay given: the copy shows them either way.
-        (moved.catch_up)(project);
-        gave?;
+        moved.settled_each(project, !handed.is_empty(), gave)?;
         tasks.retain(|task| handed.contains(&task.id));
     } else {
         bd(b, project, &args)?;
@@ -1546,11 +1545,13 @@ fn hold_with(
         args.push(id);
     }
     if let Some(server) = moved_to(b, project, moved.servers)? {
+        let mut any = false;
         let held = ids.iter().try_for_each(|id| {
-            project_tasks::board::label(server.as_ref(), id, crate::asks::ONE_READING, on)
+            project_tasks::board::label(server.as_ref(), id, crate::asks::ONE_READING, on)?;
+            any = true;
+            Ok(())
         });
-        (moved.catch_up)(project);
-        return held;
+        return moved.settled_each(project, any, held);
     }
     let flag = if on { "--add-label" } else { "--remove-label" };
     args.extend([flag, crate::asks::ONE_READING, "--actor", actor]);
@@ -1583,6 +1584,17 @@ impl Moved<'_> {
             Err(_) => false,
         };
         if reached {
+            (self.catch_up)(project);
+        }
+        done
+    }
+
+    /// `done` for a change to several tasks, once the bd copy shows it: whatever stopped it,
+    /// unless the server gave no answer before `any` task went through, as in [`Self::settled`].
+    fn settled_each(&self, project: &Project, any: bool, done: Result<()>) -> Result<()> {
+        let silent = matches!(&done, Err(BridgeError::Unconfirmed(why) | BridgeError::Refused(why))
+            if project_tasks::no_answer(why));
+        if any || !silent {
             (self.catch_up)(project);
         }
         done
@@ -4956,7 +4968,18 @@ mod tests {
         };
         let said = write_with(&rig.bridge, &p, "p-1", &label, "Pat", &moved);
         assert!(matches!(said, Err(BridgeError::Refused(_))), "{said:?}");
+        let ids = ["p-1".to_string(), "p-2".to_string()];
+        assert!(hold_with(&rig.bridge, &p, &ids, true, "Pat", &moved).is_err());
         assert_eq!(caught.get(), 0);
+        // The first task needs no change, so only the second's gets no answer.
+        server.change("p-1", serde_json::json!({ "labels": ["one-reading"] }));
+        server.change("p-2", serde_json::json!({ "title": "Two" }));
+        let moved = Moved {
+            servers: &writes,
+            catch_up: &count,
+        };
+        assert!(hold_with(&rig.bridge, &p, &ids, true, "Pat", &moved).is_err());
+        assert_eq!(caught.get(), 1);
     }
 
     #[test]
@@ -5028,6 +5051,20 @@ mod tests {
             rig.calls(),
             [vec!["list", "--assignee=eng", "--limit", "0", "--json"]]
         );
+        let silent = |_: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+            Ok(Box::new(project_tasks::tests::Silent {
+                server: server.clone(),
+                reads: true,
+            }))
+        };
+        let moved = Moved {
+            servers: &silent,
+            catch_up: &count,
+        };
+        let lost = transfer_tasks_with(&rig.bridge, &p, "eng", "eng-moved", || Ok(()), &moved);
+        assert!(lost.is_err());
+        // Only the one before the list: none was given, and the server gave no answer.
+        assert_eq!(caught.get(), 3);
     }
 
     #[test]

@@ -88,13 +88,13 @@ impl Refusal {
     /// that says. Only for a write: a read that got no answer changed nothing.
     pub(crate) fn maybe_done(&self) -> bool {
         self.unread()
-            || self.code.is_none() && (no_answer(&self.why) || self.why.starts_with(UNSURE))
+            || self.code.is_none() && [NO_ANSWER, UNSURE].iter().any(|s| self.why.starts_with(s))
     }
 }
 
 /// Whether `why` says the server gave no answer at all, after every try.
 pub(crate) fn no_answer(why: &str) -> bool {
-    why.starts_with(NO_ANSWER)
+    [NO_ANSWER, NOT_SENT].iter().any(|s| why.starts_with(s))
 }
 
 impl From<Refusal> for String {
@@ -109,6 +109,9 @@ pub(crate) const SIGN_IN_AGAIN: &str =
 
 /// How a refusal starts when no answer came: the server may still have done what was asked.
 const NO_ANSWER: &str = "Yoke can't reach the project server";
+
+/// How a write's refusal starts when no try got as far as sending it.
+const NOT_SENT: &str = "Yoke couldn't connect to the project server";
 
 /// How a refusal starts when an answer came that doesn't say whether an earlier send was taken.
 const UNSURE: &str = "The project server may have done that already";
@@ -161,11 +164,11 @@ impl Server for Project {
         });
         let writes = method != "GET";
         let mut tries = 0;
+        // Whether a try sent the write, so it may have been taken whatever stops the next one.
+        let mut sent = false;
         let unsure = |why: &str| unasked(format!("{UNSURE}. {why}"));
         loop {
             tries += 1;
-            // A write sent on an earlier try may have been taken, whatever stops the next one.
-            let sent = tries > 1 && writes;
             let token =
                 (self.token)().map_err(|why| if sent { unsure(&why) } else { unasked(why) })?;
             let request = agent
@@ -206,11 +209,23 @@ impl Server for Project {
                         ),
                     });
                 }
-                Err(ureq::Error::Status(code, _)) => format!("it answered {code}"),
-                Err(ureq::Error::Transport(t)) => t.kind().to_string(),
+                Err(ureq::Error::Status(code, _)) => {
+                    sent = writes;
+                    format!("it answered {code}")
+                }
+                Err(ureq::Error::Transport(t)) => {
+                    // These two come before the request is written.
+                    let connected = !matches!(
+                        t.kind(),
+                        ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed
+                    );
+                    sent |= writes && connected;
+                    t.kind().to_string()
+                }
             };
             if tries == 3 {
-                return Err(unasked(format!("{NO_ANSWER}: {failed}.")));
+                let start = if writes && !sent { NOT_SENT } else { NO_ANSWER };
+                return Err(unasked(format!("{start}: {failed}.")));
             }
             std::thread::sleep(Duration::from_secs(tries));
         }
