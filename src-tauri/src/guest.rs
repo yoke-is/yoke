@@ -12299,7 +12299,11 @@ pub(crate) mod tests {
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         match private {
             Some(p) => saved["private"][id] = p,
-            None => drop(saved.as_object_mut().unwrap().remove("private")),
+            None => {
+                let saved = saved.as_object_mut().unwrap();
+                saved.remove("private");
+                saved.remove("recovered");
+            }
         }
         std::fs::write(&file, saved.to_string()).unwrap();
     }
@@ -12392,6 +12396,166 @@ pub(crate) mod tests {
         crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
         round(&[said("s2", "his plan")]);
         assert_eq!(lines(&g), ["his plan"]);
+    }
+
+    /// A message sent at `at`, under the id it gets then, whose line came at `written`.
+    fn sent_at(at: u64, written: u64, text: &str) -> Event {
+        let mut e = said(&ulid::Ulid::from_parts(at, 7).to_string(), text);
+        if let Event::Sent { at: when, .. } = &mut e {
+            *when = written;
+        }
+        e
+    }
+
+    /// A reply to `e` that came at 700, after all that Yoke 0.1.34 did here.
+    fn late_reply(e: &Event, text: &str) -> Event {
+        let mut reply = replied(crate::channels::message_of(e).unwrap(), text);
+        if let Event::Reply { at, .. } = &mut reply {
+            *at = 700;
+        }
+        reply
+    }
+
+    /// `h` and channel `id` as Yoke 0.1.34 leaves them for the next version: nothing says what was
+    /// private, the channel's keys are together under its id, and its log says it changed at
+    /// `times`.
+    fn left_by_0_1_34(host_dir: &Path, h: HostRoom, id: &str, times: &[u64]) -> HostRoom {
+        kept_by_an_older_yoke(host_dir, id, None);
+        let log = host_dir.join("channels/P.jsonl");
+        let lines: Vec<String> = (std::fs::read_to_string(&log).unwrap().lines())
+            .zip(times)
+            .map(|(line, at)| {
+                let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+                line["at"] = (*at).into();
+                format!("{line}\n")
+            })
+            .collect();
+        assert_eq!(lines.len(), times.len());
+        std::fs::write(&log, lines.concat()).unwrap();
+        let mut room = serde_json::to_value(&h.room).unwrap();
+        let mut together = serde_json::json!({"keys": [], "holders": []});
+        for (_, k) in std::mem::take(room["channel_keys"].as_object_mut().unwrap()) {
+            let keys = k["keys"].as_array().unwrap().clone();
+            together["keys"].as_array_mut().unwrap().extend(keys);
+            together["holders"] = k["holders"].clone();
+        }
+        room["channel_keys"][id] = together;
+        let mut h = HostRoom::new(host_dir, serde_json::from_value(room).unwrap()).unwrap();
+        let hello = Frame {
+            channels: Some(true),
+            ..host_hello_as("host-me")
+        };
+        h.on_frame(hello, &FakeSous::default(), &sam());
+        h
+    }
+
+    #[test]
+    fn an_answer_to_what_was_private_before_0_1_34_opened_the_channel_stays_its_peoples() {
+        const SEALED: &str = crate::room::CHANNEL;
+        for (people, log, kinds, reads) in [
+            (
+                "m1",
+                true,
+                [SEALED, "event"],
+                vec!["the plan", "hello all", "late", "open"],
+            ),
+            ("m2", true, [SEALED, "event"], vec!["hello all", "open"]),
+            // Without its log, no one knows what of it was private, or for whom.
+            ("m1", false, [SEALED, SEALED], vec!["the plan", "hello all"]),
+            ("m2", false, [SEALED, SEALED], vec!["hello all"]),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &[people]);
+            let host_dir = d.path().join("host");
+            let mut seq = 0;
+            // Its line came once the channel was open.
+            let plan = sent_at(200, 350, "the plan");
+            let hello = sent_at(400, 400, "hello all");
+            let id = |e: &Event| crate::channels::message_of(e).unwrap().to_string();
+            crate::channels::place(&host_dir, "P", &id(&plan), &plans).unwrap();
+            round(
+                &host_dir,
+                &mut h,
+                &mut g,
+                &mut seq,
+                std::slice::from_ref(&plan),
+            );
+            crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+            crate::channels::place(&host_dir, "P", &id(&hello), &plans).unwrap();
+            round(
+                &host_dir,
+                &mut h,
+                &mut g,
+                &mut seq,
+                std::slice::from_ref(&hello),
+            );
+
+            let mut h = left_by_0_1_34(&host_dir, h, &plans, &[100, 300]);
+            if !log {
+                std::fs::remove_file(host_dir.join("channels/P.jsonl")).unwrap();
+            }
+            let new = [late_reply(&plan, "late"), late_reply(&hello, "open")];
+            assert_eq!(round(&host_dir, &mut h, &mut g, &mut seq, &new), kinds);
+            assert_eq!(lines(&g), reads, "for {people}, log kept: {log}");
+            // What is said from now on is everyone's.
+            crate::channels::place(&host_dir, "P", "s9", &plans).unwrap();
+            let new = [said("s9", "news")];
+            assert_eq!(round(&host_dir, &mut h, &mut g, &mut seq, &new), ["event"]);
+        }
+    }
+
+    #[test]
+    fn what_0_1_34_had_private_for_some_isnt_for_who_it_made_the_channel_for_next() {
+        const SEALED: &str = crate::room::CHANNEL;
+        for (first, then, reads) in [
+            ("m1", "m2", vec!["the plan", "hello all", "late"]),
+            (
+                "m2",
+                "m1",
+                vec!["hello all", "their plan", "said in private", "their answer"],
+            ),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &[first]);
+            let host_dir = d.path().join("host");
+            let set = |people| {
+                crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+            };
+            let mut seq = 0;
+            let plan = sent_at(200, 200, "the plan");
+            let hello = sent_at(400, 400, "hello all");
+            let theirs = sent_at(600, 600, "their plan");
+            let id = |e: &Event| crate::channels::message_of(e).unwrap().to_string();
+            for (message, next) in [
+                (&plan, Some(None)),
+                (&hello, Some(Some(vec![then.to_string()]))),
+                (&theirs, None),
+            ] {
+                crate::channels::place(&host_dir, "P", &id(message), &plans).unwrap();
+                round(
+                    &host_dir,
+                    &mut h,
+                    &mut g,
+                    &mut seq,
+                    std::slice::from_ref(message),
+                );
+                if let Some(people) = next {
+                    set(people);
+                }
+            }
+
+            let mut h = left_by_0_1_34(&host_dir, h, &plans, &[100, 300, 500]);
+            let new = [
+                late_reply(&plan, "late"),
+                late_reply(&hello, "said in private"),
+                late_reply(&theirs, "their answer"),
+            ];
+            let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
+            assert_eq!(kinds, [SEALED, SEALED, SEALED]);
+            set(None);
+            round(&host_dir, &mut h, &mut g, &mut seq, &[]);
+            assert_eq!(lines(&g), reads, "Sam, for a channel first {first}'s");
+        }
     }
 
     #[test]
@@ -12504,6 +12668,7 @@ pub(crate) mod tests {
         let mut saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         saved.as_object_mut().unwrap().remove("private");
+        saved.as_object_mut().unwrap().remove("recovered");
         std::fs::write(&file, saved.to_string()).unwrap();
         crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
         assert_eq!(
