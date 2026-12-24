@@ -28,6 +28,7 @@ import { isBareHelp } from "../help";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
+import "./alsoChannel.css";
 import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
@@ -231,6 +232,8 @@ interface Built {
   /** Holds why attaching failed, or the Screen Recording card, above the box. */
   attachNote: HTMLElement;
   sketch: HTMLElement;
+  /** Under the box in a thread: whether the reply also goes to the channel. */
+  also: HTMLElement;
 }
 
 let built: Built | null = null;
@@ -252,6 +255,8 @@ const taskMentions = new Map<string, string[]>();
 /** Long pastes in each project's next message, sent after the words. One object per paste, so
  *  two identical pastes stay two. */
 const pastes = new Map<string, { text: string }[]>();
+/** Where each project's next reply in a thread also goes to the channel. */
+const alsoChannel = new Map<string, true>();
 /** Sends holding their words while an earlier message from the same project goes: the box is empty
  *  by then, and only the send has them. */
 let waitingSends = 0;
@@ -291,7 +296,7 @@ function swapPlace(id: string, to: string) {
     if (was !== undefined) map.set(parked(id, from), was);
     if (now !== undefined) map.set(id, now);
   };
-  for (const map of [drafts, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) swap(map);
+  for (const map of [drafts, refs, taskMentions, pastes, retries, alsoChannel] as Map<string, unknown>[]) swap(map);
   swapReplies(swap);
   swapAttachments(swap);
   swapWritten(swap);
@@ -570,6 +575,17 @@ function showTo(b: Built) {
 /** What the box's message answers: the one chosen, else the thread it is written in. */
 const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
 
+function choosesAlso(p: Project, on: boolean) {
+  if (on) alsoChannel.set(p.id, true);
+  else alsoChannel.delete(p.id);
+  if (built && current?.id === p.id) showAlso(built, p);
+}
+
+function showAlso(b: Built, p: Project) {
+  b.also.hidden = !placeOf(p.id);
+  b.also.querySelector("input")!.checked = alsoChannel.has(p.id);
+}
+
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
   return id ? afterPrefix(`re: ${id}`, text) : text;
@@ -586,6 +602,7 @@ function label(b: Built, p: Project) {
   const answered = placeOf(p.id) ? answering(p) : null;
   const whom = answered?.source.startsWith("reply|") ? ` to ${answered.from}` : "";
   b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
+  showAlso(b, p);
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 
@@ -677,6 +694,7 @@ export function dropComposers(keep: Set<string>) {
   for (const id of refs.keys()) if (gone(id)) refs.delete(id);
   for (const id of taskMentions.keys()) if (gone(id)) taskMentions.delete(id);
   for (const id of pastes.keys()) if (gone(id)) pastes.delete(id);
+  for (const id of alsoChannel.keys()) if (gone(id)) alsoChannel.delete(id);
   dropAttachments(keep);
   dropReplies(keep);
 }
@@ -976,6 +994,7 @@ function build(): Built {
       const channel = currentChannel(p.id);
       let mine: Going | null = null;
       let over = () => {};
+      let also = false;
       const settled = () => {
         if (mine && going.get(p.id) === mine) going.delete(p.id);
         over();
@@ -984,6 +1003,7 @@ function build(): Built {
       // then. Asked once they are in the box again.
       const back = () => {
         wroteIn(p.id, channel);
+        if (also) choosesAlso(p, true);
         if (mine) mine.returning = true;
         handedBack(settled);
       };
@@ -992,6 +1012,9 @@ function build(): Built {
       const chosen = replyFor(p.id);
       const place = placeOf(p.id);
       const reply = answering(p);
+      also = !!place && alsoChannel.has(p.id);
+      // For this reply alone: the next one starts without it.
+      choosesAlso(p, false);
       mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
       going.set(p.id, mine);
       // What is written while it goes is the next message's, unless it was already there: an earlier
@@ -1008,14 +1031,14 @@ function build(): Built {
       if (reply && isBareHelp(outgoing.message)) throw refuse("Remove the quote to open Help, or write a message about the quoted text.");
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw refuse("Steer sends words only. Remove what's attached, or press Enter to queue the message.");
-      // What makes this the same send: the words with what's attached, the quote it answers
-      // and the channel. In another channel it is a new message, even if the first went out after all.
-      const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel]);
+      // What makes this the same send: the words with what's attached, the quote it answers,
+      // the channel and whether a reply also goes to it. In another channel it is a new message, even if the first went out after all.
+      const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel, also]);
       const retry = retries.get(p.id);
       const messageId = retry?.same === same && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId, !!place);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(also ? { ...reply, channel: true } : reply) : undefined, true, text, sketches, true, messageId, !!place);
       } catch (error) {
         failed = { error };
       }
@@ -1316,6 +1339,9 @@ function build(): Built {
   const where = h("div", { class: "words-for-slot" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const tick = h("input", { type: "checkbox" });
+  tick.addEventListener("change", () => { if (current) choosesAlso(current, tick.checked); });
+  const also = h("label", { class: "also-channel", hidden: "" }, tick, "Also send to channel");
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el, also)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch, also };
   return b;
 }

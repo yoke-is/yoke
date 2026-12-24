@@ -11798,6 +11798,7 @@ pub(crate) mod tests {
                 text: "the launch slips a week".into(),
                 by_concierge: true,
                 answers: Some("s1".into()),
+                also_channel: true,
             }]);
             assert!(
                 !out.iter().any(|f| f.kind == "event"),
@@ -11808,7 +11809,7 @@ pub(crate) mod tests {
             }
             let posts = g.thread().into_iter();
             let posts = posts
-                .filter(|e| matches!(e, Event::Posted { answers: Some(to), .. } if to == "s1"));
+                .filter(|e| matches!(e, Event::Posted { answers: Some(to), also_channel: true, .. } if to == "s1"));
             assert_eq!(posts.count(), read, "{people:?}");
         }
     }

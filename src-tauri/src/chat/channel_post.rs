@@ -1,12 +1,14 @@
 //! An outbox post that says where in the chat it goes. `<!-- yoke:channel NAME -->` among the
 //! markers a plain post starts with, or `"channel":"NAME"` in an agent-chat request, names its
-//! channel; `<!-- yoke:answers msg-ID -->`, or `"answers":"msg-ID"`, the message it answers.
+//! channel; `<!-- yoke:answers msg-ID -->`, or `"answers":"msg-ID"`, the message it answers. With
+//! that, `<!-- yoke:also-channel -->`, or `"also_channel":true`, shows it in the channel too.
 
 use super::Event;
 use crate::channels::View;
 
 const CHANNEL: &str = "<!-- yoke:channel ";
 const ANSWERS: &str = "<!-- yoke:answers ";
+const ALSO: &str = "<!-- yoke:also-channel -->";
 const CLOSE: &str = "-->";
 
 /// Where a post goes, as it says itself.
@@ -14,8 +16,12 @@ const CLOSE: &str = "-->";
 pub(super) enum Goes {
     General,
     To(String),
-    /// In the thread and channel of the message with this id.
-    Answers(String),
+    /// In the thread of the message with this id, in its channel, and shown there outside the
+    /// thread too with `also_channel`.
+    Answers {
+        id: String,
+        also_channel: bool,
+    },
     /// Something at its start is meant to name a channel or message, but isn't one marker.
     Unreadable,
 }
@@ -32,8 +38,8 @@ fn markers(text: &str) -> (&str, &str) {
     text.split_at(end)
 }
 
-/// Whether the comments `text` starts with, closed or not, speak of a `yoke:channel` or a
-/// `yoke:answers`, however it is spelled.
+/// Whether the comments `text` starts with, closed or not, speak of a `yoke:channel`, a
+/// `yoke:answers` or a `yoke:also-channel`, however it is spelled.
 fn speaks_of_one(text: &str) -> bool {
     let lines: usize = text
         .split_inclusive('\n')
@@ -50,7 +56,9 @@ fn speaks_of_one(text: &str) -> bool {
     let start = &text[..lines.max(comments)];
     let letters: String = start.chars().filter(|c| c.is_alphanumeric()).collect();
     let letters = letters.to_lowercase();
-    letters.contains("yokechannel") || letters.contains("yokeanswer")
+    ["yokechannel", "yokeanswer", "yokealso"]
+        .iter()
+        .any(|word| letters.contains(word))
 }
 
 /// Where a post goes, and the post without the marker that says so. Only one marker, as written
@@ -59,6 +67,7 @@ fn speaks_of_one(text: &str) -> bool {
 pub(super) fn split(text: &str) -> (Goes, String) {
     let (mut head, body) = markers(text);
     let mut goes = Goes::General;
+    let mut also = false;
     let mut rest = String::new();
     while let Some(close) = head.find(CLOSE) {
         let (marker, after) = head.split_at(close + CLOSE.len());
@@ -68,18 +77,30 @@ pub(super) fn split(text: &str) -> (Goes, String) {
             (!name.is_empty()).then(|| name.to_string())
         };
         let place = named(CHANNEL).map(Goes::To);
-        match place.or_else(|| named(ANSWERS).map(|m| Goes::Answers(message_id(&m).into()))) {
+        let answers = || {
+            named(ANSWERS).map(|m| Goes::Answers {
+                id: message_id(&m).into(),
+                also_channel: false,
+            })
+        };
+        match place.or_else(answers) {
             Some(place) if goes == Goes::General => goes = place,
+            None if marker.trim() == ALSO => also = true,
             _ => rest.push_str(marker),
         }
         head = after;
     }
     rest.push_str(body);
+    if let Goes::Answers { also_channel, .. } = &mut goes {
+        *also_channel = also;
+    } else if also {
+        return (Goes::Unreadable, text.to_string());
+    }
     if speaks_of_one(&rest) {
         return (Goes::Unreadable, text.to_string());
     }
     match goes {
-        Goes::To(_) | Goes::Answers(_) => (goes, rest.trim_start().to_string()),
+        Goes::To(_) | Goes::Answers { .. } => (goes, rest.trim_start().to_string()),
         _ => (goes, text.to_string()),
     }
 }
@@ -95,6 +116,7 @@ fn message_id(name: &str) -> &str {
 pub(super) fn plain(
     channel: Option<&str>,
     answers: Option<&str>,
+    also_channel: bool,
     from: Option<&str>,
     text: &str,
 ) -> String {
@@ -105,10 +127,11 @@ pub(super) fn plain(
             Some(format!("{open}{name} {CLOSE}\n"))
         })
         .collect();
+    let also = if also_channel { ALSO } else { "" };
     let (head, body) = markers(text);
     let by = from.map_or(String::new(), |from| format!("**{from}:**\n\n"));
     let body = body.trim_start();
-    format!("{places}{head}\n{by}{body}")
+    format!("{places}{also}{head}\n{by}{body}")
 }
 
 /// Who a post by `cook` is from, in a reason it isn't posted.

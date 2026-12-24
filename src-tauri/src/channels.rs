@@ -1251,6 +1251,7 @@ mod tests {
             text: "unasked".into(),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         assert_eq!(
             private_of(&v, &reply("m1")).map(|c| &c.id),

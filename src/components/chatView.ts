@@ -363,8 +363,8 @@ export function chatView(p: Project): HTMLElement {
   if (asked) s.inputAt = undefined;
   const turns = mainTurns(p);
   const { groups: all, threads } = channelThreads(p, turns);
-  // What answers a message is in its thread, not here.
-  const groups = all.filter(([first]) => threads.top(first.id) === first.id);
+  // What answers a message is in its thread, not here, unless it was also sent here.
+  const groups = all.filter(([first]) => threads.shown(first.id) === first.id);
   const viewer = viewerIn(p.id);
   const answers = currentInbox().answer.filter((item) => item.project === p.id);
   const answerIds = new Set(answers.map((item) => item.key));
@@ -385,8 +385,8 @@ export function chatView(p: Project): HTMLElement {
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
-  const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.top(e.id));
-  for (const key of answerIds) wanted.push(threads.top(key));
+  const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.shown(e.id));
+  for (const key of answerIds) wanted.push(threads.shown(key));
   // So is the first message of a thread where the viewer's own didn't go.
   if (isGuestIn(p.id)) for (const m of channelTurns(p.id, state.joined?.outbox ?? [])) {
     const root = notSent(m) ? threads.goesTo(m.context) : null;
@@ -394,22 +394,22 @@ export function chatView(p: Project): HTMLElement {
   }
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
-  for (const t of mentioned) wanted.push(threads.top(t.id));
+  for (const t of mentioned) wanted.push(threads.shown(t.id));
   // The place New messages left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
-  if (backId) wanted.push(threads.top(backId));
+  if (backId) wanted.push(threads.shown(backId));
   const ids = groups.map(([first]) => first.id);
   if (jump?.project === p.id) {
     const id = jump.key.split("#")[0];
-    showAround(s.win, ids, threads.top(id));
+    showAround(s.win, ids, threads.shown(id));
   }
   const start = windowStart(s.win, ids, wanted);
   const end = windowEnd(s.win, ids);
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
   s.later ??= button("", () => {
-    const { groups: now, threads: { top } } = channelThreads(p);
-    showLater(s.win, now.map(([first]) => first.id).filter((id) => top(id) === id));
+    const { groups: now, threads: { shown } } = channelThreads(p);
+    showLater(s.win, now.map(([first]) => first.id).filter((id) => shown(id) === id));
     render();
   }, "link chat-earlier chat-later");
   s.later.textContent = laterLabel(s.win, ids.length - end);
@@ -438,8 +438,9 @@ export function chatView(p: Project): HTMLElement {
     s.seen = seen;
     const rail = s.rail;
     const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
-    // One in a thread is marked at the message its thread hangs from.
-    const near = (key: string) => msg(key) ?? msg(topKey(turns, threads.top(key.split("#")[0])));
+    // One in a thread is marked at the message its thread hangs from, or at itself where it was also
+    // sent to the channel.
+    const near = (key: string) => msg(key) ?? msg(topKey(turns, threads.shown(key.split("#")[0])));
     const ticks = answers.flatMap((item): RailAnswer[] => {
       const key = answerKey(item, turns.find((t) => t.id === item.key));
       const el = near(key);
@@ -456,7 +457,8 @@ export function chatView(p: Project): HTMLElement {
     rail.update(prompts, ticks);
     // Reading a mention clears it, as opening its mark does.
     watchMentions = () => watchMentionsRead(s.el, mentioned.flatMap((t) => {
-      const inPanel = msg(t.id) ? null : inThreadPanel(t.id);
+      // One in its thread and the channel is read in whichever is over the other.
+      const inPanel = msg(t.id) && threads.top(t.id) === threads.shown(t.id) ? null : inThreadPanel(t.id);
       const el = inPanel ?? msg(t.id);
       return el ? [{ root: inPanel?.closest(".thread-list") ?? undefined, key: `${p.id}|${mentionKey(t)}`, el, open: () => {
         markOpened(browserStore(), p.id, mentionKey(t));
@@ -551,7 +553,7 @@ function windowed(p: Project, groups: TurnGroup[], start: number, end: number, w
   const beyond = groups.slice(end).filter(([first]) => wait.has(first.id));
   const nodes = chatMessages(p, [...groups.slice(start, end), ...beyond], known, prompts, answerIds, threads);
   const from = new Set(beyond.flatMap((group) => group.map((t) => t.id)));
-  const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
+  const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.getAttribute("data-over") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
   nodes.splice(at < 0 ? nodes.length : at, 0, later);
   return nodes;
 }
@@ -562,15 +564,35 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   const rows: { at: number; node: Node }[] = [];
   drawing = { project: p.id, threads };
   const { draw, done } = keeper(p, p.id, known);
+  // One also sent to the channel is met twice, here and under the message its thread hangs from.
+  const here = new Set(groups.map(([first]) => first.id));
+  const twice = new Map<string, Kept>();
+  const drawOnce = (t: Turn, group: TurnGroup) => {
+    let k = twice.get(t.id);
+    if (!k) twice.set(t.id, (k = draw(t, group)));
+    return k;
+  };
   for (const top of groups) {
+    const root = threads.top(top[0].id);
+    if (root !== top[0].id) {
+      const over = repliedTo(p, top[0], root);
+      for (const t of top) {
+        const k = drawOnce(t, top);
+        for (const replay of k.after) replay(prompts);
+        // How it stands and what answers it are in its thread.
+        const said = k.nodes.filter((n) => n instanceof HTMLElement && n.dataset.msg && !inThread.has(n));
+        for (const node of said) rows.push({ at: t.at, node: over }, { at: t.at, node });
+      }
+      continue;
+    }
     const replies = threads.under.get(top[0].id) ?? [];
-    const turns = [top, ...replies].flatMap((group) => group.map((t) => ({ t, group, k: draw(t, group) })));
+    const turns = [top, ...replies].flatMap((group) => group.map((t) => ({ t, group, k: drawOnce(t, group) })));
     const newest = replies.at(-1);
     const stuck = !!newest && isMine(newest[0], viewerIn(p.id)) && turns.some(({ group, k }) => group === newest && k.nodes.some((n) => n instanceof Element && n.matches(".working.slow, .interrupted-wait")));
     let bar = threadBar(p, top, replies, answerIds, threadSending(p, threads, top[0].id) ?? (stuck ? { text: "No answer yet" } : null));
     for (const { t, group, k } of turns) {
       let at = t.at;
-      for (const replay of k.after) replay(group === top ? prompts : []);
+      if (group === top || !here.has(group[0].id)) for (const replay of k.after) replay(group === top ? prompts : []);
       for (const node of k.nodes) {
         if (group !== top || inThread.has(node)) continue;
         const msgKey = node instanceof HTMLElement ? node.dataset.msg : undefined;
@@ -632,6 +654,18 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
   const was = bars.get(`${p.id}|${root}`);
   if (was?.isEqualNode(el)) return was;
   bars.set(`${p.id}|${root}`, el);
+  return el;
+}
+
+/** Over a reply also sent to the channel: which thread it is in, and the way there. */
+function repliedTo(p: Project, reply: Turn, root: string): HTMLElement {
+  const first = threadTurns(p.id).find((t) => t.id === root);
+  const words = first ? firstLine(stripMarkers(first.posted ? first.replies[0].text : sentWithFiles(first.text)), 80) : "";
+  const el = focusKeyed(button([h("span", {}, "Replied to a thread:"), " ", h("b", {}, words)], () => {
+    setThread(p.id, root, reply.posted ? `${reply.id}#0` : reply.id);
+    render();
+  }, "replied-to-thread"), `replied:${p.id}|${reply.id}`);
+  el.dataset.over = reply.id;
   return el;
 }
 

@@ -570,6 +570,7 @@ mod tests {
             text: "Concierge note".into(),
             by_concierge: true,
             answers: None,
+            also_channel: false,
         };
         let theirs = format!("{}abc", crate::project_chat::FROM_SERVER);
         let thread = vec![

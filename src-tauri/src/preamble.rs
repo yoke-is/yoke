@@ -3068,6 +3068,9 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         let t = render("01J", "P", &Author::guest("g1", "Sam"), "hi");
         assert!(t.contains("It shows in this project's General channel"));
         assert!(t.contains("its first line names, <!-- yoke:answers msg-<id> -->"));
+        assert!(t.replace("\n  ", " ").contains(
+            "<!-- yoke:also-channel -->, shows it in the channel too: only when the channel needs to see it."
+        ));
         assert!(!t.contains("\"channel\":\"NAME\""));
     }
 

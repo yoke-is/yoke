@@ -10990,7 +10990,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             at: 1,
             file: "send-unconfirmed-m1.md".into(),
-            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(), by_concierge: false, answers: None, };
+            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(), by_concierge: false, answers: None, also_channel: false, };
         assert!(matches!(
             fit_event(event),
             Some(Event::Posted { text, .. })
@@ -13089,6 +13089,7 @@ pub(crate) mod tests {
             ),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         let Event::Posted { text, .. } = fit_event(event).unwrap() else {
             panic!("posted event");
@@ -13110,6 +13111,7 @@ pub(crate) mod tests {
             text: format!("Here is the board.\n\n![Board](data:image/png;base64,{data})\n\nDone."),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         assert!(serde_json::to_string(&event).unwrap().len() > MAX_PLAIN);
         let fitted = fit_event(shrunk(vec![event], &|| false).remove(0)).unwrap();
@@ -13139,6 +13141,7 @@ pub(crate) mod tests {
             ),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         let crowded = shrunk(vec![crowded], &|| false).remove(0);
         let Event::Posted { text, .. } = fit_event(crowded).unwrap() else {
@@ -13173,6 +13176,7 @@ pub(crate) mod tests {
             text: format!("post {n}"),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         let read = |looked, n| Gathered {
             looked,
@@ -13201,6 +13205,7 @@ pub(crate) mod tests {
             text: format!("![Board](data:image/png;base64,{data})"),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         let events: Vec<Event> = ["A", "B", "C", "D", "E"].map(shot).into();
         // A deadline already spent (or a stop already pressed) starts no conversion at all.
@@ -13413,6 +13418,7 @@ pub(crate) mod tests {
             text: "Public update".into(),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         let notice: Event = serde_json::from_value(serde_json::json!({
             "type":"sent", "id":"n", "at":3, "text":"@fern task-1 (Ship it) is done.",
