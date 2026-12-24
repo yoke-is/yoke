@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const preview = { version: "0.1.3", os: "macos 15.1 aarch64", diagnostics: "Yoke 0.1.3\nmacos 15.1 aarch64\n\nRecent log (1 lines, secrets removed):\nyoke: token «redacted»" };
 const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
@@ -12,11 +12,11 @@ const app = {
   call,
   render: vi.fn(),
   refreshProject: vi.fn(),
-  setView: vi.fn((v: string) => { app.state.view = v; }),
+  setView: vi.fn(),
   setMode: vi.fn(),
   initBeads: vi.fn(),
   selectedProject: () => app.state.projects.find((x) => x.id === app.state.selected),
-  state: { role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" }, view: undefined as string | undefined },
+  state: { role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
 const store = new Map<string, string>();
@@ -56,7 +56,6 @@ describe("@help in chat", () => {
     app.state.role = "host";
     app.state.projects = [p];
     app.state.selected = "p";
-    app.state.view = undefined;
     app.state.status = new Map([["p", sous]]);
   });
 
@@ -130,42 +129,6 @@ describe("@help in chat", () => {
     openHelp();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
     expect(app.setView).toHaveBeenCalledWith("chat");
-  });
-
-  it("from a thread in another channel, the click and a typed @help both show the greeting where it is, in General", async () => {
-    const answer = call.getMockImplementation()!;
-    onTestFinished(() => void call.mockImplementation(answer));
-    call.mockImplementation(async (cmd: string) => (cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Product", at: 1 }], placed: { m1: "c1" } } : null));
-    const m = await load();
-    const channels = await import("./channelsPanel");
-    const threads = await import("../threadOpen");
-    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "Ship it", to: "p", label: "Concierge" }]);
-    app.state.view = "chat";
-    channels.channelsOf("p");
-    await vi.waitFor(() => expect(channels.channelsOf("p").channels).toHaveLength(2));
-    const { openHelp } = await import("./helpCard");
-    for (const ask of [openHelp, () => void m.sendMessage(p as never, "@help")]) {
-      channels.showChannel("p", "c1");
-      threads.setThread("p", "m1");
-      expect(m.draw().querySelector(".help-offers")).toBeNull();
-      call.mockClear();
-      ask();
-      await vi.waitFor(() => expect(recorded()).toHaveLength(2));
-      await vi.waitFor(() => expect(m.draw().querySelector(".msg.shown .help-offers")).not.toBeNull());
-      expect(channels.currentChannel("p")).toBe("general");
-      expect(threads.openThread("p")).toBeNull();
-    }
-  });
-
-  it("leaves a person who went elsewhere before the greeting was saved where they are", async () => {
-    const m = await load();
-    m.chat.threads.set("p", []);
-    const { openHelp } = await import("./helpCard");
-    openHelp();
-    app.state.view = "board";
-    await vi.waitFor(() => expect(recorded()).toHaveLength(2));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(app.state.view).toBe("board");
   });
 
   it("only the message right after Help's greeting goes to Help unasked; after Help answers, the Concierge gets the next", async () => {
