@@ -319,7 +319,7 @@ pub fn on_down(
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = load(&dir);
     let Some(i) = seen.iter().position(|s| s.is(k)) else {
-        return if saved && !held {
+        return if saved {
             Down::NotRunning(e.to_string())
         } else {
             Down::Error(e)
@@ -339,7 +339,7 @@ pub fn on_down(
             seen.remove(i);
             save(&dir, &seen);
         }
-        return Down::Error(e);
+        return Down::NotRunning(e.to_string());
     }
     match seen[i].phase.clone() {
         Phase::Running => {
@@ -754,7 +754,7 @@ mod tests {
         f.stop.stop_and_wait("key", Duration::from_secs(20));
         assert!(!f.path("up").exists(), "the stop suspended it");
         for _ in 0..3 {
-            assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+            assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         }
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
@@ -797,7 +797,10 @@ mod tests {
         f.restart();
         let p = f.b.store().load_projects().unwrap().unwrap()[0].clone();
         for _ in 0..3 {
-            assert!(matches!(status(&f.b, &unreached, &p), Err(Down::Error(_))));
+            assert!(matches!(
+                status(&f.b, &unreached, &p),
+                Err(Down::NotRunning(_))
+            ));
         }
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
@@ -872,7 +875,7 @@ mod tests {
         assert_eq!(phase(&f.b, &k), Some(Phase::Running));
         // The Mac restarts while everything is stopped; Yoke reads its status meanwhile.
         f.restart();
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         assert_eq!(
             phase(&f.b, &k),
             None,
@@ -1044,10 +1047,10 @@ mod tests {
     }
 
     #[test]
-    fn a_swarm_that_was_down_before_a_stop_shows_kitchens_error_while_stopped() {
+    fn a_swarm_that_was_down_before_a_stop_still_reads_as_not_running() {
         let (f, k) = closed_terminal("local");
         f.stop.stop_and_wait("key", Duration::from_secs(20));
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
     }
 
