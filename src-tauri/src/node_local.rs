@@ -998,7 +998,7 @@ fn taken(sent: Sent) -> Taken {
             } else {
                 // It can name a folder or a file on this Mac: that stays here.
                 eprintln!("yoke: this Mac's node didn't wake an agent: {why}");
-                Taken::No("it couldn't be started on its owner's Mac.".into())
+                Taken::No("it ran into a problem on its owner's Mac.".into())
             }
         }
         Sent::NotTaken(_) => Taken::Later,
@@ -1941,7 +1941,7 @@ mod tests {
         let why = |error: &str| taken(no(json!({"error": error})));
         assert_eq!(
             why("/Users/sam/secret-plan isn't a folder on this Mac."),
-            Taken::No("it couldn't be started on its owner's Mac.".into())
+            Taken::No("it ran into a problem on its owner's Mac.".into())
         );
         let stopped = "It was stopped while it was starting.";
         assert_eq!(why(stopped), Taken::No(stopped.into()));

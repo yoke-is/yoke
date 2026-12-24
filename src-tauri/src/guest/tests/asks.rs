@@ -505,6 +505,40 @@ fn the_hosts_stop_reaches_a_message_its_owner_is_still_asked_about() {
 }
 
 #[test]
+fn an_owner_is_asked_about_one_message_at_a_time() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    {
+        let mut g = t.g.lock().unwrap();
+        g.offer("rover", &[("rover".into(), "claude".into())])
+            .unwrap();
+        g.pin_offer("rover", Some("node-2".into()));
+    }
+    t.trade();
+    *node.taken.borrow_mut() = Taken::Waiting;
+    t.kim_asks("one", None).unwrap();
+    let rover = OwnerAgentRef {
+        name: "rover".into(),
+        ..scout()
+    };
+    let kim = Author::guest("m2", "Kim");
+    let (_, frames) =
+        t.h.ask_owner_agent(&kim, Some("m2"), &rover, "two", None, None, &t.sous)
+            .unwrap();
+    t.deliver(frames);
+    t.step(&node);
+    t.step(&node);
+    assert_eq!(
+        node.words(),
+        ["one", "one"],
+        "rover's opened a second prompt"
+    );
+    *node.taken.borrow_mut() = Taken::Yes;
+    t.step(&node);
+    assert_eq!(node.words(), ["one", "one", "one", "two"]);
+}
+
+#[test]
 fn an_agent_taken_out_of_the_project_stops_and_its_messages_say_so() {
     let mut t = Two::new();
     let node = FakeNode::new(true);
