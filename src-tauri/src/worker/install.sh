@@ -63,7 +63,8 @@ mkdir -p "$HOME/.local/bin"
 # their login shell's PATH.
 theirs() (
   set -f; IFS=:
-  for dir in $HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$login_path; do
+  dirs="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$login_path"
+  for dir in $dirs; do
     case "$dir" in "$root"|"$root"/*) continue ;; /*) ;; *) continue ;; esac
     [ -f "$dir/$1" ] && [ -x "$dir/$1" ] && ! [ "$dir/$1" -ef "$2" ] && exit 0
   done
@@ -71,10 +72,11 @@ theirs() (
 )
 for tool in node npm rustc cargo codex claude kitchen tmux; do
   dest="$HOME/.local/bin/$tool"
-  [ ! -e "$dest" ] && [ ! -L "$dest" ] || continue
   case "$tool" in node|npm) from=node/bin ;; rustc|cargo) from=cargo/bin ;; codex|claude) from=npm/bin ;; kitchen|tmux) from=bin ;; esac
   [ -x "$root/$from/$tool" ] || continue
-  ! theirs "$tool" "$root/$from/$tool" || continue
+  # A shim of Yoke's own is written again: an older one ran Yoke's copy whatever the person had.
+  if [ -f "$dest" ] && [ ! -L "$dest" ] && sed -n 2p "$dest" | grep -qx '# Yoke worker tool shim'; then :
+  elif [ -e "$dest" ] || [ -L "$dest" ] || theirs "$tool" "$root/$from/$tool"; then continue; fi
   # Fixed home-relative paths avoid interpolating shell metacharacters from a user path.
   profile=''
   [ "$tool" != claude ] || profile='export CLAUDE_CONFIG_DIR="$HOME/.local/share/yoke-worker/claude"'
@@ -92,8 +94,9 @@ done
 unset IFS; set +f
 SHIM
     printf '%s\nexport CARGO_HOME="$HOME/.local/share/yoke-worker/cargo" RUSTUP_HOME="$HOME/.local/share/yoke-worker/rustup"\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH"\nexec %s "$@"\n' "$profile" "$tool"
-  } > "$dest"
-  chmod 700 "$dest"
+  } > "$scratch/shim"
+  chmod 700 "$scratch/shim"
+  mv -f "$scratch/shim" "$dest"
 done
 for tool in codex node rustc claude kitchen; do "$tool" --version >/dev/null 2>&1 || exit 23; done
 tmux -V >/dev/null 2>&1 || exit 23

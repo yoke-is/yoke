@@ -5599,6 +5599,22 @@ chmod 755 "$root/bin/$t""#,
         );
     }
     #[test]
+    fn a_shim_from_an_earlier_setup_gives_way_to_the_persons_own_copy_too() {
+        let old = "# Yoke worker tool shim\nexport CLAUDE_CONFIG_DIR=\"$HOME/x\"\nexec \"$HOME/.local/share/yoke-worker/npm/bin/claude\"";
+        let mac = FakeMac::new(EVERY_TOOL);
+        mac.move_tool("claude", "login-bin");
+        mac.put(".local/bin/claude", old);
+        // A program of the person's own there is left alone.
+        mac.put(".local/bin/codex", "echo theirs");
+        assert_eq!(mac.install(), Some(0));
+        assert_eq!(
+            mac.terminal(&[".local/bin", "login-bin"], "claude"),
+            "old claude\n"
+        );
+        assert_eq!(mac.terminal(&[".local/bin"], "claude"), "new claude\n");
+        assert_eq!(mac.terminal(&[".local/bin"], "codex"), "theirs\n");
+    }
+    #[test]
     fn the_bd_that_must_run_is_the_one_the_app_and_agents_use() {
         let mac = FakeMac::new(EVERY_TOOL);
         mac.move_tool("bd", "login-bin");
