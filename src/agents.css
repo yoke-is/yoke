@@ -36,6 +36,7 @@
 .agent .proj.rename input { width: 100%; max-width: 220px; font-weight: 400; border-color: var(--rule); }
 .agent .now { grid-column: 2 / 4; }
 /* The Concierge's row: how long the oldest person's message has waited, on a line of its own. */
+.agent .not-running { grid-column: 2 / 4; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 2px 0 4px; font-size: 12px; }
 .agent .oldest-wait { grid-column: 2 / 4; color: var(--muted); font-size: 12px; }
 /* The complete task pill gets its own line so badges never squeeze the agent name. */
 .agent > .task-pill { grid-column: 2 / 4; grid-row: 2; justify-self: start; }
@@ -264,8 +265,8 @@
 .front-desk-saved { margin: 2px 0 8px; }
 .front-desk-saved .front-desk-clear { padding: 0; background: none; border: 0; font: inherit; color: var(--mention-text); text-decoration: underline; cursor: pointer; }
 
-/* The agents panel while Yoke starts a project's agents again, or after it couldn't. */
-.restart-failed p { margin: 0 0 8px; }
-.restart-failed .restart-retry { margin-bottom: 8px; }
+/* The agents panel while Yoke starts a project's agents again, after it couldn't, or when it is the person's to. */
+.restart-failed p, .restart-off p { margin: 0 0 8px; }
+.restart-failed .restart-retry, .restart-off .concierge-start { margin-bottom: 8px; }
 .restart-details summary { cursor: pointer; color: var(--muted); }
 .restart-details p { margin: 6px 0 0; overflow-wrap: anywhere; }

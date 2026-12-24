@@ -2,7 +2,7 @@ import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
-import { restartNote } from "./kitchenRestart";
+import { restartNote, startConcierge } from "./kitchenRestart";
 import { restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
@@ -10,6 +10,7 @@ import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, 
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
 import { resumeBox } from "./pausedThread";
+import { connectionsRunning } from "../stopSignal";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
@@ -224,7 +225,7 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   const total = agentsTotal(p);
   // Each Mac's agents that aren't listed, by why: starting again needs nothing from the person;
   // a failed restart, or agents that can't be read, do.
-  const why = (r: Project): "starting" | "failed" | "unread" | null => {
+  const why = (r: Project): "starting" | "failed" | "off" | "unread" | null => {
     const st = state.status.get(r.id);
     if (!st || typeof st !== "object" || !("kind" in st)) return null;
     return restartOf(st)?.state ?? "unread";
@@ -232,16 +233,16 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   const own = why(p);
   const others = macs.slice(1).map(why);
   const ofOthers = (w: string) => others.filter((x) => x === w).length;
-  const says = { starting: "starting again", failed: "couldn't start again", unread: "can't be read" } as const;
+  const says = { starting: "starting again", failed: "couldn't start again", off: "aren't running", unread: "can't be read" } as const;
   const said = [
     total && countsLabel(total),
     own ? `this project's agents ${says[own]}` : null,
-    ...(["unread", "failed", "starting"] as const).map((w) => {
+    ...(["unread", "failed", "off", "starting"] as const).map((w) => {
       const n = ofOthers(w);
       return n ? `${n === 1 ? "another Mac's agents" : `${n} other Macs' agents`} ${says[w]}` : null;
     }),
   ].filter(Boolean).join("; ");
-  const needs = [own, ...others].some((w) => w === "unread" || w === "failed");
+  const needs = [own, ...others].some((w) => w === "unread" || w === "failed" || w === "off");
   const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
     setAgentsPanelCollapsed(false);
     render();
@@ -427,6 +428,9 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const box = sous ? resumeBox(p) : null;
   const paused = box ? h("span", { class: "now thread-paused" }, `Agents' thread paused. To resume it, write in ${box}.`) : null;
+  // Its process ended while its kitchen stayed up, as closing the terminal it ran in does: messages
+  // to it are refused until it is started.
+  const off = sous && !guest && a.state === "exited" && connectionsRunning() ? h("span", { class: "not-running" }, h("span", {}, "Not running"), startConcierge(p)) : null;
   const tone = heldTone(a, tip);
   const roleLine = (opened ? [r.role, model] : closedPill ? [] : [r.role]).filter(Boolean).join(" · ");
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.
@@ -506,6 +510,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     owner,
     peek,
     paused,
+    off,
     retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,

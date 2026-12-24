@@ -1,8 +1,9 @@
-import { call, refreshProject, showNotice, state } from "../app";
+import { call, refreshProject, render, showNotice, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project } from "../logic";
-import { RESTART_FAILED, RESTART_STARTING, restartOf, type Restart } from "../kitchenRestartLogic";
+import { conciergeName } from "../agentLogic";
+import { NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, restartOf, type Restart } from "../kitchenRestartLogic";
 
 /** The failures whose Details the person opened. */
 const detailsOpen = new Set<string>();
@@ -32,10 +33,12 @@ export function announceRestarts(root: ParentNode) {
 }
 
 /** The agents panel's note while Yoke starts a project's agents again, or after it couldn't: plain
- *  words, a Try again, and kitchen's own error only under Details. `says` words it for agents that
+ *  words, a Try again, and kitchen's own error only under Details; or that they aren't running, with
+ *  the button that starts them. `says` words it for agents that
  *  aren't the panel's own project's. */
-export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : RESTART_FAILED): HTMLElement {
+export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : r.state === "off" ? NOT_RUNNING : RESTART_FAILED): HTMLElement {
   if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, says);
+  if (r.state === "off") return h("div", { class: "note restart-off" }, h("p", {}, says), startConcierge(p));
   const failure = failureKey(p.id, r.details);
   const retry = withContext(
     button("Try again", () => void tryAgain(p), "btn restart-retry"),
@@ -47,6 +50,37 @@ export function restartNote(p: Project, r: Restart, says = r.state === "starting
     if (details.isConnected) detailsOpen[details.open ? "add" : "delete"](failure);
   });
   return h("div", { class: "note restart-failed", "data-failure": failure }, h("p", {}, says), retry, details);
+}
+
+/** The projects whose Concierge the person pressed Start for, until kitchen has answered: the panel
+ *  is drawn again meanwhile, and its new button stays pressed. */
+const startingNow = new Set<string>();
+
+/** Starts `p`'s Concierge, which isn't running, and its agents that stopped with it. */
+export function startConcierge(p: Project): HTMLButtonElement {
+  const name = conciergeName(p);
+  const who = name === "Concierge" ? "the Concierge" : name;
+  const busy = startingNow.has(p.id);
+  const b = focusKeyed(button(busy ? `Starting ${who}…` : `Start ${who}`, () => void start(p, who), "btn concierge-start"), `concierge-start:${p.id}`);
+  // Not `disabled`, which would drop the keyboard's place.
+  if (busy) b.setAttribute("aria-disabled", "true");
+  return withContext(b, controlContext(`Start ${p.name}'s ${name}, which isn't running`, p));
+}
+
+async function start(p: Project, who: string) {
+  if (startingNow.has(p.id)) return;
+  startingNow.add(p.id);
+  render();
+  try {
+    const why = await call<string | null>("start_concierge", { id: p.id });
+    if (why) showNotice(`Yoke couldn't start ${who}: ${why}`);
+  } catch (e) {
+    showNotice(plainWords(call, e));
+  }
+  // Read first, so the button isn't offered again over the old status.
+  await refreshProject(p.id);
+  startingNow.delete(p.id);
+  render();
 }
 
 async function tryAgain(p: Project) {

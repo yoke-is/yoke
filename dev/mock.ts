@@ -189,6 +189,9 @@
 //   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
 //                       Yoke is starting its agents again, or couldn't; Try again then brings them back;
 //                       mac-starting|mac-failed: the same for the other Mac's agents
+//   restart=off|exited  the local project's kitchen isn't running, or only its Concierge has exited;
+//                       Start the Concierge brings it back after a second; mac-off|mac-exited: the other Mac's;
+//                       with startfails it can't
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -1869,6 +1872,11 @@ mockIPC(async (cmd, args) => {
       if (!mockRestart?.endsWith("failed")) return "These agents are already starting again.";
       mockRestart = null;
       return null;
+    case "start_concierge":
+      await new Promise((done) => setTimeout(done, 1000));
+      if (params.has("startfails")) return "Claude is not logged in";
+      mockRestart = null;
+      return null;
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
@@ -2118,6 +2126,7 @@ mockIPC(async (cmd, args) => {
       }
       if (p && p.kitchen.host === "local" && mockRestart === "starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p && p.kitchen.host === "local" && mockRestart === "failed") throw { kind: "restart_failed", message: "command failed: kitchen open on local: Claude is not logged in. Run claude in Terminal to sign in." };
+      if (p && (p.kitchen.host === "local" ? mockRestart === "off" : p.id === "01SEEDREMOTE" && mockRestart === "mac-off")) throw { kind: "not_running", message: "command failed: kitchen status: ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-failed") throw { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && p.kitchen.host !== "local" && unreachable) {
@@ -2133,7 +2142,8 @@ mockIPC(async (cmd, args) => {
       const atPrompt = (x: KitchenStatus["agents"][number]) => (x.role === "sous" && conciergeAtPrompt() ? { ...x, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash" } } : x);
       // As the core does: a kitchen the stop suspended has its agents read "stopped".
       const suspended = mockStop.stopped && !!p && mockStop.kitchens.some((k) => k.host === p.kitchen.host && k.name === p.kitchen.name && k.result === "suspended");
-      const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
+      const exited = !!p && (p.kitchen.host === "local" ? mockRestart === "exited" : p.id === "01SEEDREMOTE" && mockRestart === "mac-exited");
+      const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : exited && x.role === "sous" ? { ...x, state: "exited", active: null } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
       // `?busylead`: the lead in a turn of its own, each message sent to it a ticket behind that turn.
