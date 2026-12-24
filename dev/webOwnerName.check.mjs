@@ -25,7 +25,7 @@ const env = {
   } },
 };
 
-async function run(engine, name, listed, bar) {
+async function run(engine, name, listed, notice) {
   const browser = await engine.launch({ headless: true });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -65,8 +65,7 @@ async function run(engine, name, listed, bar) {
     await page.goto(`${app}/join/${room}#k=${key.toString('base64url')}&i=owner-name&r=owner&relay=${relay}`);
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const read = async (when) => {
-      const meta = page.locator('.app-bar .meta');
-      await meta.getByText(bar, { exact: true }).waitFor({ timeout: 15_000 }).catch(async () => assert.fail(`${name}, ${when}: the bar says "${await meta.textContent()}"`));
+      await page.getByText(notice).waitFor({ timeout: 15_000 }).catch(async () => assert.fail(`${name}, ${when}: no "${notice}" in "${await page.locator('body').innerText()}"`));
     };
     await read('just joined');
     await page.screenshot({ path: `${out}/${name}-${listed ? 'named' : 'unnamed'}.png` });
@@ -76,12 +75,12 @@ async function run(engine, name, listed, bar) {
     await page.getByRole('button', { name: /Shared project/ }).first().click();
     await read('after a reload');
     assert.deepEqual(errors, []);
-    console.log(`${name}: ${bar}`);
+    console.log(`${name}: ${notice}`);
   } finally { await browser.close(); }
 }
 
 await mkdir(out, { recursive: true });
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
-  await run(engine, name, 'DROdio', "DROdio's Concierge · you're Sam Rivera, Owner");
-  await run(engine, name, '', "The project owner's Concierge · you're Sam Rivera, Owner");
+  await run(engine, name, 'DROdio', 'DROdio is offline.');
+  await run(engine, name, '', 'Host offline.');
 }

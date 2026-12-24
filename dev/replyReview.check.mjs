@@ -7,6 +7,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { openAgentLog } from './openAgentLog.mjs';
 import { closeReplies, openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'reply-review-'));
@@ -50,7 +51,7 @@ try {
     await closeReplies(page);
   }
 
-  await page.getByRole('button', { name: 'Agent-to-agent chat log', exact: true }).first().click();
+  await openAgentLog(page);
   const log = page.locator('.agent-chat-log');
   await log.locator('[data-msg="01AC2"]').waitFor();
   await page.locator('.side-panel').first().screenshot({ path: join(out, `${tag}-agent-log.png`) });
