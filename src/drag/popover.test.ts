@@ -222,7 +222,14 @@ describe("selection popover", () => {
       expect(pop.el.querySelector(".words-for")).toBeNull();
       await composerSend!("What is this?");
       expect(sent.mock.calls.map((c) => [c[1], c[6]])).toEqual([["What is this?", "general"]]);
+      // Left unsent for the channel picked, so they come back there.
+      unsentAtClose = "And who made it?";
       await pop.close();
+      unsentAtClose = "";
+      choose(p.id, "general");
+      const again = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] secret", () => {});
+      await vi.waitFor(() => expect(putBack.mock.calls).toEqual([["And who made it?"]]));
+      await again.close();
     } finally {
       choose(p.id, "general");
       Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
@@ -341,11 +348,14 @@ describe("selection popover", () => {
     sent.mockResolvedValueOnce(true).mockImplementationOnce(() => new Promise<boolean>((r) => (fail = r)));
     const sending = Promise.resolve(composerSend!("Is it safe?")).catch((e) => e);
     await vi.advanceTimersByTimeAsync(0);
+    // Typed after it, so it comes back after it.
+    unsentAtClose = "And cheap?";
     await first.close();
+    unsentAtClose = "";
     fail(false);
     expect(await sending).toMatchObject({ kind: "send" });
     await (await open()).close();
-    expect(putBack.mock.calls).toEqual([["Is it safe?"]]);
+    expect(putBack.mock.calls).toEqual([["Is it safe? And cheap?"]]);
   });
 
   it("gives words kept from one channel to no other", async () => {
