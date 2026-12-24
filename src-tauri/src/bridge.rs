@@ -2375,22 +2375,24 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Whether the role of `e`'s author, an invited person, is only unread for now
+    /// ([`crate::room::OpenRooms::role_unread`]).
+    pub(crate) fn sender_unread(&self, project: &Project, e: &crate::waiting::Entry) -> bool {
+        let rooms = crate::room::OpenRooms(self.store.dir());
+        (e.guest.as_ref()).is_some_and(|id| rooms.role_unread(&project.id, id))
+    }
+
     /// `e` with the ticket text to send again: an invited person's says what their role allows
-    /// now. While that can't be read, refused if `may_wait`, since it goes again only once.
+    /// now, or to answer only while that can't be read ([`Self::sender_unread`]).
     pub(crate) fn waiting_now(
         &self,
         project: &Project,
         e: &crate::waiting::Entry,
-        may_wait: bool,
     ) -> Result<crate::waiting::Entry> {
         let Some(id) = &e.guest else {
             return Ok(e.clone());
         };
         let dir = self.store.dir();
-        if may_wait && crate::room::OpenRooms(dir).role_unread(&project.id, id) {
-            let why = "its sender's role in the project isn't read yet";
-            return Err(BridgeError::NotDelivered(why.into()));
-        }
         let standing = self.guest_standing(project, &e.agent, &Author::guest(id, ""));
         let risks = crate::risk::for_ticket(dir).map_err(BridgeError::NotDelivered)?;
         // Under the line that names the message, which stays first.
