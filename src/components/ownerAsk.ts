@@ -95,7 +95,7 @@ export function ownerAskBar(): HTMLElement | null {
     q ? h("div", { class: "limit-moved" },
       h("span", {},
         h("strong", {}, one(q.names) ? "Is this agent yours?" : `Are these ${q.names.length} agents yours?`),
-        ` ${listed(q.names)} ${one(q.names) ? "was" : "were"} added under another Yoke account named “${q.account}”. If that was you, say yes, and Yoke can move ${one(q.names) ? "it" : "them"} off a full Claude account. If not, ${one(q.names) ? "it stays" : "they stay"} where ${one(q.names) ? "it is" : "they are"}.`),
+        ` ${listed(q.names)} ${one(q.names) ? "was" : "were"} added under another Yoke account named “${q.account}”. If that was you, say yes, and Yoke can move ${one(q.names) ? "it" : "them"} off a full Claude account. If not, ${one(q.names) ? "it stays" : "they stay"} where ${one(q.names) ? "it is" : "they are"}. Your answer covers all of that account's agents, in every project.`),
       h("div", { class: "limit-moved-actions" },
         press(one(q.names) ? "Yes, it's mine" : "Yes, they're mine", "owner-ask-yes", () => void answer(q, true), "btn primary"),
         press("No", "owner-ask-no", () => void answer(q, false))),

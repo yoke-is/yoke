@@ -14,7 +14,7 @@ const buttons = () => [...ownerAskBar()!.querySelectorAll("button")];
 const press = (label: string) => buttons().find((b) => b.textContent === label)!.click();
 const agent = (name: string, was: string, ask: string | null = "me") => ({ name, role: "eng", state: "idle", owner: { name: "DROdio", user_id: was, this_mac: false, ask } });
 const show = (...agents: unknown[]) => state.status.set("p", { kitchen_id: "k", agents });
-const QUESTION = "Are these 2 agents yours? Ada and birch were added under another Yoke account named “DROdio”. If that was you, say yes, and Yoke can move them off a full Claude account. If not, they stay where they are.";
+const QUESTION = "Are these 2 agents yours? Ada and birch were added under another Yoke account named “DROdio”. If that was you, say yes, and Yoke can move them off a full Claude account. If not, they stay where they are. Your answer covers all of that account's agents, in every project.";
 
 beforeEach(() => {
   forgetOwnerAsk();
