@@ -1290,6 +1290,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_open",
     "library_remove",
     "library_restore",
+    // Reads whether this Mac is paired from the node's own file.
+    "node_paired",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_natural_preference",
     "tts_stop",

@@ -5,7 +5,7 @@ const sha = (c) => c.repeat(40);
 const person = { login: "ada", databaseId: 11 }, other = { login: "bo", databaseId: 12 };
 const shared = { login: "team", databaseId: 21 }, agent = { login: "claude", databaseId: 31 }, stranger = { login: "newcomer", databaseId: 41 };
 const lists = { people: new Map([[11, "ada"], [12, "bo"]]), shared: new Map([[21, "team"]]), agents: new Map([[31, "claude"]]) };
-const commit = (author, coauthors = [], parents = 1) => ({ parents: { totalCount: parents }, authors: { nodes: [author, ...coauthors].map((user) => ({ user })) } });
+const commit = (author, coauthors = [], parents = 1) => ({ message: ["Change it", "", ...coauthors.map((u) => `Co-authored-by: ${u.login} <${u.login}@example.com>`)].join("\n"), parents: { totalCount: parents }, authors: { nodes: [author, ...coauthors].map((user) => ({ user })) } });
 const ids = (...commits) => creditFor(commits, lists).contributors.map((p) => p.id);
 const answering = (repository, extra = {}) => async () => Response.json({ data: { repository }, ...extra });
 const pull = (commits, o = {}) => ({ number: 7, mergedAt: "2026-12-10T00:00:00Z", commits: { nodes: commits.map((c) => ({ commit: c })) }, ...o });
@@ -36,6 +36,13 @@ describe("creditFor", () => {
 });
 
 describe("the lists", () => {
+  const drodio = { login: "drodio", databaseId: 838698 }, mark = { login: "marksamuelku", databaseId: 177688023 }, claude = { login: "claude", databaseId: 81847 };
+  it("credit the drodio account's changes to DROdio, and anyone else the commits name", () => {
+    const named = (...commits) => creditFor(commits);
+    expect(named(commit(drodio, [claude]))).toEqual({ contributors: [{ id: "gh-838698", login: "drodio" }], unlisted: [] });
+    expect(named(commit(drodio), commit(mark)).contributors.map((p) => p.id)).toEqual(["gh-838698", "gh-177688023"]);
+    expect(named(commit(mark)).contributors.map((p) => p.id)).toEqual(["gh-177688023"]);
+  });
   it("put no account on two lists", () => {
     const all = [...PEOPLE.keys(), ...SHARED.keys(), ...AGENTS.keys()];
     expect(new Set(all).size).toBe(all.length);
@@ -52,7 +59,7 @@ describe("lookup", () => {
   const github = (main, pr, asked = [], numbered = {}) => async (_url, init) => {
     const query = JSON.parse(init.body).query;
     asked.push(query);
-    const brief = pr && { ...pr, commits: { nodes: pr.commits.nodes.map(({ commit: c }) => ({ commit: { parents: c.parents, author: c.authors.nodes[0] } })) } };
+    const brief = pr && { ...pr, commits: { nodes: pr.commits.nodes.map(({ commit: c }) => ({ commit: { message: c.message, parents: c.parents, author: c.authors.nodes[0] } })) } };
     return Response.json({ data: { repository: query.includes("c0:") ? { c0: main, p0: brief } : query.includes("p0:") ? { p0: pr } : Object.fromEntries([...query.matchAll(/(n(\d+)):/g)].map(([, k, n]) => [k, numbered[n] ?? null])) } });
   };
   const credited = async (entry, found, main = commit(person), numbered = {}) => ids(...(await lookup([entry], "t", entry.pr ? github(main, found, [], numbered) : answering({ c0: found }), lists))[0]);
@@ -75,6 +82,26 @@ describe("lookup", () => {
     expect(asked).toHaveLength(1);
     expect(asked.join()).not.toContain("authors(first: 10)");
   });
+  it("reads a PR once when one person wrote all of it, and closely when anyone else had a part", async () => {
+    const looks = async (pr, main) => {
+      const asked = [];
+      const [found] = await lookup([byPr], "t", github(main, pull(pr), asked), lists);
+      return [asked.length, ids(...found)];
+    };
+    expect(await looks([commit(person), commit(person, [agent])], commit(person, [agent]))).toEqual([1, ["gh-11"]]);
+    expect(await looks([commit(person), commit(person)], commit(person, [other])), "a co-author only main's commit names so far").toEqual([2, ["gh-11"]]);
+    expect(await looks([commit(person), commit(other)], commit(person))).toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(person), commit(agent, [other])], commit(person))).toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(other)], commit(person)), "someone else opened it").toEqual([2, ["gh-12"]]);
+    expect(await looks([commit(person), commit(person, [other])], null), "main's commit is gone").toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(person), commit(person, [other])], commit(person)), "main's commit dropped the co-author").toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(person), commit(person, [agent, other])], commit(person, [agent])), "and kept only the agent").toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(agent, [other])], commit(agent)), "dropped from an agent's PR").toEqual([2, ["gh-12"]]);
+    const loud = { ...commit(person, [agent]), message: "Change it\n\nCO-AUTHORED-BY: claude <CLAUDE@example.com>" };
+    expect(await looks([loud], commit(person, [agent])), "the same address in capitals").toEqual([1, ["gh-11"]]);
+    expect(await looks([commit(person), commit(person)], null), "main's commit is gone, and nobody else is named").toEqual([1, ["gh-11"]]);
+  });
+  // Each PR in the next two tests also has a commit by the shared account, so it is read closely.
   const before = "2026-12-09T00:00:00Z", after = "2026-12-11T00:00:00Z";
   it("doesn't credit the squash of a PR that landed before this one", async () => {
     const from = (message) => ({ ...commit(person), message });
@@ -85,15 +112,15 @@ describe("lookup", () => {
     expect(await credited(byPr, squash, commit(person), three({ baseRefName: "ada/part-two" })), "merged into this PR's branch: it lands here").toEqual(["gh-11"]);
     expect(await credited(byPr, squash, commit(person), three({ mergedAt: null })), "never merged").toEqual(["gh-11"]);
     expect(await credited(byPr, squash), "an issue's number").toEqual(["gh-11"]);
-    expect(await credited(byPr, pull([from("Undo it\n\nSee (#3)")]), commit(person), three()), "named in the body only").toEqual(["gh-11"]);
-    expect(await credited(byPr, pull([from("Board: drag cards (#7)")]), commit(person), { 7: { number: 7, mergedAt: before, baseRefName: "main" } })).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([commit(shared), from("Undo it\n\nSee (#3)")]), commit(person), three()), "named in the body only").toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([commit(shared), from("Board: drag cards (#7)")]), commit(person), { 7: { number: 7, mergedAt: before, baseRefName: "main" } })).toEqual(["gh-11"]);
   });
   it("doesn't credit a stacked PR's base commits, which landed with an earlier PR", async () => {
     const also = (mergedAt, baseRefName = "main") => ({ ...commit(person), message: "x", associatedPullRequests: { nodes: [{ number: 7, mergedAt: "2026-12-10T00:00:00Z", baseRefName: "main" }, { number: 6, mergedAt, baseRefName }] } });
     expect(await credited(byPr, pull([commit(shared), also(before)]))).toEqual([]);
-    expect(await credited(byPr, pull([also(before, "ada/part-two")]))).toEqual(["gh-11"]);
-    expect(await credited(byPr, pull([also(after)]))).toEqual(["gh-11"]);
-    expect(await credited(byPr, pull([also(null)]))).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([commit(shared), also(before, "ada/part-two")]))).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([commit(shared), also(after)]))).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([commit(shared), also(null)]))).toEqual(["gh-11"]);
   });
   it("doesn't credit a merge inside the PR", async () => {
     expect(await credited(byPr, pull([commit(shared), commit(person, [], 2)]))).toEqual([]);
@@ -113,7 +140,7 @@ describe("lookup", () => {
   });
   it("never asks about a number GitHub can't take", async () => {
     const asked = [];
-    await lookup([byPr], "t", github(commit(person), pull([{ ...commit(person), message: "Import ticket (#4294967296)" }]), asked), lists);
+    await lookup([byPr], "t", github(commit(person), pull([commit(shared), { ...commit(person), message: "Import ticket (#4294967296)" }]), asked), lists);
     const [direct] = await lookup([{ ...byPr, pr: 4294967296 }], "t", github(commit(person), null, asked), lists);
     expect(ids(...direct)).toEqual(["gh-11"]);
     expect(asked.join()).not.toContain("4294967296");
@@ -123,12 +150,15 @@ describe("lookup", () => {
     const answer = async (_url, init) => Response.json({ data: { repository: init.body.includes("c0:") ? { c0: commit(person), p0: gaps } : { p0: gaps } } });
     expect(ids(...(await lookup([byPr], "t", answer, lists))[0])).toEqual(["gh-11"]);
   });
-  it("asks for no email or name, nor a message in the first look", async () => {
+  it("asks for no email or name", async () => {
     let body;
     await lookup([byPr, { sha: sha("b"), pr: null }], "t", async (_url, init) => { body = init.body; return Response.json({ data: { repository: { c0: null, p0: null, c1: null } } }); });
     expect(body).toContain("number: 7");
     expect(body).toContain(sha("b"));
-    expect(body).not.toMatch(/email|name\s*}|message/);
+    expect(body).not.toMatch(/email|name\s*}/);
+    // Whom the Co-authored-by lines name, on main's commit and the PR's.
+    expect(body).toMatch(/on Commit { message /);
+    expect(body).toMatch(/commit { message /);
   });
   it("one number that is no PR's doesn't stop the others", async () => {
     const found = await lookup([byPr, direct], "t", answering({ c0: commit(shared), p0: null, c1: commit(person) }, { errors: [{ type: "NOT_FOUND", message: "no such PR" }] }));
@@ -189,7 +219,7 @@ describe("main", () => {
     await main({ env, fetcher, log() {}, warn() {} });
     expect(calls.map(([m, u]) => `${m} ${new URL(u).pathname}`)).toEqual(["GET /api/changelog/credits", "POST /graphql", "POST /api/changelog/credits"]);
     expect(new URL(calls[0][1]).searchParams.get("rule")).toBe(ruleId());
-    expect(JSON.parse(calls[2][2])).toEqual({ rule: ruleId(), credits: [{ sha: sha("a"), contributors: [] }] });
+    expect(JSON.parse(calls[2][2])).toEqual({ rule: ruleId(), credits: [{ sha: sha("a"), contributors: [{ id: "gh-838698", login: "drodio" }] }] });
   });
   it("does nothing while yoke.is doesn't have the route yet", async () => {
     const said = [];
