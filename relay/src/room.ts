@@ -565,7 +565,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Drops what `person` saved of someone who is refused and never came in: account deletion visits only
    *  the rooms a person joined, so nothing would delete it later. The creator and members keep theirs. */
   private forgetUnjoined(user: string) {
-    if (user === this.meta("owner")) return;
+    if (!this.exists() || user === this.meta("owner")) return;
     this.sql.exec("DELETE FROM people WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM members WHERE id = ?1)", user);
   }
 

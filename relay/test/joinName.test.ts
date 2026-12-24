@@ -204,7 +204,8 @@ describe("an older team's room", () => {
       const use = await make(p);
       await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET name = '', checked = 0 WHERE id = ?", p.host.user));
       clerk.answers = 1;
-      expect((await use(p.host)).status).toBe(503);
+      // Refused as the creator, whether or not their username is looked up first.
+      expect([409, 503]).toContain((await use(p.host)).status);
       clerk.answers = Infinity;
       expect(await kept(p, p.host)).toBe(1);
     });
@@ -227,6 +228,23 @@ describe("an older team's room", () => {
     clerk.gate = null;
     expect((await asking).status).toBe(503);
     expect(await kept(p, nora)).toBe(1);
+  });
+
+  it("answers as usual when the project is deleted while a username is being looked up", async () => {
+    const p = await team();
+    const nora = await onTeam();
+    const use = await listed["a shared item"](p);
+    expect((await call(nora, "GET", `/api/rooms/${p.room}/shares/${SHARE}/join`)).status).toBe(200);
+    let open = () => {};
+    clerk.gate = new Promise((done) => { open = done; });
+    const before = clerk.asked;
+    const asking = use(nora);
+    await vi.waitFor(() => expect(clerk.asked).toBe(before + 1));
+    await runInDurableObject(p.stub, (room) => (room as unknown as { erase(): Promise<void> }).erase());
+    clerk.answers = 0;
+    open();
+    clerk.gate = null;
+    expect(await asking).toEqual({ status: 503, body: { error: "identity_unavailable" } });
   });
 
   it("keeps a member with no name who opens another link", async () => {
