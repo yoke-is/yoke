@@ -745,6 +745,35 @@ it("takes main's copy of a file the stack never changed, where git doubles the b
   }
 });
 
+it.each([
+  ["elsewhere in the file", "bottom, other PR", "bottom, other PR"],
+  ["on the same line", "NAME, theirs", "<<<<<<< "],
+])("keeps the stack's edit to a file main renamed and changed %s", (where, theirs, expected) => {
+  const { dir, git, on, squash, read, run } = repo();
+  try {
+    on("base", { "base.ts": "base PR\n" });
+    git("switch", "-qc", "stack");
+    on("stack", { "chat.ts": chat.replace("NAME\n", "NAME, mine\n") });
+    squash();
+    git("mv", "chat.ts", "talk.ts");
+    on("main", { "talk.ts": chat.replace(`${theirs.split(",")[0]}\n`, `${theirs}\n`) });
+    git("switch", "-q", "stack");
+
+    const { status, stdout } = run();
+    expect(read("talk.ts")).toContain("NAME, mine\n");
+    expect(read("talk.ts")).toContain(expected);
+    expect(stdout).not.toContain("took main's copy");
+    // The two diffs name different files, so the check asks a person to read them.
+    expect(status).toBe(1);
+    const clash = where === "on the same line";
+    expect(git("diff", "--name-only", "--diff-filter=U")).toBe(clash ? "talk.ts" : "");
+    if (clash) expect(stdout).toContain("  talk.ts (left as git left it: your branch has no file of this name)");
+    else expect(git("diff", "--name-only", "main", "HEAD")).toBe("talk.ts");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The stack merged a newer main, then the base PR's head, whose main is older.
 function heldNewerMain(stackEdit: Record<string, string>) {
   const r = repo();

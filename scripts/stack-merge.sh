@@ -177,6 +177,12 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
       else echo "kept git's own merge, so read it (the base PR and the main your branch held clash in it): $f"; fi
       continue
     fi
+    # Only main has this path, such as a file it renamed: git carried your edits there. It isn't
+    # re-merged, so lines git doubled in it stay for the check below to flag.
+    if [ -z "$(entry "$mine" "$f")$(entry "$file_base" "$f")" ]; then
+      [ "$clash" -eq 0 ] || left+=("$f (left as git left it: your branch has no file of this name)")
+      continue
+    fi
     if [ "$(entry "$mine" "$f")" = "$(entry "$file_base" "$f")" ]; then
       if [ -n "$(entry "$main_sha" "$f")" ]; then git --literal-pathspecs checkout -q "$main_sha" -- "$f"
       else git --literal-pathspecs rm -q -f --ignore-unmatch -- "$f"; fi
