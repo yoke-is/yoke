@@ -75,6 +75,11 @@ pub trait Server {
     fn ask_once(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         self.ask(method, path, body)
     }
+
+    /// The id of the person it is asked as, when that is known.
+    fn person(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The code of a refusal made on this Mac, before anything was sent.
@@ -86,6 +91,20 @@ pub const NOT_SENT: &str = "not_sent";
 pub struct Refusal {
     pub code: Option<String>,
     pub why: String,
+}
+
+impl Refusal {
+    /// Whether the server answered a write with something Yoke couldn't read, so it has settled
+    /// the write one way or the other and nobody here knows which.
+    pub(crate) fn unread(&self) -> bool {
+        self.code.is_none() && self.why == UNREAD_WRITE
+    }
+
+    /// Whether the server answered and may have done what was asked all the same. A write that got
+    /// no answer at all may have been made too; that one still counts as not made here.
+    pub(crate) fn maybe_done(&self) -> bool {
+        self.unread()
+    }
 }
 
 impl From<Refusal> for String {
@@ -102,6 +121,20 @@ pub(crate) const SIGN_IN_AGAIN: &str =
 pub struct Project {
     url: String,
     token: crate::relay::Token,
+}
+
+/// Said when the server answered a write and its answer couldn't be read.
+pub(crate) const UNREAD_WRITE: &str =
+    "Yoke couldn't read the project server's answer, so it can't tell whether that change was made.";
+
+/// What the person is told when the server answered and its answer couldn't be read. A write may
+/// have been made, so these words don't say it failed ([`Refusal::maybe_done`]).
+fn unreadable(method: &str) -> &'static str {
+    if method == "GET" {
+        "Yoke couldn't read the project server's answer. Try again in a moment."
+    } else {
+        UNREAD_WRITE
+    }
 }
 
 /// A 4xx that says "ask again later" (a timeout, too early, too many requests) rather than no.
@@ -146,7 +179,14 @@ impl Project {
                 None => request.call(),
             };
             let failed = match answer {
-                Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
+                Ok(r) => {
+                    return r.into_json().map_err(|e| {
+                        crate::applog::write(&format!(
+                            "the project server's answer to {method} {path} couldn't be read: {e}"
+                        ));
+                        unasked(unreadable(method).into())
+                    })
+                }
                 // The sign-in wasn't taken: like being signed out, the server wasn't asked.
                 Err(ureq::Error::Status(401, _)) => {
                     return Err(unasked(SIGN_IN_AGAIN.into()));
@@ -180,6 +220,9 @@ impl Project {
 }
 
 impl Server for Project {
+    fn person(&self) -> Option<String> {
+        crate::auth::sub_claim(&(self.token)().ok()?)
+    }
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         self.send(method, path, body, 3)
     }

@@ -1,4 +1,4 @@
-//! The host picks the providers on creation and can switch an existing Board.
+//! The host picks the providers on creation and can take a Linear Board back to Beads.
 //! Keep credentials in Keychain. Never send stored secrets back to a window.
 use crate::bridge::{BridgeError, Result};
 #[cfg(not(test))]
@@ -14,7 +14,7 @@ mod cloud;
 pub(crate) use cloud::{change_memory, MemoryChoice};
 mod linear;
 mod tracker;
-pub(crate) use tracker::{linear_destinations, switch, verify_selection, Destination, Selection};
+pub(crate) use tracker::switch_to_beads;
 mod memories;
 mod pg;
 mod tasks;
@@ -145,19 +145,14 @@ fn secure_url(s: &str) -> bool {
 
 impl Setup {
     fn validate(&self) -> Result<()> {
+        if self.plan.tasks == Tasks::Linear {
+            return Err(refused(
+                "Yoke no longer connects projects to Linear. Choose Beads or Postgres for tasks.",
+            ));
+        }
         let c = &self.credentials;
         if self.plan.postgres() {
             pg::config(&c.database)?;
-        }
-        if self.plan.tasks == Tasks::Linear
-            && (c.linear.trim().is_empty()
-                || c.team.is_empty()
-                || !c
-                    .team
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
-        {
-            return Err(refused("Enter a Linear team key and personal API key."));
         }
         if self.plan.memories == Memories::MemoryCloud {
             cloud::validate(c)?;
@@ -184,15 +179,10 @@ impl Setup {
 
     // Run checks before publishing the project. A credentials failure must
     // never leave a project running with the default providers.
-    pub fn prepare(&mut self, dir: &Path, id: &str) -> Result<()> {
+    pub fn prepare(&self, dir: &Path, id: &str) -> Result<()> {
         self.validate()?;
         if !self.plan.remote() {
             return Ok(());
-        }
-        let c = &self.credentials;
-        if self.plan.tasks == Tasks::Linear {
-            self.credentials.team_id = linear::team(dir, c)?;
-            self.credentials.linear_project = None;
         }
         let c = &self.credentials;
         if self.plan.memories == Memories::MemoryStack {
@@ -287,6 +277,22 @@ pub(crate) struct Brief {
     pub server_memory: bool,
 }
 
+/// `beads::clear_to_take` in words, for an agent that claims in the tracker itself.
+const CLEAR_TO_TAKE: &str = "Never claim a task that has a child task (one whose parent is it)
+             not yet closed: what is left of it is in its children. Never claim one labelled
+             one-reading, or one with a task or epic above it, at any level, labelled so.";
+
+/// What an agent is told about a Linear project's tasks; `scope` names the team, and the Linear
+/// project when there is one.
+fn linear_tasks(scope: &str) -> String {
+    format!(
+        "Use only Linear team {scope}. Use its native issue identifiers, workflow states
+             and comments. Label epics epic. Map P0 to Urgent, P1 to High, P2 to Medium,
+             P3 to Low and P4 to No priority. Claim an issue only if unassigned.
+             {CLEAR_TO_TAKE} A completed or canceled issue counts as closed."
+    )
+}
+
 pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Brief> {
     let id = &project.id;
     let (registry, _) = store.registry(id, None)?;
@@ -296,10 +302,11 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
         Tasks::Postgres => Some(format!(
             "Use Postgres yoke.tasks only for project_id '{id}'. Store title, description,
              status (open, in_progress, blocked or closed), issue_type (task or epic), labels,
-             priority (0 to 4) and assignee in the task JSON object. Insert with project_id and
+             priority (0 to 4), assignee and parent (the id of the task or epic it is under,
+             if any) in the task JSON object. Insert with project_id and
              task, returning id. Append objects with author, text and created_at to the comments
              JSON array. Scope updates by project_id and id. Claim with a conditional update
-             only if unassigned."
+             only if unassigned. {CLEAR_TO_TAKE}"
         )),
         Tasks::Linear => {
             let creds = credentials(store.dir(), id)?;
@@ -307,11 +314,7 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
             if let Some(project) = creds.linear_project {
                 team.push_str(&format!(", only issues in Linear project ID {project}"));
             }
-            Some(format!(
-                "Use only Linear team {team}. Use its native issue identifiers, workflow states
-                 and comments. Label epics epic. Map P0 to Urgent, P1 to High, P2 to Medium,
-                 P3 to Low and P4 to No priority."
-            ))
+            Some(linear_tasks(&team))
         }
     };
     let memories = match plan.memories {

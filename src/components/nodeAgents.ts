@@ -19,9 +19,16 @@ const showing = (project: string) =>
   typeof document !== "undefined" &&
   [...document.querySelectorAll<HTMLElement>(".node-agents")].some((e) => e.dataset.project === project);
 
+/** What the section shows of `project`'s last read. With no agents it is hidden, whether nothing is
+ *  read yet, the node didn't answer or it runs none. */
+const shown = (project: string) => {
+  const got = read.get(project);
+  return got?.agents.length ? JSON.stringify([got.agents, !!got.unanswered]) : "";
+};
+
 async function load(project: string) {
   reading.add(project);
-  const before = JSON.stringify(read.get(project) ? { ...read.get(project), at: 0 } : null);
+  const before = shown(project);
   try {
     const agents = await call<NodeAgent[] | null>("node_agents", { id: project });
     read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [] });
@@ -31,7 +38,7 @@ async function load(project: string) {
     read.set(project, { at: Date.now(), agents: read.get(project)?.agents ?? [], unanswered: true });
   } finally {
     reading.delete(project);
-    if (JSON.stringify({ ...read.get(project), at: 0 }) !== before) render(SOON);
+    if (shown(project) !== before) render(SOON);
     clearTimeout(next.get(project));
     next.set(project, setTimeout(() => {
       next.delete(project);

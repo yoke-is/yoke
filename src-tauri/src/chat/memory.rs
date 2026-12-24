@@ -25,8 +25,8 @@ struct Request {
 pub(super) enum Unsaved {
     /// The server, or this Mac, said no for good: the chat is told, and the file is taken.
     Refused(String),
-    /// Nothing answered (no network, no sign-in, no room file yet): the file waits for the next
-    /// read, which sends the same write again under the same id.
+    /// Nothing answered (no network, no sign-in, no room file yet), or its answer couldn't be read:
+    /// the file waits for the next read, which sends the same write again under the same id.
     NoAnswer(String),
 }
 
@@ -36,7 +36,8 @@ pub(super) type Save<'a> =
     dyn Fn(&str, &str, &str, Option<&str>) -> std::result::Result<(), Unsaved> + 'a;
 
 /// What `remember` answered, as a memory request reads it: a refusal the server named is final, and
-/// one it couldn't be asked for (`code` none) is worth asking again.
+/// one with no code (it couldn't be asked, or its answer couldn't be read) is worth asking again,
+/// since the server runs a write's id once.
 pub(super) fn unsaved(r: crate::project_tasks::Refusal) -> Unsaved {
     match r.code {
         Some(_) => Unsaved::Refused(r.why),

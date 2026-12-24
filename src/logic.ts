@@ -111,6 +111,11 @@ export function isRemoteAgent(p: Project): boolean {
   return p.remote_agent ?? PLOW_HOME.test(p.folder);
 }
 
+/** What to call the Mac `p` is on: a Mac kept as one has the person's name for it. */
+export function macName(p: Project): string {
+  return isRemoteAgent(p) ? p.name : p.kitchen.host;
+}
+
 /** "yoke on this Mac" / "pool-house on imac" / "finding kitchen on imac". */
 export function kitchenLabel(p: Project): string {
   const where = p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host;
@@ -236,6 +241,12 @@ export function plainSentence(call: Parameters<typeof plainWords>[0], e: unknown
 
 export function isUnreachable(e: UiError): boolean {
   return e.kind === "unreachable" || e.kind === "timeout";
+}
+
+/** Yoke asked for the change and can't tell whether it was made: never said to have failed, and
+ *  what was there before isn't put back until a new read says so. */
+export function isUnconfirmed(e: unknown): boolean {
+  return toUiError(e).kind === "unconfirmed";
 }
 
 /** The error text without a leading "can't reach <host>:" the banner already says. */

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +52,7 @@ const REPO: Record<string, string> = {
   "src-tauri/src/speech.rs": "use crate::store;",
   "src-tauri/src/bin/probe.rs": "fn main() {}",
   "src-tauri-ios/src/store.rs": "use crate::chat;",
+  "src-tauri-ios/src/lib.rs": '// #[path = "../../src-tauri/src/team.rs"]\n#[path = "../../src-tauri/src/seal.rs"]\nmod seal;\nmod store;',
 };
 const read = (f: string) => REPO[f] ?? "";
 const picked = (...changed: string[]) => pick([...new Set([...Object.keys(REPO), ...changed])].sort(), read, changed);
@@ -134,6 +135,9 @@ it("tells apart the relay, the binaries and the phone", () => {
   expect(picked("hosting/gate.ts")).toMatchObject({ relay: true, untested: [] });
   expect(picked("src-tauri/src/bin/probe.rs")).toMatchObject({ rust: [], relay: false, binaries: true });
   expect(picked("src-tauri-ios/src/store.rs")).toMatchObject({ rust: [], phone: true });
+  // The phone's crate compiles this file of the Mac's too.
+  expect(picked("src-tauri/src/seal.rs")).toMatchObject({ rust: ["chat", "lib", "rooms", "seal"], phone: true });
+  expect(picked("src-tauri/src/team.rs").phone).toBe(false);
 });
 
 it("names the changed files it found no test for", () => {
@@ -269,6 +273,44 @@ describe("on a real checkout", () => {
     expect(stdout).toContain(`relay/node_modules is there but isn't a folder of packages (it leads to ${helper}), so the relay tests can't load. Remove it (rm relay/node_modules)`);
     expect(stdout).toContain("Failed: UI tests, relay tests");
     expect(status).toBe(1);
+  }, 60_000);
+
+  it("runs the relay tests, and when they fail without the target that builds redact.wasm, says how to get it", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/slot.sh": '#!/bin/sh\necho "slot: $*"\nexit "${SLOT_STATUS:-0}"\n' });
+    // Rust only where rustup puts it, which this shell doesn't have on its PATH.
+    const home = `${dir}-home`, bin = join(home, ".cargo/bin"), node = join(home, "node"), other = join(home, "other");
+    made.push(home);
+    write(bin, { rustc: '#!/bin/sh\necho "$*" > "$(dirname "$0")/asked"\necho "$(dirname "$0")/wasm-libs"\n' });
+    write(other, { rustc: '#!/bin/sh\necho "$(dirname "$0")"\n' });
+    for (const at of [bin, other]) chmodSync(join(at, "rustc"), 0o755);
+    mkdirSync(node);
+    for (const tool of ["node", "npm"]) symlinkSync(realpathSync(join(dirname(process.execPath), tool)), join(node, tool));
+    for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
+    write(dir, { "relay/src/room.ts": "export const room = 2;" });
+    /** What the run says under its verdict. The relay tests run each time. */
+    const verdict = (env = {}) => {
+      const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ HOME: home, PATH: `${node}:/usr/bin:/bin`, RUSTC: "", CARGO_BUILD_RUSTC: "", ...env }) });
+      expect(stdout).toContain("\nslot: -- npm test\n");
+      return { status, said: stdout.slice(Math.max(stdout.lastIndexOf("\nFailed:"), stdout.lastIndexOf("\nEverything picked"))) };
+    };
+    const fails = { SLOT_STATUS: "1" }, plain = { status: 1, said: "\nFailed: relay tests\n" };
+    const without = verdict(fails);
+    expect(readFileSync(join(bin, "asked"), "utf8")).toContain("--target wasm32-unknown-unknown");
+    expect(without.said).toContain("\nFailed: relay tests\n");
+    expect(without.said).toContain("`rustup target add wasm32-unknown-unknown`");
+    expect(without.status).toBe(1);
+
+    // Cargo is set to use a Rust that has the target, though the usual one doesn't: the tests can pass.
+    write(home, { ".cargo/config.toml": `[build]\nrustc = "${join(other, "rustc")}"\n` });
+    expect(verdict()).toEqual({ status: 0, said: "\nEverything picked passed.\n" });
+
+    // Tests that fail for another reason get no advice about the target.
+    expect(verdict({ ...fails, RUSTC: join(other, "rustc"), CARGO_BUILD_RUSTC: join(bin, "rustc") })).toEqual(plain);
+    expect(verdict({ ...fails, CARGO_BUILD_RUSTC: join(other, "rustc") })).toEqual(plain);
+    mkdirSync(join(bin, "wasm-libs"));
+    expect(verdict(fails)).toEqual(plain);
+    write(bin, { rustc: "#!/bin/sh\nexit 1\n" });
+    expect(verdict(fails)).toEqual(plain);
   }, 60_000);
 
   it("names this repository's integration tests with the features each needs, those that share a build together", () => {

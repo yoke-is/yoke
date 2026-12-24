@@ -16,6 +16,7 @@ import { button, h } from "../dom";
 import type { AgentState, Project } from "../logic";
 import { modelText } from "../addAgent";
 import { isGuestIn } from "../role";
+import { putSettingsBehind, settingsInFront } from "../settingsFront";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { agentWork, taskPill } from "./agentsPanel";
 import { agentChatLogOpen, hideAgentChatLog, openAgentChatLog } from "./agentChatLogPanel";
@@ -36,13 +37,22 @@ export function openAgentPanel(p: Project, cook: string): void {
   const view = state.selected ?? p.id;
   const shown = agentPanelFor(view);
   const same = shown?.project === p.id && shown.cook === cook;
-  openFor = same ? null : { view, project: p.id, cook, over: chatTaskRequest(view) };
-  if (openFor) {
-    hideAgentChatLog();
-    if (dmOpen(view)) closeDm();
-    if (personPanelShown(view)) closePersonPanel();
+  if (same) openFor = null;
+  else {
+    closeSidePanels(view);
+    openFor = { view, project: p.id, cook, over: chatTaskRequest(view) };
   }
   render();
+}
+
+/** Closes the agents' log, a conversation, and an agent's or a person's panel beside `view`, and puts a
+ *  channel's settings behind, for a panel that takes the column in their place. */
+export function closeSidePanels(view: string): void {
+  putSettingsBehind(view);
+  openFor = null;
+  hideAgentChatLog();
+  if (dmOpen(view)) closeDm();
+  if (personPanelShown(view)) closePersonPanel();
 }
 
 /** Closes the panel when `selected` isn't the project it opened beside, so coming back to that
@@ -55,9 +65,10 @@ export function keepAgentPanelFor(selected: string): void {
 }
 
 /** The agent whose panel is open beside `view`, if any. A task opened after it, from its Working on
- *  pill say, takes the column until it closes, as it does from the agents' log. */
+ *  pill say, takes the column until it closes, as it does from the agents' log, and so do a
+ *  channel's settings. */
 export function agentPanelFor(view: string): { project: string; cook: string } | null {
-  if (openFor?.view !== view) return null;
+  if (openFor?.view !== view || settingsInFront(view)) return null;
   const task = chatTaskRequest(view);
   return task === null || task === openFor.over ? { project: openFor.project, cook: openFor.cook } : null;
 }
