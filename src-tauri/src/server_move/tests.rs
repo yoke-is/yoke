@@ -1226,3 +1226,137 @@ fn a_move_that_crashed_doesnt_hold_up_the_next() {
     let _under_way = no_other(&lock);
     assert!(no_other(&lock).is_none());
 }
+
+#[test]
+fn a_project_whose_bd_settings_are_a_link_to_anothers_isnt_moved() {
+    let (Some(rig), Some((blue, _))) = (Rig::new(), tracker()) else {
+        return;
+    };
+    let config = blue.path().join(".beads/config.yaml");
+    std::fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink(rig._folder.path().join(".beads/config.yaml"), &config).unwrap();
+    let home = |p: &Project| {
+        let (folder, path) = (p.folder.clone().into(), rig.bd.path.clone());
+        let room = String::new();
+        Bd { folder, path, room }.home()
+    };
+    let mut other = rig.project.clone();
+    other.id = "p2".into();
+    other.name = "Blue".into();
+    other.folder = blue.path().display().to_string();
+    let why = "uses the same bd settings file as";
+    let said = shared_bd(&rig.project, &[other.clone()], &home).unwrap();
+    assert!(said.starts_with(&format!("Blue {why}")), "{said}");
+    // Whichever of the two is the link.
+    let said = shared_bd(&other, std::slice::from_ref(&rig.project), &home).unwrap();
+    assert!(said.starts_with(&format!("Site {why}")), "{said}");
+}
+
+#[test]
+fn a_project_whose_folder_was_changed_as_its_move_began_isnt_moved() {
+    let Some(rig) = Rig::new() else { return };
+    let home = |p: &Project| {
+        let (folder, path) = (p.folder.clone().into(), rig.bd.path.clone());
+        let room = String::new();
+        Bd { folder, path, room }.home()
+    };
+    let mut now = rig.project.clone();
+    now.folder = rig.dir().display().to_string();
+    assert_eq!(
+        shared_bd(&rig.project, &[now], &home).as_deref(),
+        Some("This project's folder was just changed. Try again.")
+    );
+}
+
+#[test]
+fn a_projects_folder_only_changes_to_where_the_bd_its_move_shut_is_now() {
+    let (Some(rig), Some((other, _))) = (Rig::new(), tracker()) else {
+        return;
+    };
+    let old = rig.bd.folder.clone();
+    let may = |new: &Path| {
+        keep_folder(rig.dir(), ID, new, &|room| {
+            let (folder, path) = (new.into(), rig.bd.path.clone());
+            let room = room.into();
+            Bd { folder, path, room }.shut_here().unwrap_or(false)
+        })
+    };
+    // Anywhere while it hasn't moved.
+    assert_eq!(may(other.path()), Ok(()));
+    rig.bd.lock().unwrap();
+    let begun = Binding {
+        folder: Some(old.clone()),
+        ..started()
+    };
+    let left = Binding {
+        nothing_there: true,
+        ..begun.clone()
+    };
+    let moved = Binding {
+        moved: Some(2),
+        ..begun.clone()
+    };
+    for b in [&begun, &left, &moved] {
+        write(rig.dir(), ID, b).unwrap();
+        assert!(may(other.path()).is_err(), "{b:?}");
+    }
+    // A copy of the folder has the shut bd too, but opening that one would leave the first shut.
+    let copy = rig.dir().join("copy");
+    let out = std::process::Command::new("cp")
+        .arg("-R")
+        .args([&old, &copy])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    for b in [&begun, &left] {
+        write(rig.dir(), ID, b).unwrap();
+        assert!(may(&copy).is_err(), "{b:?}");
+    }
+    // The folder itself, somewhere else now.
+    std::fs::remove_dir_all(&copy).unwrap();
+    std::fs::rename(&old, &copy).unwrap();
+    for b in [&begun, &left, &moved] {
+        write(rig.dir(), ID, b).unwrap();
+        assert_eq!(may(&copy), Ok(()), "{b:?}");
+        assert!(may(other.path()).is_err(), "{b:?}");
+    }
+    std::fs::rename(&copy, &old).unwrap();
+    std::fs::write(path(rig.dir(), ID), "{").unwrap();
+    assert!(may(&old).unwrap_err().contains("can't read its record"));
+}
+
+#[test]
+fn bd_settings_that_link_to_a_file_that_is_away_are_left_alone() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig._folder.path().join(".beads/config.yaml");
+    std::fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink(rig.dir().join("away.yaml"), &config).unwrap();
+    let why = rig.run(&Fake::default()).unwrap_err();
+    assert!(
+        why.contains("is a link to a file that isn't there"),
+        "{why}"
+    );
+    assert!(config.symlink_metadata().unwrap().is_symlink());
+}
+
+#[test]
+fn a_move_whose_record_cant_be_saved_is_logged_as_ended() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    // The record's folder can be read but not written to.
+    let kept = rig.dir().join(DIR);
+    std::fs::create_dir(&kept).unwrap();
+    let mode = |m| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o500);
+    let why = rig.run(&Fake::default()).unwrap_err();
+    mode(0o700);
+    assert!(
+        why.starts_with("Yoke couldn't save where the project moves to"),
+        "{why}"
+    );
+    assert_eq!(rig.log().pop().unwrap().2, NOTHING);
+    assert_eq!(rig.config(), config);
+}

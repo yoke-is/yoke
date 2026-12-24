@@ -98,6 +98,33 @@ pub const KEPT: &str = "This project is on its project server, which holds the o
 /// Said instead while a move isn't known to have ended.
 pub const MAYBE_KEPT: &str = "A move of this project to its project server isn't settled, so that server may hold the only live copy of its tasks. Finish the move in Project details first.";
 
+/// Said when a project's folder would change to one whose bd isn't the one its move made read-only.
+pub const SAME_BD: &str = "This project is on its project server, and bd in its folder is a read-only copy of what is there. Its folder can only change to where that same folder is now, since Yoke would make bd read-only in any other.";
+
+/// Said instead when bd in the project's folder may be shut by a move that didn't go through.
+const FINISH_FIRST: &str = "bd in this project's folder may be read-only from a move to its project server that isn't settled. Press Finish the move in Project details before you change the folder.";
+
+/// Refuses to change `project`'s folder to `new` while its move is recorded, unless its old folder's
+/// bd is the one that is there now. Yoke would shut a bd of that folder's own, and lose track of the
+/// one the move shut. `shut` says whether bd in `new` is shut for a room.
+pub fn keep_folder(
+    dir: &Path,
+    project: &str,
+    new: &Path,
+    shut: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    let Some(b) = record(dir, project)? else {
+        return Ok(());
+    };
+    let moved = b.moved.is_some();
+    // Settling a move opens one bd. While the old folder is there, it is the one to open.
+    let elsewhere = moved || b.folder.as_ref().is_some_and(|old| !old.exists());
+    if new.is_dir() && elsewhere && shut(&b.room) {
+        return Ok(());
+    }
+    Err(if moved { SAME_BD } else { FINISH_FIRST }.into())
+}
+
 /// Refuses to go on with what would delete `project`'s room, or lose track of it, while its server is
 /// there, or may be: a move not known to have ended, or a record that can't be read, counts.
 pub fn keep_room(dir: &Path, project: &str) -> Result<(), String> {
@@ -184,13 +211,19 @@ pub enum State {
 }
 
 /// Why `project` can't move for the bd it uses, if so. bd becomes read-only where it is, for good, so
-/// one that another of `others` uses too stays: that one has no server to write to. `home` says where
-/// a project's bd is, or none when it has none; one it can't say counts as shared.
+/// one that another of `others` uses too stays: that one has no server to write to. So does one whose
+/// settings file is another's too, since that is what makes it read-only. `home` says where a
+/// project's bd is, or none when it has none; one it can't say counts as shared. `others` may hold the
+/// project as it is now, which must still have the same folder.
 pub fn shared_bd(
     project: &Project,
     others: &[Project],
-    home: &dyn Fn(&Project) -> Result<Option<PathBuf>, String>,
+    home: &dyn Fn(&Project) -> Result<Option<project_tasks::Home>, String>,
 ) -> Option<String> {
+    let changed = |o: &Project| o.id == project.id && o.folder != project.folder;
+    if others.iter().any(changed) {
+        return Some("This project's folder was just changed. Try again.".into());
+    }
     let mine = match home(project) {
         Ok(Some(mine)) => mine,
         Ok(None) => return Some("Yoke can't find this project's bd.".into()),
@@ -199,7 +232,13 @@ pub fn shared_bd(
     for other in others.iter().filter(|o| o.id != project.id && o.is_local()) {
         let name = &other.name;
         match home(other) {
-            Ok(Some(at)) if at == mine => return Some(format!("{name} uses the same bd as this project, so moving this one would make bd read-only for {name} too, for good. Remove {name} from Yoke or give it a bd of its own, then try again.")),
+            Ok(Some(at)) if at.folder == mine.folder || at.settings == mine.settings => {
+                let what = match at.folder == mine.folder {
+                    true => "bd",
+                    false => "bd settings file",
+                };
+                return Some(format!("{name} uses the same {what} as this project, so moving this one would make bd read-only for {name} too, for good. Remove {name} from Yoke or give it a {what} of its own, then try again."));
+            }
             Ok(_) => {}
             Err(e) => {
                 crate::applog::write(&format!("bd of {name}: {e}"));
@@ -313,7 +352,8 @@ const UNSURE: &str = "Yoke couldn't confirm whether the project server finished 
 const CHECK_AGAIN: &str = "Press Finish the move to check again.";
 const UNSETTLED: &str = "A move of this project to its project server isn't settled, so bd on this Mac may be read-only. Press Finish the move in Project details.";
 const NOTHING: &str = "The move to the project server didn't go through, and nothing was moved";
-const REOPENED: &str = "The earlier move didn't go through, and bd on this Mac takes writes again. The project can be moved now.";
+const UNCONFIRMED: &str = "Couldn't confirm whether the move to the project server finished";
+const REOPENED: &str = "The earlier move didn't go through, and bd on this Mac takes writes again. You can try the move again.";
 const OPENED: &str =
     "bd on this Mac takes writes again after a move to the project server that didn't go through";
 const FOUND: &str = "Moved the project to its project server. This can't be undone";
@@ -512,7 +552,10 @@ impl Move<'_> {
             // An earlier finish may turn out to have gone through.
             chat_from: before.as_ref().and_then(|b| b.chat_from),
         };
-        write(self.dir, id, &binding)?;
+        if let Err(why) = write(self.dir, id, &binding) {
+            self.log_end(if earlier { UNCONFIRMED } else { NOTHING });
+            return Err(why);
+        }
         let binding = RefCell::new(binding);
 
         let server = WhileRunning {
@@ -550,7 +593,7 @@ impl Move<'_> {
             ),
             Err(Failed::OnServer) => self.done(binding, FOUND),
             Err(Failed::Unknown(why)) => {
-                self.log_end("Couldn't confirm whether the move to the project server finished");
+                self.log_end(UNCONFIRMED);
                 Err(match why.as_str() {
                     STOPPED => format!(
                         "{UNSURE} {CHECK_AGAIN} Everything is stopped now: press Resume first."

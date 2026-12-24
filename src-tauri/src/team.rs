@@ -898,6 +898,21 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_projects_folder_isnt_changed_to_one_with_another_bd() {
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        crate::server_move::keep_moved(rig.bridge.store().dir(), "yoke");
+        let edit = |name: &str, folder: &str| {
+            crate::setup::edit_project(&rig.bridge, "yoke", name, None, Some(folder))
+        };
+        let why = edit("Other", "/elsewhere").unwrap_err().to_string();
+        assert!(why.contains(crate::server_move::SAME_BD), "{why}");
+        let kept = rig.bridge.store().get_project("yoke").unwrap();
+        assert_eq!((kept.name.as_str(), kept.folder.as_str()), ("YOKE", "/y"));
+        // Its name still changes.
+        assert_eq!(edit("Other", "/y").unwrap().name, "Other");
+    }
+
+    #[test]
     fn undoing_an_add_turns_its_memory_off_and_clears_what_remove_would() {
         use crate::project_forget::tests::{assert_forgotten, assert_kept, seed};
         let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);

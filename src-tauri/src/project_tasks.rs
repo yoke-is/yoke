@@ -398,16 +398,25 @@ impl Bd {
         Err(format!("Yoke couldn't ask bd where it keeps its files for {folder}. Check that bd works there, then try again."))
     }
 
-    /// `at`, whichever name leads to it: two projects whose answers are the same share one bd.
-    pub(crate) fn home(&self) -> Result<Option<PathBuf>, String> {
+    /// `at` and its settings file, whichever names lead to them.
+    pub(crate) fn home(&self) -> Result<Option<Home>, String> {
         let Some(at) = self.at()? else {
             return Ok(None);
         };
-        let real = at.canonicalize().map(Some);
-        real.map_err(|e| {
-            let at = at.display().to_string();
-            format!("Yoke couldn't find bd's folder {at}: {}.", why_not(&at, &e))
-        })
+        let real = |path: &Path| {
+            path.canonicalize().map_err(|e| {
+                let at = path.display().to_string();
+                format!("Yoke couldn't find {at}: {}.", why_not(&at, &e))
+            })
+        };
+        let folder = real(&at)?;
+        let settings = folder.join("config.yaml");
+        // bd does without one.
+        let settings = match settings.exists() {
+            true => real(&settings)?,
+            false => settings,
+        };
+        Ok(Some(Home { folder, settings }))
     }
 
     fn config(&self) -> Result<PathBuf, String> {
@@ -424,6 +433,12 @@ impl Bd {
         let config = self.config()?;
         match std::fs::read_to_string(&config) {
             Ok(now) => Ok((config, now)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && config.is_symlink() => {
+                Err(format!(
+                    "bd's settings file {} is a link to a file that isn't there, so Yoke left it alone. Put that file back or remove the link, then try again.",
+                    config.display()
+                ))
+            }
             Err(e)
                 if e.kind() == std::io::ErrorKind::NotFound
                     && config.parent().is_some_and(Path::is_dir) =>
@@ -491,6 +506,13 @@ impl Bd {
     }
 }
 
+/// Where a bd keeps its files, and the file its settings are in, which may be a link's target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Home {
+    pub folder: PathBuf,
+    pub settings: PathBuf,
+}
+
 /// Logs `line`, unless it was lately.
 fn log_failure(line: &str) {
     static SAID: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
@@ -526,7 +548,7 @@ fn unread(what: &str, e: &serde_json::Error) -> String {
 /// Why a file couldn't be read or written, for the person. The system's own words go to Yoke's log,
 /// after `what` it was.
 pub(crate) fn why_not(what: &str, e: &std::io::Error) -> &'static str {
-    crate::applog::write(&format!("{what}: {e}"));
+    log_failure(&format!("{what}: {e}"));
     match e.kind() {
         std::io::ErrorKind::StorageFull => "this Mac's disk is full",
         std::io::ErrorKind::PermissionDenied => "macOS doesn't let Yoke use it",
