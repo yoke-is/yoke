@@ -61,6 +61,17 @@ keep="LC_ALL=C grep -a -v -e '^index ' -e '^@@'"
 changes() { git --literal-pathspecs diff --binary -U0 "$1" "$2" ${3:+-- "$3"} | eval "$keep"; }
 # MINE [TIP]: the merged tip against MAIN, beside MINE against the base PR's head.
 compare() { echo "diff -a <(git diff --binary -U0 $main_sha ${2:-HEAD} | $keep) <(git diff --binary -U0 $base $1 | $keep)"; }
+# Whether the merge that made $tip from $before kept the work: in FILE, or in every file without one.
+# Compared as bytes, since a shell variable drops the NULs.
+same() { cmp -s <(changes "$main_sha" "$tip" "$@") <(changes "$base" "$before" "$@"); }
+# The compare shows a binary file as lines of data with no name, so the files are named beside it.
+name_differing() {
+  local f files=()
+  while IFS= read -r -d '' f; do
+    same "$f" || files+=("$f")
+  done < <({ git diff -z --no-renames --name-only "$main_sha" "$tip"; git diff -z --no-renames --name-only "$base" "$before"; } | sort -zu)
+  [ ${#files[@]} -eq 0 ] || { echo "these files' changes differ:"; printf '  %s\n' "${files[@]}"; }
+}
 # Git merges text, not code: a hunk that merged cleanly can still call what the other side changed.
 build="before you push, build and test the merged tree (npm run test:affected, and scripts/cargo-slot.sh clippy --all-targets for Rust): a hunk that merged with no conflict can still call code that main or the base PR changed"
 
@@ -106,7 +117,7 @@ if ! git merge-base --is-ancestor "$base" HEAD; then
   else
     copies=$(git cherry "$base" HEAD "$main_sha" | sed -n 's/^- /  /p')
     if [ -n "$copies" ]; then
-      echo "stack-merge: nothing merged. Your branch holds copies of the base PR's commits, oldest first, but no commit with the same files as its last head $base:"
+      echo "stack-merge: nothing merged. Your branch holds copies of the base PR's commits, oldest first, but no commit with the same files as its last head $base, or only one that got them from a merge:"
       echo "$copies"
       echo "if the last one holds all of the base PR and none of your own work, run this again with it in place of $base"
       echo "otherwise git merge $base, resolve and commit, then run this again as you did now"
@@ -241,23 +252,13 @@ if [ "$tip" != HEAD ]; then
   later=$(git rev-list --count "$merged..HEAD")
   [ "$later" -eq 0 ] || echo "stack-merge: the $later commit(s) on your branch since that merge aren't part of this check"
 fi
-# FILE, or every file without one. Compared as bytes: a shell variable drops the NULs.
-same() { cmp -s <(changes "$main_sha" "$tip" "$@") <(changes "$base" "$before" "$@"); }
 if same; then
   if [ "$tip" = HEAD ]; then what="the diff against $main"; else what="that merge's diff against $main"; fi
   echo "stack-merge: checked, $what equals the diff against the base PR's head"
   echo "$build"
 else
-  # Named here, since the compare shows a binary file as lines of data with no name.
-  differ=()
-  while IFS= read -r -d '' f; do
-    same "$f" || differ+=("$f")
-  done < <({ git diff -z --no-renames --name-only "$main_sha" "$tip"; git diff -z --no-renames --name-only "$base" "$before"; } | sort -zu)
   echo "stack-merge: the diff against $main differs from the diff against the base PR's head"
-  if [ ${#differ[@]} -gt 0 ]; then
-    echo "these files' changes differ:"
-    printf '  %s\n' "${differ[@]}"
-  fi
+  name_differing
   echo "compare:"
   echo "  $(compare "$before" "$tip")"
   echo "a line that differs can be one the merge needed, such as a field main's code now requires: read each one"

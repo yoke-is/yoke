@@ -326,6 +326,7 @@ it.each([0, 1])("never takes a merge that dropped the stack's work for its copy 
     const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
     expect(run.stdout).not.toContain("stack-merge: checked");
     expect(run.stdout).toContain("stack-merge: nothing merged");
+    expect(run.stdout).toContain("or only one that got them from a merge");
     expect(run.status).toBe(2);
     expect(git("rev-parse", "HEAD")).toBe(before);
   } finally {
