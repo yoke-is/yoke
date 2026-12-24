@@ -670,12 +670,16 @@ fn start_agent(
         let (ended, left) = stop_agent(shared, id);
         if ended == State::Failed {
             stop_again(shared, id.to_string(), sp);
-            return (State::Failed, left);
+        } else {
+            // No thread waits for this one: reaped here, so it isn't left a zombie.
+            let _ = sp.child.kill();
+            let _ = sp.child.wait();
         }
-        // No thread waits for this one: reaped here, so it isn't left a zombie.
-        let _ = sp.child.kill();
-        let _ = sp.child.wait();
-        let why = if late { all_stopped } else { CANCELLED };
+        let why = match ended {
+            State::Failed => return (State::Failed, left),
+            _ if late => all_stopped,
+            _ => CANCELLED,
+        };
         return (State::Failed, why.into());
     }
     // Its tools answer the same, asked on its connection or over its own stdin and stdout, each by
