@@ -741,7 +741,7 @@ mod tests {
             )
             .unwrap()],
             placed: Default::default(),
-            on_server: vec![],
+            moved: false,
         }
     }
     fn texts(data: &Value) -> Vec<&str> {
