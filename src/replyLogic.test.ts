@@ -43,3 +43,7 @@ it("shortens a quote without cutting an emoji in half", () => {
   const long = compactQuote("a".repeat(MAX_QUOTE - 19) + "😀" + "b".repeat(40));
   expect(long).toBe(`${"a".repeat(MAX_QUOTE - 19)}\n[Quote shortened]`);
 });
+
+it("quotes a link to a local document by its words, never where the file is", () => {
+  expect(quoteText("See [the plan](/Users/ada/site/docs/plan.md)")).toBe("See the plan");
+});

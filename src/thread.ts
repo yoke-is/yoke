@@ -158,6 +158,8 @@ export interface Turn {
   /** The latest time someone asked again for an answer, and whether the words went again.
    *  `retry`: Yoke asked on its own, and this was its retry number, from 1. */
   askedAgain?: { at: number; resent: boolean; retry?: number };
+  /** When a person last asked again for its answer. */
+  askedByHand?: number;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -200,7 +202,8 @@ export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: 
 /** How the front desk's handoff receipt starts: the desk is no longer working the message. */
 const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 
-/** After this long with no answer the thread says so and offers "Ask again". */
+/** After this long with no answer the thread says so and offers "Ask again", if Yoke's own tries
+ *  haven't made it say so already (`noAnswerYet`). */
 export const SLOW_MS = 10 * 60 * 1000;
 
 export function turns(events: ChatEvent[]): Turn[] {
@@ -244,6 +247,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       // No ticket, so no report: nothing waits on an answer.
       out.push(part(e, { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST }));
     } else if (e.type === "posted" && !gone(e)) {
+      if (onlyExpired(e, e.text)) continue;
       const edit = postedEdit(e, e.text);
       const target = edit && posts.get(edit.of);
       if (edit && target && applyEdit(target.replies[0], e, edit.words)) continue;
@@ -260,6 +264,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
     if (e.type === "asked_again") {
       const asked = byId.get(e.id);
+      if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
       if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
       continue;
     }
@@ -323,9 +328,31 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   return out.filter((t) => !hidden.has(t.id));
 }
 
-/** How many times Yoke asks again on its own for an unanswered message (`RETRY_MINUTES` in
+/** What a busy lead's waiting line says about a message sent to it that no word yet shows it
+ *  started on. `queued` is how many tickets its swarm says wait behind its current turn, from a read
+ *  that began after the message was sent (`null` when there is none yet). That count is the lead's,
+ *  not the message's place: its current turn may be this very message, so the line says what the
+ *  count says about the lead and nothing about which ticket comes next. */
+export function busyLeadLine(name: string, queued: number | null | undefined): string {
+  if (queued && queued > 0) return `${name} has it, busy with ${queued} ${queued === 1 ? "ticket" : "tickets"} waiting`;
+  return `${name} has it and is busy`;
+}
+
+/** How many times Yoke asks again on its own for an unanswered message (`RETRIES` in
  *  src-tauri/src/chat/ask_again.rs). */
-export const AUTO_RETRIES = 6;
+export const AUTO_RETRIES = 13;
+/** After this many the thread says there is no answer: about five minutes after the message. */
+const TELL_AFTER = 5;
+
+/** What the thread says of a message Yoke has asked for again on its own often enough with no final
+ *  answer; else null. `started`: its agent has written something on it. `stopped`: Yoke asks no more,
+ *  after its last try or once it no longer looks for the answer (`over`). */
+export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; started: boolean; stopped: boolean; over: boolean } | null {
+  const { retry, at } = t.askedAgain ?? {};
+  if (!retry || !at || retry < TELL_AFTER) return null;
+  const over = !lookedFor(t, now);
+  return { tries: retry, at, started: t.replies.some((r) => !r.note && !r.from), stopped: over || retry >= AUTO_RETRIES, over };
+}
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
@@ -338,14 +365,14 @@ export function waitingSince(t: Turn): number {
   return Math.max(t.at, t.askedAgain?.at ?? 0, t.foundAt ?? 0);
 }
 
-/** Past this, an unanswered message no longer counts as waiting: Yoke stops polling for its reply long before. */
-const WAIT_COUNTED_MS = 24 * 3600 * 1000;
+/** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
+const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && now - t.at < WAIT_COUNTED_MS);
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && lookedFor(t, now));
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
@@ -788,6 +815,11 @@ const REVIEWS = /\n\n<!-- yoke:reviews (\S+) -->$/;
 /** An edit made before the reply was shown arrives in one text with the original after it. */
 const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*\*\n\n([\s\S]*?)(\n\n_Your checklist couldn't be updated\._)?$/;
 
+/** Whether `text` is only the notice earlier versions posted when no reviewer checked a message in
+ *  time. It says nothing about the message, which is in the thread. */
+const EXPIRED = /^Unreviewed: its reviewer is unavailable\.(?:\n\nReply check for msg-\S+\.)?$/;
+const onlyExpired = (e: object, text: string) => readOnce(e, text, "onlyExpired", (s) => EXPIRED.test(stripMarkers(s).trimEnd()));
+
 /** The posted message `text` corrects, and the words before the line that names it. */
 const postedEdit = (e: object, text: string) => readOnce(e, text, "postedEdit", (s) => {
   const m = POSTED_EDIT.exec(s);
@@ -827,6 +859,7 @@ function withEdits(turn: string, replies: ReplyPart[]): ReplyPart[] {
   const kept: ReplyPart[] = [];
   for (const r of replies) {
     const e = behind.get(r) ?? r;
+    if (onlyExpired(e, r.text)) continue;
     const edited = editedFirst(e, r.text);
     if (edited) {
       const as: ReplyPart = { ...r, text: edited.text, review: { ...edited.review } };
@@ -1204,7 +1237,8 @@ function findDrawnPlaces(events: ChatEvent[]): { key: string; place: number; edi
   own.forEach((k, i) => {
     if (!firstOf.has(k)) firstOf.set(k, i);
   });
-  const copies = own.map((k, i) => firstOf.get(k) !== i);
+  // So is the notice that no reviewer came, which names a message and changes nothing in it.
+  const copies = events.map((e, i) => firstOf.get(own[i]) !== i || ("text" in e && onlyExpired(e, e.text)));
   const edits = own.map((k, i) => keys[i] !== k && !copies[i]);
   const place = new Map<string, number>();
   keys.forEach((k, i) => {
@@ -1508,7 +1542,7 @@ export function canDelete(group: readonly Turn[], viewer: Author): boolean {
 /** What the person is told before the message drawn for `group` is deleted: what goes and what stays. */
 export function deleteWarning(group: readonly Turn[], now: number): string {
   const answered = group.some((t) => t.replies.some((r) => !r.note));
-  const told = group.some((t) => !t.answered && !t.cancelled && now - t.at < WAIT_COUNTED_MS);
+  const told = group.some((t) => !t.answered && !t.cancelled && lookedFor(t, now));
   const kept = group.some((t) => t.bot)
     ? "The chat it was sent to keeps its copy."
     : told ? "An agent still on it is told to drop it, but keeps what it was sent." : "An agent that read it keeps what it was sent.";

@@ -8,7 +8,7 @@ const events: ChatEvent[] = [{ type: "sent", id: "original", at: 1, text: "The o
 it("puts a Reply button before More, choosing the original visible words and id", () => {
   const thread = { project: "p", events: () => events, choose: vi.fn(), show: vi.fn() };
   const [reply, menu] = replyActions("original", () => "The original question", thread) as [HTMLButtonElement, HTMLDetailsElement];
-  expect([reply.tagName, reply.className, reply.getAttribute("aria-label"), reply.dataset.tip]).toEqual(["BUTTON", "message-reply", "Reply", "Reply"]);
+  expect([reply.tagName, reply.className, reply.getAttribute("aria-label"), reply.dataset.tip]).toEqual(["BUTTON", "message-reply", "Reply in thread", "Reply in thread"]);
   expect(document.documentElement.style.getPropertyValue("--reply-icon")).toMatch(/^url\("data:image\/svg\+xml,/);
   expect(menu.className).toBe("msg-menu");
   menu.open = true;
@@ -50,4 +50,15 @@ it("falls back to the quote's words when the quoted image can't be shown", () =>
   for (const shown of [quotedContext(imageQuote(3, "Gone"), thread), quotedContext(imageQuote(1, "Option A"), { ...thread, events: () => events })]) {
     expect([shown.querySelector(".reply-quote-media"), shown.querySelector(".reply-quote-text")?.textContent?.startsWith("[Image")]).toEqual([null, true]);
   }
+});
+
+it("says a quoted message was deleted, in place of its words", () => {
+  const sent = { type: "sent" as const, id: "gone", at: 1, text: "the secret", to: "p", label: "AD" };
+  const answer = { type: "reply" as const, id: "gone", at: 2, file: "gone.md", seq: null, is_final: true, text: "Done" };
+  const context = encodeReply({ id: "gone", source: "message|gone", from: "You", text: "the secret" });
+  const words = (events: ChatEvent[], c = context) => quotedContext(c, { project: "p", events: () => events, choose: () => {}, show: () => {} }).querySelector(".reply-quote-text")!.textContent;
+  expect(words([sent, answer])).toBe("the secret");
+  // This window may still hold the quote's words when the delete comes, or read it without them.
+  expect(words([sent, answer, { type: "cancelled", id: "gone", at: 3, deleted: true }])).toBe("Message deleted");
+  expect(words([], encodeReply({ id: "gone", source: "message|gone", from: "You", text: "" }))).toBe("Message deleted");
 });

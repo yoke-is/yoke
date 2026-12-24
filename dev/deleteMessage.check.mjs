@@ -55,7 +55,7 @@ try {
   await box.press('Enter');
   const answered = page.locator('main.chat .msg.me', { hasText: asked }).last();
   await answered.waitFor();
-  await page.locator('main.chat .msg.progress').last().waitFor({ timeout: 15000 });
+  await page.locator('main.chat .thread .msg.me:has-text("Check the release notes.") + .thread-bar').waitFor({ timeout: 15000 });
   await answered.hover();
   await answered.locator('.msg-menu > summary').last().click();
   await answered.locator('.msg-menu[open] button.delete-message').click();
@@ -64,7 +64,7 @@ try {
   await ask.getByRole('button', { name: 'Delete message' }).click();
   await page.locator('main.chat .msg.me .message-deleted').waitFor();
   assert.equal(await page.locator('main.chat .msg.me', { hasText: asked }).count(), 0, 'its words are gone');
-  assert.ok(await page.locator('main.chat .msg.progress').count(), 'its answers stay');
+  assert.ok(await page.locator('main.chat .msg.me:has(.message-deleted) ~ .thread-bar').count(), 'its answers stay in its thread');
   await page.screenshot({ path: `${out}/after-delete-answered.png` });
   assert.deepEqual(errors, []);
   console.log('ok: Delete asks once, takes an unanswered message away, and leaves "Message deleted" above the answers of an answered one');
