@@ -5440,6 +5440,30 @@ fn what_an_agent_stopped_while_it_starts_left_is_ended_though_its_own_process_en
     wait_for("its stop", &|| life_saved(&n) == Some(Life::Stopped));
 }
 
+#[test]
+fn an_agent_stopped_while_it_starts_is_ended_though_a_listing_left_it_out() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    let root = stopped_unlisted_while_starting(&n, &work);
+    let _end_child = Kill(pid_in(&work.join("setsid.pid")));
+    n.shared.lock().agents.set_listing(only_this_process);
+    wait_for("a Stop that finds nothing", &|| {
+        life_saved(&n) == Some(Life::Exited)
+    });
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    // SAFETY: signal 0 only checks that the process exists.
+    wait_for("it to end", &|| unsafe { libc::kill(root, 0) } != 0);
+}
+
+/// A process listing that worked but left every agent out.
+fn only_this_process() -> Option<Vec<super::tree::Proc>> {
+    let me = std::process::id() as i32;
+    let all = super::tree::listed()?;
+    Some(all.into_iter().filter(|p| p.pid == me).collect())
+}
+
 /// A stand-in `claude` whose sign-in check says it began, then waits for `go` beside it. Started as
 /// an agent, it says so in its folder.
 const HELD_SIGN_IN_CLAUDE: &str = r#"#!/bin/sh

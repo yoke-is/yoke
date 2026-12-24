@@ -729,12 +729,15 @@ fn stop_again(shared: &Arc<Shared>, id: String, sp: agents::Spawned) {
         let mut sp = sp;
         loop {
             std::thread::sleep(STOP_AGAIN);
-            if stop_agent(&shared, &id).0 != State::Failed {
+            // One can find nothing, as when a listing leaves the agent out, while it still runs. Its
+            // own process is reaped only after a Stop that didn't fail: until then no other can be
+            // given its pid.
+            if stop_agent(&shared, &id).0 != State::Failed
+                && !matches!(sp.child.try_wait(), Ok(None))
+            {
                 break;
             }
         }
-        // Reaped only now: until then no other process can be given its pid.
-        let _ = sp.child.wait();
     });
 }
 

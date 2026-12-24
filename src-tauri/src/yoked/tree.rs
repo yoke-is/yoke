@@ -515,7 +515,6 @@ fn end_from(
         // A killed child stays a zombie until its parent reaps it; a zombie runs nothing.
         left.retain(|&p| !zombie(p));
         if left.is_empty() {
-            // A listing that works only now can't show a child whose parent ended before it.
             return listed;
         }
     }
@@ -949,6 +948,15 @@ int main(int argc, char **argv) {
         String::from_utf8_lossy(&ps.stdout).trim().starts_with('T')
     }
 
+    /// Perl that has its process end by itself once [`ask_to_exit`] asked it to.
+    const EXIT_WHEN_ASKED: &str = "$SIG{USR1} = sub { exit }; ";
+
+    /// Ask `pid` to exit, as it can only while it isn't frozen, and give it time to.
+    fn ask_to_exit(pid: i32) {
+        signal(&[pid].into(), libc::SIGUSR1);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
     /// Whether `pid` ends within a few seconds.
     fn ends(pid: i32) -> bool {
         let until = Instant::now() + Duration::from_secs(5);
@@ -960,14 +968,14 @@ int main(int argc, char **argv) {
 
     #[test]
     fn a_stop_after_one_that_couldnt_list_ends_the_child_that_one_never_saw() {
-        // The root would end by itself between the two Stops.
-        let f = Family::with("$SIG{ALRM} = sub { exit }; alarm 2; ", "");
+        // The root ends by itself between the two Stops, if it can.
+        let f = Family::with(EXIT_WHEN_ASKED, "");
         assert!(!end_in(&|| None, f.root(), None, Duration::ZERO));
         assert!(
             frozen(f.root()),
             "the root can end, and Stop lose its child"
         );
-        std::thread::sleep(Duration::from_millis(2_500));
+        ask_to_exit(f.root());
         assert!(running(f.child));
         assert!(end_in(&listed, f.root(), None, Duration::ZERO));
         assert!(!running(f.child), "the next Stop missed the child");
@@ -976,7 +984,7 @@ int main(int argc, char **argv) {
 
     #[test]
     fn a_stop_after_one_whose_listings_failed_partway_ends_the_child_that_one_found() {
-        let f = Family::with("$SIG{ALRM} = sub { exit }; alarm 2; ", "");
+        let f = Family::with(EXIT_WHEN_ASKED, "");
         // The first listing shows the child; none says that it showed everything.
         assert!(!end_in(
             &failing(|n| (1..6).contains(&n)),
@@ -987,7 +995,7 @@ int main(int argc, char **argv) {
         for pid in [f.root(), f.child] {
             assert!(frozen(pid), "{pid} can go on");
         }
-        std::thread::sleep(Duration::from_millis(2_500));
+        ask_to_exit(f.root());
         assert!(end_in(&listed, f.root(), None, Duration::ZERO));
         assert!(!running(f.child), "the next Stop missed the child");
     }
@@ -998,6 +1006,9 @@ int main(int argc, char **argv) {
         let f = Family::with("$SIG{TERM} = sub { sleep 1; exit }; ", IGNORE_TERM);
         let procs = failing(|n| (2..7).contains(&n));
         assert!(!end_in(&procs, f.root(), None, Duration::from_millis(300)));
+        for pid in [f.root(), f.child] {
+            assert!(frozen(pid), "{pid} can go on");
+        }
         std::thread::sleep(Duration::from_millis(1_500));
         assert!(end_in(&listed, f.root(), None, Duration::ZERO));
         assert!(!running(f.child), "the next Stop missed the child");
