@@ -49,8 +49,10 @@ pub enum NoPassword {
     NotOwnKey,
     /// This known_hosts file can't be read, so it might revoke the Mac's key.
     CantCheck(PathBuf),
-    /// The ssh config names several compact lists of revoked keys, and the login takes one.
+    /// The ssh config names several lists of revoked keys, and this Mac's ssh takes one at a time.
     ListsApart,
+    /// The ssh config has a command that names host keys, which might revoke the Mac's.
+    KnownHostsCommand,
 }
 
 impl NoPassword {
@@ -60,6 +62,7 @@ impl NoPassword {
             NoPassword::NotOwnKey => PASSWORD_NOT_OWN_KEY,
             NoPassword::CantCheck(file) => return refused(&cant_check(&file)),
             NoPassword::ListsApart => PASSWORD_LISTS,
+            NoPassword::KnownHostsCommand => PASSWORD_COMMAND,
         })
     }
 }
@@ -76,7 +79,10 @@ fn no_password(
     if let Err(file) = revocations(&target.revoking_files()) {
         return Ok(Some(NoPassword::CantCheck(file)));
     }
-    if live::cant_join(&target.revoked_lists)? {
+    if target.known_hosts_command {
+        return Ok(Some(NoPassword::KnownHostsCommand));
+    }
+    if !link.takes_lists(&target.revoked_lists)? {
         return Ok(Some(NoPassword::ListsApart));
     }
     Ok((!saved_by_person(link, reach, target)?).then_some(NoPassword::NotOwnKey))
@@ -96,6 +102,8 @@ pub trait Link {
     fn known(&self, name: &str, files: &[PathBuf]) -> Result<bool>;
     /// Whether the config's list of revoked keys, `list`, holds the key in `line` (`name type key`).
     fn listed_revoked(&self, list: &Path, line: &str) -> Result<bool>;
+    /// Whether ssh here takes all of `lists` of revoked keys for one login.
+    fn takes_lists(&self, lists: &[PathBuf]) -> Result<bool>;
     /// This Mac's public key, made first when it has none; true when it was just made.
     fn public_key(&self) -> Result<(String, bool)>;
     /// Runs `script` at `target` after a password login; its standard output. The login takes
@@ -123,6 +131,8 @@ pub struct Target {
     pub alias: Option<String>,
     /// The config sends ssh through `ProxyJump` or `ProxyCommand`.
     pub proxied: bool,
+    /// The config has a `KnownHostsCommand` for one of the Mac's names.
+    pub known_hosts_command: bool,
     /// The person's known_hosts files (`UserKnownHostsFile`); a trusted key goes in the first.
     pub user_files: Vec<PathBuf>,
     /// The Mac's own (`GlobalKnownHostsFile`), where a managed Mac may keep host keys.
@@ -441,6 +451,11 @@ fn pattern_matches(pattern: &str, name: &str) -> bool {
     at(pattern.as_bytes(), name.as_bytes())
 }
 
+/// The lines of a known_hosts file. ssh reads each only as far as a NUL.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter_map(|l| l.split('\0').next())
+}
+
 /// The fields of a known_hosts line. ssh parts them at spaces and tabs alone.
 fn fields(entry: &str) -> Vec<&str> {
     entry.split([' ', '\t']).filter(|w| !w.is_empty()).collect()
@@ -449,6 +464,14 @@ fn fields(entry: &str) -> Vec<&str> {
 /// The key in a known_hosts field, without the other blanks ssh skips inside one.
 fn bare(key: &str) -> String {
     key.split_ascii_whitespace().collect()
+}
+
+/// The key in a `@revoked` line, with nothing in it but what a key is written in: a blank or a byte
+/// that ssh passes over must not hide a revocation.
+fn letters(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+        .collect()
 }
 
 /// The type a key's own data names, which ssh goes by; None when it can't be read.
@@ -474,9 +497,9 @@ fn revocations(files: &[PathBuf]) -> std::result::Result<Vec<(String, String)>, 
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             read => read.map_err(|_| file.clone())?,
         };
-        for entry in String::from_utf8_lossy(&bytes).lines() {
+        for entry in lines(&String::from_utf8_lossy(&bytes)) {
             if let ["@revoked", _, kind, key, ..] = fields(entry)[..] {
-                let key = bare(key);
+                let key = letters(key);
                 found.push((kind_in(&key).unwrap_or_else(|| kind.to_string()), key));
             }
         }
@@ -507,14 +530,22 @@ fn saved(files: &[PathBuf], line: &str) -> Saved {
                 continue;
             }
         };
-        for entry in String::from_utf8_lossy(&bytes).lines() {
+        for entry in lines(&String::from_utf8_lossy(&bytes)) {
             let fields = fields(entry);
             let (marker, rest) = match fields.first() {
                 Some(m) if m.starts_with('@') => (Some(*m), &fields[1..]),
                 Some(f) if !f.starts_with('#') => (None, &fields[..]),
                 _ => continue,
             };
-            if rest.len() < 3 || bare(rest[2]) != key {
+            if rest.len() < 3 {
+                continue;
+            }
+            let read = if marker == Some("@revoked") {
+                letters
+            } else {
+                bare
+            };
+            if read(rest[2]) != key {
                 continue;
             }
             match marker {
@@ -770,8 +801,11 @@ const CANT_READ: &str = "Yoke can't read";
 /// follows no proxy from that config, so it would dial some other machine or none.
 pub(crate) const PASSWORD_PROXIED: &str = "Your ssh config reaches that Mac through another machine, so Yoke won't use your password there. Choose I'll set up the key myself.";
 
-/// Why the password isn't used when the ssh config names lists of revoked keys that can't be made
-/// the one the login takes.
+/// Why the password isn't used when a command in the ssh config may mark the Mac's key revoked: the
+/// login runs nothing from that config.
+pub(crate) const PASSWORD_COMMAND: &str = "Your ssh config gets host keys from a command (KnownHostsCommand), which Yoke doesn't run, so it can't tell whether that Mac's key was revoked, and won't use your password there. Choose I'll set up the key myself.";
+
+/// Why the password isn't used when the ssh config names more lists of revoked keys than ssh takes.
 pub(crate) const PASSWORD_LISTS: &str = "Your ssh config names several lists of revoked keys (RevokedHostKeys) for that Mac that Yoke can't check together, so it won't use your password there. Choose I'll set up the key myself.";
 
 /// Why the password isn't used for a Mac whose host key only the shared list, or some other

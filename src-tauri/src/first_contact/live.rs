@@ -2,9 +2,12 @@
 //! and `ssh-keygen` for keys, and a password login whose askpass helper reads a named pipe.
 
 use super::{Link, Target};
-use crate::bridge::{other_names, BridgeError, KitchenBridge, Result, WorkerReach};
+use crate::bridge::{
+    other_names, spellings, with_user, BridgeError, KitchenBridge, Result, WorkerReach,
+};
 use crate::exec::{self, Spec};
 use crate::stop::Stop;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -25,6 +28,10 @@ fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn unread_config() -> BridgeError {
+    failed("Yoke couldn't read how ssh reaches that Mac.")
 }
 
 fn failed(message: &str) -> BridgeError {
@@ -159,6 +166,10 @@ impl Link for Live {
         in_revoked_list(list, line)
     }
 
+    fn takes_lists(&self, lists: &[PathBuf]) -> Result<bool> {
+        takes_lists(&self.bridge.ssh_program(), lists)
+    }
+
     fn public_key(&self) -> Result<(String, bool)> {
         key_in(&home().join(".ssh"))
     }
@@ -198,21 +209,48 @@ impl Link for Live {
     }
 }
 
-/// Where `ssh` connects for `address`, with what its config revokes for the Mac's `others` names.
-/// `args` are ssh's arguments to print that for a name.
+/// Where `ssh` connects for `address`, with what its config revokes for the Mac's `others` names,
+/// for the host name and alias it gives any of these, and for each one's other spellings. `args`
+/// are ssh's arguments to print that for a name.
 fn resolve(
     ssh: &str,
     address: &str,
     others: &[String],
     args: &dyn Fn(&str) -> Vec<String>,
 ) -> Result<Target> {
+    // None for a name ssh won't take as a destination, so no config is kept for it either.
     let ask = |name: &str| {
-        parse_target(&run(ssh, &args(name), None)?.stdout)
-            .ok_or_else(|| failed("Yoke couldn't read how ssh reaches that Mac."))
+        let out = run(ssh, &args(name), None)?;
+        if !out.success() {
+            return Ok(None);
+        }
+        parse_target(&out.stdout)
+            .map(Some)
+            .ok_or_else(unread_config)
     };
-    let mut target = ask(address)?;
-    for name in others {
-        let other = ask(name)?;
+    let mut known: Vec<(String, Target)> = vec![];
+    for name in [&[address.to_string()], others].concat() {
+        let reached = ask(&name)?.ok_or_else(unread_config)?;
+        known.push((name, reached));
+    }
+    // Not the host names of these again: a config that adds a domain to each name (`HostName
+    // %h.lan`) would go on for ever.
+    let mut names = vec![];
+    for (name, at) in &known {
+        let said = [Some(&at.host), at.alias.as_ref()].into_iter().flatten();
+        names.push(name.clone());
+        names.extend(said.map(|n| with_user(address, n)));
+    }
+    for name in names.iter().flat_map(|n| spellings(n)) {
+        if !known.iter().any(|(n, _)| *n == name) {
+            if let Some(reached) = ask(&name)? {
+                known.push((name, reached));
+            }
+        }
+    }
+    let (_, mut target) = known.remove(0);
+    for (_, other) in known {
+        target.known_hosts_command |= other.known_hosts_command;
         for file in other.revoking_files() {
             if !target.revoking_files().contains(&file) {
                 target.revoking_too.push(file);
@@ -245,23 +283,17 @@ fn login_to(
         .map(|(kind, key)| format!("@revoked * {kind} {key}\n"))
         .collect();
     std::fs::write(&revoked, lines)?;
-    let list = one_list(&target.revoked_lists, dir.path())?;
-    let args = login_args(reach, target, &revoked, list.as_deref())?;
+    let args = login_args(reach, target, &revoked)?;
     password_login(ssh, &args, password, script, stopped)
 }
 
 /// ssh's arguments for the password login: the target `ssh -G` resolved, the host key checked
-/// strictly against the person's own files, `revoked` and the `list` of revoked keys, and no
+/// strictly against the person's own files, `revoked` and the config's lists of revoked keys, and no
 /// ssh config, so nothing in one (a `ProxyCommand`, an `IdentityFile`) touches the password.
-fn login_args(
-    reach: &WorkerReach,
-    target: &Target,
-    revoked: &Path,
-    list: Option<&Path>,
-) -> Result<Vec<String>> {
+fn login_args(reach: &WorkerReach, target: &Target, revoked: &Path) -> Result<Vec<String>> {
     let mut files = target.user_files.clone();
     files.push(revoked.to_path_buf());
-    let known = own_files(&files)?;
+    let known = option("UserKnownHostsFile", &files)?;
     let mut args: Vec<String> = vec!["-F".into(), "/dev/null".into()];
     for option in [
         known.as_str(),
@@ -278,8 +310,11 @@ fn login_args(
     ] {
         args.extend(["-o".into(), option.into()]);
     }
-    if let Some(list) = list {
-        args.extend(["-o".into(), format!("RevokedHostKeys={}", quoted(list)?)]);
+    if !target.revoked_lists.is_empty() {
+        args.extend([
+            "-o".into(),
+            option("RevokedHostKeys", &target.revoked_lists)?,
+        ]);
     }
     if let Some(alias) = reach.alias.as_ref().or(target.alias.as_ref()) {
         args.extend(["-o".into(), format!("HostKeyAlias={alias}")]);
@@ -312,59 +347,23 @@ fn quoted(file: &Path) -> Result<String> {
     Ok(format!("\"{path}\""))
 }
 
-/// `files` as one `UserKnownHostsFile` option.
-fn own_files(files: &[PathBuf]) -> Result<String> {
+/// The ssh option `name` with `files` as its value.
+fn option(name: &str, files: &[PathBuf]) -> Result<String> {
     let paths = files
         .iter()
         .map(|f| quoted(f))
         .collect::<Result<Vec<_>>>()?;
-    Ok(format!("UserKnownHostsFile={}", paths.join(" ")))
+    Ok(format!("{name}={}", paths.join(" ")))
 }
 
-/// `lists` of revoked keys as the one ssh takes, made in `dir` when there are several.
-fn one_list(lists: &[PathBuf], dir: &Path) -> Result<Option<PathBuf>> {
-    let [_, _, ..] = lists else {
-        return Ok(lists.first().cloned());
-    };
-    let (mut compact, mut plain) = (vec![], vec![]);
-    for list in lists {
-        if is_compact(list)? {
-            compact.push(list);
-        } else {
-            plain.push(list);
-        }
-    }
-    let one = dir.join("list");
-    let mut args: Vec<String> = ["-q", "-k"].map(String::from).to_vec();
-    match compact[..] {
-        [] => {}
-        [list] => {
-            // Not `fs::copy`, which keeps a read-only mode: ssh-keygen writes to this file.
-            let bytes = std::fs::read(list).map_err(|_| list_unread(list))?;
-            std::fs::write(&one, bytes)?;
-            args.push("-u".into());
-        }
-        // ssh-keygen adds keys to a compact list, and can't join two.
-        [..] => return Err(failed(super::PASSWORD_LISTS)),
-    }
-    args.extend(["-f".into(), path_arg(&one)]);
-    args.extend(plain.iter().map(|list| path_arg(list)));
-    if !run(KEYGEN, &args, None)?.success() {
-        return Err(failed(super::PASSWORD_LISTS));
-    }
-    Ok(Some(one))
-}
-
-/// Whether `lists` of revoked keys can't be made one for the login: more than one is compact.
-pub(super) fn cant_join(lists: &[PathBuf]) -> Result<bool> {
+/// Whether `ssh` takes all of `lists` of revoked keys for one login; an older one takes a single list.
+fn takes_lists(ssh: &str, lists: &[PathBuf]) -> Result<bool> {
     if lists.len() < 2 {
-        return Ok(false);
+        return Ok(true);
     }
-    let mut compact = 0;
-    for list in lists {
-        compact += usize::from(is_compact(list)?);
-    }
-    Ok(compact > 1)
+    let lists = option("RevokedHostKeys", lists)?;
+    let args = ["-G", "-F", "/dev/null", "-o", &lists, "--", "mac"].map(String::from);
+    Ok(run(ssh, &args, None)?.success())
 }
 
 fn list_unread(list: &Path) -> BridgeError {
@@ -399,10 +398,23 @@ fn in_revoked_list(list: &Path, line: &str) -> Result<bool> {
     std::fs::write(&key, format!("{}\n", words.join(" ")))?;
     let args = ["-Q".into(), "-f".into(), path_arg(&krl), path_arg(&key)];
     match run(KEYGEN, &args, None)?.code {
+        // A certificate in a plain list revokes the key inside it, which the compact form leaves out.
+        Some(0) if krl != list => {
+            let of_key = fingerprints(&key)?;
+            Ok(fingerprints(list)?.iter().any(|f| of_key.contains(f)))
+        }
         Some(0) => Ok(false),
         Some(1) => Ok(true),
         _ => Err(unread()),
     }
+}
+
+/// The fingerprint of each key in `file`: for a certificate, that of the key inside it.
+fn fingerprints(file: &Path) -> Result<Vec<String>> {
+    let args = ["-l", "-E", "sha256", "-f"].map(String::from);
+    let out = run(KEYGEN, &[&args[..], &[path_arg(file)]].concat(), None)?;
+    let of_line = |l: &str| l.split(' ').nth(1).map(str::to_string);
+    Ok(out.stdout.lines().filter_map(of_line).collect())
 }
 
 fn path_arg(path: &Path) -> String {
@@ -486,21 +498,42 @@ fn known_files(value: &str) -> Option<Vec<PathBuf>> {
     Some(paths.into_iter().map(PathBuf::from).collect())
 }
 
-/// The files that exist among other readings of `paths`: ssh prints a path with ` /` in it as it
-/// prints two.
-fn joined(paths: &[PathBuf]) -> Vec<PathBuf> {
+/// Every file that exists among the ways to read the paths in one `ssh -G` value: ssh doesn't quote
+/// a path with a space in it, nor make a shared file's `~` or relative path absolute, so where one
+/// path ends can't be told. A relative one is read from `/`, where Yoke runs ssh.
+fn readings(value: &str) -> Vec<PathBuf> {
+    let words: Vec<&str> = value.split(' ').collect();
     let mut found = vec![];
-    for first in 0..paths.len() {
-        let mut path = paths[first].as_os_str().to_owned();
-        for next in &paths[first + 1..] {
-            path.push(" ");
-            path.push(next);
-            if Path::new(&path).symlink_metadata().is_ok() {
-                found.push(PathBuf::from(&path));
+    for first in 0..words.len() {
+        for last in first..words.len() {
+            let path = Path::new("/").join(words[first..=last].join(" "));
+            let there = match std::fs::metadata(&path) {
+                Ok(m) => !m.is_dir(),
+                Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+            };
+            if there && !found.contains(&path) {
+                found.push(path);
             }
         }
     }
     found
+}
+
+/// The config's lists of revoked keys in one `ssh -G` value: every reading that exists, and each
+/// path that is part of none of those, since ssh refuses every Mac while a list is missing.
+fn revoked_lists(value: &str) -> Vec<PathBuf> {
+    if value.is_empty() || value == "none" {
+        return vec![];
+    }
+    let mut lists = readings(value);
+    for list in known_files(value).unwrap_or_else(|| vec![value.into()]) {
+        let part = format!(" {} ", path_arg(&list));
+        let read = |l: &PathBuf| format!(" {} ", path_arg(l)).contains(&part);
+        if !lists.iter().any(read) {
+            lists.push(list);
+        }
+    }
+    lists
 }
 
 /// Whether `file` holds a key for `name`, hashed or plain, as ssh itself looks it up.
@@ -553,14 +586,15 @@ fn parse_target(config: &str) -> Option<Target> {
         proxied: ["proxyjump", "proxycommand"]
             .iter()
             .any(|k| value(k).is_some_and(|v| v != "none")),
-        revoking_too: [joined(&user_files), joined(&global_files)].concat(),
+        known_hosts_command: value("knownhostscommand").is_some_and(|v| v != "none"),
+        revoking_too: ["userknownhostsfile", "globalknownhostsfile"]
+            .iter()
+            .flat_map(|key| readings(printed(key).unwrap_or_default()))
+            .filter(|f| !user_files.contains(f) && !global_files.contains(f))
+            .collect(),
         user_files,
         global_files,
-        revoked_lists: printed("revokedhostkeys")
-            .filter(|l| *l != "none")
-            .map(PathBuf::from)
-            .into_iter()
-            .collect(),
+        revoked_lists: revoked_lists(printed("revokedhostkeys").unwrap_or_default()),
     })
 }
 
@@ -859,10 +893,10 @@ mod tests {
                 home.path().join("kh2"),
             ],
             global_files: vec!["/etc/ssh/ssh_known_hosts".into()],
+            revoked_lists: vec![home.path().join("Jane Doe/50% revoked")],
             ..Target::default()
         };
-        let list = home.path().join("Jane Doe/50% revoked");
-        let args = login_args(&at(None), &target, &home.path().join("rev"), Some(&list)).unwrap();
+        let args = login_args(&at(None), &target, &home.path().join("rev")).unwrap();
         assert_eq!(args[..2], ["-F", "/dev/null"]);
         assert!(args.contains(&"GlobalKnownHostsFile=/dev/null".to_string()));
         let seen = password_login(&ssh, &args, "fake pass", "true\n", &|| false).unwrap();
@@ -892,7 +926,7 @@ mod tests {
     fn the_login_checks_the_alias_yoke_reached_the_mac_by_first() {
         let mut target = parse_target("user ana\nhostname m\nhostkeyalias config\n").unwrap();
         target.user_files = vec!["/u/kh".into()];
-        let args = login_args(&at(Some("reached")), &target, Path::new("/r"), None).unwrap();
+        let args = login_args(&at(Some("reached")), &target, Path::new("/r")).unwrap();
         assert!(args.contains(&"HostKeyAlias=reached".to_string()));
         assert!(!args.contains(&"HostKeyAlias=config".to_string()));
         assert_eq!(target.user.as_deref(), Some("ana"));
@@ -901,10 +935,14 @@ mod tests {
     #[test]
     fn known_hosts_paths_reach_ssh_as_they_are() {
         assert_eq!(
-            own_files(&["/Users/Jane Doe/kh".into(), "/a/50%\"x\\y".into()]).unwrap(),
+            option(
+                "UserKnownHostsFile",
+                &["/Users/Jane Doe/kh".into(), "/a/50%\"x\\y".into()]
+            )
+            .unwrap(),
             r#"UserKnownHostsFile="/Users/Jane Doe/kh" "/a/50%%\"x\\y""#
         );
-        assert!(own_files(&["/a/${HOME}/kh".into()]).is_err());
+        assert!(option("UserKnownHostsFile", &["/a/${HOME}/kh".into()]).is_err());
     }
 
     #[test]
@@ -1019,9 +1057,98 @@ mod tests {
             [PathBuf::from("/u/list"), "/u/mini-list".into()]
         );
         assert_eq!((t.host.as_str(), t.port), ("mini.local", 22));
-        let alone = resolved(config, "mini.local", &[], Some("mini"));
-        assert_eq!(alone.revoked_lists, [PathBuf::from("/u/list")]);
-        assert!(alone.revoking_too.is_empty());
+        let other = resolved(config, "other.local", &[], None);
+        assert_eq!(other.revoked_lists, [PathBuf::from("/u/list")]);
+        assert!(other.revoking_too.is_empty());
+    }
+
+    #[test]
+    fn what_the_config_revokes_counts_under_every_name_it_gives_the_mac() {
+        // The config, the name typed, and the one its key is saved under.
+        for (config, typed, alias) in [
+            (
+                "Host studio\n HostName mini.local\nHost mini.local\n",
+                "studio",
+                None,
+            ),
+            ("Host work\n HostKeyAlias mini\nHost mini\n", "work", None),
+            (
+                "Host work\n HostKeyAlias mini\nHost mini.local\n",
+                "work",
+                None,
+            ),
+            ("Host mini.local\n", "Mini.local", None),
+            ("Host mini\n", "pat@MINI.local", None),
+            ("Host mini.local\n", "mini.local.", None),
+            ("Host mini.local\n", "100.64.0.7", Some("mini")),
+            ("Host mini\n", "100.64.0.7", Some("mini.local")),
+        ] {
+            let others: Vec<&str> = alias.into_iter().collect();
+            let revokes =
+                |what: &str| resolved(&format!("{config} {what}\n"), typed, &others, alias);
+            let t = revokes("RevokedHostKeys /u/list");
+            assert_eq!(t.revoked_lists, [PathBuf::from("/u/list")], "{config}");
+            let t = revokes("GlobalKnownHostsFile /u/kh");
+            assert!(t.revoking_files().contains(&"/u/kh".into()), "{config}");
+            assert!(
+                revokes("KnownHostsCommand /bin/cat /u/kh").known_hosts_command,
+                "{config}"
+            );
+            assert!(
+                !revokes("KnownHostsCommand none").known_hosts_command,
+                "{config}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_config_that_adds_to_every_name_or_gives_one_ssh_wont_dial_is_still_read() {
+        let t = resolved("HostName %h.lan\nHostKeyAlias a;b\n", "mini", &[], None);
+        assert_eq!(
+            (t.host.as_str(), t.alias.as_deref()),
+            ("mini.lan", Some("a;b"))
+        );
+    }
+
+    #[test]
+    fn a_shared_file_counts_whatever_ssh_prints_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        std::fs::write(&shared, "").unwrap();
+        for beside in [
+            "~/yoke-none",
+            "yoke-none",
+            "${HOME}/yoke-none",
+            "\"/yoke none\"",
+        ] {
+            for value in [
+                format!("{} {beside}", shared.display()),
+                format!("{beside} {}", shared.display()),
+            ] {
+                // One that starts with a relative path can't be read at all, so nothing goes on.
+                let config = format!("GlobalKnownHostsFile {value}\n");
+                if value.starts_with(['/', '"']) {
+                    let t = resolved(&config, "mini.local", &[], None);
+                    assert!(t.revoking_files().contains(&shared), "{value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_list_of_revoked_keys_on_a_line_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("my list"));
+        std::fs::write(&two, "").unwrap();
+        let config = format!("RevokedHostKeys {} \"{}\"\n", one.display(), two.display());
+        let lists = || resolved(&config, "mini.local", &[], None).revoked_lists;
+        assert_eq!(
+            lists(),
+            [two.clone(), one.clone()],
+            "a missing one is still named"
+        );
+        std::fs::write(&one, "").unwrap();
+        assert_eq!(lists(), [one, two]);
     }
 
     #[test]
@@ -1085,61 +1212,38 @@ mod tests {
     }
 
     #[test]
-    fn several_lists_of_revoked_keys_reach_ssh_as_one() {
+    fn a_certificate_in_a_plain_list_revokes_the_key_inside_it() {
         let dir = tempfile::tempdir().unwrap();
-        let keys = ["a", "b", "good"].map(|n| new_key(dir.path(), n));
-        let path = |n: &str| dir.path().join(n);
-        std::fs::write(path("plain a"), format!("{}\n", keys[0])).unwrap();
-        std::fs::write(path("plain b"), format!("{}\n", keys[1])).unwrap();
-        let args = ["-q", "-k", "-f"].map(String::from);
+        let path = |n: &str| path_arg(&dir.path().join(n));
+        let [bad, good, _ca] = ["bad", "good", "ca"].map(|n| new_key(dir.path(), n));
         let args = [
-            &args[..],
-            &[path_arg(&path("krl a")), path_arg(&path("plain a"))],
+            "-q",
+            "-s",
+            &path("ca"),
+            "-I",
+            "mini",
+            "-h",
+            &path("bad.pub"),
         ]
-        .concat();
+        .map(String::from);
         assert!(run(KEYGEN, &args, None).unwrap().success());
-        let krl = std::fs::read(path("krl a")).unwrap();
-        for first in ["plain a", "krl a"] {
-            let out = tempfile::tempdir().unwrap();
-            let lists = [path(first), path("plain b")];
-            let one = one_list(&lists, out.path()).unwrap().unwrap();
-            let holds = |key: &str| in_revoked_list(&one, &format!("m {key}")).unwrap();
-            assert_eq!(
-                keys.each_ref().map(|k| holds(k)),
-                [true, true, false],
-                "{first}"
-            );
-        }
-        assert_eq!(
-            std::fs::read(path("krl a")).unwrap(),
-            krl,
-            "the person's list is as it was"
-        );
-        std::fs::copy(path("krl a"), path("krl b")).unwrap();
-        assert!(one_list(&[path("krl a"), path("krl b")], dir.path()).is_err());
-        assert!(one_list(&[path("plain a"), path("gone")], dir.path()).is_err());
-        // A list the person keeps read-only is joined too.
+        let list = dir.path().join("bad-cert.pub");
+        assert!(in_revoked_list(&list, &format!("m {bad}")).unwrap());
+        assert!(!in_revoked_list(&list, &format!("m {good}")).unwrap());
+    }
+
+    #[test]
+    fn ssh_says_whether_it_takes_several_lists() {
         use std::os::unix::fs::PermissionsExt;
-        let read_only = std::fs::Permissions::from_mode(0o444);
-        std::fs::set_permissions(path("krl b"), read_only).unwrap();
-        let out = tempfile::tempdir().unwrap();
-        let one = one_list(&[path("krl b"), path("plain b")], out.path())
-            .unwrap()
-            .unwrap();
-        for key in &keys[..2] {
-            assert!(in_revoked_list(&one, &format!("m {key}")).unwrap());
-        }
-        // A list that can't be joined isn't blamed on another that can.
-        std::fs::write(path("junk"), "not a key\n").unwrap();
-        let e = one_list(&[path("plain a"), path("junk")], out.path()).unwrap_err();
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("ssh");
+        std::fs::write(&old, "#!/bin/sh\nexit 255\n").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let two = ["/a b/%l".into(), "/c".into()];
+        assert!(!takes_lists(&path_arg(&old), &two).unwrap());
         assert!(
-            matches!(e, BridgeError::Refused(ref m) if m.contains("RevokedHostKeys") && !m.contains("plain a")),
-            "{e:?}"
-        );
-        assert_eq!(one_list(&[], dir.path()).unwrap(), None);
-        assert_eq!(
-            one_list(&[path("gone")], dir.path()).unwrap(),
-            Some(path("gone"))
+            takes_lists(&path_arg(&old), &two[..1]).unwrap(),
+            "nothing to ask"
         );
     }
 
@@ -1248,6 +1352,7 @@ mod tests {
                 port,
                 alias: None,
                 proxied: false,
+                known_hosts_command: false,
                 user_files: vec![path("known_hosts")],
                 global_files: vec![path("shared")],
                 // Each is there only once a case below writes it.

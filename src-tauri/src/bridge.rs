@@ -3731,22 +3731,30 @@ fn mdns_address(host: &str) -> Option<String> {
     .then(|| format!("{host}.local"))
 }
 
-/// The other names the Mac at `reach` goes by here: `host` as the person gave it, its short and
-/// `.local` names, and the name its key is saved under. Their ssh config can treat each apart.
+/// The other names the Mac at `reach` goes by here: `host` as the person gave it, and the name its
+/// key is saved under. Their ssh config can treat each apart.
 pub(crate) fn other_names(host: &str, reach: &WorkerReach) -> Vec<String> {
-    let short = bonjour_name(host).map(|n| with_user(host, n));
-    let local = short.as_deref().and_then(mdns_address);
     let alias = reach.alias.as_deref().map(|a| with_user(host, a));
-    let mut names = vec![];
-    for name in [Some(host.to_string()), short, local, alias]
+    [Some(host.to_string()), alias]
         .into_iter()
         .flatten()
-    {
-        if name != reach.address && !names.contains(&name) {
-            names.push(name);
-        }
+        .collect()
+}
+
+/// The ways to write `name` that an ssh config may tell apart: with and without capitals and a
+/// final dot, and for a Mac's own name, short and with `.local`.
+pub(crate) fn spellings(name: &str) -> Vec<String> {
+    let bare = name.strip_suffix('.').unwrap_or(name);
+    let small = with_user(bare, &ssh_hostname(bare).to_ascii_lowercase());
+    let mut all = vec![name.to_string()];
+    for name in [bare, &small] {
+        let short = bonjour_name(name).map(|n| with_user(name, n));
+        let local = short.as_deref().and_then(mdns_address);
+        all.extend([Some(name.to_string()), short, local].into_iter().flatten());
     }
-    names
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|n| seen.insert(n.clone()));
+    all
 }
 
 /// The Bonjour name in `host` (`mini` in `mini`, `pat@mini` or `mini.local`), which may be
@@ -3758,7 +3766,7 @@ fn bonjour_name(host: &str) -> Option<&str> {
 }
 
 /// `address` with `host`'s user, so the tailnet address logs in as the same person.
-fn with_user(host: &str, address: &str) -> String {
+pub(crate) fn with_user(host: &str, address: &str) -> String {
     match host.rsplit_once('@') {
         Some((user, _)) => format!("{user}@{address}"),
         None => address.to_string(),

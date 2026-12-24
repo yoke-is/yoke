@@ -33,8 +33,9 @@ struct Fake {
     revoked: Cell<bool>,
     /// The keys in the ssh config's list of revoked keys.
     revoked_list: RefCell<Option<Vec<&'static str>>>,
-    /// More such lists, as files.
-    more_lists: RefCell<Vec<PathBuf>>,
+    /// ssh here takes one list of revoked keys at a time.
+    old_ssh: Cell<bool>,
+    known_hosts_command: Cell<bool>,
     /// Files the config names for the Mac's other names.
     revoking_too: RefCell<Vec<PathBuf>>,
     /// The person's known_hosts files, as their ssh config names them.
@@ -73,7 +74,8 @@ impl Fake {
             silent: Cell::new(false),
             revoked: Cell::new(false),
             revoked_list: RefCell::default(),
-            more_lists: RefCell::default(),
+            old_ssh: Cell::new(false),
+            known_hosts_command: Cell::new(false),
             revoking_too: RefCell::default(),
         }
     }
@@ -109,12 +111,12 @@ impl Link for Fake {
             port: self.port.get(),
             alias: self.config_alias.borrow().clone(),
             proxied: self.proxied.get(),
+            known_hosts_command: self.known_hosts_command.get(),
             user_files: self.user_files.borrow().clone(),
             global_files: vec![self.dir.path().join("etc/ssh_known_hosts")],
             revoking_too: self.revoking_too.borrow().clone(),
             revoked_lists: (self.revoked_list.borrow().iter())
                 .map(|_| "/revoked".into())
-                .chain(self.more_lists.borrow().iter().cloned())
                 .collect(),
         })
     }
@@ -153,6 +155,9 @@ impl Link for Fake {
     fn listed_revoked(&self, _list: &Path, line: &str) -> Result<bool> {
         let key = line.split_whitespace().nth(2).unwrap();
         Ok((self.revoked_list.borrow().iter().flatten()).any(|k| *k == key))
+    }
+    fn takes_lists(&self, _lists: &[PathBuf]) -> Result<bool> {
+        Ok(!self.old_ssh.get())
     }
     fn public_key(&self) -> Result<(String, bool)> {
         Ok((PUBLIC.into(), self.made_key.get()))
@@ -752,6 +757,9 @@ fn a_mac_that_takes_no_password_is_not_probed_either() {
         fn listed_revoked(&self, list: &Path, l: &str) -> Result<bool> {
             self.0.listed_revoked(list, l)
         }
+        fn takes_lists(&self, lists: &[PathBuf]) -> Result<bool> {
+            self.0.takes_lists(lists)
+        }
         fn public_key(&self) -> Result<(String, bool)> {
             self.0.public_key()
         }
@@ -1267,16 +1275,24 @@ fn the_other_names_of_a_mac_are_those_its_ssh_config_may_know_it_by() {
         crate::bridge::other_names(host, &reach)
     };
     assert_eq!(
-        names("pat@mini", "pat@100.64.0.7", Some("mini")),
-        ["pat@mini", "pat@mini.local"]
+        names("pat@mini", "pat@100.64.0.7", Some("studio")),
+        ["pat@mini", "pat@studio"]
     );
-    assert_eq!(names("mini", "mini.local", Some("mini")), ["mini"]);
+    assert_eq!(names("mini", "mini.local", None), ["mini"]);
+    let spelled = |name: &str| crate::bridge::spellings(name);
+    assert_eq!(spelled("mini"), ["mini", "mini.local"]);
     assert_eq!(
-        names("mini.local", "mini.local", Some("studio")),
-        ["mini", "studio"]
+        spelled("Pat@Mini.local."),
+        [
+            "Pat@Mini.local.",
+            "Pat@Mini.local",
+            "Pat@Mini",
+            "Pat@mini.local",
+            "Pat@mini"
+        ]
     );
-    for alone in ["mini.example.com", "10.0.0.7"] {
-        assert_eq!(names(alone, alone, None), Vec::<String>::new());
+    for alone in ["mini.example.com", "10.0.0.7", "fe80::1%en0"] {
+        assert_eq!(spelled(alone), [alone]);
     }
 }
 
@@ -1305,31 +1321,38 @@ fn a_revocation_kept_for_another_of_the_macs_names_counts() {
 }
 
 #[test]
-fn lists_of_revoked_keys_the_login_cant_take_together_stop_the_password_step() {
-    let f = Fake::new(ReachStep::Login);
-    let lists = ["krl a", "krl b", "plain"].map(|n| f.dir.path().join(n));
-    f.write("krl a", "SSHKRL\n\0a");
-    f.write("krl b", "SSHKRL\n\0b");
-    f.write("plain", "# none\n");
-    // One compact list can take the plain one's keys.
-    *f.more_lists.borrow_mut() = vec![lists[0].clone(), lists[2].clone()];
-    assert_eq!(look(&f, "Mini.local").unwrap().step, "login");
-    *f.more_lists.borrow_mut() = lists.to_vec();
-    let c = look(&f, "Mini.local").unwrap();
-    assert_eq!(c.step, "own_key");
-    assert_eq!(
-        serde_json::to_value(&c).unwrap()["no_password"],
-        "lists_apart",
-        "the window reads the reason by this name"
-    );
-    f.made_key.set(true);
-    let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
-    assert!(
-        matches!(e, BridgeError::Refused(ref m) if m == PASSWORD_LISTS),
-        "{e:?}"
-    );
-    assert!(f.authorized.borrow().is_empty());
-    assert_eq!(f.log_text(), "", "no key was made for it");
+fn a_revocation_yoke_or_ssh_cant_see_stops_the_password_step() {
+    for (set, why, says) in [
+        (
+            (|f| f.old_ssh.set(true)) as fn(&Fake),
+            "lists_apart",
+            PASSWORD_LISTS,
+        ),
+        (
+            |f| f.known_hosts_command.set(true),
+            "known_hosts_command",
+            PASSWORD_COMMAND,
+        ),
+    ] {
+        let f = Fake::new(ReachStep::Login);
+        assert_eq!(look(&f, "Mini.local").unwrap().step, "login");
+        set(&f);
+        let c = look(&f, "Mini.local").unwrap();
+        assert_eq!(c.step, "own_key", "{why}");
+        assert_eq!(
+            serde_json::to_value(&c).unwrap()["no_password"],
+            why,
+            "the window reads the reason by this name"
+        );
+        f.made_key.set(true);
+        let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+        assert!(
+            matches!(e, BridgeError::Refused(ref m) if m == says),
+            "{e:?}"
+        );
+        assert!(f.authorized.borrow().is_empty());
+        assert_eq!(f.log_text(), "", "no key was made for it");
+    }
 }
 
 #[test]
@@ -1361,6 +1384,23 @@ fn known_hosts_lines_are_read_as_ssh_reads_them() {
             Saved::Revoked,
             "{names:?} {kind}"
         );
+    }
+    // Bytes inside the key that ssh passes over, and a NUL, where it stops reading.
+    let (start, end) = ed.split_at(20);
+    for (odd, tail) in [(&b"\xa0"[..], &b""[..]), (b"\x0b", b""), (b"", b"\0zz")] {
+        let line = [
+            b"@revoked old-mini ssh-ed25519 ",
+            start.as_bytes(),
+            odd,
+            end.as_bytes(),
+            tail,
+        ];
+        std::fs::write(&file, line.concat()).unwrap();
+        let files = [file.clone()];
+        let read = revocations(&files).unwrap();
+        assert_eq!(read, [("ssh-ed25519".to_string(), ed.to_string())]);
+        let line = format!("mini.local ssh-ed25519 {ed}");
+        assert_eq!(saved(&files, &line), Saved::Revoked, "{odd:?} {tail:?}");
     }
     let p384 = "AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQ=";
     assert_eq!(kind_in(p384).as_deref(), Some("ecdsa-sha2-nistp384"));
