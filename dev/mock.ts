@@ -304,12 +304,12 @@ function supportAsked(a: Record<string, unknown> | undefined) {
   if (!a?.expectedUser) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
 }
 
-/** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
+/** Messages with the Yoke team (support_dm_*): its members are the @ menu's too. */
 const mockSupport: {
   ids: number;
   members: { handle: string; name: string }[];
   conversations: { id: number; as: "user" | "member"; with: { handle?: string; name: string }; messages: { id: number; from: "me" | "them"; body: string; created_at: string }[] }[];
-} = { ids: 0, members: [{ handle: "cs_00000000000000d1", name: "DROdio" }], conversations: [] };
+} = { ids: 0, members: [{ handle: "cs_00000000000000d1", name: "DROdio" }, { handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" }], conversations: [] };
 if (params.has("supportdm")) {
   mockSupport.ids = 2;
   mockSupport.conversations.push({ id: 1, as: "user", with: mockSupport.members[0], messages: [
@@ -2696,7 +2696,7 @@ mockIPC(async (cmd, args) => {
       mockTicket.status = "awaiting_support";
       return mockTicket;
     case "support_team":
-      return [{ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" }];
+      return mockSupport.members;
     case "whats_new":
       if (params.get("release") === releasedNotes.version) {
         const seen = localStorage.getItem("yoke-mock-release-seen");

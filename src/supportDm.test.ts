@@ -53,6 +53,67 @@ describe("messages with the Yoke team", () => {
     expect(s.supportOpen()).toMatchObject({ conversation: null, to: DRODIO, prefill: "Hey @DROdio, I wanted to share this with you...", error: null });
   });
 
+  describe("a member picked after @", () => {
+    const ADA = { handle: "cs_0011223344556677", name: "Ada Park" };
+    const P = { id: "p", name: "Yoke" } as never;
+    /** The app's own pieces, ticket included, as main.ts sets them up. */
+    const pieces = async () => {
+      const s = await load();
+      const tickets = await import("./supportTicket");
+      const cleared = vi.fn();
+      tickets.provideTicket(() => {});
+      s.offerSupportDm(cleared);
+      const pick = (await import("./supportTeam")).supportMentionAction()!;
+      return { s, tickets, cleared, pick };
+    };
+
+    it("opens the Yoke team conversation with that member, not the founder's, and starts no ticket", async () => {
+      const { s, tickets, cleared, pick } = await pieces();
+      pick(P, ADA);
+      expect(cleared).toHaveBeenCalledOnce();
+      expect(app.render).toHaveBeenCalled();
+      expect(s.supportOpen()).toEqual({ conversation: null, to: ADA, prefill: "", error: null, sending: false });
+      expect(tickets.openTicket()).toBeNull();
+      // Nothing is asked of yoke.is until Send, which goes to the member picked.
+      expect(app.call).not.toHaveBeenCalled();
+      app.call.mockResolvedValueOnce({ ok: true, conversation: 9, message: 1 });
+      app.call.mockResolvedValueOnce(page([], 1));
+      await s.sendSupport("Hi Ada");
+      expect(app.call).toHaveBeenCalledWith("support_dm_send", { expectedUser: "user_ada", to: "cs_0011223344556677", conversation: null, message: "Hi Ada" });
+    });
+
+    it("opens the conversation there already is with them, in place of another member's", async () => {
+      const { s, pick } = await pieces();
+      app.call.mockResolvedValueOnce(page([withDrodio({ id: 1, from: "me", body: "Hey" })], 1));
+      await s.refreshSupport();
+      pick(P, ADA);
+      pick(P, DRODIO);
+      expect(s.supportOpen()).toMatchObject({ conversation: 7, to: { name: "DROdio" } });
+    });
+
+    it("leaves a conversation already open with them as it is while a send is out", async () => {
+      const { s, pick } = await pieces();
+      pick(P, ADA);
+      const send = held();
+      app.call.mockReturnValueOnce(send.p);
+      const first = s.sendSupport("Hi Ada");
+      pick(P, ADA);
+      expect(s.supportOpen()?.sending).toBe(true);
+      expect(await s.sendSupport("Hi Ada")).toBeNull();
+      expect(app.call.mock.calls.filter(([c]) => c === "support_dm_send")).toHaveLength(1);
+      send.fail({ kind: "support", message: "no" });
+      await first;
+    });
+
+    it("says so when they pick themself", async () => {
+      const { s, pick } = await pieces();
+      app.call.mockResolvedValueOnce({ ...page([]), member: ADA.handle });
+      await s.refreshSupport();
+      pick(P, ADA);
+      expect(s.supportOpen()?.error).toBe("That's you: Yoke can't send you a message from yourself.");
+    });
+  });
+
   it("writes, then follows the conversation the site made, and reads the answer back", async () => {
     const s = await load();
     app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
