@@ -24,7 +24,9 @@ try {
         assert.equal(await start.textContent(), 'Start requested');
         assert.equal(await page.locator('[data-column="backlog"] [data-bead="yoke-7k2.6"]').count(), 1);
       } else assert.equal(await start.isDisabled(), true);
-      await page.locator('.drawer .arci-rows').screenshot({ path: `${out}/${access}.png`, animations: 'disabled' });
+      // The drawer redraws as its reads land, which can replace the rows while the shot waits on them.
+      const shot = () => page.locator('.drawer .arci-rows').screenshot({ path: `${out}/${access}.png`, animations: 'disabled' });
+      await shot().catch(shot).catch(shot);
     } finally { await context.close(); }
   }
   console.log('PASS: Owner requests Start; Collaborator and Viewer remain read-only; no early In progress.');
