@@ -13,6 +13,9 @@ export interface AgentOwner {
    *  (`owner_tag` in src-tauri/src/seal.rs), or "other" for neither. Absent when it couldn't tell,
    *  or from an older Yoke. */
   whose?: string | null;
+  /** The signed-in person's id, when only a matching name links this account to them and they
+   *  haven't said whether its agents are theirs (src/components/ownerAsk.ts asks). */
+  ask?: string | null;
 }
 
 /** The signed-in person. */

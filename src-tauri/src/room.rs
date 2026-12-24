@@ -6766,6 +6766,8 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
     if let Event::Sent { ticket, .. } = &mut e {
         *ticket = None;
     }
+    // A ticket's link is for whoever filed it.
+    crate::help_tickets::clean(&mut e);
     let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -7422,9 +7424,10 @@ fn known_host(
     mac: &str,
 ) -> SharedHost {
     let earlier = signed_in.as_ref().map(|me| {
-        // Only what a verified address proves goes to the room, not a name that reads as one.
+        // The room is told only what a verified address or the host's own yes proves, not a
+        // name that reads as theirs.
         match crate::owners::earlier_accounts(store, me) {
-            Ok(ids) => ids.verified,
+            Ok(ids) => ids.proven,
             Err(e) => {
                 eprintln!("yoke: couldn't tell which owners are the host: {e}");
                 BTreeSet::new()
@@ -9884,7 +9887,7 @@ pub(crate) mod tests {
         kept.as_object_mut().unwrap().remove("accounts").unwrap();
         std::fs::write(&file, kept.to_string()).unwrap();
         let guessed = crate::owners::earlier_accounts(&store, &me).unwrap();
-        assert!(guessed.named.contains("user_0") && guessed.verified.is_empty());
+        assert!(guessed.named.contains("user_0") && guessed.proven.is_empty());
         let host = is("host");
         // The name alone doesn't make that account the host's.
         let by_name = whose(&known_host(&store, Some(me.clone()), "Dan"));
@@ -10097,6 +10100,33 @@ pub(crate) mod tests {
             serde_json::from_value(serde_json::json!({"name": "eng", "owner": "someone else"}))
                 .unwrap();
         assert_eq!(a.owner, None);
+    }
+
+    #[test]
+    fn a_help_tickets_link_stays_on_the_mac_that_filed_it() {
+        let link = "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+        let line = |alias: &str, role: &str| Event::Bot {
+            id: "m1".into(),
+            at: 1,
+            alias: alias.into(),
+            role: role.into(),
+            from: "Help".into(),
+            text: format!("Filed. Your ticket is at {link}. The Yoke team replies by email."),
+            author: Default::default(),
+        };
+        let Some(Event::Bot { text, .. }) = fit_event(line("help", "bot")) else {
+            panic!("the line still goes")
+        };
+        assert_eq!(
+            text,
+            "Filed. Your ticket is at a private link. The Yoke team replies by email."
+        );
+        // What a person writes goes as they wrote it.
+        assert_eq!(
+            fit_event(line("help", "me")),
+            Some(line("help", "me")),
+            "a person's own words"
+        );
     }
 
     #[test]

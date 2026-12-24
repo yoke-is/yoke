@@ -149,6 +149,8 @@
 //                       the host removed them
 //   orphans             Settings: a removed project left a preview up
 //   othermemory         Memory files from two other accounts are on this Mac
+//   ownerask            the first project has agents of another account with the signed-in person's name:
+//                       Yoke asks whether they are theirs
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
@@ -1046,6 +1048,10 @@ const macsAgents: KitchenStatus["agents"] = [
   { name: "mark-1", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", owner: macsGuest },
   { name: "mark-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
 ];
+/** `?ownerask`: agents only a matching name links to the person, until `agent_owner_claim` answers. */
+let ownerClaim: boolean | null = null;
+const askedOwner = () => ({ name: "Ana Lee", user_id: "user_before", this_mac: false, ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : {}) });
+const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: DROdio },
   { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: DROdio },
@@ -1124,6 +1130,13 @@ if (params.has("bigthread")) {
   heldThreads.set(seed[0].id, events);
 }
 const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
+/** As help_tickets.rs: the link of a ticket filed from Help's card, kept over a reload. */
+function keepHelpTicket(message: string | undefined) {
+  if (!message) return;
+  const all = JSON.parse(localStorage.getItem("yoke-mock-help-tickets") ?? "{}") as Record<string, string[]>;
+  (all[message] ??= []).push("https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef");
+  localStorage.setItem("yoke-mock-help-tickets", JSON.stringify(all));
+}
 const record = (id: string, e: ChatEvent) => {
   const held = heldThreads.get(id);
   if (held) held.push(e);
@@ -1717,6 +1730,10 @@ mockIPC(async (cmd, args) => {
     move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true",
     kept: keptPaused(),
   };
+  if (cmd === "agent_owner_claim") {
+    ownerClaim = a.yours as unknown as boolean | null;
+    return null;
+  }
   if (cmd === "agent_keep_paused") {
     const rest = keptPaused().filter((k) => k.project !== a.project || k.cook !== a.cook);
     const next = a.keep ? [...rest, { project: a.project, cook: a.cook }] : rest;
@@ -2154,7 +2171,7 @@ mockIPC(async (cmd, args) => {
         { name: "researcher-2", role: "researcher", state: "idle", active: null, backend: "codex", owner: DROdio },
       ] : [];
       const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : [...status.agents, ...researchers];
-      const listed = remoteSample(a.id) ? remoteStatus.agents : params.has("macs") && a.id === "01SEEDLOCAL" ? macsAgents : [...own, ...joined];
+      const listed = remoteSample(a.id) ? remoteStatus.agents : params.has("macs") && a.id === "01SEEDLOCAL" ? macsAgents : [...own, ...joined, ...(params.has("ownerask") && a.id === "01SEEDLOCAL" ? askedAgents() : [])];
       // A guest's agents come from the host's room, which names each ticket's task by its bead (room.rs task_beads).
       const shared = (x: KitchenStatus["agents"][number]) => {
         if (!guestIn(a.id)) return x;
@@ -2704,6 +2721,8 @@ mockIPC(async (cmd, args) => {
       return { check_ms: 3_600_000, e2e_restart_ms: null };
     case "app_version":
       return updated ? "0.2.0" : version;
+    case "help_tickets":
+      return JSON.parse(localStorage.getItem("yoke-mock-help-tickets") ?? "{}");
     case "report_preview":
       // The shape src-tauri/src/report.rs builds; the log lines are already redacted there.
       return {
@@ -2746,6 +2765,7 @@ mockIPC(async (cmd, args) => {
       mockLogLinks = mockLogLinks.filter((l) => l.url !== (args as { url: string }).url);
       return "deleted";
     case "report_send":
+      keepHelpTicket((args as { help?: string }).help);
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
     // Support on yoke.is: a ticket's number, link and conversation, and the customer success group.
