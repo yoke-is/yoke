@@ -34,6 +34,7 @@ import { invitationWords, uncountedWords, type Invitation } from "./serverProjec
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
+import { waitingRoom } from "./components/waitingRoom";
 import { icon } from "./components/icons";
 import { LogOut } from "lucide";
 
@@ -683,7 +684,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
         ? "Can't reach the project right now. Messages you send wait here and go when it's back."
         : // Until Admit the relay passes nothing from the host, its presence included.
           !v.admitted
-          ? "Waiting for the host to let you in. Your messages wait until they do."
+          // An empty chat says so itself, in full.
+          ? p && waitingRoom(p, "chat") ? null : `Waiting for the host to let you in.${v.access === "viewer" ? "" : " Your messages wait until they do."}`
           : !v.host_online
             ? "Host offline. Messages you send wait and go when they're back."
             : null;
@@ -933,11 +935,11 @@ function ackLine(p: Pending, v: GuestView): string {
 export const notSent = (m: Pending) => m.ack?.status === "refused" || m.ack?.status === "failed";
 
 /** Messages still in the outbox, drawn as the guest's own with where each stands. */
-export function pendingTurns(p: Project): HTMLElement[] {
+export function pendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
   const v = state.joined;
   if (!v || !isGuestIn(p.id)) return [];
   // One that didn't go shows in its channel, which the Channels panel marks.
-  return channelTurns(p.id, v.outbox).map((m) => {
+  return channelTurns(p.id, v.outbox).filter((m) => here(m.context)).map((m) => {
     const done = notSent(m);
     // Its channel is gone, so it shows in General: say it wasn't written, or sent, there.
     const was = m.channel && channelGone(p.id, m.channel) ? `Written for ${channelName(p.id, m.channel)}, not for this channel. ` : null;

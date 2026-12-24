@@ -1,0 +1,9 @@
+# Merged into the Xcode project beside signing.yml when YOKE_IOS_HTTPS_CALLBACK is 1
+# (scripts/ios-project.sh): lets the app end its sign-in on https://yoke.is/signed-in/iphone.
+# yoke.is names the app under the same service in /.well-known/apple-app-site-association.
+targets:
+  yoke-ios_iOS:
+    entitlements:
+      properties:
+        com.apple.developer.associated-domains:
+          - webcredentials:yoke.is
