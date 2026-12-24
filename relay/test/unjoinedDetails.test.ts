@@ -48,6 +48,10 @@ const kept = (p: Project, who: Someone) => runInDurableObject(p.stub, (_, ctx) =
     .map((t) => t.name)
     .filter((t) => JSON.stringify(ctx.storage.sql.exec(`SELECT * FROM "${t}"`).toArray()).includes(who.user)));
 
+/** Those of them that hold more than the record that someone was here, by id: the project log's member
+ *  event and the frame that tells the host they left. */
+const held = async (p: Project, who: Someone) => (await kept(p, who)).filter((t) => !["events", "frames", "sender_counts"].includes(t));
+
 /** Runs `request` and, once Clerk has been asked, does `meanwhile` before it answers. */
 async function whileAsking<T>(request: () => Promise<T>, meanwhile: () => Promise<unknown>): Promise<T> {
   let open = () => {};
@@ -271,4 +275,136 @@ it("a member's previews ask Clerk about them once in 5 minutes", async () => {
   const before = clerk.asked;
   for (let i = 0; i < 3; i++) expect(await p.stub.canViewDeploy(p.host.user, ann.user)).toBe(true);
   expect(clerk.asked - before).toBe(1);
+});
+
+describe.each([["joined", (p: Project, who: Someone) => p.join(who, "viewer")], ["asked to join", ask]])("someone who %s a room from before rooms kept their own id", (_, come) => {
+  it("is taken out with their account, and a note that names no room is no obstacle", async () => {
+    const p = await team();
+    const ann = await onTeam("ann");
+    await sql(p, "DELETE FROM meta WHERE k = 'room'");
+    await come(p, ann);
+    // As a relay left them for such a room, before it learned its id.
+    await runInDurableObject(directory(ann), (_, ctx) => {
+      ctx.storage.sql.exec("INSERT INTO listed (room, at) VALUES (NULL, 1)");
+      ctx.storage.sql.exec("INSERT INTO left_rooms (room) VALUES (NULL)");
+    });
+    await runInDurableObject(directory(ann), (_, ctx) => ctx.abort("evicted")).catch(() => {});
+    await deleteAccount(ann);
+    expect(await held(p, ann)).toEqual([]);
+  });
+});
+
+it.each(["closeItemShares", "revokeAll"])("someone who joins again as their account's deletion runs %s isn't let in", async (step) => {
+  const p = await team();
+  const ann = await onTeam("ann");
+  await p.join(ann, "viewer");
+  const { body } = await p.rooms("POST", "/invites", { role: "viewer", reusable: true });
+  const own = await call(ann, "POST", "/api/rooms", { org: "org_t", guest_scope: "project" });
+  const stub = step === "revokeAll" ? env.NODES.get(env.NODES.idFromName(ann.user)) : env.ROOMS.get(env.ROOMS.idFromName(own.body.room as string));
+  const proto = await runInDurableObject(stub as typeof p.stub, (o) => Object.getPrototypeOf(o) as Record<string, (...a: unknown[]) => Promise<unknown>>);
+  const real = proto[step];
+  let again = 0;
+  vi.spyOn(proto, step).mockImplementation(async function (this: unknown, ...a: unknown[]) {
+    if (!again) again = (await call(ann, "POST", `/api/rooms/${p.room}/redeem`, { invite: body.secret })).status;
+    return real.apply(this, a);
+  });
+  await deleteAccount(ann);
+  expect(again).toBe(403);
+  expect(await held(p, ann)).toEqual([]);
+});
+
+it.each<[string, (p: Project, who: Someone) => Promise<unknown>]>([
+  ["left the project", async (p, who) => { await p.join(who, "viewer"); expect((await p.api(who, "POST", "/leave")).status).toBe(204); }],
+  ["only asked to join it", async (p, who) => expect((await ask(p, who)).status).toBe(201)],
+])("an invite waiting for the address of someone who %s ends with their account, and nobody else's does", async (_, before) => {
+  const p = await team();
+  const ann = await onTeam("ann");
+  await before(p, ann);
+  for (const address of [`${ann.user}@example.com`, "bo@example.com"]) expect((await p.invite(address)).status).toBe(201);
+  expect((await stands(p, ann)).status).toBe(200);
+  await deleteAccount(ann);
+  expect(await held(p, ann)).toEqual([]);
+  expect(await sql(p, "SELECT address FROM address_invites")).toEqual([{ address: "bo@example.com" }]);
+});
+
+it("two asks at once are each told whether their own was taken", async () => {
+  const p = await team();
+  const ann = await onTeam("ann");
+  await stands(p, ann);
+  const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { noteAsked(room: string): Promise<boolean> });
+  const real = proto.noteAsked;
+  let fail = false;
+  let notes = 0;
+  vi.spyOn(proto, "noteAsked").mockImplementation(async function (this: unknown, room: string) {
+    if (++notes > 1) return real.call(this as never, room);
+    while (!fail) await new Promise((r) => setTimeout(r, 5));
+    throw new Error("storage");
+  });
+  const first = ask(p, ann);
+  await vi.waitFor(() => expect(notes).toBe(1));
+  const second = ask(p, ann);
+  await new Promise((r) => setTimeout(r, 100));
+  fail = true;
+  expect((await first).status).toBe(503);
+  // Taken on its own: a new request, noted.
+  expect((await second).status).toBe(201);
+  expect((await stands(p, ann)).body).toEqual({ status: "requested" });
+  await deleteAccount(ann);
+  expect(await held(p, ann)).toEqual([]);
+});
+
+it("asking again for a request nothing notes yet isn't taken either, and keeps the request", async () => {
+  const p = await team();
+  const ann = await onTeam("ann");
+  expect((await ask(p, ann)).status).toBe(201);
+  const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { noteAsked(room: string): Promise<boolean> });
+  vi.spyOn(proto, "noteAsked").mockRejectedValueOnce(new Error("storage"));
+  expect((await ask(p, ann)).status).toBe(503);
+  expect((await stands(p, ann)).body).toEqual({ status: "requested" });
+  expect((await ask(p, ann)).status).toBe(200);
+});
+
+describe("the answers a room holds in memory", () => {
+  type Held = { passing: Map<string, { person: { name: string }; asked: string | undefined; checked: number }> };
+  const answers = <T>(p: Project, read: (m: Held["passing"]) => T) => runInDurableObject(p.stub, (room) => read((room as unknown as Held).passing));
+
+  it("are of 200 people at most, the oldest going first", async () => {
+    const p = await team();
+    const ann = await onTeam("ann");
+    await answers(p, (m) => { for (let i = 0; i < 200; i++) m.set(`user_old${i}`, { person: { name: "x" }, asked: undefined, checked: Date.now() }); });
+    expect((await stands(p, ann)).status).toBe(200);
+    expect(await answers(p, (m) => [m.size, m.has("user_old0"), m.has("user_old1"), m.has(ann.user)])).toEqual([200, false, true, true]);
+  });
+
+  it("are used only for the Clerk instance that gave them", async () => {
+    const p = await team();
+    const ann = await onTeam("ann");
+    expect((await stands(p, ann)).status).toBe(200);
+    await answers(p, (m) => { m.get(ann.user)!.asked = "https://another.clerk.test"; });
+    const before = clerk.asked;
+    expect((await stands(p, ann)).status).toBe(200);
+    expect(clerk.asked - before).toBe(1);
+  });
+
+  it("go with the person's account", async () => {
+    const p = await team();
+    const ann = await onTeam("ann");
+    expect((await ask(p, ann)).status).toBe(201);
+    expect(await answers(p, (m) => m.has(ann.user))).toBe(true);
+    await deleteAccount(ann);
+    expect(await answers(p, (m) => m.has(ann.user))).toBe(false);
+  });
+});
+
+it("a note made after an earlier one was dropped isn't taken for it", async () => {
+  const ann = await person("ann");
+  await runInDurableObject(directory(ann), async (d: Directory) => {
+    await d.noteAsked("r");
+    const [old] = await d.joinedRooms();
+    await d.clearedRoom("r", old.at, old.left);
+    await new Promise((r) => setTimeout(r, 5));
+    await d.noteAsked("r");
+    await d.clearedRoom("r", old.at, old.left);
+    expect((await d.joinedRooms()).map((r) => r.room)).toEqual(["r"]);
+  });
 });

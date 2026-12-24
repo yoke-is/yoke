@@ -85,6 +85,9 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS left_rooms (room TEXT PRIMARY KEY);
     `);
     this.sql.exec(LINK_TABLE);
+    // An early room didn't know its id, so its notes lead nowhere.
+    this.sql.exec("DELETE FROM listed WHERE room IS NULL");
+    this.sql.exec("DELETE FROM left_rooms WHERE room IS NULL");
   }
 
   /** The pairing mailbox of Link a device (`link.ts`), with an alarm to delete it when it lapses. */
@@ -217,9 +220,12 @@ export class Directory extends DurableObject<MailEnv> {
   }
 
   /** Notes a project to ask when listing: one this person joined or, in an invited address's object
-   *  (`invitedAt`), one that address is invited to. It grants nothing: the room says who is let in. */
-  async noteProject(room: string): Promise<void> {
+   *  (`invitedAt`), one that address is invited to. It grants nothing: the room says who is let in.
+   *  False, noting nothing, once they deleted their account. */
+  async noteProject(room: string): Promise<boolean> {
+    if (await this.accountDeleted()) return false;
     this.sql.exec("INSERT INTO listed (room, at) VALUES (?1, ?2) ON CONFLICT (room) DO UPDATE SET at = max(at + 1, ?2)", room, Date.now());
+    return true;
   }
 
   /** Drops a project whose room said no, unless it was noted again since it was read. */

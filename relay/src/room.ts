@@ -322,6 +322,8 @@ export class Room extends DurableObject<RoomEnv> {
   /** Clerk's answers about people on the team who aren't in the project, for MEMBER_TTL_MS. Never stored:
    *  nothing would delete them. Oldest first. */
   private passing = new Map<string, { person: Person; asked: string | undefined; checked: number }>();
+  /** Whose request to join is being noted (`noteAsked`): another of theirs waits, as it may be dropped. */
+  private noting = new Map<string, Promise<boolean>>();
   /** A poke to the members' nodes is due once the write under way is done. */
   private poking = false;
   /** The deletion under way, if any: no project may finish moving here meanwhile. */
@@ -608,15 +610,16 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Account deletion of `user`, who joined this room: they are taken out as a removal takes someone
    *  out, and their name leaves the log's member events. What they wrote stays, as the project's
-   *  record. Never its creator: their own rooms go by `closeItemShares`. */
-  async forgetJoined(user: string): Promise<void> {
+   *  record. Never its creator: their own rooms go by `closeItemShares`. Throws ClerkUnavailable. */
+  async forgetJoined(user: string, issuer?: string): Promise<void> {
+    const theirs = await this.addressesOf(user, issuer);
     // A room with an owner always has its other tables: `init` makes them all in the statement that
     // makes `meta` and sets the owner after, nothing drops `members`, and deleting a room forgets
     // `made`. So a throw from here is a storage failure, which the Worker answers with a retry.
     if (!this.exists() || !this.meta("owner") || this.meta("owner") === user) return;
     // Invites waiting for their addresses go even with no membership left, read before the person
     // row that holds those addresses.
-    const waiting = this.endInvitesTo(user);
+    const waiting = [...this.endInvitesTo(user), ...this.endInvitesAt(theirs)];
     const ended = this.takeOut(user, 4003, "revoked");
     // The host's app keeps its own list of who is in: it hears they left, by id, as from `/leave`.
     if (ended) this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, left: true });
@@ -628,6 +631,15 @@ export class Room extends DurableObject<RoomEnv> {
     }
     await this.unnote([...waiting, ...(ended ?? [])]);
     if (ended) await this.schedule();
+  }
+
+  /** The addresses of someone the room keeps no details of, as they aren't in it, for the invites waiting
+   *  for them. Clerk is asked only when an invite waits here. Throws ClerkUnavailable. */
+  private async addressesOf(user: string, issuer: string | undefined): Promise<string[]> {
+    if (!this.exists() || this.sql.exec("SELECT 1 FROM people WHERE id = ?", user).toArray().length) return [];
+    if (!this.sql.exec("SELECT 1 FROM address_invites LIMIT 1").toArray().length) return [];
+    const person = await profile(this.env, user, issuer);
+    return person ? [person.email.toLowerCase(), ...(person.addresses ?? [])] : [];
   }
 
   /** Account deletion: every item and video `owner` shared from this room stops being readable, and none
@@ -1099,8 +1111,13 @@ export class Room extends DurableObject<RoomEnv> {
     } else caller = await this.teamCaller(request, sent?.body?.asks_name);
     if (caller instanceof Response) return caller;
     // Read again after Clerk: the host may have revoked the share or deleted the room meanwhile.
-    if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
     const { user, person } = caller;
+    for (;;) {
+      if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
+      const noting = this.noting.get(user);
+      if (!noting) break;
+      await noting;
+    }
     if (user === this.meta("owner")) return error("is_host", 409);
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
     if (member) return method === "GET" ? json({ status: member.admitted === 1 ? "member" : "waiting" }) : error("already_member", 409);
@@ -1119,8 +1136,12 @@ export class Room extends DurableObject<RoomEnv> {
       user, person.name, person.email, person.photo ?? null, id, Date.now(),
     );
     // Without that note, deleting their account would leave the request here.
-    if (!await this.noteAsked(user) && !asked) {
-      if (this.exists()) this.sql.exec("DELETE FROM join_requests WHERE id = ?", user);
+    const noting = this.noteAsked(user);
+    this.noting.set(user, noting);
+    const noted = await noting;
+    this.noting.delete(user);
+    if (!noted) {
+      if (!asked && this.exists()) this.sql.exec("DELETE FROM join_requests WHERE id = ?", user);
       return error("not_recorded", 503);
     }
     if (!asked) await this.schedule();
@@ -1159,8 +1180,15 @@ export class Room extends DurableObject<RoomEnv> {
     return streamResponse(logged(() => changeStream(this.sql, id, body, now)));
   }
 
+  /** Keeps the room's own id, which one made by an early relay didn't: the notes in people's directories
+   *  need it. The header could be anyone's; only this room's own name gives its object's id. */
+  private keepId(room: string | null) {
+    if (room && this.meta("owner") && !this.meta("room") && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) this.setMeta("room", room);
+  }
+
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
+    this.keepId(request.headers.get("x-yoke-room"));
     const streamPath = /^\/streams\/([0-9a-f]{32})$/.exec(pathname);
     if (streamPath || pathname === "/streams" || pathname.startsWith("/streams/")) {
       const response = streamPath || pathname === "/streams" ? await this.stream(request, streamPath?.[1] ?? null) : error("not_found", 404);
@@ -1931,20 +1959,28 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Notes this project in someone's own list. Missing it costs them a line there, never access, and
-   *  it is noted again whenever they connect. */
-  private async listFor(member: string) {
+   *  it is noted again whenever they connect. False, taking them out, when they deleted their account:
+   *  nothing else would. */
+  private async listFor(member: string): Promise<boolean> {
+    const room = this.meta("room");
+    if (!room) return true;
     try {
-      await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(member)).noteProject(this.meta("room")!);
+      if (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(member)).noteProject(room)) return true;
     } catch (e) {
       console.error("listing a project failed:", e);
+      return true;
     }
+    await this.forgetJoined(member);
+    return false;
   }
 
   /** Notes in someone's own directory that this room holds their request to join, for the deletion of
    *  their account. False when it couldn't be noted, or they have deleted it already. */
   private async noteAsked(user: string): Promise<boolean> {
+    const room = this.meta("room");
+    if (!room) return false;
     try {
-      return await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).noteAsked(this.meta("room")!);
+      return await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).noteAsked(room);
     } catch (e) {
       console.error("noting a request to join failed:", e);
       return false;
@@ -2350,7 +2386,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name: hostsName(name), email, role, invite: invite.id, by, ...this.joinedNameless(member, name), ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
-    await this.listFor(member);
+    if (!await this.listFor(member)) return error("not_member", 403);
     if (arrived) await this.endInvitesOnceIn(member, person.verified);
     return json({ member, name, email, role, admitted }, 201);
   }
