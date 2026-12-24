@@ -1818,6 +1818,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox-card-actions button.second { border-color: var(--rule-strong); background: none; color: var(--ink); }
 .inbox-card-actions button.link { padding: 5px 4px; background: none; color: var(--ink); }
 .inbox-card-actions button:disabled { opacity: 0.55; }
+.inbox-card-actions button[data-holds]::after { content: attr(data-holds); display: block; height: 0; overflow: hidden; visibility: hidden; }
+.inbox-card-part button.link { padding: 0; font: inherit; text-decoration: underline; }
 .inbox-card-actions .approve { background: var(--amber); color: var(--on-light); }
 /* The card's own conversation with the project lead (inboxCard.ts). */
 .card-chat { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }

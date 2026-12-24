@@ -817,3 +817,121 @@ it("a merge GitHub didn't confirm leads with looking at it, and one already merg
     await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual([lead, ""]));
   }
 });
+
+/** Opens a blocked task whose Unblock note is `note`, with `pr` answering each pull request read. */
+const openWithPrs = async (note: string, pr: (a: { repo: string | null; number: number }) => unknown, projectId = "p") => {
+  app.call.mockImplementation(async (cmd: string, a: { repo: string | null; number: number }) => {
+    if (cmd === "bead_show") return { ...detail, comments: [{ author: "vale", text: `Unblock: ${note}\n`, created_at: "2026-12-17T10:00:00Z" }] };
+    return cmd === "pull_request" ? pr(a) : null;
+  });
+  const discuss = vi.fn();
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: projectId, id: "yoke-9", title: "A task" }, discuss });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+  return discuss;
+};
+const linksIn = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>(".inbox-card-part button.link")].map((b) => b.textContent);
+
+it("checks the pull request a step names, though nothing speaks of merging: a merged or closed one doesn't lead", async () => {
+  for (const state of ["merged", "closed"]) {
+    const answers: ((x: unknown) => void)[] = [];
+    await openWithPrs("Review PR #901 and say which layout you want.", () => new Promise((r) => answers.push(r)));
+    expect(actions(await shown())).toEqual([["Checking…", ""], ["Open on the Board", "second"], ["Discuss", "link"]]);
+    answers.forEach((r) => r({ repo: "yoke-is/yoke", state, url: "" }));
+    await vi.waitFor(async () => expect(actions(await shown())).toEqual([["Open on the Board", ""], ["Discuss", "link"]]));
+  }
+  // One that couldn't be read still leads: looking at it is the step.
+  await openWithPrs("Review PR #901 and say which layout you want.", () => { throw { kind: "stopped" }; });
+  await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual(["Open PR #901", ""]));
+});
+
+it("an answer about a step's pull request that comes after another card opened doesn't touch that one", async () => {
+  const answers: ((x: unknown) => void)[] = [];
+  await openWithPrs("Review PR #901.", () => new Promise((r) => answers.push(r)));
+  await openWithPrs("Review PR #902.", () => ({ repo: "yoke-is/yoke", state: "open", url: "" }));
+  await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual(["Open PR #902", ""]));
+  answers.forEach((r) => r({ repo: "yoke-is/yoke", state: "merged", url: "" }));
+  await new Promise((r) => setTimeout(r));
+  expect(actions(await shown())[0]).toEqual(["Open PR #902", ""]);
+});
+
+it("links each pull request it lists while its state isn't known, or when there are too many to check", async () => {
+  for (const [answer, said] of [
+    [() => new Promise(() => {}), "checking on GitHub"],
+    [() => { throw { kind: "stopped" }; }, "while everything is stopped"],
+    [() => ({ repo: "yoke-is/yoke", state: null, url: "" }), "didn't confirm it"],
+    [() => { throw { kind: "host_only" }; }, "only the owner's Mac reads GitHub"],
+  ] as const) {
+    await openWithPrs("Approve merging yoke-is/yoke#913.", answer);
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain(said));
+    expect(linksIn(await shown())).toEqual(["yoke-is/yoke #913"]);
+  }
+  buttonNamed(await shown(), "yoke-is/yoke #913")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/913" }));
+
+  await openWithPrs("approve merging #1, #2, #3, #4, #5 and #6.", () => null);
+  expect(linksIn(await shown())).toEqual(["#1", "#2", "#3", "#4", "#5", "#6"]);
+  // None of them is known to be open, so none leads.
+  expect(actions(await shown())[0]).toEqual(["Open on the Board", ""]);
+});
+
+it("an invited person gets a link only where the repository is named, and no lead to one it can't open", async () => {
+  app.state.role = "guest";
+  try {
+    const hostOnly = () => { throw { kind: "host_only" }; };
+    await openWithPrs("Approve merging PR #913 after yoke-is/yoke#914.", hostOnly);
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("only the owner's Mac reads GitHub"));
+    expect(linksIn(await shown())).toEqual(["yoke-is/yoke #914"]);
+    await openWithPrs("Review PR #913.", hostOnly);
+    await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual(["Open on the Board", ""]));
+    await openWithPrs("Review yoke-is/yoke#914.", hostOnly);
+    await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual(["Open PR #914", ""]));
+  } finally {
+    app.state.role = "host";
+  }
+});
+
+it("links nothing on a task whose project is gone", async () => {
+  await openWithPrs("Approve merging yoke-is/yoke#913.", () => ({ repo: "yoke-is/yoke", state: null, url: "" }), "gone");
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("didn't confirm it"));
+  expect(linksIn(await shown())).toEqual([]);
+  expect(actions(await shown())[0]).toEqual(["Open on the Board", ""]);
+});
+
+it("a redraw gives focus back to the button that had it, and never moves it to Approve", async () => {
+  for (const [name, now] of [["Open on the Board", "Open on the Board"], ["Discuss", "Discuss"], ["yoke-is/yoke #902", "Open on the Board"]]) {
+    let answer!: (x: unknown) => void;
+    await openWithPrs("Approve merging yoke-is/yoke#902.", () => new Promise((r) => (answer = r)));
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("checking on GitHub"));
+    const el = await shown();
+    document.body.append(el);
+    // The card's own focus on opening comes first.
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    buttonNamed(el, name)!.focus();
+    expect(document.activeElement!.textContent).toBe(name);
+    answer({ repo: "yoke-is/yoke", state: "open", url: "" });
+    await vi.waitFor(async () => expect(buttonNamed(await shown(), "Approve merge #902")).toBeDefined());
+    await new Promise((r) => setTimeout(r));
+    expect(document.activeElement!.textContent).toBe(now);
+    el.remove();
+  }
+});
+
+it("a question asked inside another card never says it is in the chat", async () => {
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const about = { card: "ask:p:q7", about: "vale asks: Shall I merge now?" };
+  for (const [text, said] of [
+    ["1. Which colour?\n2. Which size?", ["The whole message is in the conversation below.", "Answer each one below."]],
+    ["Which of these?\n![a](a.png)", ["It has a picture, which this card can't show."]],
+    ["Which one?\nI recommend A.\nI also recommend B.", ["Pick one below."]],
+  ] as const) {
+    chat.threadTurns.mockReturnValue([{ id: "c1", at: 2, text: "And?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context: encodeCardChat(about), replies: [{ at: 3, text, isFinal: true, key: "c1#0" }] }]);
+    openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "c1", at: 3, who: "AD", text }, card: about, discuss: vi.fn() });
+    const body = (await shown()).querySelector(".inbox-card-body")!.textContent!;
+    for (const s of said) expect(body).toContain(s);
+    expect(body).not.toContain("in the chat");
+    expect(body).not.toContain("the chat shows");
+    closeInboxCard();
+  }
+});

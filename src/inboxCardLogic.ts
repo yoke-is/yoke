@@ -41,8 +41,9 @@ const plain = (s: string) => s.replace(/\s+/g, " ").trim();
 
 /** The card for an agent's question. A labelled line ("Why:", "Recommendation:") is read as such;
  *  otherwise the question is what's needed, the sentence before it is why, and a sentence that
- *  recommends is the recommendation. */
-export function askCard(text: string): InboxCard {
+ *  recommends is the recommendation. `below` when the question was asked inside another card, whose
+ *  conversation holds it: the chat leaves those out. */
+export function askCard(text: string, below = false): InboxCard {
   const body = text.replace(NEEDS_ANSWER_MARKER, "").replace(/```[\s\S]*?```/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "");
   let why = "", recommend = "", recommends = 0, list = false;
   const prose: string[] = [];
@@ -68,9 +69,9 @@ export function askCard(text: string): InboxCard {
   if (several) {
     // One line of several asks would misstate what's needed: the whole message says it.
     return {
-      needs: "More than one answer. The whole message is in the chat.",
+      needs: `More than one answer. The whole message is in ${below ? "the conversation below" : "the chat"}.`,
       why: why || "The agent can't go on without your answers.",
-      recommend: "Answer each one in the chat.",
+      recommend: `Answer each one ${below ? "below" : "in the chat"}.`,
       approve: false,
       recommended: false,
     };
@@ -79,11 +80,11 @@ export function askCard(text: string): InboxCard {
   if (!why) why = rest.find((s) => s !== needs && !QUESTION.test(s)) ?? "";
   const empty = !!recommend && EMPTY_RECOMMEND.test(plain(recommend));
   // Say why Approve is missing: what the card leaves out is in the message.
-  const pictured = IMAGE.test(text) ? " It has a picture, which the chat shows." : "";
+  const pictured = !IMAGE.test(text) ? "" : below ? " It has a picture, which this card can't show." : " It has a picture, which the chat shows.";
   return {
     needs: (plain(needs) || "An answer from you.") + pictured,
     why: plain(why) || "The agent can't go on without your answer.",
-    recommend: recommends > 1 ? "More than one recommendation. Pick one in the chat." : (!empty && plain(recommend)) || "No recommendation was given.",
+    recommend: recommends > 1 ? `More than one recommendation. Pick one ${below ? "below" : "in the chat"}.` : (!empty && plain(recommend)) || "No recommendation was given.",
     // Approve answers a question the card shows, and names the recommendation it approves.
     approve: single && QUESTION.test(plain(needs)) && !empty && (!!recommend || ASKS_APPROVAL.test(needs)),
     recommended: !!recommend && !empty && recommends === 1,

@@ -87,6 +87,26 @@ try {
   await card.screenshot({ path: `${out}/inbox-card-review.png` });
   await page.keyboard.press('Escape');
 
+  // While the merge is checked, the lead's place is as wide as the Approve that follows, and focus on
+  // the Board's button stays there: neither a click nor Enter meant for it can approve the merge.
+  await page.evaluate(() => {
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke.bind(ipc);
+    ipc.invoke = (cmd, args, options) => (cmd === 'pull_request' ? new Promise((r) => { window.__answer = () => r({ repo: 'yoke-is/yoke', url: '', state: 'open' }); }) : invoke(cmd, args, options));
+  });
+  await openAsking('yoke-m1', 'Unblock: Approve merging PR #90210.');
+  const board = card.getByRole('button', { name: 'Open on the Board' });
+  await card.getByText('checking on GitHub').waitFor();
+  await page.waitForTimeout(200);
+  await board.focus();
+  const was = await board.boundingBox();
+  await page.evaluate(() => window.__answer());
+  const approve = card.getByRole('button', { name: 'Approve merge #90210' });
+  await approve.waitFor();
+  const now = await approve.boundingBox();
+  assert.ok(now.x + now.width <= was.x, `Approve ends at ${now.x + now.width}, the Board's button began at ${was.x}`);
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Open on the Board');
+  await page.keyboard.press('Escape');
+
   // One whose step is in a chat message goes straight to it, highlighted. `?filed` has that message.
   await page.goto(`${process.env.YOKE_MOCK_URL}?filed&merge=49&signedin=1&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
