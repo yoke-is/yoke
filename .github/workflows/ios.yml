@@ -14,6 +14,8 @@ on:
       - "src/mobile/**"
       - "scripts/ios-project.sh"
       - "scripts/ios-check-signing.sh"
+      - "scripts/ios-check-icon.sh"
+      - "scripts/ios-xcode.sh"
       - "src/dom.ts"
       - "mobile.html"
       - "vite.mobile.config.ts"
@@ -41,11 +43,18 @@ jobs:
       # (src-tauri-ios/src/auth.rs). Without them Settings says sign-in isn't set up.
       YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
       YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+      # The https sign-in address and its entitlement, which TestFlight builds only once Apple and
+      # Clerk are set up for it (testflight.yml): on here, so every pull request builds it.
+      YOKE_IOS_HTTPS_CALLBACK: "1"
       # The Apple team signs only from a secret, never the repo. A fork's pull request has none,
       # so it is exported only when set: Tauri reads APPLE_DEVELOPMENT_TEAM at init and at build.
       YOKE_IOS_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
     steps:
       - uses: actions/checkout@v4
+      # App Store Connect takes only apps built with the iOS 26 SDK or later, which the image's
+      # default Xcode is too old for: every later step builds with the Xcode named here.
+      - name: Xcode 26.3
+        run: scripts/ios-xcode.sh 26.3
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -87,6 +96,7 @@ jobs:
           test -n "$app" || { echo "the build left no simulator .app"; exit 1; }
           echo "APP=$app" >> "$GITHUB_ENV"
           scripts/ios-check-signing.sh "$app" sandbox
+          scripts/ios-check-icon.sh "$app"
       - name: APNs registration unit tests on the simulator
         run: |
           udid=$(xcrun simctl list devices available -j | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const d=Object.values(j.devices).flat().find((x)=>/^iPhone \d+$/.test(x.name)) ?? Object.values(j.devices).flat().find((x)=>x.name.startsWith("iPhone")); console.log(d.udid)')
@@ -120,6 +130,9 @@ jobs:
           test -n "$ipa" || { echo "the build left no .ipa"; exit 1; }
           rm -rf "$RUNNER_TEMP/ipa" && unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
           scripts/ios-check-signing.sh "$RUNNER_TEMP"/ipa/Payload/*.app production "$GITHUB_RUN_NUMBER"
+          scripts/ios-check-icon.sh "$RUNNER_TEMP"/ipa/Payload/*.app
+          mkdir -p evidence/ios
+          cp "$RUNNER_TEMP"/ipa/Payload/*.app/AppIcon60x60@2x.png evidence/ios/packaged-icon.png
       - uses: actions/upload-artifact@v4
         if: always()
         with:

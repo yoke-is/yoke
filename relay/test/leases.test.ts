@@ -195,4 +195,16 @@ describe("Stop", () => {
     expect(leases.stop("carol", "t-1")).toEqual({ task: "t-1", outcome: null });
     expect(leases.stops(ben)).toEqual([{ task: "t-1", fence: 2 }]);
   }));
+
+  it("is the creator's to allow only when neither the requester nor the agent's owner can write", () => within(({ leases }) => {
+    leases.take(ben, "t-1", "web", "ana");
+    leases.stop("ana", "t-1");
+    leases.stopped(ben, "t-1", 1, "cancelled");
+    const allow = (user: string, able: string[]) => thrown(() => leases.allow(user, "t-1", "cy", (who) => able.includes(who)));
+    expect(allow("cy", ["ana"])).toEqual(refused("not_yours"));
+    expect(allow("cy", ["ben"])).toEqual(refused("not_yours"));
+    expect(allow("dee", [])).toEqual(refused("not_yours"));
+    expect(allow("cy", [])).toBeUndefined();
+    expect(leases.take(ben, "t-1", "web", "ana").fence).toBe(2);
+  }));
 });

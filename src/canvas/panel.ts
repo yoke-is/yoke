@@ -8,6 +8,7 @@ import { SaveQueue, type SaveState } from "./canvasLogic";
 import { canvasBrief, hasDrawing } from "./brief";
 import { blobToBase64 } from "../base64";
 import { ExportIcon, iconButton } from "../components/icons";
+import { isUnconfirmed, plainWords } from "../logic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -18,10 +19,6 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, 
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
   el.append(...children);
   return el;
-}
-
-function message(e: unknown): string {
-  return e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
 }
 
 /** A canvas shared with a room (see live.ts). */
@@ -39,6 +36,7 @@ export interface LivePanel {
 }
 
 const SAVED = "Saved in the project folder.";
+const ADDING = "Adding…";
 const SHARED = "Shared live with the project. The project owner's Mac keeps the file.";
 /** A picture for agents: at most this many px on its longer side, which keeps it well under the backend's cap. */
 const PICTURE_PX = 2400;
@@ -106,6 +104,8 @@ export class CanvasPanel {
   private attached: boolean;
   /** The newest scene of a canvas not added yet. */
   private draft: { text: string; empty: boolean } | null = null;
+  /** What was drawn when it was saved with nobody able to tell whether the bead links to it. */
+  private unlinked: string | null = null;
   private adding = false;
   private readonly live: LivePanel | null;
   /** Stops hearing the room's problems. */
@@ -182,7 +182,7 @@ export class CanvasPanel {
       this.editor = adapter.mount(this.host, initial, (s) => this.edited(s), this.live?.link);
     } catch (e) {
       if (this.closed) return;
-      this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this canvas: ${message(e)}`));
+      this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this canvas: ${this.why(e)}`));
     }
   }
 
@@ -205,9 +205,7 @@ export class CanvasPanel {
         return false;
       }
       if (this.draft && !this.draft.empty && !this.forcing) {
-        this.status.textContent = `Not added yet. Add it to the ${this.opts.kind} to keep it, or close without adding.`;
-        this.status.classList.remove("error");
-        this.discard.textContent = "Close without adding";
+        this.sayUnadded(this.draft);
         this.discard.hidden = false;
         this.closing = null;
         return false;
@@ -233,6 +231,24 @@ export class CanvasPanel {
     return this.closing;
   }
 
+  /** Say what closing now would leave behind of `drawn`, which isn't added, and word the button for
+   *  it. Only a try to close shows that button, and the next edit or Add takes it away again, so it
+   *  never speaks of an older drawing. */
+  private sayUnadded(drawn: { text: string; empty: boolean }) {
+    const { kind } = this.opts;
+    const [says, leave] =
+      this.unlinked === null
+        ? [`Not added yet. Add it to the ${kind} to keep it, or close without adding.`, "Close without adding"]
+        : drawn.empty
+          ? [`It was saved before you erased it, and the ${kind} may link to it.`, "Close"]
+          : this.unlinked === drawn.text
+            ? [`It was saved, but the ${kind} may not link to it. Press Add to ${kind} to finish, or close it.`, "Close"]
+            : [`What you drew since it was saved isn't kept yet. Press Add to ${kind} to keep it, or close without it.`, "Close without saving"];
+    this.status.textContent = says;
+    this.status.classList.remove("error");
+    this.discard.textContent = leave;
+  }
+
   private edited(s: { text: string; empty: boolean }) {
     this.scene = s.text;
     // A guest's edit reaches the host's file through the room.
@@ -240,6 +256,11 @@ export class CanvasPanel {
     if (this.attached) return this.queue.push(s);
     this.draft = s;
     this.add.disabled = s.empty || this.adding;
+    const asked = !this.discard.hidden;
+    this.discard.hidden = true;
+    if (this.adding) this.status.textContent = ADDING;
+    else if (this.unlinked !== null) this.sayUnadded(s);
+    else if (asked) this.status.textContent = "";
   }
 
   /** Add a new canvas to the bead: saved with its picture, and named in a comment on the bead. */
@@ -248,7 +269,8 @@ export class CanvasPanel {
     if (this.attached || this.adding || !draft || draft.empty) return;
     this.adding = true;
     this.add.disabled = true;
-    this.status.textContent = "Adding…";
+    this.discard.hidden = true;
+    this.status.textContent = ADDING;
     this.status.classList.remove("error");
     try {
       await this.call<Saved>("canvas_save", { ...this.key(), scene: draft.text, empty: false, linked: false });
@@ -264,9 +286,16 @@ export class CanvasPanel {
       this.status.textContent = SAVED;
       (this.opts.onAttached ?? (() => {}))();
     } catch (e) {
-      this.status.textContent = `Couldn't add it: ${message(e)}`;
+      // The file is written before the task's comment and label, which are all that can be unconfirmed.
+      if (isUnconfirmed(e)) this.unlinked = draft.text;
+      this.discard.hidden = true;
+      this.status.textContent = isUnconfirmed(e)
+        ? `It was saved, but Yoke can't tell whether the ${this.opts.kind} links to it yet. Press Add to ${this.opts.kind} again to finish.`
+        : `Couldn't add it: ${this.why(e)}`;
       this.status.classList.add("error");
-      this.add.disabled = false;
+      const now = this.draft ?? draft;
+      this.add.disabled = now.empty;
+      if (isUnconfirmed(e) && now.text !== draft.text) this.sayUnadded(now);
     } finally {
       this.adding = false;
     }
@@ -298,7 +327,7 @@ export class CanvasPanel {
       this.status.textContent = `Exported to ${path}`;
       this.status.classList.remove("error");
     } catch (e) {
-      this.say(`Couldn't export it: ${message(e)}`);
+      this.say(`Couldn't export it: ${this.why(e)}`);
     } finally {
       this.exporting = false;
     }
@@ -330,10 +359,10 @@ export class CanvasPanel {
     try {
       await this.queue.flush();
       const scene = this.scene;
-      if (this.queue.unsaved || scene === null) throw new Error("it isn't saved yet, so nothing was sent");
-      if (!hasDrawing(scene)) throw new Error("there's nothing on it. Draw something first");
+      if (this.queue.unsaved || scene === null) throw new Error("it isn't saved yet, so nothing was sent.");
+      if (!hasDrawing(scene)) throw new Error("there's nothing on it. Draw something first.");
       const brief = canvasBrief(scene, this.bead, this.canvas);
-      if (!brief) throw new Error("it couldn't be put into words for agents");
+      if (!brief) throw new Error("it couldn't be put into words for agents.");
       const png = await this.png(scene);
       const dir = await this.call<string>("canvas_send", { ...this.key(), scene, png, brief });
       const told = await onSent(dir, png !== null).catch(() => false);
@@ -342,7 +371,7 @@ export class CanvasPanel {
       this.status.classList.toggle("error", !told);
     } catch (e) {
       this.sendFailed = true;
-      this.status.textContent = `Couldn't send it: ${message(e)}`;
+      this.status.textContent = `Couldn't send it: ${this.why(e)}`;
       this.status.classList.add("error");
     }
   }
@@ -358,7 +387,7 @@ export class CanvasPanel {
       await askHost();
       this.status.textContent = "Asked the project owner to send it to agents. Your message in the chat shows how it went.";
     } catch (e) {
-      this.status.textContent = `Couldn't send it: ${message(e)}`;
+      this.status.textContent = `Couldn't send it: ${this.why(e)}`;
       this.status.classList.add("error");
     }
   }
@@ -399,8 +428,12 @@ export class CanvasPanel {
     this.status.classList.add("error");
   }
 
+  private why(e: unknown): string {
+    return plainWords(this.call, e, { from: "the project folder", failed: "something went wrong." });
+  }
+
   private show(s: SaveState) {
-    this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? SAVED : `Couldn't save: ${s.message}`;
+    this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? SAVED : `Couldn't save: ${this.why(s.error)}`;
     this.status.classList.toggle("error", s.kind === "failed");
     if (s.kind === "saved") this.discard.hidden = true;
   }

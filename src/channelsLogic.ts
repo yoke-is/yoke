@@ -17,6 +17,8 @@ export interface Channel {
 export interface ChannelsView {
   channels: Channel[];
   placed: Record<string, string>;
+  /** The project moved to its server, where a private channel can't be opened to everyone again. */
+  moved?: boolean;
 }
 
 /** A project before its channels are read: General alone. */
@@ -36,25 +38,19 @@ export function readChannels(x: unknown): ChannelsView | null {
     }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
   const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
-  return { channels, placed };
+  return { channels, placed, ...(v.moved === true ? { moved: true } : {}) };
 }
 
-/** The channel a message is in: the one it was sent in, or General. Something posted unasked, and
- *  a message the file doesn't place, is in General; a reply goes with the message it answers. */
-export function channelOf(t: { id: string; posted?: boolean }, view: ChannelsView): string {
-  if (t.posted) return GENERAL;
+/** The channel a message is in: the one it was sent or posted in, or General when the file doesn't
+ *  place it; a reply goes with the message it answers. */
+export function channelOf(t: { id: string }, view: ChannelsView): string {
   const placed = view.placed[t.id];
   return placed && view.channels.some((c) => c.id === placed) ? placed : GENERAL;
 }
 
 /** The messages `channel` shows, in thread order. */
-export function inChannel<T extends { id: string; posted?: boolean }>(turns: readonly T[], view: ChannelsView, channel: string): T[] {
+export function inChannel<T extends { id: string }>(turns: readonly T[], view: ChannelsView, channel: string): T[] {
   return turns.filter((t) => channelOf(t, view) === channel);
-}
-
-/** The channel to show: the one chosen, while the project still has it; else General. */
-export function shownChannel(view: ChannelsView, chosen: string | undefined): string {
-  return chosen && view.channels.some((c) => c.id === chosen) ? chosen : GENERAL;
 }
 
 /** How a message names a channel: `#` and its name as one word, "#Design-review". */
@@ -87,7 +83,7 @@ export function splitChannelTags(text: string, channels: readonly Channel[]): { 
 
 /** How many of `keys` (messages waiting on the person) each channel holds, so a channel not on
  *  screen still says it has one. */
-export function waitingByChannel(turns: readonly { id: string; posted?: boolean }[], view: ChannelsView, keys: ReadonlySet<string>): Map<string, number> {
+export function waitingByChannel(turns: readonly { id: string }[], view: ChannelsView, keys: ReadonlySet<string>): Map<string, number> {
   const counts = new Map<string, number>();
   for (const t of turns) {
     if (!keys.has(t.id)) continue;
@@ -135,7 +131,7 @@ export function guestChannels(
   const placed = { ...view.placed };
   for (const m of v.outbox) if (m.channel) placed[m.id] = m.channel;
   const people = Object.entries(v.channels?.names ?? {}).map(([id, label]) => ({ id, label }));
-  return { view: { channels, placed }, people: [{ id: HOST_HERE, label: v.host?.name.trim() || "the host" }, ...people] };
+  return { view: { channels, placed }, people: [{ id: HOST_HERE, label: v.host?.name.trim() || "the owner" }, ...people] };
 }
 /** The host among a channel's people, whom its own list leaves out. */
 const HOST_HERE = "host";

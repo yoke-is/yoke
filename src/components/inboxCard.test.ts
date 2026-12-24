@@ -23,7 +23,7 @@ vi.mock("../chat", () => chat);
 const channels = vi.hoisted(() => ({
   channelOfMessage: vi.fn(async (_p: string, _key: string): Promise<string | null> => "general"),
   forChosenPeople: vi.fn((_p: string, _id: string) => false),
-  choose: vi.fn(),
+  showChannel: vi.fn(),
 }));
 vi.mock("./channelsPanel", () => channels);
 
@@ -48,7 +48,7 @@ beforeEach(() => {
   channels.channelOfMessage.mockResolvedValue("general");
   channels.forChosenPeople.mockReset();
   channels.forChosenPeople.mockReturnValue(false);
-  channels.choose.mockReset();
+  channels.showChannel.mockReset();
 });
 
 it("approves a question in the channel it was asked in, and sends nothing when that can't be read", async () => {
@@ -174,6 +174,24 @@ it("a card stays open while the Inbox shows under People", async () => {
     app.state.mode = { kind: "inbox" };
     closeInboxCard();
   }
+});
+
+it.each([
+  ["may have been saved", { kind: "unconfirmed", message: "not confirmed: unread" }, "Yoke can't tell whether the approval was saved. Look at the task's comments before approving again."],
+  ["was refused", { kind: "refused", message: "Viewers can't change this project's tasks." }, "The approval wasn't saved. Try again."],
+])("an approval that %s says so", async (_, error, words) => {
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "bead_show") return detail;
+    if (cmd === "bead_write") throw error;
+    return null;
+  });
+  const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
+  const source = { kind: "task" as const, news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() };
+  openInboxCard(source);
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+  expect(await approve(source)).toBe(false);
+  expect((await shown()).textContent).toContain(words);
+  closeInboxCard();
 });
 
 it.each<[string, boolean | Error]>([["says no", false], ["throws", new Error("outbox full")]])("a task approved but not passed on to the Concierge stays listed: telling it %s", async (_, told) => {
@@ -319,7 +337,7 @@ it("Discuss on a question goes in the channel for chosen people it was asked in,
   expect(chat.sendToLead.mock.calls[1][3]).toBe("c1");
   // The chat opens on the channel it was posted in.
   await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
-  expect(channels.choose).toHaveBeenCalledWith("p", "c1");
+  expect(channels.showChannel).toHaveBeenCalledWith("p", "c1");
 
   // A channel of chosen agents doesn't hold the lead, and is open to everyone: General.
   chat.sendToLead.mockClear();
@@ -332,7 +350,7 @@ it("Discuss on a question goes in the channel for chosen people it was asked in,
   buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
   await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(2));
   expect(chat.sendToLead.mock.calls[1][3]).toBe(false);
-  await vi.waitFor(() => expect(channels.choose).toHaveBeenLastCalledWith("p", "general"));
+  await vi.waitFor(() => expect(channels.showChannel).toHaveBeenLastCalledWith("p", "general"));
 
   chat.sendToLead.mockClear();
   channels.channelOfMessage.mockResolvedValue(null);

@@ -143,6 +143,7 @@ describe("pairing in Settings", () => {
     const act = actions();
     const el = shellView(state({ link: { kind: "connected", mac: "imac" } }), act);
     expect(el.querySelector(".settings")!.textContent).toContain("Connected to imac");
+    expect([...el.querySelectorAll("button")].find((b) => b.textContent === "Unpair")!.classList.contains("danger")).toBe(true);
     tap(el, "Unpair");
     expect(act.unpair).toHaveBeenCalled();
     expect(el.textContent).not.toContain("Scan the code");

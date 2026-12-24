@@ -15,6 +15,42 @@ export interface Ticket {
   summary: string;
 }
 
+/** What Help's greeting offers besides the chat box, in the order shown. */
+export type HelpOffer = "dm" | "ticket" | "logs";
+
+export interface HelpOfferText {
+  key: HelpOffer;
+  /** The bullet's words; "@DROdio" in them shows as a pill. */
+  line: string;
+  button: string;
+  /** The words the side panel's box starts with, if it has one. */
+  prefill: string;
+}
+
+export const ASK_ANYTHING = "Asking me anything in the chat box below";
+export const HELP_OFFERS: readonly HelpOfferText[] = [
+  { key: "dm", line: "Send a DM (bugs, feature requests, feedback, kudos) to @DROdio, the founder of Yoke", button: "Send DM", prefill: "Hey @DROdio, I wanted to share this with you..." },
+  { key: "ticket", line: "Create a support ticket", button: "Create ticket", prefill: "I need support for..." },
+  { key: "logs", line: "Copy Yoke logs to clipboard (great for troubleshooting with Claude Code or Codex)", button: "Copy Logs", prefill: "" },
+];
+
+/** Opens the offer's side panel in project `p`, its box starting with `prefill`. */
+export type HelpOfferAction = (p: Project, prefill: string) => void;
+const actions = new Map<HelpOffer, HelpOfferAction>();
+
+/** Called by the piece that does `key` once it works: until then the greeting doesn't show its button. */
+export function provideHelpOffer(key: HelpOffer, action: HelpOfferAction | null): void {
+  if (action) actions.set(key, action);
+  else actions.delete(key);
+}
+
+/** The offers that have a piece behind them, in the greeting's order. */
+export const readyHelpOffers = (): (HelpOfferText & { open: HelpOfferAction })[] =>
+  HELP_OFFERS.flatMap((o) => {
+    const open = actions.get(o.key);
+    return open ? [{ ...o, open }] : [];
+  });
+
 /** Just "@help", which Help answers itself. */
 export const isBareHelp = (text: string) => LEADING.test(text) && !text.replace(LEADING, "").trim();
 

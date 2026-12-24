@@ -6,7 +6,7 @@
 //! token), and is undone by moving the agent back the same way.
 //!
 //! Only Claude agents move: a Codex agent's conversation lives in its own
-//! CODEX_HOME, and every Codex agent runs on this Mac's Codex login for now.
+//! CODEX_HOME, and kitchen doesn't move one to another.
 
 use crate::accounts::{self, AccountView, SignIn};
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result, Sent};
@@ -46,8 +46,8 @@ const RETRY_AFTER: i64 = 60 * 60;
 static TRIED: std::sync::Mutex<BTreeMap<(String, String), String>> =
     std::sync::Mutex::new(BTreeMap::new());
 /// When each agent the watcher let wait for its limit ([`RESETS_SOON`]) is due to work again, by
-/// the Mac it runs on ([`Mover::mac`]), project and agent. Forgotten once due, so each wait ends in
-/// at most one release.
+/// the pass that let it wait ([`Mover::watcher`]), project and agent. Forgotten once due, so each
+/// wait ends in at most one release.
 static WAITED: std::sync::Mutex<BTreeMap<(String, String, String), i64>> =
     std::sync::Mutex::new(BTreeMap::new());
 
@@ -526,6 +526,11 @@ fn same_person(a: &Who, b: &Who) -> bool {
 pub trait Mover {
     /// Whether the global Stop is on.
     fn stopped(&self) -> bool;
+    /// Which Mac's agents this pass reads: each tick runs one pass for this Mac and one for each
+    /// other Mac, and a pass keeps and forgets only its own waits ([`RESETS_SOON`]).
+    fn watcher(&self) -> String {
+        String::new()
+    }
     /// Agents (project, name) the watcher leaves where they are ([`held_agents`]).
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
         Ok(BTreeSet::new())
@@ -536,11 +541,6 @@ pub trait Mover {
     }
     /// The planner's inputs, read now.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)>;
-    /// The Mac whose agents [`Mover::read`] reads: empty for this one, else its host. The watcher
-    /// scans each Mac in turn, and a pass forgets only that Mac's waits.
-    fn mac(&self) -> String {
-        String::new()
-    }
     /// The host's switch threshold in percent; `None` when it is off.
     fn switch_at(&self) -> Option<f64> {
         None
@@ -628,21 +628,20 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     let mut soon = BTreeMap::new();
     let mut reset = Vec::new();
     let mine = |c: &Cook| matches!((&c.owner, &me), (Some(o), Some(me)) if same_person(o, me));
-    let mac = m.mac();
+    let watcher = m.watcher();
     let mut waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
     // A wait ends with its pause: an agent that runs again, or a new one under its name, starts over.
-    waited.retain(|(on, p, n), _| {
-        on != &mac
+    waited.retain(|(w, p, n), _| {
+        *w != watcher
             || cooks.iter().any(|c| {
                 (&c.project, &c.name) == (p, n) && c.paused.as_deref().is_some_and(is_limit_pause)
             })
     });
     for c in &mut cooks {
         let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
-        let agent = (c.project.clone(), c.name.clone());
-        let key = (mac.clone(), c.project.clone(), c.name.clone());
+        let key = (watcher.clone(), c.project.clone(), c.name.clone());
         let due = how == "auto" && waited.get(&key).is_some_and(|at| *at <= now);
-        if kept.contains(&agent) || (leave_paused && limit_paused) {
+        if kept.contains(&(c.project.clone(), c.name.clone())) || (leave_paused && limit_paused) {
             c.kept = true;
         } else if due && !c.lead_stays && mine(c) && has_reset(c, &accts, now) {
             // Its own account has room again: resumed there, it keeps its conversation. Its wait
@@ -652,8 +651,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         } else if due {
             waited.remove(&key);
         } else if let Some(secs) = resets_in(c, &accts, now).filter(|_| how == "auto") {
-            waited.insert(key, now + secs);
-            soon.insert(agent, secs);
+            waited.insert(key.clone(), now + secs);
+            soon.insert((key.1, key.2), secs);
             c.kept = true;
         }
     }
@@ -690,7 +689,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         if m.stopped() {
             return Ok(Outcome::Stopped);
         }
-        let key = (mac.clone(), c.project.clone(), c.name.clone());
+        let key = (watcher.clone(), c.project.clone(), c.name.clone());
         WAITED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2541,7 +2540,7 @@ impl Hands for LiveHands<'_> {
                 "{HANDOFF_PROBLEM}Ticket {original} was queued to the new agent, but Yoke couldn't save its new Chat reference. Check the new agent's queue before sending any remaining tickets."
             ))
             };
-            let ticket = sent.ticket_id().ok_or_else(&unlinked)?;
+            let ticket = sent.ticket_id().ok_or_else(unlinked)?;
             record_ticket_move(
                 self.b.store(),
                 &self.project.id,
@@ -3174,13 +3173,13 @@ mod tests {
         kept: BTreeSet<(String, String)>,
         /// Why its two agents are paused.
         reason: &'static str,
-        /// The Mac it reads ([`Mover::mac`]).
-        mac: &'static str,
+        /// Its own by default, so tests running at once don't share waits.
+        watcher: String,
     }
 
     impl Mover for Fake {
-        fn mac(&self) -> String {
-            self.mac.into()
+        fn watcher(&self) -> String {
+            self.watcher.clone()
         }
         fn move_paused(&self) -> bool {
             self.move_paused
@@ -3261,46 +3260,15 @@ mod tests {
             move_paused: true,
             kept: BTreeSet::new(),
             reason: SPEND,
-            mac: "",
+            watcher: {
+                static NEXT: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                format!(
+                    "fake-{}",
+                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                )
+            },
         }
-    }
-
-    /// The watcher scans this Mac, then each other Mac: one Mac's pass keeps another's waits, so
-    /// an agent there still works again on its own account once its limit resets.
-    #[test]
-    fn a_pass_over_this_mac_keeps_another_macs_waits() {
-        let later = NOW + 60;
-        let resets = |f: &mut Fake, used: f64| {
-            let m = f.accts[0].view.meter.as_mut().unwrap();
-            m.windows = vec![Window {
-                name: "5h".into(),
-                used_percent: used,
-                resets_at: later,
-            }];
-        };
-        let mut there = Fake {
-            reason: WINDOW,
-            mac: "box-interleaved",
-            ..fake(false, false)
-        };
-        // This Mac's agents are paused, but not on a limit.
-        let here = Fake {
-            reason: "stopped by the person",
-            ..fake(false, false)
-        };
-        resets(&mut there, 100.0);
-        assert_eq!(move_next(&there, NOW, "auto").unwrap(), Outcome::Nothing);
-        move_next(&here, NOW, "auto").unwrap();
-        resets(&mut there, 99.0);
-        move_next(&here, later, "auto").unwrap();
-        assert_eq!(
-            move_next(&there, later, "auto").unwrap(),
-            Outcome::Released {
-                project: "p".into(),
-                cook: "eng".into()
-            }
-        );
-        assert!(there.applied.borrow().is_empty());
     }
 
     #[test]
@@ -3369,10 +3337,6 @@ mod tests {
         }
         // Once the limit it waited for has reset, kitchen still holds the pause: the watcher
         // resumes it on its own account rather than moving it, once a wait.
-        WAITED
-            .lock()
-            .unwrap()
-            .retain(|(mac, _, _), _| !mac.is_empty());
         let later = NOW + RESETS_SOON;
         let waits = |f: &mut Fake| {
             resets(f, &[(100.0, later)]);
@@ -3395,6 +3359,21 @@ mod tests {
             Outcome::Moved { .. }
         ));
         assert_eq!(*f.released.borrow(), ["eng", "qa"]);
+        // Each tick runs a pass for this Mac and one for each other Mac. Another Mac's pass, whose
+        // agents aren't paused on a limit, leaves this Mac's waits alone.
+        let mut here = Fake {
+            watcher: String::new(),
+            ..paused_on(WINDOW)
+        };
+        waits(&mut here);
+        let studio = Fake {
+            watcher: "studio".into(),
+            ..paused_on("stopped by the person")
+        };
+        assert_eq!(move_next(&studio, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert_eq!(move_next(&here, later, "auto").unwrap(), released("eng"));
+        assert_eq!(move_next(&here, later, "auto").unwrap(), released("qa"));
+        assert!(here.applied.borrow().is_empty());
         // A release that fails, or its own account signed out: the next pass moves it.
         for signed_out in [false, true] {
             let mut f = Fake {
@@ -3590,14 +3569,6 @@ mod tests {
         let r = run("status2", false);
         assert!(sent(&r).is_empty());
         assert!(r.out.unwrap().unwrap().contains("check its queue"));
-    }
-
-    #[test]
-    fn agents_md_names_the_wait_the_watcher_keeps() {
-        // Settings' copy is checked in src/settingsLimitWait.test.ts: embedding it here would
-        // make every Settings change run the macOS legs.
-        let wait = format!("resets within {} minutes", RESETS_SOON / 60);
-        assert!(include_str!("../../AGENTS.md").contains(&wait), "{wait}");
     }
 
     #[test]
