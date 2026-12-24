@@ -9,6 +9,7 @@ import { icon } from "./icons";
 import { openViewer, type Viewed } from "./attachmentViewer";
 import { whenNear } from "./messageImage";
 import { toast } from "./toast";
+import { stepFailed, steppingTo } from "./viewerSteps";
 import type { UiError } from "../logic";
 
 type OpenImage = (image: Viewed, opener: () => HTMLElement | null) => void;
@@ -46,17 +47,18 @@ export function attachmentTile(t: Tile): HTMLElement {
     h("span", { class: "attach-actions-slot" }, t.actions ?? null),
     t.remove ?? null,
   );
-  if (!shown) {
-    whenNear(tile, () => {
-      imageData(t.picture, t.project ?? null).then(
-        (data) => { shown = data; img.src = data; tile.classList.remove("loading"); },
-        () => { tile.classList.remove("loading"); tile.classList.add("missing"); open.disabled = true; img.alt = `${t.name} (couldn't load)`; },
-      );
-    });
-  }
+  const load = () => imageData(t.picture, t.project ?? null).then(
+    (data) => { shown = data; img.src = data; tile.classList.remove("loading"); },
+    () => { tile.classList.remove("loading"); tile.classList.add("missing"); open.disabled = true; img.alt = `${t.name} (couldn't load)`; },
+  );
+  if (!shown) whenNear(tile, () => void load());
   open.addEventListener("click", () => {
     const picture = t.large ?? shown;
-    if (!picture) return;
+    if (!picture) {
+      // Stepped to in the viewer before it came near the view.
+      if (steppingTo(open)) void load().then(() => (shown ? open.click() : stepFailed(open)));
+      return;
+    }
     // A redraw while the viewer is open replaces this tile: focus goes back to the one in its place.
     const msg = tile.closest("[data-msg]")?.getAttribute("data-msg");
     const scope = msg ? `[data-msg="${CSS.escape(msg)}"]` : ".vc-box";

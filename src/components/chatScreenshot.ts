@@ -7,6 +7,7 @@ import type { Project } from "../logic";
 import { openViewer, type Viewed } from "./attachmentViewer";
 import { pngViewerActions } from "./pngViewerActions";
 import { toast } from "./toast";
+import { stepFailed } from "./viewerSteps";
 
 /** Room delivery can re-encode a kept screenshot. The shared viewer saves and copies PNG. */
 async function asPng(picture: string): Promise<string> {
@@ -51,5 +52,9 @@ export function openChatScreenshot(project: Project, message: string, image: Vie
     }));
   };
   if (image.picture.startsWith(PNG_URL)) display(image.picture);
-  else void asPng(image.picture).then(display).catch(() => toast("Couldn't prepare the screenshot."));
+  else void asPng(image.picture).then(display).catch(() => {
+    toast("Couldn't prepare the screenshot.");
+    const button = opener();
+    if (button) stepFailed(button);
+  });
 }

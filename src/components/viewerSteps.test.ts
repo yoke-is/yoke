@@ -1,0 +1,149 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { h } from "../dom";
+import { openViewer, useViewerBackend } from "./attachmentViewer";
+import { attachmentTile } from "./attachmentTile";
+import { messageImage } from "./messageImage";
+
+const fetched = vi.hoisted(() => new Map<string, { resolve: (data: string) => void; reject: (e: Error) => void }>());
+vi.mock("../app", () => ({ call: vi.fn((_: string, a: { reference?: string }) => new Promise((resolve, reject) => fetched.set(JSON.stringify(a), { resolve, reject }))), render: vi.fn(), state: { projects: [], selected: "p" } }));
+let finish = (_picture?: string) => {};
+vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: (_: unknown, done: typeof finish) => { finish = done; return { el: document.createElement("div"), mount: () => {}, dispose: () => {} }; } }));
+// Nothing comes near the view by itself.
+vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+
+const png = (n: number) => `data:image/png;base64,${btoa(`picture${n}`)}`;
+const message = (...pictures: HTMLElement[]) => document.body.appendChild(h("div", { class: "msg" }, ...pictures));
+const shot = (n: number) => messageImage(png(n), `${n}.png`, "p");
+const press = (key: string, more = {}) => {
+  const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more });
+  document.activeElement!.dispatchEvent(e);
+  return e;
+};
+const dialog = () => document.querySelector<HTMLElement>(".image-dialog");
+const now = () => [dialog()?.getAttribute("aria-label"), dialog()?.querySelector(".viewer-count")?.textContent];
+const arrow = (way: "previous" | "next") => dialog()!.querySelector<HTMLButtonElement>(`.viewer-step.${way}`)!;
+const open = (el: HTMLElement, n: number) => el.querySelectorAll<HTMLElement>(".message-image, .attach-open")[n].click();
+
+beforeEach(() => useViewerBackend(async () => ({ call: (async () => []) as never, host: true })));
+afterEach(() => {
+  while (dialog()) press("Escape");
+  document.body.replaceChildren();
+  fetched.clear();
+});
+
+it("goes between a message's pictures with the keys and the arrows, and stops at each end", () => {
+  const msg = message(shot(1), shot(2), shot(3));
+  message(shot(4));
+  open(msg, 1);
+  expect(now()).toEqual(["2.png", "2 of 3"]);
+  expect(press("ArrowRight").defaultPrevented).toBe(true);
+  expect(now()).toEqual(["3.png", "3 of 3"]);
+  expect([arrow("previous").hidden, arrow("next").hidden]).toEqual([false, true]);
+  press("ArrowRight");
+  expect(now()).toEqual(["3.png", "3 of 3"]);
+  arrow("previous").focus();
+  arrow("previous").click();
+  expect(now()).toEqual(["2.png", "2 of 3"]);
+  expect(document.activeElement).toBe(arrow("previous"));
+  document.activeElement!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(now()).toEqual(["1.png", "1 of 3"]);
+  // That arrow is gone at the first picture, so Close has the focus.
+  expect(document.activeElement?.textContent).toBe("Close");
+  expect(document.querySelectorAll(".image-scrim")).toHaveLength(1);
+  press("Escape");
+  expect(dialog()).toBeNull();
+  expect(document.activeElement).toBe(msg.querySelectorAll(".message-image")[0]);
+});
+
+it("offers no arrows for a picture alone, a quoted one, or an area selected in the window", () => {
+  open(message(shot(1)), 0);
+  expect(dialog()!.querySelector(".viewer-step, .viewer-count")).toBeNull();
+  expect(press("ArrowRight").defaultPrevented).toBe(false);
+  press("Escape");
+  const quoting = message(h("div", { class: "reply-quote-media" }, shot(1)), shot(2), shot(3));
+  open(quoting, 0);
+  expect(now()).toEqual(["1.png", undefined]);
+  press("Escape");
+  open(quoting, 1);
+  expect(now()).toEqual(["2.png", "1 of 2"]);
+  press("Escape");
+  openViewer({ name: "Selection", picture: png(9) }, quoting);
+  expect(now()).toEqual(["Selection", undefined]);
+});
+
+it("keeps a caption typed for one picture, where the keys move the caret", () => {
+  open(message(shot(1), shot(2)), 0);
+  dialog()!.querySelector<HTMLElement>('[aria-label="Share"]')!.click();
+  const caption = dialog()!.querySelector("textarea")!;
+  caption.focus();
+  caption.value = "Look at this";
+  expect(press("ArrowRight").defaultPrevented).toBe(false);
+  expect(press("ArrowRight", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(now()[0]).toBe("1.png");
+  arrow("next").click();
+  expect(now()[0]).toBe("2.png");
+  press("ArrowLeft");
+  expect(dialog()!.querySelector("textarea")).toBe(caption);
+  expect(caption.value).toBe("Look at this");
+});
+
+it("leaves the keys to the editor while annotating, and keeps the annotated picture when stepping away", () => {
+  const msg = message(shot(1), shot(2));
+  const actions = { copy: vi.fn(), download: vi.fn(), chat: vi.fn() };
+  openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), actions);
+  dialog()!.querySelector<HTMLElement>('[aria-label="Annotate"]')!.click();
+  expect(press("ArrowRight").defaultPrevented).toBe(false);
+  expect(now()).toEqual(["1.png", "1 of 2"]);
+  finish(png(7));
+  press("ArrowRight");
+  expect(now()).toEqual(["2.png", "2 of 2"]);
+  press("ArrowLeft");
+  expect(dialog()!.querySelector("img")!.getAttribute("src")).toBe(png(7));
+});
+
+it("goes from a picture to a PDF beside it, and Tab reaches the arrows", () => {
+  const strip = message(attachmentTile({ name: "a.png", picture: png(1), pdf: false }), attachmentTile({ name: "deck.pdf", picture: png(2), pdf: true }));
+  open(strip, 0);
+  press("ArrowRight");
+  expect(dialog()!.classList.contains("pdf")).toBe(true);
+  expect(now()).toEqual(["deck.pdf", "2 of 2"]);
+  const stops = [0, 1, 2].map(() => { press("Tab"); return document.activeElement!.className; });
+  expect(stops).toEqual(["viewer-step previous", "viewer-pages", "btn viewer-close"]);
+});
+
+const ref = (n: number) => `yoke-image:p.${n}.0.10`;
+const arrive = async (n: number, data: string | null) => {
+  await vi.waitFor(() => expect([...fetched.keys()].some((k) => k.includes(ref(n)))).toBe(true));
+  const [, f] = [...fetched].find(([k]) => k.includes(ref(n)))!;
+  if (data) f.resolve(data);
+  else f.reject(new Error("gone"));
+  await new Promise((r) => setTimeout(r, 0));
+};
+
+it("waits for a picture not fetched yet with the one before it still shown", async () => {
+  open(message(shot(1), messageImage(ref(1), "far.png", "p"), shot(3)), 0);
+  press("ArrowRight");
+  expect(now()).toEqual(["1.png", "1 of 3"]);
+  await arrive(1, png(2));
+  expect(now()).toEqual(["far.png", "2 of 3"]);
+  expect(dialog()!.querySelector("img")!.getAttribute("src")).toBe(png(2));
+});
+
+it("passes over a picture that can't be shown, and counts without it", async () => {
+  open(message(shot(1), messageImage(ref(2), "gone.png", "p"), shot(3)), 0);
+  press("ArrowRight");
+  await arrive(2, null);
+  expect(now()).toEqual(["3.png", "2 of 2"]);
+});
+
+it("doesn't open a picture that arrives after the viewer closed, and opens it when pressed", async () => {
+  const msg = message(shot(1), messageImage(ref(3), "late.png", "p"));
+  open(msg, 0);
+  press("ArrowRight");
+  press("Escape");
+  await arrive(3, png(2));
+  expect(dialog()).toBeNull();
+  open(msg, 1);
+  expect(now()).toEqual(["late.png", "2 of 2"]);
+});
