@@ -225,7 +225,13 @@ fn resolve(
             // A config that canonicalizes names fails for one that isn't on this network now. What
             // it sets for the name as written can still be read.
             let mut args = args.clone();
-            args.splice(1..1, ["-o", "CanonicalizeHostname=no"].map(String::from));
+            let as_written = [
+                "-o",
+                "CanonicalizeHostname=no",
+                "-o",
+                "CanonicalizePermittedCNAMEs=none",
+            ];
+            args.splice(1..1, as_written.map(String::from));
             out = run(ssh, &args, None)?;
         }
         let read = out.success().then(|| parse_target(&out.stdout)).flatten();
@@ -1097,7 +1103,7 @@ mod tests {
 
     #[test]
     fn a_name_that_doesnt_resolve_here_still_has_its_settings_read() {
-        let config = "CanonicalizeHostname yes\nCanonicalDomains nowhere.invalid\nCanonicalizeFallbackLocal no\nHost mini\n RevokedHostKeys /u/list\n";
+        let config = "CanonicalizeHostname yes\nCanonicalDomains nowhere.invalid\nCanonicalizeFallbackLocal no\nCanonicalizePermittedCNAMEs *.invalid:*.invalid\nHost mini\n RevokedHostKeys /u/list\n";
         let t = resolved(config, "127.0.0.1", &["mini"], None);
         assert_eq!(t.revoked_lists, [PathBuf::from("/u/list")]);
     }
