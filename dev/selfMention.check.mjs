@@ -43,9 +43,9 @@ for (const engine of [chromium, webkit]) {
     await page.keyboard.press('Enter');
     await page.keyboard.type('renew the domain on Friday');
     await page.keyboard.press('Enter');
-    const pill = page.locator('.msg .bubble .person-mention').last();
+    const pill = page.locator('.msg', { hasText: 'renew the domain on Friday' }).locator('.bubble .person-mention');
     await pill.waitFor();
-    console.log({ tag, pill: await pill.textContent() });
+    assert.match(await pill.textContent(), new RegExp(`@${name}$`));
     const sent = join(out, `self-mention-sent-${tag}-${engine.name()}.png`);
     await page.locator('.msg').last().screenshot({ path: sent });
     console.log({ tag, shot: sent });
