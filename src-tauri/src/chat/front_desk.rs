@@ -562,10 +562,17 @@ pub(super) fn desk_prompt(
 }
 
 impl Dispatch {
-    fn receipt(&self) -> String {
+    /// What the person reads in the chat. `project` names the lead as its host does.
+    fn receipt(&self, project: &Project) -> String {
         if self.lead {
             return match self.outcome {
-                Outcome::Queued { .. } => format!("@{} is on it.", self.label),
+                Outcome::Queued { .. } => {
+                    format!(
+                        "{} passed this to @{}.",
+                        super::desk_label(project),
+                        self.label
+                    )
+                }
                 Outcome::Refused if self.lead_asked => NO_RESEARCHER.into(),
                 Outcome::Refused => LEAD_UNREACHED.into(),
                 Outcome::InFlight | Outcome::Unconfirmed => format!(
@@ -650,7 +657,7 @@ impl Threads {
 
         let record = record_path(b, id, "handoff")?;
         if let Some(dispatch) = read_json::<Dispatch>(&record)? {
-            return Ok((dispatch.file == reply.file).then(|| dispatch.receipt()));
+            return Ok((dispatch.file == reply.file).then(|| dispatch.receipt(project)));
         }
         if crate::remote_recovery::running(b).is_err() {
             return Ok(None);
@@ -684,7 +691,7 @@ impl Threads {
                         lead_asked: ask_lead_to_answer(b, project, id),
                     };
                     write_json(&record, &dispatch)?;
-                    return Ok(Some(dispatch.receipt()));
+                    return Ok(Some(dispatch.receipt(project)));
                 }
             }
         } else {
@@ -785,7 +792,7 @@ impl Threads {
             dispatch.lead_asked = ask_lead_to_answer(b, project, id);
         }
         write_json(&record, &dispatch)?;
-        Ok(Some(dispatch.receipt()))
+        Ok(Some(dispatch.receipt(project)))
     }
 
     /// Asks the lead for the answer it owes message `id` once the findings show, and publishes one
@@ -898,7 +905,7 @@ impl Threads {
                 file: dispatch.file.clone(),
                 seq: completion.receipt_seq,
                 is_final: false,
-                text: format!("{RECEIPT}{}", dispatch.receipt()),
+                text: format!("{RECEIPT}{}", dispatch.receipt(project)),
             };
             let mut fresh = new_replies(&events, id, vec![receipt], at);
             let known = |file: &str| {
@@ -1711,6 +1718,7 @@ mod tests {
         ]}"#,
         );
         let p = r.project("box", "chef", "/work/chef");
+        r.bridge.store().set_chief(&p.id, "Dragon").unwrap();
         let t = Threads::new(r.bridge.store().dir());
         let started = Instant::now();
         let Event::Sent { id, cook, .. } = t
@@ -1746,7 +1754,7 @@ mod tests {
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(
             reply_text(&t, &p.id, &id, false),
-            [format!("{RECEIPT}@researcher-1 is on it.")]
+            [format!("{RECEIPT}Dragon passed this to @researcher-1.")]
         );
         let receipt_after = started.elapsed();
         println!("Receipt shown with the lead holding 40 reports: {receipt_after:?}");
@@ -1787,7 +1795,10 @@ mod tests {
         let findings = "A test timed out on the build Mac.";
         assert_eq!(
             reply_text(&t, &p.id, &id, false),
-            [&format!("{RECEIPT}@researcher-1 is on it."), findings]
+            [
+                &format!("{RECEIPT}Dragon passed this to @researcher-1."),
+                findings
+            ]
         );
         assert!(reply_text(&t, &p.id, &id, true).is_empty());
         assert_eq!(tickets_to(&r, "sous").len(), 1);
@@ -2030,6 +2041,29 @@ mod tests {
         t.send_from_room(&r.bridge, &p.id, &p, to, "Hi", None, &host, true, None)
             .unwrap();
         assert!(!tickets_to(&r, "fern")[0].contains(OPEN));
+    }
+
+    #[test]
+    fn a_lead_with_no_name_is_called_concierge_when_it_hands_a_message_off() {
+        let r = Rig::new();
+        let mut p = r.project("box", "chef", "/work/chef");
+        let dispatch = Dispatch {
+            file: "m.1.md".into(),
+            helper: "researcher-1".into(),
+            label: "researcher-1".into(),
+            outcome: Outcome::Queued {
+                ticket: "t1".into(),
+            },
+            completion: None,
+            lead: true,
+            at: 0,
+            lead_asked: false,
+        };
+        p.chief = " ".into();
+        assert_eq!(
+            dispatch.receipt(&p),
+            "Concierge passed this to @researcher-1."
+        );
     }
 
     #[test]
@@ -2355,7 +2389,7 @@ mod tests {
             // The desk only passes work on and has no merge policy to follow.
             assert!(tickets_to(&r, "desk")[0].contains(never), "{role:?} {then}");
             let handed = &tickets_to(&r, "fern")[0];
-            assert_eq!(handed.contains("They are an Owner"), merges, "{handed}");
+            assert_eq!(handed.contains("They are an Admin"), merges, "{handed}");
             assert_eq!(handed.contains(never), !merges, "{handed}");
         }
     }
