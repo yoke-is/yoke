@@ -253,6 +253,14 @@ describe("labels", () => {
     expect(autoLabels(it_("g", { kind: "text", mime: "text/plain", title: "Sketch" }))).toEqual([]);
   });
 
+  it("says a kept draft is a Draft until it is attached, and finds both", () => {
+    const drawn = { ...png, sketch: true };
+    const kept = [it_("draft", { ...drawn, draft: true }), it_("sent", { ...drawn, draft: true, attached: true }), it_("file", { attached: true }), it_("plain", drawn)];
+    expect(kept.map(autoLabels)).toEqual([["Sketch", "Image", "Draft"], ["Sketch", "Image", "Attached"], ["Attached"], ["Sketch", "Image"]]);
+    expect(withLabels(kept, ["draft"]).map((i) => i.id)).toEqual(["draft"]);
+    expect(withLabels(kept, ["attached"]).map((i) => i.id)).toEqual(["sent", "file"]);
+  });
+
   it("counts one label however it is spelled, Yoke's own first", () => {
     expect(labelCounts(list).map((l) => [l.name, l.count, l.given.map((i) => i.id).join("")])).toEqual([["HTML", 1, ""], ["Image", 2, "b"], ["Sketch", 1, ""], ["Launch", 2, "ab"], ["Q1", 1, "d"]]);
     expect(labelsOf(list[1])).toEqual(["Image", "launch"]);

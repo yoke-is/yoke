@@ -304,6 +304,11 @@ it("puts an attached sketch in the Library before its message is sent, and keeps
   await attachOne("Move the logo");
   expect(kept()).toEqual([{id:"p",sketch:"01",title:"Move the logo"}]);
   expect(call.mock.calls.some(([cmd])=>cmd==="chat_send")).toBe(false);
+  // The Library's copy, by the sketch's name: its message may list a copy on another Mac.
+  const boxed=()=>[at.inMessageBox("p","/data/sketches/Sketch-01.png"),at.inMessageBox("p","/data/sketches/Sketch-02.png"),at.inMessageBox("q","/data/sketches/Sketch-01.png")];
+  expect(boxed()).toEqual([true,false,false]);
+  document.querySelector<HTMLButtonElement>('[aria-label="Remove Move the logo"]')!.click();
+  expect(boxed()).toEqual([false,false,false]);
   fail=true;draw();await attachOne("Second look");
   expect(kept()).toHaveLength(2);
   expect(at.messageFor(p.id,"").message).toContain("![Second look]");

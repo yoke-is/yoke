@@ -16,6 +16,7 @@ const call = vi.fn(async (cmd: string, a: { item: string; change: { labels: stri
 });
 const app = { call, render: vi.fn(), setView: vi.fn(), state: { role: "host", joined: null as { access: string } | null, projects: [] } };
 vi.mock("../app", () => app);
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
 let view: typeof import("./libraryView");
@@ -45,6 +46,27 @@ it("shows an item's labels in every view", () => {
     named(d).click();
     expect([labelsOn("a"), labelsOn("b"), labelsOn("c")], d).toEqual([["Launch"], ["Image", "Launch", "Q1"], ["HTML"]]);
   }
+});
+
+it("labels what a message carries Attached, sent or still in the message box, and takes it off after", async () => {
+  shelf = [file("a", "Plan", { attached: true, copied_from: "/u/plan.pdf" }), file("b", "Notes", { copied_from: "/u/notes.pdf" }), file("c", "Idea", { draft: true })];
+  const at = await import("./attachments");
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const read = call.getMockImplementation()!;
+  call.mockImplementation(async (cmd, a) => (cmd === "chat_attach" ? { path: "/u/notes.pdf", name: "notes.pdf" } : read(cmd, a)));
+  view.forgetLibrary("p");
+  draw();
+  await vi.waitFor(() => expect(titles()).toEqual(["Plan", "Notes", "Idea"]));
+  expect(["a", "b", "c"].map(labelsOn)).toEqual([["Attached"], [], ["Draft"]]);
+  vi.mocked(open).mockResolvedValue(["/u/notes.pdf"] as never);
+  await at.attachFile(p as never);
+  expect(labelsOn("b")).toEqual(["Attached"]);
+  $('[data-item="b"] .lib-label').click();
+  expect([titles(), $(".lib-count").textContent]).toEqual([["Plan", "Notes"], "2 of 3 items"]);
+  at.sentWith("p", at.messageFor("p", ""));
+  draw();
+  expect([titles(), labelsOn("b")]).toEqual([["Plan"], []]);
+  call.mockImplementation(read);
 });
 
 it("narrows the list by label, from an item or the list of labels, and says so", () => {

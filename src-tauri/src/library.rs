@@ -100,6 +100,13 @@ pub struct Item {
     /// A picture of a sketch drawn in Yoke. Older entries have no record of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sketch: bool,
+    /// A sketch kept as a draft. The window labels it Draft until a message carries it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) draft: bool,
+    /// The file on this Mac it is a copy of, when that was attached to a message: what tells
+    /// whether one still carries it ([`mark_attached`]). Older entries have no record of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) copied_from: Option<String>,
 }
 
 /// The member who added a Library item over a room.
@@ -131,6 +138,8 @@ impl Item {
             card: None,
             labels: Vec::new(),
             sketch: false,
+            draft: false,
+            copied_from: None,
         }
     }
 
@@ -150,13 +159,20 @@ pub struct Shown {
     #[serde(flatten)]
     pub item: Item,
     pub opens: bool,
+    /// A message the host sent carries it ([`mark_attached`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub attached: bool,
 }
 
 impl Item {
     /// The item for the window. `host`: the Library is this Mac's; a guest's never opens a file.
     pub fn shown(self, host: bool) -> Shown {
         let opens = host && self.file.as_deref().is_some_and(opens_file);
-        Shown { item: self, opens }
+        Shown {
+            item: self,
+            opens,
+            attached: false,
+        }
     }
 }
 
@@ -430,7 +446,7 @@ impl Library {
     }
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, None, &|| Ok(true))
+        self.add_item(new, by, now, None, None, &|| Ok(true))
     }
 
     /// `add` to project `project`'s Library, refused once Forget has removed the project. The file
@@ -444,7 +460,7 @@ impl Library {
         now: u64,
     ) -> io::Result<Item> {
         let still = || in_yoke(store, project);
-        Self::of(store.dir(), project)?.add_item(new, by, now, None, &still)
+        Self::of(store.dir(), project)?.add_item(new, by, now, None, None, &still)
     }
 
     /// `add_for`, for an item `adder`, an invited person, added from a room.
@@ -459,7 +475,7 @@ impl Library {
         let store = Store::new(store_dir.to_path_buf());
         let still = || in_yoke(&store, project);
         let lib = Self::of(store_dir, project)?;
-        lib.add_item(new, by, now, Some(adder), &still)
+        lib.add_item(new, by, now, Some(adder), None, &still)
     }
 
     #[cfg(test)]
@@ -479,7 +495,7 @@ impl Library {
         adder: RoomAdder,
         now: u64,
     ) -> io::Result<Item> {
-        self.add_item(new, by, now, Some(adder), &|| Ok(true))
+        self.add_item(new, by, now, Some(adder), None, &|| Ok(true))
     }
 
     /// Who in a room added `item`, listed or removed; None when it wasn't added over a room or
@@ -497,6 +513,7 @@ impl Library {
         by: &str,
         now: u64,
         room_adder: Option<RoomAdder>,
+        copied_from: Option<String>,
         still: &dyn Fn() -> io::Result<bool>,
     ) -> io::Result<Item> {
         let kind = new
@@ -504,6 +521,7 @@ impl Library {
             .ok_or_else(|| invalid("Say what kind of item this is."))?;
         let mut item = Item::new(kind, &new.title, by, now, room_adder.is_some());
         item.room_adder = room_adder;
+        item.copied_from = copied_from;
         item.card = match new.card.as_deref() {
             None => None,
             Some(card) if is_card_id(card) => Some(card.to_string()),
@@ -667,6 +685,7 @@ impl Library {
                 let mut item = Item::new(Kind::File, title, by, now, false);
                 item.mime = "image/png".into();
                 item.sketch = source == SKETCHES;
+                item.copied_from = item.sketch.then(|| path.to_string_lossy().into_owned());
                 (item, bytes)
             }
         };
@@ -1017,7 +1036,7 @@ impl Library {
             .strip_prefix("Sketch-")
             .and_then(|t| t.strip_suffix(".png"))
             .is_some_and(|id| ulid::Ulid::from_string(id).is_ok());
-        self.add(
+        self.add_item(
             NewItem {
                 kind: Some(Kind::File),
                 mime: if sketch {
@@ -1031,6 +1050,9 @@ impl Library {
             },
             by,
             now,
+            None,
+            Some(path.to_string()),
+            &|| Ok(true),
         )
     }
 
@@ -1630,15 +1652,55 @@ pub fn attached_in(events: &[crate::chat::Event], msg: &str, path: &str) -> bool
         crate::chat::Event::Sent {
             id, text, author, ..
         } if id == msg && author.role == crate::chat::Role::Host => {
-            let mut list = text
-                .lines()
-                .skip_while(|l| *l != "Attached:")
-                .skip(1)
-                .take_while(|l| l.starts_with("- "));
-            list.any(|l| l.strip_prefix("- ") == Some(path))
+            attached_files(text).any(|f| f == path)
         }
         _ => false,
     })
+}
+
+/// The files a message's `text` lists under "Attached:".
+fn attached_files(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .skip_while(|l| *l != "Attached:")
+        .skip(1)
+        .map_while(|l| l.strip_prefix("- "))
+}
+
+/// Marks each of `items` whose file a message the host sent in `events` carries, unless that
+/// message was deleted.
+pub fn mark_attached(items: &mut [Shown], events: &[crate::chat::Event]) {
+    use crate::chat::{Event, Role};
+    let deleted: BTreeSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let sent: BTreeSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent {
+                id, text, author, ..
+            }
+            | Event::Steered {
+                id, text, author, ..
+            } if author.role == Role::Host && !deleted.contains(id.as_str()) => Some(text),
+            _ => None,
+        })
+        .flat_map(|text| attached_files(text))
+        .collect();
+    for shown in items {
+        let Some(from) = shown.item.copied_from.as_deref() else {
+            continue;
+        };
+        // A sketch's name is its own, and a message to agents on another Mac lists a copy there
+        // whose name ends in it.
+        let name = Path::new(from).file_name().and_then(|n| n.to_str());
+        let sketch = name.filter(|_| shown.item.sketch);
+        shown.attached =
+            sent.contains(from) || sketch.is_some_and(|n| sent.iter().any(|f| f.ends_with(n)));
+    }
 }
 
 /// A kept attachment's media type, by its name's extension, so the Library previews it.
@@ -3517,6 +3579,84 @@ mod tests {
         };
         let sent = serde_json::to_string(&ask).unwrap();
         assert!(!sent.contains("labels"), "{sent}");
+    }
+
+    #[test]
+    fn an_item_is_attached_while_a_message_the_host_sent_carries_its_file() {
+        use crate::chat::{Event, Role};
+        let (dir, l) = lib();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, b"png").unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let list = |path: &str| format!("look\n\nAttached:\n- {path}");
+        let marked = |events: &[Event]| {
+            let mut items: Vec<Shown> = l
+                .list()
+                .unwrap()
+                .into_iter()
+                .map(|i| i.shown(true))
+                .collect();
+            mark_attached(&mut items, events);
+            let on = items.into_iter().filter(|s| s.attached);
+            let mut on: Vec<String> = on.map(|s| s.item.title).collect();
+            on.sort();
+            on
+        };
+        let deleted = |id: &str, deleted: bool| Event::Cancelled {
+            id: id.into(),
+            at: 2,
+            deleted,
+        };
+        add_file(&l, "Uploaded.png", "image/png", b"png");
+        let shot = file("shot.png");
+        let sketch = file("Sketch-01JFDEMQ000000000000000001.png");
+        let first = sent("m1", &list(&shot), Role::Host);
+        l.add_attachment(std::slice::from_ref(&first), "m1", &shot, "AD", 1)
+            .unwrap();
+        let drew = sent("m2", &list(&sketch), Role::Host);
+        l.add_attachment(std::slice::from_ref(&drew), "m2", &sketch, "AD", 1)
+            .unwrap();
+        let sketch_title = "Sketch-01JFDEMQ000000000000000001.png";
+
+        assert!(marked(&[]).is_empty(), "nothing sent carries them");
+        assert_eq!(
+            marked(&[first.clone(), drew.clone()]),
+            [sketch_title, "shot.png"]
+        );
+        // Deleted, it carries nothing; only cancelled, it is still in the chat with its files.
+        assert_eq!(
+            marked(&[
+                first.clone(),
+                drew.clone(),
+                deleted("m1", true),
+                deleted("m2", false)
+            ]),
+            [sketch_title]
+        );
+        // Sent again in another message.
+        let again = sent("m3", &list(&shot), Role::Host);
+        assert_eq!(marked(&[first, deleted("m1", true), again]), ["shot.png"]);
+        // Agents on another Mac are given copies: a sketch's name is its own, a picture's isn't.
+        let there = |name: &str| {
+            list(&format!(
+                "/tmp/yoke-shots/yoke-attach-01JFDEMQ000000000000000009-{name}"
+            ))
+        };
+        assert_eq!(
+            marked(&[
+                sent("m4", &there(sketch_title), Role::Host),
+                sent("m5", &there("shot.png"), Role::Host)
+            ]),
+            [sketch_title]
+        );
+        // Someone else's message, or one that only names the file.
+        assert!(marked(&[
+            sent("m6", &list(&shot), Role::Guest),
+            sent("m7", &format!("see {shot}"), Role::Host)
+        ])
+        .is_empty());
     }
 
     #[test]
