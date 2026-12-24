@@ -33,6 +33,8 @@ export interface OpenTicket {
   error: string | null;
   /** Why the last read for support's answers failed, until one works. */
   readError: string | null;
+  /** Set when yoke.is refused the ticket's link, until the link works again. */
+  linkDead: boolean;
   sending: boolean;
   /** Counts the times a ticket was asked for here, so the panel notices one asked for while open. */
   asked: number;
@@ -48,7 +50,10 @@ let sends = 0;
 
 export const openTicket = () => open;
 
-const words = (e: unknown, other: string) => (e as UiError)?.kind === "support" ? (e as UiError).message : other;
+/** The kind of error Yoke gives when a ticket's own link no longer works. */
+const LINK_DEAD = "support-link";
+const isLinkDead = (e: unknown) => (e as UiError)?.kind === LINK_DEAD;
+const words = (e: unknown, other: string) => (e as UiError)?.kind === "support" || isLinkDead(e) ? (e as UiError).message : other;
 
 /** Opens the panel in project `p` for a new ticket, its box starting with `prefill`. */
 export function startTicket(p: Project, prefill: string) {
@@ -60,7 +65,7 @@ export function startTicket(p: Project, prefill: string) {
     return render();
   }
   stopPolling();
-  open = { project: p.id, prefill, ticket: null, error: null, readError: null, sending: false, asked: 1 };
+  open = { project: p.id, prefill, ticket: null, error: null, readError: null, linkDead: false, sending: false, asked: 1 };
   render();
 }
 
@@ -91,9 +96,13 @@ export async function refreshTicket() {
     if (open === o && sends === before) {
       o.ticket = t;
       o.readError = null;
+      o.linkDead = false;
     }
   } catch (e) {
-    if (open === o && sends === before) o.readError = words(e, "Yoke couldn't check for support's answer.");
+    if (open === o && sends === before) {
+      o.readError = words(e, "Yoke couldn't check for support's answer.");
+      o.linkDead ||= isLinkDead(e);
+    }
   } finally {
     reading = false;
   }
@@ -141,9 +150,11 @@ export function sendTicket(text: string): Promise<boolean> {
         if (open === o) startPolling();
       }
       o.readError = null;
+      o.linkDead = false;
       return true;
     } catch (e) {
       o.error = words(e, "Yoke couldn't send that. Try again.");
+      o.linkDead ||= isLinkDead(e);
       return false;
     } finally {
       o.sending = false;

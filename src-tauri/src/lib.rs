@@ -1359,7 +1359,7 @@ async fn on_support<T: Send + 'static>(
             message: e.to_string(),
         })?
         .map_err(|message| UiError {
-            kind: "support".into(),
+            kind: support_api::error_kind(&message).into(),
             message,
         })
 }

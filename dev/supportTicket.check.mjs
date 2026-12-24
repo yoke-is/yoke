@@ -216,17 +216,26 @@ try {
     await panel.getByRole('button', { name: 'Create ticket' }).click();
     await pill.waitFor();
     assert.equal(await panel.locator('.ticket-error').isVisible(), false);
+    assert.equal(await panel.locator('.ticket-copy').count(), 1);
+    assert.equal(await panel.locator('.ticket-link-note').count(), 1);
+  };
+  const linkNotOffered = async () => {
+    assert.equal(await panel.locator('.ticket-copy').count(), 0, 'a dead link is not offered to copy');
+    assert.equal(await panel.locator('.ticket-link-note').count(), 0, 'nor said to open the ticket');
+    assert.equal(await pill.innerText(), '#42');
   };
   const dead = panel.locator('.ticket-error').filter({ hasText: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." });
   await replaced();
   await page.evaluate(async () => (await import('/src/supportTicket.ts')).refreshTicket());
   await dead.waitFor();
   assert.equal(await panel.locator('.ticket-line').count(), 1, 'the conversation stays');
+  await linkNotOffered();
   await replaced();
   await box.fill('Any news?');
   await box.press('Enter');
   await dead.waitFor();
   assert.equal(await box.inputValue(), 'Any news?');
+  await linkNotOffered();
   await page.screenshot({ path: `${out}/ticket-9-link-replaced${tag}.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });

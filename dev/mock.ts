@@ -2686,7 +2686,7 @@ mockIPC(async (cmd, args) => {
     }
     case "support_ticket_read":
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
-      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
+      if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       if (mockTicket.messages.at(-1)?.role === "user") {
         mockTicket.messages.push({ role: "admin", body: "Thanks, we're looking into it. Which version of Yoke are you on?", created_at: new Date().toISOString() });
         mockTicket.status = "awaiting_user";
@@ -2694,7 +2694,7 @@ mockIPC(async (cmd, args) => {
       return mockTicket;
     case "support_ticket_send":
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
-      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
+      if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
       mockTicket.status = "awaiting_support";
       return mockTicket;

@@ -86,6 +86,15 @@ pub fn request(base: &str, method: &str, path: &str, token: Option<&str>) -> ure
     }
 }
 
+/// The kind of a window error that says `message`: a ticket's dead link has its own, so the panel
+/// stops offering that link.
+pub fn error_kind(message: &str) -> &'static str {
+    match message {
+        LINK_DEAD => "support-link",
+        _ => "support",
+    }
+}
+
 /// The answer's JSON, or the person's words for why there is none.
 pub fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, String> {
     match r {
@@ -493,6 +502,7 @@ mod tests {
                     Your tickets on yoke.is.";
         assert_eq!(read(&base, dir.path(), 7).unwrap_err(), said);
         assert_eq!(send(&base, dir.path(), 7, "x").unwrap_err(), said);
+        assert_eq!(error_kind(said), "support-link");
     }
 
     #[test]
@@ -502,6 +512,7 @@ mod tests {
         let made = create(&base, dir.path(), Some("t"), "hi", "0.1.30", 1);
         assert_eq!(made.unwrap_err(), UNAVAILABLE);
         assert_eq!(team(&base, Some("t")).unwrap_err(), UNAVAILABLE);
+        assert_eq!(error_kind(UNAVAILABLE), "support");
     }
 
     #[test]
