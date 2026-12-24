@@ -50,8 +50,8 @@ export interface InboxProject {
 export interface Cursor {
   k: string;
   n: number;
-  /** The keys of the events just before it, the newest last: where to start from when its own is
-   *  gone. A cursor saved before these were kept has none. */
+  /** The keys of events before it: where to start from when its own is gone. A cursor saved before
+   *  these were kept has none. */
   before?: string[];
 }
 
@@ -98,24 +98,28 @@ export function lastKey(events: readonly ChatEvent[]): string {
   return events.length ? eventKey(events[events.length - 1]) : "";
 }
 
-/** How many events before its own a cursor remembers. */
+/** How many events just before its own a cursor remembers. Further back it remembers one at each
+ *  doubling of the distance, so a long run of them can go and leave one to start from. */
 const BEFORE = 50;
 
 /** The cursor that marks all of `events` seen. */
 export function seenAll(events: readonly ChatEvent[]): Cursor {
-  const before = events.slice(-BEFORE - 1, -1).map(eventKey);
+  const before: string[] = [];
+  for (let back = 1; back < events.length; back = back < BEFORE ? back + 1 : back * 2) before.push(eventKey(events[events.length - 1 - back]));
   return { k: lastKey(events), n: Math.max(0, events.length - 1), ...(before.length ? { before } : {}) };
 }
 
 /** Where new events start: just after the cursor's event. When that event is gone from the thread
- *  (a joined project's channel closed to them, or an older copy), after the newest one before it
- *  that is still there. With none of those, where it was: one may show again. */
+ *  (a joined project's channel closed to them, or an older copy), after the newest one it
+ *  remembers that is still there, by where that one first came: a reply's file can come again. With
+ *  none of those, where it was. */
 export function firstNew(events: readonly ChatEvent[], cursor: Cursor): number {
   if (cursor.k === "") return 0;
   for (let i = events.length - 1; i >= 0; i--) if (eventKey(events[i]) === cursor.k) return i + 1;
   const before = new Set(cursor.before);
-  if (before.size) for (let i = events.length - 1; i >= 0; i--) if (before.has(eventKey(events[i]))) return i + 1;
-  return Math.min(Math.max(0, cursor.n), events.length);
+  let from = 0;
+  if (before.size) events.forEach((e, i) => { if (before.delete(eventKey(e))) from = i + 1; });
+  return from || Math.min(Math.max(0, cursor.n), events.length);
 }
 
 /** Whether `next` marks more of `events` seen than `saved`: an older copy of the thread, drawn

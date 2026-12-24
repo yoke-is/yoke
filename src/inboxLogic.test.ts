@@ -207,7 +207,7 @@ it("an older copy of a thread never moves a cursor back, though an event in it h
 });
 
 it("startCursors starts a project with a loaded thread after its last event, and leaves the rest", () => {
-  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6, before: ["sent|s0", "sent|s1", "reply|s1|f", "sent|s2", "sent|s3", "posted|p1"] }, r: { k: "", n: 0 } });
+  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6, before: ["posted|p1", "sent|s3", "sent|s2", "reply|s1|f", "sent|s1", "sent|s0"] }, r: { k: "", n: 0 } });
   expect(startCursors([{ id: "q" }], new Map(), { q: { k: "x", n: 1 } })).toBeNull();
 });
 
@@ -365,6 +365,23 @@ describe("inboxOf in a project the viewer joined", () => {
     const left = [events[2], sent("g2", 5, "@Ana still open", lena), sent("g3", 6, "Later", lena)];
     const found = inboxOf([{ ...project("r"), joined: { viewer: me, handles: ["ana"] } }], new Map([["r", left]]), HOST, [], read);
     expect(found.mentions.map((i) => i.key)).toEqual(["g2"]);
+  });
+
+  it("keeps what is new when a closed channel held hundreds of the last messages they read", () => {
+    const closed = Array.from({ length: 300 }, (_, i) => sent(`c${i}`, 1, "In the channel", lena));
+    const open = Array.from({ length: 300 }, (_, i) => sent(`g${i}`, 1, "In General", lena));
+    const after = [sent("n1", 1, "@Ana still open", lena), ...Array.from({ length: 300 }, (_, i) => sent(`n${i + 2}`, 1, "Later", lena))];
+    const read = { r: seenAll([...open, ...closed]) };
+    const found = inboxOf([{ ...project("r"), joined: { viewer: me, handles: ["ana"] } }], new Map([["r", [...open, ...after]]]), HOST, [], read);
+    expect(found.mentions.map((i) => i.key)).toEqual(["n1"]);
+  });
+
+  it("a second copy of a reply they read, come after new messages, doesn't mark those read", () => {
+    const answer = { type: "reply", id: "a1", at: 2, file: "f", seq: 1, is_final: true, text: "Green." } as ChatEvent;
+    const read = { r: seenAll([sent("a1", 1, "Status?", lena), answer, sent("c1", 3, "In the channel", lena)]) };
+    const left = [sent("a1", 1, "Status?", lena), answer, sent("g1", 4, "@Ana look", lena), { ...answer }];
+    const found = inboxOf([{ ...project("r"), joined: { viewer: me, handles: ["ana"] } }], new Map([["r", left]]), HOST, [], read);
+    expect(found.mentions.map((i) => i.key)).toEqual(["g1"]);
   });
 
   it("leaves out what was cancelled, and lists a question still waiting on them as the reply it is", () => {
