@@ -27,8 +27,8 @@ ACTIVITY = cleanup.activity
 ANSWERS = {
     "artifact contains tracked files", "a tracked file isn't on disk", "checkout does not match a merged PR", "the merged PR's base branch is unknown",
     "its history is cut short", "this checkout doesn't have the merged PR's base branch",
-    "its commits cite a task no tracker here has", "its commits cite no task", "a waiting ticket names it",
-    "an agent's folder is in it", "its path can't be matched to processes", "artifact root is not a real directory",
+    "its commits cite a task no tracker here has", "its commits cite no task", "a waiting ticket or scheduled command names it",
+    "an agent or scheduled command works in it", "its path can't be matched to processes", "artifact root is not a real directory",
     "a checkout is inside it", "indirect artifact path", "artifact parent changed", "artifact changed since inspection",
     "another disk is mounted inside it", "artifact replaced during claim", "worktree became active; artifact restored", "ownership or live activity changed",
 }
@@ -972,7 +972,7 @@ class ProjectTest(unittest.TestCase):
         path = self.worktree("finished-one", "app-a1b")
         for text in (f"Look at {path}", "Go on in finished-one", "More on APP-A1B please"):
             self.waiting = [{"status": "queued", "text": text}]
-            self.assertEqual(self.reasons()["finished-one"], "a waiting ticket names it")
+            self.assertEqual(self.reasons()["finished-one"], "a waiting ticket or scheduled command names it")
             self.waiting[0]["status"] = "completed"
             self.assertEqual(self.reasons()["finished-one"], "would-remove")
         self.waiting = [{"status": "queued"}]
@@ -980,7 +980,7 @@ class ProjectTest(unittest.TestCase):
             self.look()
         self.waiting = []
         self.agents.append({"agent": {"name": "b", "cwd": str(path / "src-tauri")}})
-        self.assertEqual(self.reasons()["finished-one"], "an agent's folder is in it")
+        self.assertEqual(self.reasons()["finished-one"], "an agent or scheduled command works in it")
         for cwd in ({}, {"cwd": None}, {"cwd": "relative"}):
             self.agents[-1] = {"agent": {"name": "b", **cwd}}
             with self.assertRaisesRegex(ValueError, "folder is unavailable"):
@@ -1115,7 +1115,7 @@ class ProjectTest(unittest.TestCase):
         link.unlink()
         linked.unlink()
         linked.symlink_to(path / "src-tauri")
-        self.assertEqual(self.reasons()["done"], "an agent's folder is in it")
+        self.assertEqual(self.reasons()["done"], "an agent or scheduled command works in it")
 
     def test_another_repos_trouble_does_not_end_a_removal(self):
         path = self.worktree("done", "app-a1b")
@@ -1182,11 +1182,11 @@ class ProjectTest(unittest.TestCase):
             for words in (name, *written):
                 self.waiting = [{"status": "queued", "text": f"cd /x/{words} && cargo test"}]
                 with self.subTest(words=ascii(words)):
-                    self.assertEqual(self.reasons()[moved.name], "a waiting ticket names it" if name.isascii() else "a waiting ticket may name it")
+                    self.assertEqual(self.reasons()[moved.name], "a waiting ticket or scheduled command names it" if name.isascii() else "a waiting ticket or scheduled command may name it")
         # Its task, as Yoke writes one for a person.
         for words in ("Reopen task-a1b.", "see bug-A1B"):
             self.waiting = [{"status": "queued", "text": words}]
-            self.assertEqual(self.reasons()["my feature"], "a waiting ticket names it")
+            self.assertEqual(self.reasons()["my feature"], "a waiting ticket or scheduled command names it")
         self.waiting = [{"status": "queued", "text": "cd /x/my-features && cargo test"}]
         self.assertEqual(self.reasons()["my feature"], "would-remove")
 
@@ -1550,7 +1550,7 @@ class ProjectTest(unittest.TestCase):
         self.open_paths = [str(path) + "-2/src"]
         self.assertEqual(self.reasons()["done"], "would-remove")
         self.agents.append({"agent": {"name": "b", "cwd": str(path).replace("/wt/done", "/wt/DONE")}})
-        self.assertEqual(self.reasons()["done"], "an agent's folder is in it")
+        self.assertEqual(self.reasons()["done"], "an agent or scheduled command works in it")
 
     def test_a_removal_sees_a_process_that_came_under_another_spelling(self):
         path = self.worktree("done", "app-a1b")
@@ -1578,15 +1578,27 @@ class ProjectTest(unittest.TestCase):
         path = self.worktree("done", "app-a1b")
         self.assertEqual(self.reasons()["done"], "would-remove")
         idle = {"agents": [], "tickets": []}
-        for said, reason in (({**idle, "agents": [{"agent": {"name": "b", "cwd": str(path)}}]}, "an agent's folder is in it"),
-                             ({**idle, "tickets": [{"status": "queued", "text": f"build in {path}"}]}, "a waiting ticket names it"),
+        for said, reason in (({**idle, "agents": [{"agent": {"name": "b", "cwd": str(path)}}]}, "an agent or scheduled command works in it"),
+                             ({**idle, "tickets": [{"status": "queued", "text": f"build in {path}"}]}, "a waiting ticket or scheduled command names it"),
                              (idle, "would-remove")):
             self.others = {"k1": (self.home, True, said)}
             self.assertEqual(self.reasons()["done"], reason)
+        # A command it runs on a timer counts between its runs too. A timer that sends a ticket has none.
+        timer = {"name": "digest", "command": {"run": "npm run digest", "cwd": str(self.home)}}
+        for schedule, reason in (({**timer, "command": {"run": "npm test", "cwd": str(path)}}, "an agent or scheduled command works in it"),
+                                 ({**timer, "command": {"run": f"cd {path} && npm test", "cwd": str(self.home)}}, "a waiting ticket or scheduled command names it"),
+                                 ({**timer, "name": "build done"}, "a waiting ticket or scheduled command names it"),
+                                 (timer, "would-remove"), ({"name": "nudge", "command": None}, "would-remove")):
+            self.others = {"k1": (self.home, True, {**idle, "schedules": [schedule]})}
+            self.assertEqual(self.reasons()["done"], reason, schedule)
+        for broken in ("x", ["x"], [{"command": None}], [{**timer, "command": {"run": "x"}}], [{**timer, "command": {"cwd": "/x"}}], [{**timer, "command": {"run": "x", "cwd": "x"}}]):
+            self.others = {"k1": (self.home, True, {**idle, "schedules": broken})}
+            report = self.look()
+            self.assertEqual((report["items"], len(report["failed"])), ([], 1), broken)
         # One that comes after the look counts at the removal.
         self.others = {"k1": (self.home, True, {**idle, "agents": [{"agent": {"name": "b", "cwd": str(path)}}]})}
         report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
-        self.assertEqual(self.reasons(report)["done"], "an agent's folder is in it")
+        self.assertEqual(self.reasons(report)["done"], "an agent or scheduled command works in it")
         # One that isn't open can't be asked: only the checkout its folder is in waits.
         self.others = {"k1": (self.home / "elsewhere", False, None)}
         self.assertEqual(self.reasons()["done"], "would-remove")
@@ -1599,6 +1611,12 @@ class ProjectTest(unittest.TestCase):
             with patch.object(cleanup, "run", side_effect=lambda args, cwd: said if args == ["kitchen", "ls"] else self.fake_run(args, cwd)):
                 report = self.look()
             self.assertEqual((report["items"], len(report["failed"])), ([], 1), said)
+
+    def test_a_ticket_that_names_it_in_code_or_a_link_counts(self):
+        path = self.worktree("d&ne", "app-a1b")
+        for text, reason in ((r"see\nd&ne now", "names"), (r"see\\td&ne", "names"), ("wt%2Fd%2526ne", "names"), ("x/d&amp;ne", "names"), ("x%2Fd%26amp%3Bne", "names"), ("see and one", "")):
+            self.waiting = [{"status": "queued", "text": text}]
+            self.assertEqual(self.reasons()[path.name], "a waiting ticket or scheduled command names it" if reason else "would-remove", text)
 
     def test_a_checkout_that_holds_a_project_kept_elsewhere_or_unknown_is_left_alone(self):
         path = self.worktree("done", "app-a1b")
@@ -1663,7 +1681,7 @@ class ProjectTest(unittest.TestCase):
                 self.assertEqual(self.reasons()["done"], "another worktree uses it")
                 link.unlink()
                 self.agents.append({"agent": {"name": "b", "cwd": name + "/src-tauri"}})
-                self.assertEqual(self.reasons()["done"], "an agent's folder is in it")
+                self.assertEqual(self.reasons()["done"], "an agent or scheduled command works in it")
                 self.agents.pop()
         # lsof writes the short name, so a process in a worktree git has under the long one can't be seen.
         moved = f"{self.folder}/wt/moved"
@@ -1781,7 +1799,7 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.reasons(cleanup.project(self.folder, swarms=["", "blue"]))["done"], "would-remove")
         said = {"agents": {"agents": [{"agent": {"name": "b", "cwd": str(path)}}], "tickets": []},
                 "waiting": {"agents": [], "tickets": [{"status": "queued", "text": "carry on with app-a1b"}]}}
-        for what, reason in (("agents", "an agent's folder is in it"), ("waiting", "a waiting ticket names it")):
+        for what, reason in (("agents", "an agent or scheduled command works in it"), ("waiting", "a waiting ticket or scheduled command names it")):
             def second(args, cwd):
                 if args[0] == "kitchen" and "blue" in args and "--full" in args:
                     return json.dumps(said[what])

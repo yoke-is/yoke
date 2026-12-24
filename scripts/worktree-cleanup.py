@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import fcntl
 import functools
+import html
 import io
 import json
 import os
@@ -304,8 +305,19 @@ def plain(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
+def words(text):
+    """`text` in plain words, as it stands and with what a link, a web page or a quoted string escapes in
+    it undone, however often it was."""
+    forms = [text]
+    for form in forms:
+        undone = (unquote(form), html.unescape(form), re.sub(r"\\[abfnrtv]", " ", form))
+        forms += [one for one in dict.fromkeys(undone) if one not in forms]
+    return " ".join(map(plain, forms))
+
+
 def swarm(folder, swarms):
-    """The folders the agents of these swarms run in, and the words of the tickets that aren't over."""
+    """The folders the agents and scheduled commands of these swarms run in, and the words of those
+    commands and of the tickets that aren't over."""
     each = [one_swarm(folder, which) for which in swarms]
     return [path for folders, _ in each for path in folders], [text for _, waiting in each for text in waiting]
 
@@ -329,7 +341,21 @@ def one_swarm(folder, which):
         if ticket.get("status") not in ("completed", "interrupted"):
             if not isinstance(ticket.get("text"), str):
                 raise ValueError("a waiting ticket's words are unavailable")
-            waiting.append(" ".join(map(plain, (ticket["text"], unquote(ticket["text"])))))
+            waiting.append(words(ticket["text"]))
+    # A command on a timer has no ticket between its runs. A kitchen without timers lists none.
+    schedules = said.get("schedules", [])
+    if not isinstance(schedules, list) or any(not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in schedules):
+        raise ValueError("the swarm's schedules are unreadable")
+    for row in schedules:
+        waiting.append(words(row["name"]))
+        command = row.get("command")
+        if command is None:
+            continue
+        run_in, line = (command.get("cwd"), command.get("run")) if isinstance(command, dict) else (None, None)
+        if not isinstance(line, str) or not isinstance(run_in, str) or not run_in.startswith("/"):
+            raise ValueError("a scheduled command is unreadable")
+        folders.append(run_in)
+        waiting.append(words(line))
     return folders, waiting
 
 
@@ -435,11 +461,11 @@ class ProjectReader(Reader):
         # Whatever stands before it, what follows the prefix is enough.
         names = {Path(path).name, *(key.rpartition("-")[2] for key in cited), *([tree["branch"]] if tree["branch"] else [])}
         if snapshot["waiting"] and not all(map(str.isascii, names)):
-            raise Kept("a waiting ticket may name it")  # it can be written in more ways than one
+            raise Kept("a waiting ticket or scheduled command may name it")  # it can be written in more ways than one
         if any(re.search(r"(?<![a-z0-9])" + plain(name) + r"(?![a-z0-9])", words) for name in names for words in snapshot["waiting"]):
-            raise Kept("a waiting ticket names it")
+            raise Kept("a waiting ticket or scheduled command names it")
         if any(under(folder, path) for folder in snapshot["agents"]):
-            raise Kept("an agent's folder is in it")
+            raise Kept("an agent or scheduled command works in it")
         return sorted(cited)
 
 

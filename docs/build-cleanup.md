@@ -51,11 +51,11 @@ only when all of this holds:
   goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
   isn't recognised);
 - it has no uncommitted or untracked files and isn't locked;
-- no process of yours works in it or has a file in it open, no swarm open on that Mac lists an agent with
-  its folder in it, and none of their waiting tickets names it, its branch or its tasks (when its name or its
-  branch's has an accent or another letter beyond a-z in it, no ticket is waiting at all: such a name can be
-  written in many ways);
-- no build folder in another worktree, of any repo that agents on that Mac work in, nor a link right inside
+- no process of yours works in it or has a file in it open, no swarm open on that Mac has an agent or a
+  scheduled command with its folder in it, and none of their waiting tickets or schedules names it, its branch
+  or its tasks (when its name or its branch's has an accent or another letter beyond a-z in it, they have no
+  waiting ticket or schedule at all: such a name can be written in many ways);
+- no build folder in another worktree, of any repo that the agents of a swarm open on that Mac work in, nor a link right inside
   its `node_modules`, as `npm link` leaves, leads to it, into it or to a folder around it, and no checkout or
   mounted disk is inside it;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
@@ -74,6 +74,8 @@ folders. Source files, branches and the worktrees themselves stay.
 - An agent that starts in a worktree in the instant after the last check can find its build output
   gone; the next build makes it again.
 - A task whose tracker isn't in the project's folder or beside it isn't recognised.
+- A schedule that sends a ticket shows its name, not its words, until the ticket is sent. Until then only
+  its name can keep a worktree.
 - A suspended swarm doesn't say where its agents work. Only the checkout its own folder is in waits; if one
   of its agents used a worktree of another checkout, that one's build output can go while it is suspended,
   and the next build makes it again.
