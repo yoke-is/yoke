@@ -8,8 +8,8 @@ import { quotedContext } from "./chatReply";
 import { knownMentions, sentWords, showInChat, time } from "./chatView";
 
 /** The host's messages on their way to an agent, placed as the thread's own copy will be, so
- *  nothing moves when it takes over. */
-export function sendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
+ *  nothing moves when it takes over. `plain`: whether what one answers shows without its quote. */
+export function sendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true, plain: (context: string | undefined) => boolean = () => false): HTMLElement[] {
   const channel = currentChannel(p.id);
   return stillSending(p).filter((m) => m.channel === channel && here(m.context)).flatMap((m) => {
     const files = sentAttachments(m.text);
@@ -18,7 +18,7 @@ export function sendingTurns(p: Project, here: (context: string | undefined) => 
         "div",
         { class: "msg me pending" },
         h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(m.at))),
-        m.context
+        m.context && !plain(m.context)
           ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
           : null,
         h(

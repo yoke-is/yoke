@@ -19,6 +19,8 @@ export const openIn = (app: DesktopApp, text: string | Promise<string> | null) =
 export interface MessageMenuReference {
   key: string;
   show: (key: string) => void;
+  /** The message this one answers, as it is when the menu first opens. */
+  answers?: () => string | null;
 }
 
 /** Delete in the menu: offered each time it opens while `allowed` says so. */
@@ -44,6 +46,13 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     copyId.setAttribute("role", "menuitem");
     return h("div", { class: "message-menu-id", role: "none" }, idPill, copyId);
   };
+  const answersRow = (ref: MessageMenuReference) => {
+    const to = ref.answers?.();
+    if (!to) return null;
+    const pill = messagePill(to, (key) => { close(); ref.show(key); });
+    pill.setAttribute("role", "menuitem");
+    return h("div", { class: "message-menu-answers", role: "none" }, "In reply to ", pill);
+  };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
@@ -68,7 +77,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     // Once an agent has replied, deleting is no longer offered.
     const del = items.querySelector<HTMLButtonElement>("button.delete-message");
     if (del && remove) del.hidden = !remove.allowed();
-    if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
+    if (reference && !items.querySelector(".message-menu-id")) items.prepend(...[idRow(reference), answersRow(reference)].filter((row) => row !== null));
   });
   const close = () => (menu.open = false);
   menu.addEventListener("keydown", (e) => {

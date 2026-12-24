@@ -692,14 +692,14 @@ describe("an agent citing its earlier message", () => {
 });
 
 describe("reply controls", () => {
-  it("offers Copy and More, with Reply first in More, on asks and answers, and quotes nothing that is in the same thread", async () => {
+  it("offers Copy and More, with Reply first in More, on asks and answers, and quotes nothing that is right above", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");
     const { encodeReply } = await import("../replyLogic");
     app.state.projects = [p];
-    const ref = { id: "source", source: "message|source", from: "Host", text: "Original words" };
+    const ref = { id: "source", source: "reply|source|answer.md", from: "AD", text: "Answer words" };
     chat.threads.set("p", [
-      { type: "sent", id: "source", at: 1, text: ref.text, to: "p", label: "AD" },
+      { type: "sent", id: "source", at: 1, text: "Original words", to: "p", label: "AD" },
       { type: "reply", id: "source", at: 2, file: "answer.md", seq: null, is_final: true, text: "Answer words" },
       { type: "sent", id: "response", at: 3, text: "My response", context: encodeReply(ref), to: "p", label: "AD" },
     ]);

@@ -4,8 +4,9 @@
 /* The quoted words carry the amber bar every quote does (DESIGN.md, No left-edge accent bars). */
 .reply-quote-text { padding-left: 10px; border-left: 3px solid var(--amber); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: 5px; line-height: 1.4; }
 .reply-cancel { margin-left: auto; }
-.message-menu-id { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--rule); }
-.message-menu-id .msg-pill { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.message-menu-id, .message-menu-answers { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--rule); }
+.message-menu-id .msg-pill, .message-menu-answers .msg-pill { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.message-menu-answers { white-space: nowrap; font-size: 11px; color: var(--ink-2); }
 .msg .message-menu-id .copy { opacity: 1; }
 
 .reply-quote .msg-pill { display: inline-flex; align-items: center; gap: 4px; color: var(--ink); }

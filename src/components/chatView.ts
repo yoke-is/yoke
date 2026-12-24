@@ -60,10 +60,10 @@ import { waitingRoom } from "./waitingRoom";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { answersAbove, answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadRows, threadsIn, threadText, threadTime, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
 import { decodeReply, type ReplyReference } from "../replyLogic";
-import { sourceAt } from "../replySources";
+import { sourceAnchor, sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction } from "../imageFeedbackLogic";
@@ -549,7 +549,7 @@ function windowed(p: Project, groups: TurnGroup[], start: number, end: number, w
  *  What is in the threads is drawn too, since a new answer is read aloud from it. */
 function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
   const rows: { at: number; node: Node }[] = [];
-  drawing = { project: p.id, threads };
+  drawing = { project: p.id, threads, groups, rows: new Map() };
   const { draw, done } = keeper(p, p.id, known);
   for (const top of groups) {
     const replies = threads.under.get(top[0].id) ?? [];
@@ -653,7 +653,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
   const { groups, threads } = channelThreads(p);
   const first = groups.find(([t]) => t.id === root);
   if (!first) return null;
-  drawing = { project: p.id, threads };
+  drawing = { project: p.id, threads, groups, rows: new Map() };
   const { draw, done } = keeper(p, `${p.id}|thread`, knownMentions(p, "host"));
   const replies = threads.under.get(root) ?? [];
   const top: Node[] = [];
@@ -673,10 +673,11 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
   done();
   const mine = (context: string | undefined) => threads.goesTo(context) === root;
   const viewer = viewerIn(p.id);
+  const plain = (context: string | undefined) => !!answeredAbove(p, root, context, viewer);
   return {
     top: replies.length ? [...top, ...notes] : top,
     replies: rows.sort((a, b) => a.at - b.at).map((r) => r.node),
-    notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine)],
+    notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine, plain), ...sendingTurns(p, mine, plain)],
     sum: summarize(first, replies, (t) => isMine(t, viewer)),
   };
 }
@@ -721,15 +722,24 @@ export function threadSecretLink(p: Project, root: string): HTMLButtonElement | 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */
 export const keepTurns = { on: true };
 
-/** Whether what `t` quotes is in the thread it is drawn in, so the quote says nothing new. One of a
- *  single image still says which. */
-function quotesItsThread(p: Project, t: Turn): boolean {
-  const ref = decodeReply(t.context);
-  return !!ref && ref.image === undefined && drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id);
+/** The message `context` quotes, when it is right above in the thread under `root`, so the quote says
+ *  nothing new. A quote of a single image still says which. `reply`: whose context it is, once sent. */
+function answeredAbove(p: Project, root: string, context: string | undefined, by: Turn["author"], reply?: Turn): ReplyReference | null {
+  const ref = decodeReply(context);
+  if (!ref || ref.image !== undefined || drawing?.project !== p.id || reply?.id === root) return null;
+  const key = sourceAnchor(chat.threads.get(p.id) ?? [], ref);
+  if (!key) return null;
+  let rows = drawing.rows.get(root);
+  if (!rows) {
+    const top = drawing.groups.find(([t]) => t.id === root);
+    rows = top ? threadRows([top, ...(drawing.threads.under.get(root) ?? [])]) : [];
+    drawing.rows.set(root, rows);
+  }
+  return answersAbove(rows, key, by, reply) ? ref : null;
 }
 
-/** The threads of the messages being drawn. */
-let drawing: { project: string; threads: Threads } | null = null;
+/** The messages being drawn and their threads; `rows` lists each thread once a reply in it is drawn. */
+let drawing: { project: string; threads: Threads; groups: readonly TurnGroup[]; rows: Map<string, ReturnType<typeof threadRows>> } | null = null;
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
@@ -1411,9 +1421,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       const ids = new Set(group.map((x) => x.id));
       return threadTurns(p.id).filter((x) => ids.has(x.id));
     };
+    const above = t.context && drawing ? answeredAbove(p, drawing.threads.top(t.id), t.context, t.author, t) : null;
     const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepMessageAction(p.id, t.id, sentText, "Message"),
+      answers: above,
       remove: mine ? {
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
         run: () => void deleteMessage(p, sends()),
@@ -1423,7 +1435,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
       mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
-      t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
+      t.context && !above ? quotedContext(t.context, replies) : null,
       h(
         "div",
         { class: "bubble" },

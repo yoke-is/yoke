@@ -75,6 +75,68 @@ describe("the thread panel", () => {
     expect([...document.querySelectorAll<HTMLElement>(".thread [data-msg]")].map((m) => m.dataset.msg)).toEqual(["a", "z"]);
   });
 
+  describe("the quote in a reply", () => {
+    const sam = { author: { role: "guest", id: "m1", name: "Sam" } };
+    const quoting = (id: string, source: string, text: string, more: object = {}) => ({ context: encodeReply({ id, source, from: "AD", text, ...more }) });
+    const thread = [
+      sent("a", 1, "Which logo?"), answer("a", 2, "The blue one."),
+      sent("b", 3, "Agreed", { ...sam, ...quoting("a", "reply|a|a.md", "The blue one.") }),
+      sent("c", 4, "Why not green?", quoting("a", "reply|a|a.md", "The blue one.")),
+    ];
+    const at = (key: string) => document.querySelector<HTMLElement>(`.thread-panel [data-msg="${key}"]`)!;
+    const quoteIn = (key: string) => at(key).querySelector(".reply-quote")?.textContent ?? null;
+    const menuOf = (key: string) => {
+      const menu = at(key).querySelector<HTMLDetailsElement>(".msg-menu")!;
+      menu.open = true;
+      menu.dispatchEvent(new Event("toggle"));
+      return menu;
+    };
+
+    it("is left out when it answers what is right above, and shown when something came between", async () => {
+      const t = await start();
+      t.chat.threads.set("p", thread as never);
+      await t.to("a");
+      expect(quoteIn("b")).toBeNull();
+      expect(quoteIn("c")).toContain("The blue one.");
+    });
+
+    it("leaves a link to what it answers in the message's menu", async () => {
+      const t = await start();
+      t.chat.threads.set("p", thread as never);
+      await t.to("a");
+      const row = menuOf("b").querySelector(".message-menu-answers")!;
+      expect(row.textContent).toBe("In reply to msg-a");
+      row.querySelector<HTMLButtonElement>(".msg-pill")!.click();
+      t.draw();
+      await flush();
+      expect(at("a#0").classList.contains("shown")).toBe(true);
+      expect(menuOf("c").querySelector(".message-menu-answers"), "the quote has the link").toBeNull();
+      expect(menuOf("a").querySelector(".message-menu-answers"), "answers nothing").toBeNull();
+    });
+
+    it("still says which image a reply is about", async () => {
+      const t = await start();
+      t.chat.threads.set("p", [...events.slice(0, 2), sent("b", 3, "Bigger", quoting("a", "reply|a|a.md", "[Image 1: Logo]", { image: 1 }))] as never);
+      await t.to("a");
+      expect(at("b").querySelector(".reply-quote-media img")).not.toBeNull();
+    });
+
+    it("is left out while the reply is still being sent, too", async () => {
+      const t = await start();
+      t.chat.threads.set("p", thread.slice(0, 2) as never);
+      await t.to("a");
+      const sending = (context: string) => {
+        t.chat.sending.set("p", [{ id: "x", at: 5, text: "Ship it", context, channel: "general" }] as never);
+        t.draw();
+        const row = document.querySelector(".thread-panel .msg.pending")!;
+        expect(row.querySelector(".bubble")!.textContent).toBe("Ship it");
+        return row.querySelector(".reply-quote")?.textContent ?? null;
+      };
+      expect(sending(quoting("a", "reply|a|a.md", "The blue one.").context)).toBeNull();
+      expect(sending(quoting("a", "message|a", "Which logo?").context)).toContain("Which logo?");
+    });
+  });
+
   describe("its secret link", () => {
     const link = () => document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']");
     const quoting = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "Owner", text: "x" }) });
@@ -423,6 +485,7 @@ describe("the thread panel", () => {
       bar.click();
       await flush();
       expect(document.querySelector(".thread-panel .msg.pending")!.textContent).toContain("Hi");
+      expect(document.querySelector(".thread-panel .msg.pending .reply-quote"), "it answers what is right above").toBeNull();
     } finally {
       Object.assign(app.state, { role: "host", joined: undefined });
     }
