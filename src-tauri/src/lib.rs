@@ -112,6 +112,7 @@ pub mod replacements;
 pub mod reply_review;
 pub mod report;
 pub mod request_cap;
+mod retire_finished;
 pub mod risk;
 pub mod room;
 pub mod rooms;
@@ -147,10 +148,12 @@ mod storage;
 pub mod store;
 mod streams;
 pub mod support_api;
+pub mod support_dm;
 pub mod task_changes;
 mod task_informed;
 pub mod team;
 pub mod terminal;
+mod tracker_upkeep;
 mod transcripts;
 pub mod unblock_replacement;
 pub mod unblocker;
@@ -330,6 +333,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_press",
     "agent_prompts",
     "agent_retire",
+    "agent_retire_finished",
     "agent_type",
     "arci_list_set",
     "arci_lists",
@@ -513,6 +517,9 @@ const GUEST_SAFE: &[&str] = &[
     // Kept and attached sketches: this Mac's own copies, in its app folder, as a draft is.
     "sketch_history",
     "sketch_history_keep",
+    "sketch_history_remove",
+    "sketch_history_removed",
+    "sketch_history_restore",
     "sketch_history_scene",
     // A person's own blogs and their keys are on this Mac, whatever their role in a project.
     "blog_connect",
@@ -528,6 +535,11 @@ const GUEST_SAFE: &[&str] = &[
     "dm_resend",
     "dm_send",
     "dm_unforget",
+    // Messages with Yoke's customer success group: the person's own account, in no project.
+    "support_dm_block",
+    "support_dm_list",
+    "support_dm_send",
+    "support_dm_team",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "accountable_set",
     "jobs_list",
@@ -1214,6 +1226,62 @@ async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
     on_auth(move || {
         let token = auth::token_of(&expected_user)?;
         yoke_account::projects(&relay::base(), &token).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// `expected_user`'s messages with Yoke's customer success group after message `after`, or
+/// null once someone else is signed in: the token is checked to be theirs as it is read, so a
+/// switch to another account and back during a read never shows one account's to the other.
+#[tauri::command]
+async fn support_dm_list(expected_user: String, after: u64) -> R<serde_json::Value> {
+    on_auth(move || support_dm::list_as(support_dm::SITE, auth::token_of(&expected_user), after))
+        .await
+}
+
+/// Who is in Yoke's customer success group, by handle and name.
+#[tauri::command]
+async fn support_dm_team(expected_user: String) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        support_dm::team(support_dm::SITE, &token).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// As `expected_user`, refused once someone else is signed in: write to a member of the group
+/// (`to`, a handle), or answer in conversation `conversation`.
+#[tauri::command]
+async fn support_dm_send(
+    expected_user: String,
+    to: Option<String>,
+    conversation: Option<u64>,
+    message: String,
+) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        match (conversation, to) {
+            (Some(id), _) => support_dm::reply(support_dm::SITE, &token, id, &message),
+            (None, Some(to)) => support_dm::write(support_dm::SITE, &token, &to, &message),
+            (None, None) => Err("Pick who to write to.".into()),
+        }
+        .map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// As `expected_user`, the member in `conversation`, stop or allow again the other person's
+/// messages; refused once someone else is signed in.
+#[tauri::command]
+async fn support_dm_block(
+    expected_user: String,
+    conversation: u64,
+    on: bool,
+) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        support_dm::block(support_dm::SITE, &token, conversation, on)
+            .map_err(auth::AuthError::Account)
     })
     .await
 }
@@ -3432,22 +3500,47 @@ async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     .await
 }
 
+/// Runs `change` on a channel of project `id` with the project's server, when it moved to one, and
+/// the host's name. The window reads the channels again when a change that failed left them changed.
+async fn change_channel<T: Send + 'static>(
+    app: tauri::AppHandle,
+    b: &State<'_, Bridge>,
+    id: String,
+    change: impl FnOnce(
+            &std::path::Path,
+            &str,
+            Option<&dyn project_tasks::Server>,
+            &str,
+        ) -> bridge::Result<T>
+        + Send
+        + 'static,
+) -> R<T> {
+    blocking(b, move |b| {
+        use tauri::Emitter;
+        let dir = b.store().dir();
+        let server = project_channels::server_of(dir, &b.store().get_project(&id)?)?;
+        let author = b.host_author().name;
+        let changed = |project: &str| drop(app.emit("channels-changed", project));
+        Ok(project_channels::telling(dir, &id, &changed, || {
+            change(dir, &id, server.as_deref(), &author)
+        })?)
+    })
+    .await
+}
+
 /// Add a channel named `name` to project `id`, holding `agents` by name (every agent when
 /// absent). Logged; `channel_remove` is its undo.
 #[tauri::command]
 async fn channel_add(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     name: String,
     agents: Option<Vec<String>>,
     people: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
-    blocking(&b, move |b| {
-        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
-        let server = server.as_deref();
-        let author = b.host_author().name;
-        let (channel, view) =
-            project_channels::add(b.store().dir(), &id, server, &name, agents, people, &author)?;
+    change_channel(app, &b, id, move |dir, id, server, by| {
+        let (channel, view) = project_channels::add(dir, id, server, &name, agents, people, by)?;
         Ok(serde_json::json!({ "channel": channel, "view": view }))
     })
     .await
@@ -3457,17 +3550,14 @@ async fn channel_add(
 /// when absent). Logged; its Undo is this again with the `before` it answers.
 #[tauri::command]
 async fn channel_people(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     channel: String,
     people: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
-    blocking(&b, move |b| {
-        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
-        let server = server.as_deref();
-        let author = b.host_author().name;
-        let (view, before) =
-            project_channels::set_people(b.store().dir(), &id, server, &channel, people, &author)?;
+    change_channel(app, &b, id, move |dir, id, server, by| {
+        let (view, before) = project_channels::set_people(dir, id, server, &channel, people, by)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -3477,17 +3567,14 @@ async fn channel_people(
 /// its Undo is this again with the `before` it answers.
 #[tauri::command]
 async fn channel_agents(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     channel: String,
     agents: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
-    blocking(&b, move |b| {
-        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
-        let server = server.as_deref();
-        let author = b.host_author().name;
-        let (view, before) =
-            project_channels::set_agents(b.store().dir(), &id, server, &channel, agents, &author)?;
+    change_channel(app, &b, id, move |dir, id, server, by| {
+        let (view, before) = project_channels::set_agents(dir, id, server, &channel, agents, by)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -3495,17 +3582,14 @@ async fn channel_agents(
 
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
 #[tauri::command]
-async fn channel_remove(b: State<'_, Bridge>, id: String, channel: String) -> R<channels::View> {
-    blocking(&b, move |b| {
-        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
-        let server = server.as_deref();
-        Ok(project_channels::remove(
-            b.store().dir(),
-            &id,
-            server,
-            &channel,
-            &b.host_author().name,
-        )?)
+async fn channel_remove(
+    app: tauri::AppHandle,
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+) -> R<channels::View> {
+    change_channel(app, &b, id, move |dir, id, server, by| {
+        project_channels::remove(dir, id, server, &channel, by)
     })
     .await
 }
@@ -7482,7 +7566,7 @@ async fn stream_set_visibility(
             return Err("Only the project's host can manage its live streams.".into());
         }
         let api = stream_api(&streams, &id, &stream)?;
-        streams.set_visibility(&id, &stream, visibility, &api, stop.is_stopped())
+        streams.set_visibility(&id, &stream, visibility, &api, &|| stop.is_stopped())
     })
     .await
 }
@@ -8052,20 +8136,50 @@ async fn agent_type(
 async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
     blocking(&b, move |b| {
         agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?;
-        // The cook is gone either way: a failed owner write mustn't say it isn't.
-        if let Err(e) = owners::retired(b.store(), &id, &cook) {
-            eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
-        }
-        if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
-            eprintln!("yoke: couldn't forget {cook}'s account: {e}");
-        }
-        // Its autonomy goes with it: a later agent of its name follows Settings.
-        if let Err(e) = agent_autonomy::forget(b.store().dir(), &id, &cook) {
-            eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
-        }
+        forget_retired(b, &id, &cook);
         Ok(())
     })
     .await
+}
+
+/// Auto-retire's look at an agent whose idle time is up (`retire_finished`).
+#[tauri::command]
+async fn agent_retire_finished(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    cook: String,
+    idle: u64,
+) -> R<retire_finished::Look> {
+    let t = Arc::clone(&t);
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let stopped = || stop.is_stopped();
+        let prs = &pull_requests::open_in;
+        let look = retire_finished::look(b, &t, &project, &cook, idle, &stopped, prs)?;
+        if look == retire_finished::Look::Retired {
+            forget_retired(b, &id, &cook);
+        }
+        Ok(look)
+    })
+    .await
+}
+
+/// Drops what Yoke kept for `cook`, which has just left the swarm.
+fn forget_retired(b: &KitchenBridge, id: &str, cook: &str) {
+    // The cook is gone either way: a failed owner write mustn't say it isn't.
+    if let Err(e) = owners::retired(b.store(), id, cook) {
+        eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
+    }
+    if let Err(e) = hired_on::retired(b.store(), id, cook) {
+        eprintln!("yoke: couldn't forget {cook}'s account: {e}");
+    }
+    // Its autonomy goes with it: a later agent of its name follows Settings.
+    if let Err(e) = agent_autonomy::forget(b.store().dir(), id, cook) {
+        eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
+    }
 }
 
 /// The red banner's button: move every agent paused on a usage limit to another signed-in
@@ -9184,6 +9298,63 @@ async fn sketch_history_keep(
     .await
 }
 
+/// Take entry `entry` out of project `id`'s sketch history. Undo within a day is
+/// `sketch_history_restore`.
+#[tauri::command]
+async fn sketch_history_remove(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    entry: String,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let project = sketch_project(b.store(), &g, &id)?;
+        let by = b.host_author().name;
+        sketch_history::remove(b.store().dir(), &project, &entry, &by, chat::now_ms())?;
+        Ok(())
+    })
+    .await
+}
+
+/// Undo a removal from project `id`'s sketch history.
+#[tauri::command]
+async fn sketch_history_restore(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    entry: String,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let project = sketch_project(b.store(), &g, &id)?;
+        let by = b.host_author().name;
+        sketch_history::restore(b.store().dir(), &project, &entry, &by, chat::now_ms())?;
+        Ok(())
+    })
+    .await
+}
+
+/// The sketches removed from project `id`'s history that Undo can still bring back, last removed
+/// first.
+#[tauri::command]
+async fn sketch_history_removed(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Vec<sketch_history::Entry>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let project = sketch_project(b.store(), &g, &id)?;
+        Ok(sketch_history::removed(
+            b.store().dir(),
+            &project,
+            chat::now_ms(),
+        )?)
+    })
+    .await
+}
+
 /// The editable scene of entry `entry` in project `id`'s sketch history.
 #[tauri::command]
 async fn sketch_history_scene(
@@ -9536,6 +9707,21 @@ pub fn run() {
             }
         })
     };
+    // Keeps each hosted project's task store small enough for bd to open quickly.
+    let tracker_upkeep_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        let upkeep = tracker_upkeep::Upkeep::default();
+        presence::PresenceLoop::new(tracker_upkeep::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = upkeep.tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Task store upkeep: {e}"));
+            }
+        })
+    };
     // Posts and reads the chat of each moved project on its project server, and tells the window,
     // once there is one, when its channels change.
     let chat_window = Arc::new(std::sync::OnceLock::<tauri::AppHandle>::new());
@@ -9752,6 +9938,8 @@ pub fn run() {
             brief_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
+            stop.govern(Arc::clone(&tracker_upkeep_loop) as Arc<dyn stop::Halt>);
+            tracker_upkeep_loop.start();
             stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
             drop(chat_window.set(app.handle().clone()));
             project_chat_loop.start();
@@ -9773,6 +9961,11 @@ pub fn run() {
                     accounts::trust_folders(accounts_bridge.store(), &folders);
                 });
             }
+            let sketches = Arc::clone(app.state::<Bridge>().inner());
+            // one-shot: deletes the sketches removed over a day ago, whose Undo has ended
+            std::thread::spawn(move || {
+                sketch_history::drop_all_expired(sketches.store().dir(), chat::now_ms());
+            });
             stop.govern(Arc::clone(&item_share_refresh) as Arc<dyn stop::Halt>);
             item_share_refresh.start();
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
@@ -9853,6 +10046,10 @@ pub fn run() {
             dm_conversation,
             dm_read,
             dm_send,
+            support_dm_block,
+            support_dm_list,
+            support_dm_send,
+            support_dm_team,
             dm_resend,
             dm_forget,
             dm_unforget,
@@ -10133,6 +10330,7 @@ pub fn run() {
             agent_prompts,
             agent_answer,
             agent_retire,
+            agent_retire_finished,
             agent_hire,
             node_agent_start,
             node_macs,
@@ -10252,6 +10450,9 @@ pub fn run() {
             sketch_draft,
             sketch_history,
             sketch_history_keep,
+            sketch_history_remove,
+            sketch_history_removed,
+            sketch_history_restore,
             sketch_history_scene,
             page_preview_open,
             screenshot_open_settings,
@@ -12197,6 +12398,9 @@ mod tests {
                 "sketch_draft",
                 "sketch_history",
                 "sketch_history_keep",
+                "sketch_history_remove",
+                "sketch_history_removed",
+                "sketch_history_restore",
                 "sketch_history_scene",
             ] {
                 let args = tauri::ipc::InvokeBody::Json(json!({ "id": room, "entry": "e" }));

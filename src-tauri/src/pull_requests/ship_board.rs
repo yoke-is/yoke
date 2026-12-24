@@ -1,6 +1,8 @@
 //! A project's pull requests, the task ids each names, and how far each has got: open, merged, or
 //! in what the project last shipped (docs/superpowers/specs/2026-12-22-ship-board-design.md).
-use super::{api, clones_in, is_sha, own_repo, pick, plain_tag, Gh};
+use super::{
+    api, github_repos, inner_origins, is_sha, origin_repo, own_origin, pick, plain_tag, Gh,
+};
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::exec::{self, Spec};
 use serde::{Deserialize, Serialize};
@@ -229,8 +231,8 @@ fn printed(args: &[String]) -> Option<String> {
 /// GitHub repositories found in the folder.
 fn repos(bridge: &KitchenBridge, id: &str) -> Result<(Option<String>, Vec<String>), BridgeError> {
     let project = bridge.store().get_project(id)?;
-    let own = own_repo(bridge, &project)?.ok();
-    let inside = clones_in(bridge, &project)?;
+    let own = origin_repo(&own_origin(bridge, &project)?.stdout).ok();
+    let inside = github_repos(&inner_origins(bridge, &project)?);
     let repo = own.or_else(|| pick(None, &project.folder, &inside));
     let mut others: Vec<String> = Vec::new();
     for r in inside {
