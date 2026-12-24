@@ -62,6 +62,13 @@ export class NavHistory<K = undefined> {
     return true;
   }
 
+  /** What the restore waited for isn't there any more: the person is at `place`, as far as it got. */
+  settle(place: Place) {
+    if (!this.restoring) return;
+    this.restoring = null;
+    this.steps[this.at].place = place;
+  }
+
   /** The nearest place that way that `exists` still allows (not one of a removed project). */
   private next(by: 1 | -1, exists: Exists): number {
     const here = this.steps[this.at];

@@ -51,7 +51,7 @@ it("goes back from a message opened on the Board to the Board with that card sti
   go(() => { app.state.view = "chat"; board.task = null; });
   expect(goBack()).toBe(true);
   expect(app.state.view).toBe("board");
-  expect(landOn).toHaveBeenCalledWith("t1", false);
+  expect(landOn).toHaveBeenCalledWith("t1", false, null, expect.any(Function));
   // The Board lists its tasks and opens the card: the restore arrives.
   go(() => { board.task = "t1"; });
   expect(goBack()).toBe(true);

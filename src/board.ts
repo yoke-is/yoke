@@ -1189,7 +1189,7 @@ class Board {
     // A guest's first list can come before the host's snapshot: wait for one with tasks.
     if (id === null || !beads.length) return;
     landing = null;
-    if (!beads.some((b) => b.id === id)) return;
+    if (!beads.some((b) => b.id === id)) return landingMissed();
     if (this.room && landingInvite) this.landingCanvas = id;
     void this.open(id);
   }
@@ -3207,13 +3207,16 @@ let landingInvite = false;
 /** The canvas an invite link named (`c=`): opened if the host lists it, else the card's first. */
 let landingCanvasId: string | null = null;
 
+let landingMissed = () => {};
 let landings = 0;
 
-/** Gives back what calls it off, unless another card was asked for since. */
-export function landOn(bead: string, invite = true, canvas: string | null = null): () => void {
+/** `missed`: told when the board has no such card. Gives back what calls it off, unless another
+ *  card was asked for since. */
+export function landOn(bead: string, invite = true, canvas: string | null = null, missed = () => {}): () => void {
   landing = bead;
   landingInvite = invite;
   landingCanvasId = canvas;
+  landingMissed = missed;
   const mine = ++landings;
   return () => {
     if (mine === landings) landing = null;

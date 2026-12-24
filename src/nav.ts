@@ -85,6 +85,13 @@ function go(by: 1 | -1): boolean {
   return true;
 }
 
+/** The card gone back to isn't on the Board any more. */
+function cardGone() {
+  const place = here();
+  if (place) history.settle(place);
+  markButtons();
+}
+
 function restore(place: Place, chat: ReadingPlace | null) {
   if (place.mode !== "view") {
     // A full-window screen opens over the project it was opened from.
@@ -99,7 +106,7 @@ function restore(place: Place, chat: ReadingPlace | null) {
   if (place.view === "board") {
     // A board already on screen opens or closes the card now; a new one opens it when it lists its tasks.
     if (place.task && onBoard) openBead(place.task);
-    else if (place.task) dropCard = landOn(place.task, false);
+    else if (place.task) dropCard = landOn(place.task, false, null, cardGone);
     else if (onBoard) closeBoardTask();
     filterBoardLabel(place.label ?? null);
     if (state.view !== "board") setView("board");

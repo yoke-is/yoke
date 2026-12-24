@@ -262,6 +262,21 @@ async function run(engine) {
     assert.equal(await forward.isDisabled(), true);
     await back.click();
     await boardIs({ ...whole, task: TASK }, 'Back from Settings to the card');
+
+    // A card deleted since: the Board without it is the place, and the whole Board before it no other.
+    await app('setMode', { kind: 'inbox' });
+    await settle();
+    await app('setMode', { kind: 'view' });
+    await app('setView', 'board');
+    await openCard(TASK);
+    await page.evaluate(async () => (await import('/src/board.ts')).closeBoardTask());
+    await openCard('yoke-gone');
+    await app('setView', 'chat');
+    await settle();
+    await back.click();
+    await boardIs(whole, 'Back to a card that is gone');
+    await back.click();
+    await boardIs({ ...whole, task: TASK }, 'Back past the whole Board to the card before it');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

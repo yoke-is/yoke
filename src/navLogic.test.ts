@@ -72,6 +72,19 @@ describe("NavHistory", () => {
     expect(h.go(-1, () => true)).toEqual({ place: board("t1"), kept: "card at 100" });
   });
 
+  it("stays at the Board when the card it was going to is gone", () => {
+    const h = new NavHistory<string>();
+    for (const p of [chat("b"), board(), board("gone"), chat()]) h.visit(p, () => "before");
+    h.go(-1, () => true);
+    h.visit(board());
+    h.settle(board());
+    h.visit(chat(), () => "scrolled on the Board");
+    expect(h.go(-1, () => true)).toEqual({ place: board(), kept: "scrolled on the Board" });
+    h.visit(board());
+    // The whole Board before the card is where they are already.
+    expect(h.go(-1, () => true)?.place).toEqual(chat("b"));
+  });
+
   it("tells apart the labels a Board is narrowed to", () => {
     const h = new NavHistory();
     for (const p of [board(), { ...board(), label: "voice" }, chat()]) h.visit(p);
