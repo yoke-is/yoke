@@ -221,7 +221,7 @@ const FOR_WORK_MS: u64 = 2 * 3_600_000;
 /// Whether `agent` is one the idle check hands work to (`keep_busy`) and the work order has a task
 /// it would claim. A work order that can't be read may have one.
 fn has_work_to_take(b: &KitchenBridge, project: &Project, agent: &AgentState) -> bool {
-    if agent.name.starts_with("improver") || !crate::autoscale::builder(agent) {
+    if agent.name.starts_with("improver") || !crate::autoscale::free(agent) {
         return false;
     }
     match beads::ready_work(b, project) {
@@ -390,7 +390,10 @@ mod tests {
     impl Swarm {
         /// `ph-74` idle in a swarm on this Mac, with `board` as the project's tasks.
         fn new(board: &str) -> Swarm {
-            Swarm::with(board, r#"{"name":"ph-74","role":"eng","state":"idle"}"#)
+            Swarm::with(
+                board,
+                r#"{"name":"ph-74","role":"eng","state":"idle","queued":0}"#,
+            )
         }
 
         fn with(board: &str, agent: &str) -> Swarm {
@@ -615,14 +618,20 @@ mod tests {
     }
 
     #[test]
-    fn work_for_build_agents_doesnt_keep_a_reviewer_or_the_improver() {
+    fn work_doesnt_keep_an_agent_the_idle_check_never_gives_any() {
+        // A reviewer, and a build agent that is paused.
+        for (role, more) in [("reviewer", ""), ("eng", r#","paused":"limit""#)] {
+            let s = Swarm::with(
+                EMPTY,
+                &format!(r#"{{"name":"ph-74","role":"{role}","state":"idle","queued":0{more}}}"#),
+            );
+            s.ready(NEXT);
+            assert_eq!(s.look(WAITS[0]), Look::Retired, "{role}{more}");
+        }
         let s = Swarm::with(
             EMPTY,
-            r#"{"name":"ph-74","role":"reviewer","state":"idle"}"#,
+            r#"{"name":"improver","role":"cook","state":"idle","queued":0}"#,
         );
-        s.ready(NEXT);
-        assert_eq!(s.look(WAITS[0]), Look::Retired);
-        let s = Swarm::with(EMPTY, r#"{"name":"improver","role":"cook","state":"idle"}"#);
         s.ready(NEXT);
         let (b, t, p) = (&s.rig.bridge, &s.threads, &s.project);
         let look = look(b, t, p, "improver", WAITS[0], &|| false, &|_, _| Ok(vec![]));

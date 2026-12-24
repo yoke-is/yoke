@@ -225,12 +225,10 @@ pub(crate) fn room_for_another(b: &KitchenBridge, host: &str) -> std::result::Re
 }
 
 /// Only build workers can take ready beads. Reviewers stay on their own queue.
-pub(crate) fn builder(a: &AgentState) -> bool {
-    matches!(a.role.as_str(), "cook" | "eng" | "")
-        && !a.name.to_ascii_lowercase().starts_with("reviewer")
-}
 pub(crate) fn free(a: &AgentState) -> bool {
-    builder(a)
+    let builder_role = matches!(a.role.as_str(), "cook" | "eng" | "");
+    builder_role
+        && !a.name.to_ascii_lowercase().starts_with("reviewer")
         && a.state == "idle"
         && a.active.is_none()
         && a.queued == Some(0)
