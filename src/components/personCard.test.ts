@@ -303,10 +303,10 @@ describe("a person's card", () => {
     expect(card()).toBeNull();
   });
 
-  it("moves off the names an @ offers above the message box", () => {
+  it.each([["the names an @ offers", "mentions"], ["the emoji a colon offers", "emoji-suggestions"], ["the emoji picker", "emoji-picker"]])("moves off %s above the message box", (_, menu) => {
     const { pill } = line(sam, 400);
-    const names = document.createElement("ul");
-    names.className = "mentions";
+    const names = document.createElement("div");
+    names.className = menu;
     document.body.append(names);
     over(pill);
     rest();

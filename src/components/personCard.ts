@@ -21,8 +21,8 @@ export const CARD_LEAVE_MS = 250;
 const PILL = ":is(.person-pill, .person-mention)[data-person-role]";
 /** The picture beside a name on a message. */
 const FACE = ".who > .member-avatar";
-/** Where words are written, and the names an @ offers there: the card never covers these. */
-const WRITING = ".composer-wrap, .dm-compose, .vc, .mentions";
+/** Where words are written, and the names and emoji offered above it: the card never covers these. */
+const WRITING = ".composer-wrap, .dm-compose, .vc, .mentions, .emoji-suggestions, .emoji-picker";
 const FIELD = "input, textarea, [contenteditable=''], [contenteditable='true']";
 
 /** Which of a person's names in the page one is: the same message can be in the chat and in the thread
