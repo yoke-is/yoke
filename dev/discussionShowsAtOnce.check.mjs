@@ -27,7 +27,7 @@ const check = async (name, engine) => {
         return invoke(cmd, args, ...rest);
       };
     }, HAND_OFF);
-    await page.getByText('Board', { exact: true }).first().click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     await page.locator('.board .card:not(.epic-card)', { hasText: 'Mock data for the board' }).first().click();
     const section = page.locator('.drawer .card-discussion');
     const box = section.locator('.discussion-box textarea');
