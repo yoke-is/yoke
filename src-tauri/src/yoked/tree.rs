@@ -1087,6 +1087,16 @@ int main(int argc, char **argv) {
     }
 
     #[test]
+    fn a_stop_that_couldnt_list_keeps_a_root_that_runs_though_it_shows_no_tag() {
+        let f = Family::start();
+        assert!(!end_from(&|| None, f.root(), None, Duration::ZERO, false));
+        assert!(
+            frozen(f.root()),
+            "its child has nothing left that leads to it"
+        );
+    }
+
+    #[test]
     fn a_stop_that_couldnt_list_ends_an_orphan_nothing_leads_to_any_more() {
         let mut f = Family::start();
         f.root.kill().unwrap();
