@@ -119,7 +119,7 @@ try {
   const spoken = await media("Option B: wide header").ariaSnapshot();
   console.log(spoken);
   // Nothing to react with or annotate: the picture isn't there.
-  assert.doesNotMatch(spoken, /Thumbs up|Thumbs down|Annotate/);
+  assert.doesNotMatch(spoken, /Thumbs up|Thumbs down|Sketch/);
   assert.match(spoken, /button "Option B: wide header \(couldn'?'t load\)" \[disabled\]/);
   assert.match(spoken, /text: "Option B: wide header This image can't be shown\."/);
   await media("Option A: tighter header").locator("button.message-image").click();

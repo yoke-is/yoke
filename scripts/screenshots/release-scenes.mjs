@@ -133,11 +133,11 @@ export const SCENES = {
     },
   },
   'image-feedback': {
-    alt: 'Thumbs up, thumbs down and Annotate on an image in chat',
+    alt: 'Thumbs up, thumbs down and Sketch on an image in chat',
     query: 'media',
     steps: [
       { text: 'Give an image a thumbs up or down.', at: "[data-release-frame] .image-tool[aria-label='Thumbs up']" },
-      { text: 'Choose Annotate to draw on it and send it back.', at: "[data-release-frame] .image-tool[aria-label='Annotate']" },
+      { text: 'Choose Sketch to draw on it and send it back.', at: "[data-release-frame] .image-tool[aria-label='Sketch']" },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');

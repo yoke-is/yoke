@@ -1,3 +1,6 @@
 The canvas icon in src/assets/canvas.svg is an original Yoke drawing: a rounded
 canvas, a freehand squiggle and a pen, on a 24-unit grid with a 1.75-unit stroke.
-It is distributed under this repository's MIT license (LICENSE).
+src/assets/sketch-pencil.svg (a pencil over a freehand line) and
+src/assets/screen-record.svg (a dot inside a screen's corners) are original Yoke
+drawings too.
+All three are distributed under this repository's MIT license (LICENSE).

@@ -305,7 +305,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       // Asked again after the read: the open sketch may have been drawn on meanwhile.
       const kept = sketchInProgress(p.id) || await load().then(draftInProgress).catch(() => true) || sketchInProgress(p.id);
       if (!kept) discardSketch(p.id);
-      if (kept) notes.set(p.id, { kind: "error", text: "Attach or clear the sketch you started first, then annotate the image." });
+      if (kept) notes.set(p.id, { kind: "error", text: "Attach or clear the sketch you started first, then sketch on the image." });
       else seed = { scene: start, note: "" };
     }
     openInlineSketch(p.id, {
