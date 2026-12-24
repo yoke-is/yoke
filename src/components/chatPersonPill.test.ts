@@ -80,7 +80,7 @@ describe("a person's name on a kept message", () => {
 
   it("an @mention of them in a kept reply says the same, and follows a panel opened from elsewhere", async () => {
     const { chat } = await import("../chat");
-    const view = await import("./chatView");
+    const view = await import("./threadTestHelpers");
     const { togglePersonPanel } = await import("./personPanel");
     const draw = () => document.body.replaceChildren(view.chatView(p as never));
     chat.threads.set("p", [
