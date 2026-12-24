@@ -51,6 +51,8 @@ struct FakeDisk {
     attached: RefCell<std::collections::HashSet<PathBuf>>,
     /// Set: an image left unlocked can't be ejected.
     stays: Cell<bool>,
+    /// How many more times an image left unlocked is busy when it is ejected.
+    held: Cell<u32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -121,6 +123,10 @@ impl Disk for FakeDisk {
     fn eject(&self, bundle: &Path, force: bool) -> Result<(), Closing> {
         if self.attached.borrow().contains(bundle) {
             if self.busy.get() && !force {
+                return Err(Closing::Busy);
+            }
+            if self.held.get() > 0 {
+                self.held.set(self.held.get() - 1);
                 return Err(Closing::Busy);
             }
             if self.stays.get() {
@@ -554,6 +560,28 @@ fn an_image_in_use_closes_only_when_forced() {
     assert!(disk.mounted(&p.at));
     assert_eq!(close(&p, &disk, true), Ok(()));
     assert!(!disk.mounted(&p.at));
+}
+
+#[test]
+fn an_image_left_unlocked_and_busy_for_a_moment_still_opens_and_is_still_found_made() {
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let left_unlocked = || {
+        disk.attached.borrow_mut().insert(p.bundle.clone());
+        disk.held.set(2);
+    };
+    left_unlocked();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
+    assert!(disk.attached.borrow().is_empty());
+    left_unlocked();
+    assert_eq!(open(&p, &keys, &disk), Ok(()));
+    close(&p, &disk, false).unwrap();
+    // One that stays busy is a program's.
+    disk.attached.borrow_mut().insert(p.bundle.clone());
+    disk.busy.set(true);
+    let said = "a program is using the image outside its folder";
+    assert_eq!(open(&p, &keys, &disk), Err(said.into()));
+    assert!(disk.attached.borrow().contains(&p.bundle));
 }
 
 #[test]
