@@ -25,6 +25,7 @@ Yoke can't do it in-app.
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
+  retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   opt-in automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
@@ -104,8 +105,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
 
 - **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
-   it scrolls. The one exception, which the host asked for, is in `AGENTS.md` ("Honesty in
-   the UI"): how Needs you and Only you can do collapse, and what stays shown.
+   it scrolls. The exceptions, which the host asked for, are in `AGENTS.md` ("Honesty in
+   the UI"): how Needs you and Only you can do collapse, and what stays shown; and folding
+   the agents panel away, and what its Open button keeps showing.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
@@ -225,6 +227,14 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    open its mirror: the previous state lingers and stays pressable while the operation runs.
    Check what appears too early and what stays too long; hiding the control while the
    operation is in flight closes both.
+
+- **What an agent may press, approve or skip is a list of what is allowed.** The code names
+   those cases and refuses everything else, so a wording nobody has seen yet is refused. A list
+   of what to refuse is never complete. #2754 lets a project's lead answer another agent's
+   permission prompt, but only that one prompt. It first refused known lasting options ("don't
+   ask again"), and each of three review rounds found one more: "Yes, and use auto mode", "Yes
+   (for this session)", "No, and block this host in the future". Naming the few answers that
+   settle one prompt (`one_off`) ended it. Its test also tries wordings the list doesn't name.
 
 ## Checks
 
