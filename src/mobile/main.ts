@@ -11,6 +11,7 @@ import {
   scan,
 } from "@tauri-apps/plugin-barcode-scanner";
 import { afterFailure, failure, type Account } from "./accountLogic";
+import { createDemo } from "./demo";
 import { shellView, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
@@ -38,11 +39,26 @@ const state: ShellState = {
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
+/** The demo, while it is open. */
+let demo: HTMLElement | null = null;
 
 function render() {
+  // The demo is for a phone with no Mac: one that turns out to be paired shows its own projects.
+  if (state.link.kind !== "unpaired") demo = null;
+  if (demo) return;
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
-  root.replaceChildren(shellView(state, { go, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
+  root.replaceChildren(shellView(state, { go, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }));
+}
+
+/** On the page once: the demo redraws itself until the person leaves it. */
+function openDemo() {
+  demo = createDemo(() => {
+    demo = null;
+    state.tab = "projects";
+    render();
+  });
+  document.getElementById("app")!.replaceChildren(demo);
 }
 
 function go(tab: Tab) {
@@ -214,7 +230,7 @@ followControl({
 }).catch(() => {});
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible" || demo) return;
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();

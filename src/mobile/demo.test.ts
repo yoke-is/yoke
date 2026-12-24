@@ -1,0 +1,110 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const core = vi.hoisted(() => ({ invoke: vi.fn(), on: new Map<string, (e: { payload: unknown }) => void>() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: core.invoke }));
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "0.1.0" }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, f: (e: { payload: unknown }) => void) => void core.on.set(name, f),
+}));
+vi.mock("@tauri-apps/plugin-barcode-scanner", () => ({
+  cancel: vi.fn(),
+  checkPermissions: vi.fn(),
+  requestPermissions: vi.fn(),
+  scan: vi.fn(),
+  Format: { QRCode: "QR_CODE" },
+}));
+
+const text = () => document.getElementById("app")!.textContent!;
+const buttons = () => [...document.querySelectorAll<HTMLButtonElement>("#app button")];
+const tap = (label: string) => buttons().find((b) => b.textContent!.startsWith(label))!.click();
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+/** The phone's own page, as a fresh install opens it. */
+async function launch() {
+  await import("./main");
+  await settle();
+}
+
+// Each launch listens on the one document: take a launch's listeners off with it.
+const heard: [string, EventListenerOrEventListenerObject][] = [];
+const listenOn = document.addEventListener.bind(document);
+document.addEventListener = (name: string, f: EventListenerOrEventListenerObject) => {
+  heard.push([name, f]);
+  listenOn(name, f);
+};
+
+beforeEach(() => {
+  for (const [name, f] of heard.splice(0)) document.removeEventListener(name, f);
+  vi.resetModules();
+  core.on.clear();
+  core.invoke.mockReset().mockImplementation(async (cmd: string) => {
+    if (cmd === "link_state") return { kind: "unpaired" };
+    if (cmd === "account_state") return { kind: "signed_out" };
+    if (cmd === "control_state") return { version: 0, projects: null, boards: {}, threads: {}, asks: [] };
+    return null;
+  });
+  document.body.innerHTML = '<div id="app"></div>';
+});
+
+describe("the demo", () => {
+  it("opens in one tap on a fresh install, and leaving it returns to pairing", async () => {
+    await launch();
+    expect(text()).toContain("Pair with your Mac");
+    tap("Try a demo");
+    expect(text()).toContain("Demo. These projects are samples, and you can only look.");
+    expect(document.querySelectorAll(".rows li")).toHaveLength(3);
+    tap("Waiting");
+    expect(document.querySelectorAll(".rows li")).toHaveLength(1);
+    tap("Should the order form");
+    expect(document.querySelector("h1")!.textContent).toBe("Bakery website");
+    expect(document.querySelectorAll(".demo-chat li")).toHaveLength(4);
+    tap("Back");
+    expect(document.querySelector("h1")!.textContent).toBe("Waiting");
+    tap("Leave demo");
+    expect(text()).toContain("Pair with your Mac");
+    expect(text()).not.toContain("Demo.");
+  });
+
+  it("makes no network call and asks the app core for nothing, wherever the person goes in it", async () => {
+    const net = vi.fn(() => {
+      throw new Error("the demo went to the network");
+    });
+    for (const name of ["fetch", "XMLHttpRequest", "WebSocket", "EventSource"]) vi.stubGlobal(name, net);
+    vi.stubGlobal("Image", net);
+    try {
+      await launch();
+      core.invoke.mockClear();
+      tap("Try a demo");
+      for (const tab of ["Projects", "Waiting"]) {
+        tap(tab);
+        const rows = document.querySelectorAll(".rows li").length;
+        expect(rows).toBeGreaterThan(0);
+        for (let i = 0; i < rows; i++) {
+          document.querySelectorAll<HTMLButtonElement>(".rows li button")[i].click();
+          expect(document.querySelectorAll(".demo-chat li").length).toBeGreaterThan(0);
+          expect(document.querySelectorAll("#app [src], #app [href]")).toHaveLength(0);
+          tap("Back");
+        }
+      }
+      // Coming back to the app reconnects a paired phone; in the demo there is nothing to reconnect.
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+      expect(core.invoke.mock.calls).toEqual([]);
+      expect(net).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("stays put when the app redraws, and gives way to a Mac the phone is paired with", async () => {
+    await launch();
+    tap("Try a demo");
+    tap("Bakery website");
+    core.on.get("link")!({ payload: { kind: "unpaired" } });
+    expect(document.querySelector("h1")!.textContent).toBe("Bakery website");
+    core.on.get("link")!({ payload: { kind: "connecting", mac: "imac" } });
+    expect(text()).toContain("Connecting to imac");
+    expect(text()).not.toContain("Demo.");
+  });
+});

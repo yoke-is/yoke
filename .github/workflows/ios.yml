@@ -120,6 +120,20 @@ jobs:
           xcrun simctl io "$udid" screenshot evidence/ios/simulator-shell.png
           # Still running 20 s after launch: it didn't crash on start.
           xcrun simctl spawn "$udid" launchctl list | grep -q is.yoke.ios
+      # A fresh install, then real taps: the demo is one tap from the first screen.
+      - name: Open the demo on the simulator
+        run: |
+          xcrun simctl uninstall "$SIMULATOR_UDID" is.yoke.ios
+          xcrun simctl install "$SIMULATOR_UDID" "$APP"
+          cd src-tauri-ios/ui-tests
+          xcodegen --quiet
+          results="$RUNNER_TEMP/demo.xcresult"
+          xcodebuild -project YokeUITests.xcodeproj -scheme YokeUITests -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -resultBundlePath "$results" test CODE_SIGNING_ALLOWED=NO || failed=1
+          # Each screenshot goes by the name the test gave it.
+          xcrun xcresulttool export attachments --path "$results" --output-path "$RUNNER_TEMP/demo-shots"
+          node -e 'const fs=require("fs"); const [dir,out]=process.argv.slice(1); for (const t of JSON.parse(fs.readFileSync(dir+"/manifest.json","utf8"))) for (const a of t.attachments) if (/^demo-/.test(a.suggestedHumanReadableName)) fs.copyFileSync(dir+"/"+a.exportedFileName, out+"/"+a.suggestedHumanReadableName.replace(/_\d+_[0-9A-F-]+(?=\.)/, ""))' "$RUNNER_TEMP/demo-shots" "$GITHUB_WORKSPACE/evidence/ios"
+          test -z "${failed:-}"
+          test -f "$GITHUB_WORKSPACE/evidence/ios/demo-projects.png"
       # The build a TestFlight upload starts from, without signing: production APNs, and a build
       # number that rises with every run.
       - name: Build for a device in Release, unsigned

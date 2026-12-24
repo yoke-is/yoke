@@ -27,6 +27,7 @@ function actions(): ShellActions {
     signIn: vi.fn(),
     signOut: vi.fn(),
     stop: vi.fn(),
+    demo: vi.fn(),
   };
 }
 
@@ -160,6 +161,16 @@ describe("pairing in Settings", () => {
     expect(el.querySelector(".tabs")).toBeNull();
     tap(el, "Cancel");
     expect(act.cancelScan).toHaveBeenCalled();
+  });
+});
+
+describe("the demo's way in", () => {
+  it("is on the first screen while unpaired, and gone once paired", () => {
+    const act = actions();
+    tap(shellView(state({ tab: "projects" }), act), "Try a demo");
+    expect(act.demo).toHaveBeenCalled();
+    const paired = state({ tab: "projects", link: { kind: "connecting", mac: "imac" } });
+    expect(shellView(paired, actions()).textContent).not.toContain("Try a demo");
   });
 });
 
