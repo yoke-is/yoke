@@ -180,9 +180,17 @@ class MutateTest(unittest.TestCase):
         self.assert_restored()
 
     def test_a_shell_check_red_without_the_mutation_is_no_catch_whatever_it_got(self):
-        out = self.run_helper("!stopped()", "true", "echo 'FAIL held: expected [2], got [0]'; exit 1", unmutated="echo 'FAIL held: expected [2], got [1]'; exit 1")
-        self.assertEqual(out.returncode, 4)
-        self.assertNotIn("CAUGHT", out.stdout)
+        for line in ("held: expected [2], got [{}]", "want 2, got {}: held", "held is {}, want 2", "unreadable input: exit {}"):
+            out = self.run_helper("!stopped()", "true", f"echo 'FAIL {line.format(0)}'; exit 1", unmutated=f"echo 'FAIL {line.format(1)}'; exit 1")
+            self.assertEqual(out.returncode, 4, line)
+            self.assertNotIn("CAUGHT", out.stdout)
+            self.assertIn(f"\n  {line.format(1)}\n", out.stdout)
+
+    def test_a_shell_check_that_only_the_mutation_breaks_is_caught_beside_one_red_already(self):
+        out = self.run_helper("!stopped()", "true", "echo 'FAIL old'; echo 'FAIL new: got 1'; exit 1", unmutated="echo 'FAIL old'; exit 1")
+        self.assertEqual(out.returncode, 1)
+        self.assertTrue(out.stdout.endswith(
+            "mutate: CAUGHT by:\n  new: got 1\nmutate: NOT PROVEN: these fail without the mutation too, so they say nothing about it:\n  old\n"), out.stdout)
 
     def test_a_shell_test_that_cannot_read_its_subject_is_not_a_caught_mutation(self):
         out = self.run_helper("!stopped()", "true", "echo \"FAIL can't read the run block in ci.yml\"; exit 1")

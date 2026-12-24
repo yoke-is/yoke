@@ -46,7 +46,7 @@ VITEST_AT = re.compile(r"^\s*❯\s+(\S+\.(?:[cm]?[jt]sx?):\d+:\d+)", re.M)
 # import shows as a test of unittest.loader._FailedTest, which is no test of the code.
 UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \((\S+)\)$", re.M)
 
-# scripts/tests/*.test.sh: "FAIL <what>", one space, often followed by what it expected and got. "FAIL can't read ..."
+# scripts/tests/*.test.sh: "FAIL <what>", one space, often with what it got somewhere in the line. "FAIL can't read ..."
 # is a test that couldn't find what it checks, so it is left out like a build error.
 SHELL_FAILED = re.compile(r"^FAIL (?!can't )(\S.*?)\s*$", re.M)
 
@@ -76,8 +76,7 @@ def red_tests(output):
         red.setdefault(name, name)
     if not red:
         for m in SHELL_FAILED.finditer(output):
-            # What it got can differ between the two runs, so the name stops before that.
-            red.setdefault(re.split(r": (?:expected|want|\[)", m.group(1))[0], m.group(1))
+            red.setdefault(m.group(0).rstrip(), m.group(1))
     return red
 
 
@@ -236,6 +235,13 @@ def main(argv):
     if plain_status != 0 and not plain_red:
         print(f"mutate: NOT PROVEN: the command fails without the mutation too (exit {plain_status}), and names no test:")
         print("\n".join(plain_output.splitlines()[-20:]))
+        return 4
+    # A shell check's line can hold what it got, so one that is red either way may read differently in each run.
+    reworded = [line for name, line in plain_red.items() if name.startswith("FAIL ") and name not in red]
+    if reworded:
+        print("mutate: NOT PROVEN: the shell test fails without the mutation too, so this may be the same check:")
+        for line in reworded:
+            print(f"  {line}")
         return 4
     caught = [line for name, line in red.items() if name not in plain_red]
     already = [line for name, line in red.items() if name in plain_red]
