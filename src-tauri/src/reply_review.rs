@@ -88,6 +88,9 @@ struct SentTicket {
     /// When Yoke first saw that the Concierge had taken it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     taken_at: Option<u64>,
+    /// Since when Yoke couldn't read its answer or where it stands; none while it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unknown_since: Option<u64>,
 }
 
 /// By swarm, as [`swarm_key`] names it.
@@ -515,24 +518,31 @@ impl Round {
         };
         let now = crate::chat::now_ms();
         // Its tasks may all have closed since, so no task here looked for its answer.
-        if !self.look(bridge, project, &sent.id) {
-            return Ok(now.saturating_sub(sent.at) < UNKNOWN_MS);
-        }
+        let looked = self.look(bridge, project, &sent.id);
         let Some(mut sent) = sent_tickets(bridge)?.remove(swarm) else {
             return Ok(false);
         };
-        let age = now.saturating_sub(sent.at);
-        if age < ASK_SWARM_MS {
+        if looked && now.saturating_sub(sent.at) < ASK_SWARM_MS {
             return Ok(true);
         }
-        let hold = match standing(bridge, project, &mut sent) {
-            Ok(Standing::Waiting) => {
+        let stands = match looked {
+            true => standing(bridge, project, &mut sent).ok(),
+            false => None,
+        };
+        let since = sent.unknown_since.take();
+        let hold = match stands {
+            Some(Standing::Waiting) => {
                 sent.taken_at = None;
                 true
             }
-            Ok(Standing::Taken) => now.saturating_sub(*sent.taken_at.get_or_insert(now)) < TAKEN_MS,
-            Ok(Standing::Missing) => false,
-            Err(_) => age < UNKNOWN_MS,
+            Some(Standing::Taken) => {
+                now.saturating_sub(*sent.taken_at.get_or_insert(now)) < TAKEN_MS
+            }
+            Some(Standing::Missing) => false,
+            None => {
+                let since = *sent.unknown_since.insert(since.unwrap_or(now));
+                now.saturating_sub(since) < UNKNOWN_MS
+            }
         };
         let id = sent.id.clone();
         update_ticket(bridge, swarm, &id, hold.then_some(sent))?;
@@ -614,6 +624,7 @@ fn ask(bridge: &KitchenBridge, threads: &Threads, swarm: &str, tasks: &[Waiting]
         at: crate::chat::now_ms(),
         ticket: None,
         taken_at: None,
+        unknown_since: None,
     };
     {
         let _records = records();
@@ -825,13 +836,15 @@ mod failure_tests {
         .unwrap();
     }
 
-    /// The unanswered ticket went `ms` ago, and if the Concierge took it, it did so then too.
+    /// The unanswered ticket went `ms` ago, and if the Concierge took it or Yoke lost sight of it,
+    /// that was then too.
     fn age_ticket(rig: &Rig, ms: u64) {
         let path = tickets_path(&rig.bridge);
         let mut all: SentTickets = store::read_json(&path).unwrap().unwrap();
         for sent in all.values_mut() {
             sent.at = crate::chat::now_ms().saturating_sub(ms);
             sent.taken_at = sent.taken_at.map(|_| sent.at);
+            sent.unknown_since = sent.unknown_since.map(|_| sent.at);
         }
         store::write_json(&path, &all).unwrap();
     }
@@ -886,6 +899,13 @@ mod failure_tests {
                 assert_eq!(sent(&rig).len(), 1, "{status}, {waited} ms on");
             }
         }
+        // Paused, with no reason given.
+        rig.kitchen_cases("  status) echo '{\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"paused\"}],\"tickets\":[{\"id\":\"t1\",\"status\":\"paused\"}]}' ;;");
+        scan(&rig, &threads, &[a, b]);
+        assert_eq!(sent(&rig).len(), 1);
+        assert!(sent_tickets(&rig.bridge).unwrap()["box/chef"]
+            .taken_at
+            .is_none());
         // The Concierge works again, but the swarm won't hand it that ticket again by itself.
         rig.kitchen_cases("  status) echo '{\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"idle\"}],\"tickets\":[{\"id\":\"t1\",\"status\":\"paused\"}]}' ;;");
         scan(&rig, &threads, &[a, b]);
@@ -925,11 +945,21 @@ mod failure_tests {
         age_ticket(&rig, ASK_SWARM_MS + 1);
         scan(&rig, &threads, &[task]);
         assert_eq!(sent(&rig).len(), 1, "found by the message it names");
-        // The swarm can't say: still held, but not for ever.
+        // The swarm can't say: still held, but not for ever from when it first couldn't.
+        let unknown = || sent_tickets(&rig.bridge).unwrap()["box/chef"].unknown_since;
         rig.kitchen_cases("  status) echo broken; exit 1 ;;");
-        age_ticket(&rig, UNKNOWN_MS - 60_000);
+        for waited in [2 * UNKNOWN_MS, UNKNOWN_MS - 60_000] {
+            age_ticket(&rig, waited);
+            scan(&rig, &threads, &[task]);
+            assert_eq!(sent(&rig).len(), 1, "{waited}");
+            assert!(unknown().is_some());
+        }
+        // One good answer starts that day again.
+        swarm_says(&rig, "queued", &format!("For msg-{}", review.id));
         scan(&rig, &threads, &[task]);
-        assert_eq!(sent(&rig).len(), 1);
+        assert_eq!(unknown(), None);
+        rig.kitchen_cases("  status) echo broken; exit 1 ;;");
+        scan(&rig, &threads, &[task]);
         age_ticket(&rig, UNKNOWN_MS);
         scan(&rig, &threads, &[task]);
         assert_eq!(sent(&rig).len(), 2);
@@ -956,7 +986,12 @@ mod failure_tests {
         // An ID no message can have, so looking for its answer fails.
         all.get_mut("box/chef").unwrap().id = "../no".into();
         store::write_json(&path, &all).unwrap();
-        for (waited, tickets) in [(UNKNOWN_MS - 60_000, 1), (UNKNOWN_MS, 2)] {
+        // Held that long by a paused Concierge, say, one look that fails doesn't replace it.
+        for (waited, tickets) in [
+            (2 * UNKNOWN_MS, 1),
+            (UNKNOWN_MS - 60_000, 1),
+            (UNKNOWN_MS, 2),
+        ] {
             age_ticket(&rig, waited);
             scan(&rig, &threads, &[task]);
             assert_eq!(sent(&rig).len(), tickets);
@@ -985,14 +1020,18 @@ mod failure_tests {
         assert!(!tickets[1].contains("Sign in."), "it has its verdict");
         assert!(texts[1..].iter().all(|t| tickets[1].contains(t)));
 
-        // One for no task, one allowed, one rejected, and one that can't be read.
+        // One for no task, one whose record is damaged, one allowed, one rejected, and one that
+        // can't be read.
         let ids: Vec<_> = texts[1..].iter().map(|t| of(t)).collect();
         assert!(ids
             .iter()
             .all(|(_, r, _)| r.id == ids[0].1.id && r.id != first.id));
         let id = &ids[0].1.id;
+        let damaged = "b".repeat(64);
+        fs::write(review_path(&rig.bridge, &damaged), "{").unwrap();
         write_answer(&rig, id, &serde_json::json!([
             {"review_id": id, "candidate_hash": "a".repeat(300), "allow": true, "reason": "no such task"},
+            {"review_id": id, "candidate_hash": damaged, "allow": true, "reason": "damaged"},
             {"review_id": id, "candidate_hash": ids[0].2, "allow": true, "reason": "fine"},
             {"review_id": id, "candidate_hash": ids[1].2, "allow": false, "reason": "long", "replacement": "Pay the invoice."},
             {"review_id": id, "candidate_hash": ids[2].2, "allow": "yes"},
