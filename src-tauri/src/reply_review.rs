@@ -575,7 +575,8 @@ pub(crate) fn allows(
     let hash = key(&project.id, source, text, &policy);
     let path = review_path(bridge, &hash);
     if source.starts_with("task/") {
-        let earlier = if let Some(review) = read_review(&path)? {
+        let before = read_review(&path)?;
+        let earlier = if let Some(review) = before.clone() {
             let expired = review.expired();
             // A first review still within its time is waiting for the reviewer, not lost. The retry
             // keeps the short wait: after it the task goes on the list, and a late verdict still
@@ -618,6 +619,12 @@ pub(crate) fn allows(
             Ok(()) | Err(BridgeError::Unconfirmed(_) | BridgeError::Unreachable(_)) => {
                 review.sent = true;
                 store::write_json(&path, &review)?;
+            }
+            // Review is paused now, so the task goes on the list unreviewed, as above.
+            Err(BridgeError::NotDelivered(_)) if !enabled(bridge) => {
+                let retry = before.as_ref().and_then(|review| review.retry);
+                held_back(&path, before, retry)?;
+                return Ok(true);
             }
             Err(_) => {
                 review.at = 0;
@@ -1752,6 +1759,41 @@ mod failure_tests {
             fs::remove_file(rig.dir.path().join("kitchen-hook")).unwrap();
             assert!(check().is_err(), "{host}: held for its review after Resume");
             assert_eq!(rig.tickets(), 1, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_stop_pressed_as_a_tasks_review_goes_uses_up_neither_of_its_two_tries() {
+        let (rig, project, threads, _) = setup();
+        let (source, text) = ("task/one", "Sign in.");
+        let check = || allows(&rig.bridge, &threads, &project, source, text);
+        let policy = policy(&rig.bridge).unwrap();
+        let path = review_path(&rig.bridge, &key(&project.id, source, text, &policy));
+        let lock = rig.send_lock("box", "chef", crate::bridge::CHIEF_OF_STAFF);
+        for sent in [0, 1] {
+            let before = fs::read_to_string(&path).ok();
+            std::thread::scope(|s| {
+                let sending = lock.lock().unwrap();
+                let held = s.spawn(check);
+                // Its record is saved just before the send.
+                while fs::read_to_string(&path).ok() == before && !held.is_finished() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                fs::write(rig.stop_file(), "").unwrap();
+                drop(sending);
+                assert!(held.join().unwrap().unwrap(), "review is paused");
+            });
+            assert_eq!(rig.tickets(), sent);
+            assert_eq!(fs::read_to_string(&path).ok(), before);
+
+            fs::remove_file(rig.stop_file()).unwrap();
+            assert!(check().is_err(), "held for its review after Resume");
+            assert_eq!(rig.tickets(), sent + 1);
+            // Nobody answers in time, so it is due its second try.
+            let mut review = store::read_json::<Review>(&path).unwrap().unwrap();
+            assert_eq!(review.retried, sent == 1);
+            review.at -= TASK_RETRY_MS + 1;
+            store::write_json(&path, &review).unwrap();
         }
     }
 
