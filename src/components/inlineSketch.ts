@@ -282,10 +282,14 @@ class Sketch {
       // A Remove under way may be about to say this drawing is the one removed.
       await this.keeping;
       // A draft read from disk whose entry was removed: what the entry held tells whether it changed.
-      const removed = this.kept ? undefined : this.gone.find(gone => gone.id === this.entry);
-      const held = removed && await history.scene(removed.id).catch(() => null);
-      if (this.disposed) return false;
-      if (removed && held && !this.kept) this.kept = { scene: held, note: removed.name };
+      // One opened from an attached sketch names no entry, so any removed one of its name may be it.
+      const name = this.note.value.trim();
+      const removed = this.kept ? [] : this.gone.filter(gone => this.entry ? gone.id === this.entry : gone.kind === "attached" && gone.name === name);
+      for (const { id, name: note } of removed) {
+        const scene = await history.scene(id).catch(() => null);
+        if (this.disposed) return false;
+        if (scene && !this.kept && unchanged(this.draft(), { scene, note })) this.kept = { scene, note };
+      }
       const current = this.draft();
       return !draftInProgress(current) || unchanged(current, this.kept) || await this.remember("draft", current);
     };
