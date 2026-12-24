@@ -184,6 +184,7 @@
 //   remotecooks         the remote project shows AP and four agents
 //   macs                with signedin: the first project's agents are DROdio's, recorded under his sign-in and
 //                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
+//   namesake            with macs: one more agent, of another account with DROdio's shown name
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
@@ -1031,12 +1032,16 @@ const remoteSample = (id: string) => (params.has("remotecooks") || params.has("m
 /** `?macs`: one person's agents on two Macs, recorded under two names, and a guest's. */
 const macsMe = { name: "DROdio", this_mac: true };
 const macsSignedIn = { name: "ana@example.com", user_id: "user_mock", this_mac: false };
+/** An earlier account of the same person's, as the core marks it, and someone else with their shown name. */
+const macsEarlier = { name: "ana@example.com", user_id: "user_before", this_mac: false, same_as: "user_mock" };
+const macsNamesake = { name: "DROdio", user_id: "user_namesake", this_mac: false };
 const macsGuest = { name: "Mark Ku", user_id: "user_mark", this_mac: false };
 const macsAgents: KitchenStatus["agents"] = [
   { name: "sous", role: "sous", state: "idle", active: null, backend: "claude", owner: macsMe },
   { name: "hazel", role: "eng", state: "busy", active: "424d9c61", backend: "claude", owner: macsSignedIn },
-  { name: "maple", role: "eng", state: "busy", active: "a0ec9e61", backend: "codex", owner: macsSignedIn },
+  { name: "maple", role: "eng", state: "busy", active: "a0ec9e61", backend: "codex", owner: macsEarlier },
   { name: "otter", role: "reviewer", state: "idle", active: null, backend: "claude", owner: macsMe },
+  ...(params.has("namesake") ? [{ name: "twin", role: "eng", state: "idle", active: null, backend: "claude", owner: macsNamesake }] : []),
   { name: "mark-1", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", owner: macsGuest },
   { name: "mark-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
 ];
@@ -3631,6 +3636,18 @@ mockIPC(async (cmd, args) => {
     }
     case "own_agents_here":
       return mockNodeAgents.filter((n) => n.life === "running").map((n) => [n.name, n.runtime]);
+    case "message_timing_read":
+      return {
+        messages: 72,
+        stages: [
+          { stage: "received", count: 72, median_ms: 640, p95_ms: 4_200 },
+          { stage: "first_words", count: 66, median_ms: 146_000, p95_ms: 3_156_000 },
+          { stage: "picked_up", count: 61, median_ms: 95_000, p95_ms: 2_900_000 },
+          { stage: "answered", count: 58, median_ms: 344_000, p95_ms: 5_460_000 },
+        ],
+        stand_in: 0,
+        raced: 0,
+      };
     case "node_agents":
       return mockNodeAgents.filter((n) => n.project === a.id);
     // A project moved to its server: its bd copy, as the app's last pass left it.

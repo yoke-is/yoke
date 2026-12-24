@@ -166,6 +166,27 @@ describe("the thread panel", () => {
       return { threads, done: () => call.mockImplementation(answers) };
     }
 
+    it.each([undefined, "Host logo name"])("shows the same name in the cross-channel list (override: %s)", async (override) => {
+      const answers = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? {
+        channels: [{ id: "general", name: "General", at: 0 }, { id: "design", name: "Design", at: 1 }],
+        placed: { a: "design", b: "design" },
+        threads: override ? { a: override } : {},
+      } : answers(cmd, a));
+      try {
+        const { chat } = await start();
+        await flush();
+        chat.threads.set("p", [...events, named] as never);
+        const { threadsView } = await import("./chatView");
+        const { currentChannel } = await import("./channelsPanel");
+        expect(currentChannel("p")).toBe("general");
+        document.body.replaceChildren(threadsView(p as never));
+        expect(document.querySelector('[data-thread="a"] .threads-about')?.textContent).toBe(override ?? "Logo choice");
+      } finally {
+        call.mockImplementation(answers);
+      }
+    });
+
     it("is the first message's words, then the name an answer gives", async () => {
       const { chat, draw, to } = await start();
       await to("a");
