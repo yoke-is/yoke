@@ -4,6 +4,7 @@
 import { h } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { repliesLabel } from "../threadLogic";
+import "./threadPreview.css";
 
 export interface PreviewRow { who: string; when: string; text: string; /** Said on the way to an answer, so not a reply yet. */ progress: boolean }
 export interface PreviewSource {
