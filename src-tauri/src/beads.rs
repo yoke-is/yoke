@@ -112,7 +112,7 @@ pub(crate) type ListCache = std::collections::HashMap<String, CachedList>;
 
 /// The latest list of each project whose store has no `store_key` (on another Mac, or on a Dolt
 /// server), for [`held`] alone: nothing tells whether such a list is still current.
-pub(crate) type UnkeyedLists = std::collections::HashMap<String, Vec<Bead>>;
+pub(crate) type UnkeyedLists = std::collections::HashMap<String, (std::time::Instant, Vec<Bead>)>;
 
 pub(crate) struct CachedList {
     /// The `store_key` the list was read at.
@@ -189,6 +189,28 @@ pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result
 /// near current while the project is open. None until one is read, and for a project whose tasks
 /// aren't in a bd store. With whether the store is known to be as it was when the list was read.
 pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, bool)> {
+    let list = held_since(b, project, None)?;
+    Some((list.beads?, list.current))
+}
+
+/// The list [`held`] gives, unless it is the one read at `known`: then `beads` is none.
+pub(crate) struct HeldList {
+    pub beads: Option<Vec<Bead>>,
+    /// The store is known to be as it was when the list was read.
+    pub current: bool,
+    pub read: std::time::Instant,
+}
+
+pub(crate) fn held_since(
+    b: &KitchenBridge,
+    project: &Project,
+    known: Option<std::time::Instant>,
+) -> Option<HeldList> {
+    let list = |beads: &Vec<Bead>, current, read| HeldList {
+        beads: (known != Some(read)).then(|| beads.clone()),
+        current,
+        read,
+    };
     // A project moved to another task store leaves its last bd list behind.
     if !matches!(TaskStore::for_project(b.store(), &project.id), Ok(None)) {
         return None;
@@ -197,10 +219,10 @@ pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, b
     let key = project.is_local().then(|| store_key(folder)).flatten();
     let Some(key) = key else {
         let lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
-        return lists.get(&project.id).map(|beads| (beads.clone(), false));
+        return (lists.get(&project.id)).map(|(read, beads)| list(beads, false, *read));
     };
     let lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
-    (lists.get(&project.id)).map(|c| (c.beads.clone(), c.key == key))
+    (lists.get(&project.id)).map(|c| list(&c.beads, c.key == key, c.read))
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.
@@ -478,7 +500,8 @@ fn list_since_within(
     let held = known == Some(version.as_str());
     if unkeyed {
         let mut lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
-        lists.insert(project.id.clone(), beads.clone());
+        let read = std::time::Instant::now();
+        lists.insert(project.id.clone(), (read, beads.clone()));
     }
     Ok((version, (!held).then_some(beads)))
 }
@@ -630,14 +653,9 @@ fn version_of(out: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
-/// What changes whenever the project's embedded Dolt store does: each database's manifest
-/// bytes plus the name and length of every file beside it (a write appends to the journal),
-/// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads. Nor
-/// `journal.idx`, an index of the journal that Dolt rewrites (shrinking it) without a write,
-/// or the empty `LOCK` file, which holds no data.
-/// None unless `<folder>/.beads/metadata.json` says the store is embedded and nothing points
-/// bd elsewhere (a redirect, `BEADS_DIR`, `BEADS_DOLT_*`), so bd always runs.
-fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
+/// The `noms` folder of each embedded Dolt database in `<folder>/.beads`, sorted. None unless
+/// its metadata.json says the store is embedded and nothing points bd elsewhere.
+pub(crate) fn embedded_stores(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
     use std::fs;
     let beads = folder.join(".beads");
     if beads.join("redirect").exists()
@@ -654,11 +672,6 @@ fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
     if metadata.get("dolt_mode")?.as_str()? != "embedded" {
         return None;
     }
-    let mut key = folder.as_os_str().as_encoded_bytes().to_vec();
-    for name in ["config.yaml", "metadata.json"] {
-        key.push(0);
-        key.extend(fs::read(beads.join(name)).unwrap_or_default());
-    }
     let mut dbs: Vec<_> = fs::read_dir(beads.join("embeddeddolt"))
         .ok()?
         .filter_map(|e| Some(e.ok()?.path().join(".dolt/noms")))
@@ -668,6 +681,25 @@ fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
         return None;
     }
     dbs.sort();
+    Some(dbs)
+}
+
+/// What changes whenever the project's embedded Dolt store does: each database's manifest
+/// bytes plus the name and length of every file beside it (a write appends to the journal),
+/// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads. Nor
+/// `journal.idx`, an index of the journal that Dolt rewrites (shrinking it) without a write,
+/// or the empty `LOCK` file, which holds no data.
+/// None unless `<folder>/.beads/metadata.json` says the store is embedded and nothing points
+/// bd elsewhere (a redirect, `BEADS_DIR`, `BEADS_DOLT_*`), so bd always runs.
+fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
+    use std::fs;
+    let beads = folder.join(".beads");
+    let dbs = embedded_stores(folder)?;
+    let mut key = folder.as_os_str().as_encoded_bytes().to_vec();
+    for name in ["config.yaml", "metadata.json"] {
+        key.push(0);
+        key.extend(fs::read(beads.join(name)).unwrap_or_default());
+    }
     for noms in dbs {
         key.push(0);
         key.extend(noms.as_os_str().as_encoded_bytes());

@@ -269,7 +269,7 @@ impl Threads {
         };
         if author.role != Role::Host {
             return Err(BridgeError::Invalid(
-                "only the host's own messages can be asked again".into(),
+                "only the owner's own messages can be asked again".into(),
             ));
         }
         // A person may ask at any age: that starts another day of looking for the answer.

@@ -56,7 +56,9 @@ interrupt is ended after 2 seconds), keeps a copy of the original
 in a temp folder until the restore is confirmed, and ends by naming the tests that went
 red with their failing file:line (cargo, Vitest and Python unittest output), or by saying
 the mutation survived, or that the command failed without naming a test, as a build error
-does. It exits with the command's status. Apply one mutation per run.
+does. Before it says CAUGHT it runs the command once more on the restored file: a test that
+is red there too is listed as NOT PROVEN instead. It exits with the command's status, or with
+4 when nothing was proven. Apply one mutation per run.
 
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
@@ -94,6 +96,7 @@ folder for a look.
 
 - **Secrets:** `CLAUDE_CODE_OAUTH_TOKEN` (run `claude setup-token` while signed in to the Claude subscription, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN -R yoke-is/yoke` and paste it) and `CHANGELOG_TOKEN` (the same value as yoke.is's Worker secret). Without either, both workflows print a notice and stop, green. The token expires; when it does, sync runs fail and Changelog health goes red, and a fresh `claude setup-token` fixes it.
 - **Backfill:** run `Changelog sync` by hand with `backfill` checked and a higher `limit`; backfilled entries are never emailed. Locally, `CHANGELOG_TOKEN=… node scripts/changelog/build-changelog.mjs --backfill --limit 400` uses the logged-in `claude` CLI.
+- **Contributors:** after the entries, `scripts/changelog/credits.mjs` tells yoke.is who shipped each one, and [yoke.is/changelog/contributors.json](https://yoke.is/changelog/contributors.json) lists it. A person is credited when GitHub ties one of the PR's own commits (or a commit pushed without a PR) to their own account, as author or co-author, and that account is in the script's `PEOPLE` list. Their public id is `gh-` and their GitHub account number, never an email address. The `drodio` account's changes are credited to DROdio, including work other people's agents did from it, plus anyone else the commits name. A change says `unknown` when every commit is from an agent or an account on no list; one that such an account wrote part of names only the people who are known. Only a PR's first 100 commits are read. Commits a PR only carries from a PR that landed on `main` before it don't count for it, unless one person wrote every commit and nobody else is named: then the PR isn't read that closely. Whoever opened or merged a PR, updated its branch or is Accountable for a task is never credited for that. To credit someone new, add their account to `PEOPLE`: the next run goes back over every past entry.
 - **Tests:** `npx vitest run scripts/changelog`.
 
 ## Voice (on-device, optional)
