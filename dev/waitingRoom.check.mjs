@@ -34,7 +34,7 @@ async function check(name, engine) {
           const note = main.getByRole('status').filter({ hasText: 'Waiting to be let in' });
           await note.waitFor({ timeout: 10_000 });
           assert.equal(await note.count(), 1, `${where} ${view}: said once`);
-          assert.equal(await page.getByText('Waiting for the host to let you in').count(), 0, `${where} ${view}: no second notice`);
+          assert.equal(await page.getByText('Waiting for the owner to let you in').count(), 0, `${where} ${view}: no second notice`);
           const [text, around] = await Promise.all([note.locator('p').boundingBox(), main.boundingBox()]);
           assert.ok(text.x - around.x >= 12 && around.x + around.width - (text.x + text.width) >= 12, `${where} ${view}: the words keep clear of the edges`);
           assert.equal(await note.getByText('You can write a message now').count(), view === 'chat' && access === 'collaborator' ? 1 : 0, `${where} ${view}: what they can do`);
