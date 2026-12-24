@@ -4939,7 +4939,11 @@ mod tests {
             let server = server.clone();
             move |_: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
                 let server = server.clone();
-                Ok(Box::new(project_tasks::tests::Silent { server, reads }))
+                Ok(Box::new(project_tasks::tests::Silent {
+                    server,
+                    reads,
+                    answers: Default::default(),
+                }))
             }
         };
         let title = Write::Title {
@@ -5055,6 +5059,7 @@ mod tests {
             Ok(Box::new(project_tasks::tests::Silent {
                 server: server.clone(),
                 reads: true,
+                answers: Default::default(),
             }))
         };
         let moved = Moved {
@@ -5065,6 +5070,25 @@ mod tests {
         assert!(lost.is_err());
         // Only the one before the list: none was given, and the server gave no answer.
         assert_eq!(caught.get(), 3);
+        // The first goes over and the second gets no answer: the copy shows the first.
+        for id in ["p-1", "p-2"] {
+            server.change(id, serde_json::json!({ "assignee": "eng" }));
+        }
+        let one = |_: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+            Ok(Box::new(project_tasks::tests::Silent {
+                server: server.clone(),
+                reads: false,
+                answers: std::cell::Cell::new(1),
+            }))
+        };
+        let moved = Moved {
+            servers: &one,
+            catch_up: &count,
+        };
+        let lost = transfer_tasks_with(&rig.bridge, &p, "eng", "eng-moved", || Ok(()), &moved);
+        assert!(matches!(lost, Err(BridgeError::Unconfirmed(_))), "{lost:?}");
+        assert_eq!(server.task("p-1")["assignee"], "eng-moved");
+        assert_eq!(caught.get(), 5);
     }
 
     #[test]

@@ -129,15 +129,20 @@ impl Server for Unread {
     }
 }
 
-/// A server that gives no answer to a read (`reads`) or to a write.
+/// A server that gives no answer to a read (`reads`) or to a write, after the first `answers`.
 pub(crate) struct Silent {
     pub server: std::rc::Rc<Fake>,
     pub reads: bool,
+    pub answers: std::cell::Cell<u32>,
 }
 
 impl Server for Silent {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         if (method == "GET") == self.reads {
+            if let Some(left) = self.answers.get().checked_sub(1) {
+                self.answers.set(left);
+                return self.server.ask(method, path, body);
+            }
             return Err(Refusal {
                 code: None,
                 why: "Yoke can't reach the project server: timed out.".into(),
@@ -1423,6 +1428,10 @@ fn a_write_the_server_may_have_taken_says_so() {
     assert!(read
         .why
         .starts_with("Yoke couldn't read the project server's answer"));
+    // Sent at the first try, and then nobody listens any more.
+    assert!(asked_over_http(&[""], 3).maybe_done());
+    const BUSY: &str = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    assert!(asked_over_http(&[BUSY], 3).maybe_done());
     // Nobody listens there, so no try sent it.
     let port = {
         let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1437,6 +1446,7 @@ fn a_write_the_server_may_have_taken_says_so() {
         unsent.why,
         "Yoke couldn't connect to the project server: Connection Failed."
     );
+    assert!(super::no_answer(&unsent.why));
     // Nothing was sent, or it was turned away at the first try.
     assert!(!asked_over_http(&[], 0).maybe_done());
     assert!(!asked_over_http(&[REFUSED], 1).maybe_done());
