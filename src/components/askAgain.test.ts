@@ -57,6 +57,8 @@ describe("Ask again", () => {
 
   it("shows at once that it is asking, then when it asked, and the wait starts over under that message", async () => {
     const m = await load();
+    // Sent at 1:53 PM and asked again at 2:05 PM, whatever the day or zone the test runs in.
+    vi.setSystemTime(new Date(2026, 11, 21, 14, 5));
     const sentAt = Date.now() - 12 * MINUTE;
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: sentAt, text: "Ship the fix", to: "p", label: "Dragon" }]);
     const before = m.draw();

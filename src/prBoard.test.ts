@@ -15,6 +15,6 @@ it("renders shorthand PR pills in task descriptions and comments using the Board
   await vi.waitFor(() => expect(view.querySelector(".card")).not.toBeNull());
   await openBead(b.id);
   await vi.waitFor(() => expect(view.querySelectorAll('.drawer .pr-pill[data-state="closed"]')).toHaveLength(3));
-  view.querySelector<HTMLButtonElement>(".comment .pr-pill")!.click();
+  view.querySelector<HTMLButtonElement>(".card-comment .pr-pill")!.click();
   expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/team/app/pull/327" });
 });

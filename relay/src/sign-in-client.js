@@ -294,6 +294,8 @@ export function mountEmailPage(clerk, config, root = document) {
   const showMode = () => {
     button().textContent = signingUp ? 'Sign up' : 'Log in';
     toggle.textContent = signingUp ? 'or log in' : 'or sign up';
+    // Either way an existing account gets a code to log in, so only Log in narrows the heading.
+    heading.textContent = signingUp ? 'Sign up or log in' : 'Log in';
   };
   if (!signingUp) showMode();
   toggle.addEventListener('click', (event) => {

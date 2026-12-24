@@ -89,7 +89,7 @@ describe("an image's feedback toolbar", () => {
     Object.defineProperty(el.querySelector("img")!, "naturalHeight", { value: 300 });
     el.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
     await flush();
-    expect(replyTo).toHaveBeenCalledWith(p, expect.objectContaining({ id: "m1", source, image: 2 }));
+    expect(replyTo).toHaveBeenCalledWith(p, expect.objectContaining({ id: "m1", source, image: 2 }), "general");
     expect(draw).toHaveBeenCalledOnce();
     const [project, scene] = draw.mock.calls[0] as unknown as [unknown, string];
     expect(project).toBe(p);

@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHANNELS_MAX, MESSAGES_PAGE } from "../src/projectLog";
-import { call, mockClerk, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
+import { call, clerk, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(mockClerk);
 afterEach(() => vi.restoreAllMocks());
@@ -115,4 +116,79 @@ it("lets only Owners set channels, and keeps whoever closes one inside it", asyn
   expect((await p.api(olive, "POST", "/channels", { people: null })).body).toEqual({ error: "bad_name" });
   for (let i = 1; i < CHANNELS_MAX; i++) await p.api(olive, "POST", "/channels", { name: `c${i}` });
   expect((await p.api(olive, "POST", "/channels", { name: "One more" })).body).toEqual({ error: "too_many_channels" });
+});
+
+describe("a reply from a shared item's page", () => {
+  const share = "e".repeat(32);
+  const sealed = "C".repeat(60);
+  async function shared(moved: boolean) {
+    const p = await project({ moved });
+    expect((await p.rooms("POST", `/shares/${share}`, { visibility: "anyone", level: "floor", sealed: "A".repeat(40) })).status).toBe(201);
+    const reply = (who: Someone, body: Msg) => call(who, "POST", `/api/rooms/${p.room}/shares/${share}/reply`, body);
+    const said = async (who = p.host) => (await p.api(who, "GET", "/events")).body.events.filter((e: Msg) => e.kind === "message");
+    return { ...p, reply, said };
+  }
+
+  it("is in a moved project's chat under its writer, once, for everyone there", async () => {
+    const p = await shared(true);
+    const ada = await p.member("ada");
+    const bo = await p.member("bo");
+    const live = await socket(p.room, bo, 0);
+    // The relay can't read one sealed for the host's Mac, so the page is told to send its words.
+    expect(await p.reply(ada, { id: "reply-0000000001", sealed })).toEqual({ status: 409, body: { error: "tasks_on_server" } });
+    const words = { id: "reply-0000000001", text: "Reply on the shared task demo-1\n\nLooks good" };
+    for (let i = 0; i < 2; i++) expect(await p.reply(ada, words)).toEqual({ status: 201, body: { status: "posted" } });
+    expect(await p.said(bo)).toEqual([expect.objectContaining({ by: ada.user, ref: "general", data: words })]);
+    await live.until((m) => m.kind === "message" && m.data.id === words.id && m.by === ada.user);
+    expect((await p.reply(p.host, { id: "reply-0000000002", text: "Mine" })).status).toBe(201);
+    expect((await p.said()).map((e: Msg) => e.by)).toEqual([ada.user, p.host.user]);
+    // Someone else can't take an id that was used.
+    expect(await p.reply(bo, words)).toEqual({ status: 409, body: { error: "id_used" } });
+    await runInDurableObject(p.stub, (_, state) => {
+      expect(state.storage.sql.exec("SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.type') = 'share-reply'").one()).toEqual({ n: 0 });
+    });
+  });
+
+  it("is refused from anyone who can't write there, and once the link is revoked", async () => {
+    const p = await shared(true);
+    const viewer = await p.member("vi", "viewer");
+    const waiting = await p.member("wa", "collaborator", false);
+    const words = { id: "reply-0000000001", text: "Hello" };
+    expect(await p.reply(viewer, words)).toEqual({ status: 403, body: { error: "viewer" } });
+    expect((await p.reply(waiting, words)).status).toBe(403);
+    expect((await p.reply(await person("eve"), words)).status).toBe(403);
+    for (const text of ["", "   ", 7, "x".repeat(13_000)]) expect(await p.reply(p.host, { id: "reply-0000000001", text })).toEqual({ status: 400, body: { error: "bad_reply" } });
+    expect((await p.reply(p.host, { ...words, sealed })).status).toBe(400);
+    expect((await p.rooms("DELETE", `/shares/${share}`)).status).toBe(204);
+    expect((await p.reply(p.host, words)).status).toBe(404);
+    expect(await p.said()).toEqual([]);
+  });
+
+  it("is refused when the link is revoked, or its writer made a Viewer or removed, while Clerk is asked who they are", async () => {
+    const p = await shared(true);
+    const during = async (who: Someone, change: () => Promise<unknown>) => {
+      // Asked again only once what Clerk said last is old.
+      await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("UPDATE people SET checked = 0"));
+      let open = () => {};
+      clerk.gate = new Promise<void>((r) => { open = r; });
+      const asked = clerk.asked;
+      const answer = p.reply(who, { id: "reply-0000000001", text: "Hello" });
+      await vi.waitFor(() => expect(clerk.asked).toBeGreaterThan(asked));
+      clerk.gate = null;
+      await change();
+      open();
+      return answer;
+    };
+    const ada = await p.member("ada");
+    const bo = await p.member("bo");
+    expect(await during(ada, () => p.join(ada, "viewer"))).toEqual({ status: 403, body: { error: "viewer" } });
+    expect(await during(bo, () => p.rooms("DELETE", `/members/${bo.user}`))).toMatchObject({ status: 403 });
+    expect(await during(p.host, () => p.rooms("DELETE", `/shares/${share}`))).toMatchObject({ status: 404 });
+    expect(await p.said()).toEqual([]);
+  });
+
+  it("isn't taken in words by a project that hasn't moved, whose chat only its host's Mac reads", async () => {
+    const p = await shared(false);
+    expect(await p.reply(p.host, { id: "reply-0000000001", text: "Hello" })).toEqual({ status: 409, body: { error: "tasks_not_here" } });
+  });
 });

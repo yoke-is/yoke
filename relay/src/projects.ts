@@ -7,11 +7,15 @@ import type { Room } from "./room";
 export const invitedAt = (env: { DIRECTORY: DurableObjectNamespace<Directory> }, address: string) =>
   env.DIRECTORY.get(env.DIRECTORY.idFromName(`email:${address}`));
 
+/** The object that notes which projects are open to everyone at a domain. No address or person's id looks like it. */
+export const domainAt = (env: { DIRECTORY: DurableObjectNamespace<Directory> }, domain: string) =>
+  env.DIRECTORY.get(env.DIRECTORY.idFromName(`domain:${domain}`));
+
 const answer = (body: object, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
 /** `GET /api/projects`: the projects the caller made or is in, on the server or still on a Mac, and
- *  the server projects an address of theirs is invited to. The directories only say which rooms to ask; each room answers for itself. */
+ *  the server projects an address of theirs is invited to or a domain of theirs is open to. The directories only say which rooms to ask; each room answers for itself. */
 export async function myProjects(request: Request, env: Env): Promise<Response> {
   const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
   if (!token) return answer({ error: "unauthorized" }, 401);
@@ -52,9 +56,18 @@ export async function myProjects(request: Request, env: Env): Promise<Response> 
         return found;
       }));
     }));
+    // A project open to a domain of theirs lists as an invite does, with the domain to join through.
+    const open = await Promise.all((person.domains ?? []).map(async (domain) => {
+      const box = domainAt(env, domain);
+      return Promise.all((await box.notedProjects()).map(async (r) => {
+        const found = await ask<Awaited<ReturnType<Room["domainFor"]>>>(async () => room(r.room).domainFor(domain));
+        if (!found) await box.dropProject(r.room, r.at);
+        return found;
+      }));
+    }));
     const here = projects.filter((p) => typeof p === "object");
     const seen = new Set(here.filter((p) => p.admitted).map((p) => p.project));
-    return answer({ projects: here, invites: invites.flat().filter((i) => i && i !== "unknown" && !seen.has(i.project) && seen.add(i.project)), ...missing });
+    return answer({ projects: here, invites: [...invites.flat(), ...open.flat()].filter((i) => i && i !== "unknown" && !seen.has(i.project) && seen.add(i.project)), ...missing });
   } catch (e) {
     if (e instanceof ClerkUnavailable) return answer({ error: "identity_unavailable" }, 503);
     throw e;

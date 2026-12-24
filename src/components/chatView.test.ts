@@ -1,10 +1,16 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+
+// The first import of chatView (and the app it draws from) takes seconds on a loaded Mac. Paid here,
+// under the hook's own timeout, it isn't charged to whichever test happens to run first.
+beforeAll(async () => {
+  await import("./chatView");
+}, 30_000);
 
 describe("the thread's prompt rail", () => {
   it("is the same rail from one render to the next, so a scrub on it survives", async () => {
@@ -715,7 +721,7 @@ it("keeps task-tracking errors visible instead of folding them", async () => {
 });
 
 describe("a project with an empty chat", () => {
-  it("offers the host only Invite people, and says why it is missing while the relay is down", async () => {
+  it("offers the host only Invite people, and until the relay answers says when it will", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
@@ -725,7 +731,8 @@ describe("a project with an empty chat", () => {
     const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
     expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");
     expect(labels()).toEqual([]);
-    expect(start()?.querySelector("p")?.textContent).toBe("Type below. Yoke isn't connected to sharing right now. It keeps trying, and Invite people appears here when it connects.");
+    // relayUp is false until the first check answers too, so the line can't claim sharing is down.
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below. You can invite people once Yoke connects to sharing.");
     (app.state as { relayUp?: boolean }).relayUp = true;
     expect(labels()).toEqual(["Invite people"]);
     expect(start()!.querySelector("button")!.classList.contains("primary")).toBe(true);

@@ -63,10 +63,13 @@ describe("Settings section navigation", () => {
       inner.append(loadedHeading);
       await flush();
       expect(buttons().some((b) => b.textContent === "Integration ready")).toBe(true);
+      expect(loadedHeading.querySelector("button.help-ask")?.getAttribute("aria-label"), "a section drawn later gets its ? too").toBe("Ask about the Integration ready settings");
       loadingSection.remove();
       await flush();
       expect(buttons().map((b) => b.textContent)).toEqual(sections().map((s) => s.querySelector("h2")!.textContent));
       expect(buttons().length).toBeGreaterThan(10);
+      expect(sections().map((s) => s.querySelectorAll(":scope h2 > button.help-ask").length), "one ? on each section heading").toEqual(sections().map(() => 1));
+      expect(sections().every((s) => s.classList.contains("help-ask-host"))).toBe(true);
       expect(buttons()[0].getAttribute("aria-current")).toBe("location");
       const agents = sections().find((s) => s.querySelector("h2")!.textContent === "Agents")!;
       const jump = vi.fn();
@@ -75,7 +78,7 @@ describe("Settings section navigation", () => {
       expect(jump).toHaveBeenCalledWith({ block: "start" });
       expect(el.querySelector('[aria-current="location"]')?.textContent).toBe("Agents");
       // Saving rebuilds the sections, but must preserve navigation state and handlers.
-      agents.querySelector<HTMLButtonElement>("button")!.click();
+      agents.querySelector<HTMLButtonElement>("button:not(.help-ask)")!.click();
       await flush();
       expect(el.querySelector('[aria-current="location"]')?.textContent).toBe("Agents");
       for (const s of sections()) vi.spyOn(s, "getBoundingClientRect").mockReturnValue({ top: s.querySelector("h2")!.textContent === "Memory" ? 10 : 100 } as DOMRect);
@@ -157,6 +160,7 @@ describe("Settings text replacements", () => {
     await flush();
     expect(saved[2]).toEqual({ heard: "yolk", write: "Yoke" });
 
+    expect(el.querySelector('button[aria-label="Remove row 2"]')!.classList.contains("danger")).toBe(true);
     el.querySelector<HTMLButtonElement>('button[aria-label="Remove row 2"]')!.click();
     await flush();
     expect(saved.map((r) => r.heard)).toEqual(["Drodeo", "yolk"]);
@@ -367,6 +371,7 @@ describe("Settings: Builder Index account", () => {
     try {
       expect(q<HTMLInputElement>(el, 'input[name="builder_index_username"]').value).toBe("ada");
       expect(q<HTMLInputElement>(el, 'input[name="builder_index"]').checked).toBe(true);
+      expect(q(el, ".builder-index-forget").classList.contains("danger")).toBe(true);
       q<HTMLButtonElement>(el, ".builder-index-forget").click();
       await flush(); await flush();
       expect(call).toHaveBeenCalledWith("forget_builder_index");
@@ -463,6 +468,7 @@ describe("Settings: Memory", () => {
       await flush();
       expect(el.textContent).toContain("used when credits aren't available");
       expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
+      expect([...el.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.classList.contains("danger")).toBe(true);
       [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Remove")!.click();
       await flush();
       expect(call).toHaveBeenCalledWith("set_sparkle_key", { key: "" });
@@ -586,7 +592,7 @@ describe("Settings backlog sweep", () => {
     const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, backlog_sweep: saved, guidelines: "", instructions: "" };
       if (cmd === "set_backlog_sweep") {
-        if (args?.enabled === false) throw new Error("Everything is stopped");
+        if (args?.enabled === false) throw { kind: "stopped", message: "Everything is stopped" };
         saved = args?.enabled === true;
       }
       if (cmd === "accounts_list") return [];

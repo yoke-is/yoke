@@ -11,6 +11,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     sync::{
@@ -95,6 +96,54 @@ fn message(event: Event) -> Option<Value> {
     }
 }
 
+/// The thread without the messages the host deleted, nor their answers, as the app's window shows
+/// it (`turns` in `src/thread.ts`). A message to several agents goes only once every send of it is
+/// deleted. A delete read from a moved project's server is recorded here the same way.
+fn undeleted(events: Vec<Event>) -> Vec<Event> {
+    let deleted: HashSet<String> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    if deleted.is_empty() {
+        return events;
+    }
+    let kept_groups: HashSet<String> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(g),
+                ..
+            } if !deleted.contains(id) => Some(g.clone()),
+            _ => None,
+        })
+        .collect();
+    let gone: HashSet<String> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent { id, group_id, .. } if deleted.contains(id) => {
+                let kept = group_id.as_ref().is_some_and(|g| kept_groups.contains(g));
+                (!kept).then(|| id.clone())
+            }
+            Event::Posted { id, .. } | Event::Bot { id, .. } if deleted.contains(id) => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    (events.into_iter())
+        .filter(|e| match e {
+            Event::Sent { id, .. }
+            | Event::Reply { id, .. }
+            | Event::Posted { id, .. }
+            | Event::Bot { id, .. } => !gone.contains(id),
+            _ => true,
+        })
+        .collect()
+}
+
 impl Host {
     fn active(&self) -> bool {
         !host_work_paused(&self.stop, &self.guest) && self.b.store().dir().join(ENABLED).is_file()
@@ -134,9 +183,7 @@ impl Host {
             "tasks" => Ok(json!(beads::list(b, &p)?)),
             "memory" => Ok(json!(beads::memories(b, &p)?)),
             "chat" => {
-                let mut chat: Vec<_> = self
-                    .threads
-                    .history(id)?
+                let mut chat: Vec<_> = undeleted(self.threads.history(id)?)
                     .into_iter()
                     .rev()
                     .filter_map(message)
@@ -148,7 +195,7 @@ impl Host {
             "sync" => {
                 let tracker =
                     serde_json::from_value(a["tracker"].clone()).map_err(|_| unavailable())?;
-                Ok(json!(beads::sync_project(b, id, tracker)?))
+                Ok(json!(beads::sync_project(b, id, tracker)?.issues))
             }
             _ => Err(unavailable()),
         }
@@ -424,4 +471,111 @@ fn browser_launch_codes_expire_and_work_once() {
     assert!(!redeem(&mut pair, "example"));
     let mut expired = Some((Instant::now() - Duration::from_secs(62), "example".into()));
     assert!(!redeem(&mut expired, "example"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::Author;
+
+    fn sent(id: &str, text: &str, group: Option<&str>) -> Event {
+        Event::Sent {
+            id: id.into(),
+            at: 1,
+            text: text.into(),
+            to: "p1".into(),
+            label: String::new(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: None,
+            group_id: group.map(str::to_string),
+            unwatched: false,
+        }
+    }
+    fn reply(id: &str, text: &str) -> Event {
+        Event::Reply {
+            id: id.into(),
+            at: 2,
+            file: "r.md".into(),
+            seq: None,
+            is_final: true,
+            text: text.into(),
+            from: None,
+        }
+    }
+    fn gone(id: &str) -> Event {
+        Event::Cancelled {
+            id: id.into(),
+            at: 3,
+            deleted: true,
+        }
+    }
+    fn bodies(events: Vec<Event>) -> Vec<String> {
+        let shown = undeleted(events).into_iter().filter_map(message);
+        shown
+            .map(|m| m["body"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_page_leaves_out_a_deleted_message_and_its_answers() {
+        let thread = vec![
+            sent("m1", "Keep this", None),
+            reply("m1", "On it"),
+            sent("m2", "Delete this", None),
+            reply("m2", "Starting"),
+            gone("m2"),
+        ];
+        assert_eq!(bodies(thread), ["Keep this", "On it"]);
+    }
+
+    #[test]
+    fn a_cancel_that_kept_the_message_still_shows_it() {
+        let cancelled = Event::Cancelled {
+            id: "m1".into(),
+            at: 3,
+            deleted: false,
+        };
+        assert_eq!(
+            bodies(vec![sent("m1", "Stop that", None), cancelled]),
+            ["Stop that"]
+        );
+    }
+
+    #[test]
+    fn a_message_to_several_agents_goes_only_once_every_send_is_deleted() {
+        let partway = vec![
+            sent("a", "To both", Some("g")),
+            sent("b", "To both", Some("g")),
+            gone("a"),
+        ];
+        assert_eq!(bodies(partway), ["To both", "To both"]);
+        let whole = vec![
+            sent("a", "To both", Some("g")),
+            sent("b", "To both", Some("g")),
+            gone("a"),
+            gone("b"),
+        ];
+        assert!(bodies(whole).is_empty());
+    }
+
+    #[test]
+    fn a_message_deleted_on_a_moved_projects_server_is_left_out_too() {
+        // Read from the server, a member's message is under its server id; its delete names it.
+        let posted = Event::Posted {
+            id: "c1".into(),
+            at: 1,
+            file: "c1.md".into(),
+            text: "Concierge note".into(),
+        };
+        let theirs = format!("{}abc", crate::project_chat::FROM_SERVER);
+        let thread = vec![
+            sent(&theirs, "From Sam", None),
+            posted,
+            gone(&theirs),
+            gone("c1"),
+        ];
+        assert!(bodies(thread).is_empty());
+    }
 }

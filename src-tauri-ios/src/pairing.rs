@@ -105,9 +105,9 @@ pub fn parse(link: &str) -> Result<Paired, String> {
     }
     let key = key
         .filter(|k| !k.is_empty())
-        .ok_or("This code has no room key. Show the code on your Mac again.")?;
+        .ok_or("This code has no pairing key. Show the code on your Mac again.")?;
     if B64.decode(key).map(|b| b.len()) != Ok(32) {
-        return Err("This code's room key is damaged. Show the code on your Mac again.".into());
+        return Err("This code's pairing key is damaged. Show the code on your Mac again.".into());
     }
     let relay = known_relay(relay.ok_or_else(not_ours)?)
         .ok_or("This code points at a server that isn't Yoke's.")?;
@@ -220,10 +220,10 @@ mod tests {
     #[test]
     fn a_missing_or_damaged_key_is_refused() {
         let missing = parse("yoke://pair/r1#r=https://yoke.is").unwrap_err();
-        assert!(missing.contains("no room key"));
+        assert!(missing.contains("no pairing key"));
         assert!(parse("yoke://pair/r1#k=&r=https://yoke.is")
             .unwrap_err()
-            .contains("no room key"));
+            .contains("no pairing key"));
         for key in [
             "not*base64",
             "AAEC",

@@ -4,9 +4,8 @@ import logoUrl from "../assets/yoke-lockup-line.svg";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
-import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
+import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { environments } from "../registryLogic";
 import { openRegistry } from "./projectRegistry";
 import { Bell, ChevronDown, FolderGit2, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
@@ -23,6 +22,7 @@ import { featuresIn, isGuestIn, onServer } from "../role";
 import { guestLeaveButton, openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
+import { closeOnPressOutside } from "./pressOutside";
 import { openDialog } from "./dialogs";
 import { inviteOffer } from "./inviteOffer";
 
@@ -48,36 +48,13 @@ function listenForMenuClose(): void {
   const inMenu = (t: EventTarget | null) => t instanceof Node && !!document.querySelector(".project-switcher")?.contains(t);
   // A dialog the menu opened (Forget) answers over it and gives focus back to its row.
   const kept = (t: EventTarget | null) => inMenu(t) || (t instanceof Element && !!t.closest("dialog"));
-  // A press elsewhere closes the menu once its click is done, and what the click does by default
-  // (a submit button sends its form): closing sooner draws the page again and loses that click.
-  const close = () => setTimeout(() => {
+  const shut = () => {
     if (state.mode.kind !== "rename") setProjectMenu(false);
-  });
-  let pressedOutside = false;
-  let pressing = false;
-  document.addEventListener("pointerdown", (ev) => {
-    pressing = true;
-    pressedOutside = menuOpen && !kept(ev.target);
-  }, true);
-  const released = () => (pressing = false);
-  document.addEventListener("pointerup", released, true);
-  document.addEventListener("pointercancel", () => (pressing = pressedOutside = false), true);
-  // A press that ended without a click (a drag) doesn't close the menu on a later key's click;
-  // a key held during a press (Shift-click) leaves it be.
-  document.addEventListener("keydown", () => {
-    if (!pressing) pressedOutside = false;
-  }, true);
-  // A press ends in a click (the main button), an auxclick (another) or a context menu (a
-  // right-click, or Ctrl-click on the Mac); whichever it is closes the menu.
-  const ended = () => {
-    if (!pressedOutside) return;
-    pressedOutside = false;
-    close();
   };
-  for (const type of ["click", "auxclick", "contextmenu"] as const) document.addEventListener(type, ended, true);
-  // Tabbing out of the menu closes it too; a press is left to the click above.
+  const press = closeOnPressOutside((t) => !menuOpen || kept(t), shut);
+  // Tabbing out of the menu closes it too; a press is left to the rule above.
   document.addEventListener("focusout", (ev) => {
-    if (menuOpen && !pressing && inMenu(ev.target) && ev.relatedTarget instanceof Element && !kept(ev.relatedTarget)) close();
+    if (menuOpen && !press.pressing() && inMenu(ev.target) && ev.relatedTarget instanceof Element && !kept(ev.relatedTarget)) setTimeout(shut);
   });
   // Escape closes it from inside the menu, not when it answers a dialog or a field elsewhere.
   document.addEventListener("keydown", (ev) => {
@@ -367,9 +344,15 @@ function initial(name: string): string {
 }
 
 function subtitle(p: Project): string {
-  const host = isGuestIn(p.id) && state.joined?.host?.name;
-  const detail = p.subtitle?.trim() || (host ? `Shared by ${host}` : kitchenLabel(p));
-  return !isGuestIn(p.id) && p.storage ? environments[p.storage.environment ?? "local"] + " · " + detail : detail;
+  const own = p.subtitle?.trim();
+  const at = onServer(p.id)?.at;
+  // Someone else's project on their Mac says whose it is.
+  if (isGuestIn(p.id) && !at) {
+    const host = state.joined?.host?.name;
+    return own || (host ? `Shared by ${host}` : kitchenLabel(p));
+  }
+  const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");
+  return rest ? `${hostedOn(p, at)} · ${rest}` : hostedOn(p, at);
 }
 
 /** Name and subtitle in place of the row, in its own type; Enter or clicking away saves,

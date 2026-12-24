@@ -496,7 +496,7 @@ fn ready(beads: &[crate::beads::Bead]) -> usize {
                     .labels
                     .iter()
                     .any(|l| crate::preamble::PULL_SKIPS.split(',').any(|skip| skip == l))
-                && !crate::beads::held_for_one_reading(b, beads)
+                && crate::beads::clear_to_take(b, beads)
                 && !b
                     .dependencies
                     .iter()
@@ -3431,6 +3431,19 @@ mod tests {
         let mut under = bead("under");
         under.parent = Some("held-epic".into());
         assert_eq!(ready(&[held, under, bead("free")]), 1);
+    }
+    #[test]
+    fn ready_queue_counts_a_split_tasks_ready_children_and_not_the_task() {
+        let bead = |id: &str, parent: Option<&str>| -> crate::beads::Bead {
+            serde_json::from_value(
+                serde_json::json!({"id":id,"status":"open","issue_type":"task","parent":parent}),
+            )
+            .unwrap()
+        };
+        let split = bead("split", None);
+        let (one, two) = (bead("s.1", Some("split")), bead("s.2", Some("split")));
+        assert_eq!(ready(&[split.clone(), one, two]), 2);
+        assert_eq!(ready(&[split]), 1);
     }
     #[test]
     fn disabled_by_default_and_off_acknowledges_but_does_not_repeat_uncertain_action() {

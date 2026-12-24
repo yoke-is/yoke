@@ -106,6 +106,28 @@ it.each([{ status: 'sent' }, { status: 'failed', error: "app isn't an agent in t
   expect(wire.filter(f => f.type === 'send')).toHaveLength(2);
   g.stop();
 });
+it('tells the host it came on each connection once let in, sealed with the room key for the host alone', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const wire: any[] = [];
+  const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null, readyState: 1 } as unknown as WebSocket;
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm' }, { fetch, token: async () => 'test-access', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
+  await store.write('A', g.record); await g.connect(); socket.onopen!({} as Event);
+  const here = () => wire.filter(f => f.type === 'presence');
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: false, access: 'viewer' });
+  expect(here()).toHaveLength(0);
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'viewer' });
+  expect(here()).toHaveLength(1);
+  // The relay passes a guest's presence starting with this to the host alone.
+  expect(here()[0].body.startsWith('lib-here.')).toBe(true);
+  expect(open(key, 'guest', 'presence', room, here()[0].body).id).toBe('lib-here');
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'viewer' });
+  expect(here()).toHaveLength(2);
+  // Not on a socket still opening: the relay hasn't heard who it is yet.
+  (socket as any).readyState = 0;
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'viewer' });
+  expect(here()).toHaveLength(2);
+  g.stop();
+});
 it('reads a single-use invite that carries a one-time token in place of the room key', () => {
   const token = encode(new Uint8Array(32).fill(7));
   expect(parseLink(`${relay}/join/${room}#i=abc&w=${token}`, relay, [relay])).toEqual({ room, relay, key: '', secret: 'abc', key_token: token });

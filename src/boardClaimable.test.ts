@@ -25,7 +25,7 @@ const tasks = [
 const byId = new Map(tasks.map((b) => [b.id, b]));
 
 it("counts only what the claim command may take: open, unheld, unblocked tasks without a hold label", () => {
-  const backlog = buildBoard(tasks, null).columns.backlog.map((b) => b.id);
+  const backlog = buildBoard(tasks).columns.backlog.map((b) => b.id);
   // Backlog still holds the claimed, held, very-high, retro and needs-access tasks...
   expect(backlog).toEqual(expect.arrayContaining(["free", "also-free", "claimed", "held", "very-high", "retro", "access"]));
   // ...while needs-you, blocked and waiting tasks sit in Blocked. The epic, with no tasks, is
@@ -46,7 +46,7 @@ it("keeps a task deferred to a later date in Backlog, but not claimable until th
   const later = bead("later", { defer_until: "2026-12-19T00:00:00Z" });
   const due = bead("due", { defer_until: "2026-12-18T04:00:00Z" });
   const all = new Map([later, due].map((b) => [b.id, b]));
-  expect(buildBoard([later, due], null).columns.backlog.map((b) => b.id)).toEqual(expect.arrayContaining(["later", "due"]));
+  expect(buildBoard([later, due]).columns.backlog.map((b) => b.id)).toEqual(expect.arrayContaining(["later", "due"]));
   expect(claimableNow(later, all, now)).toBe(false);
   expect(claimableNow(due, all, now)).toBe(true);
   // Once a deferral passes, the key that redraws the Board changes.
@@ -77,10 +77,19 @@ it("never counts a task under an epic held for one reading as claimable", () => 
   expect(claimableNow(under, new Map([parent, under].map((b) => [b.id, b])))).toBe(false);
 });
 
+it("counts a split task's ready children, not the task itself, until they are all closed", () => {
+  const split = bead("split"), ready = bead("split.1", { parent: "split" });
+  const waiting = bead("split.2", { parent: "split", status: "blocked" });
+  const claimable = (...all: Bead[]) => all.filter((b) => claimableNow(b, new Map(all.map((x) => [x.id, x])))).map((b) => b.id);
+  expect(claimable(split, ready, waiting)).toEqual(["split.1"]);
+  expect(claimable(split, waiting)).toEqual([]);
+  expect(claimable(split, { ...ready, status: "closed" })).toEqual(["split"]);
+});
+
 it("never counts a task the Board shows in Blocked for its label as claimable", () => {
   const marked = [bead("marked", { labels: ["blocked"] }), bead("stalled", { labels: ["risk:low", "stalled"] })];
   const all = new Map(marked.map((b) => [b.id, b]));
-  expect(buildBoard(marked, null).columns.blocked.map((b) => b.id)).toEqual(["marked", "stalled"]);
+  expect(buildBoard(marked).columns.blocked.map((b) => b.id)).toEqual(["marked", "stalled"]);
   expect(marked.filter((b) => claimableNow(b, all))).toEqual([]);
 });
 

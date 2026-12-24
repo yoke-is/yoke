@@ -124,13 +124,17 @@ export async function measured(page, steps, clip) {
   return out;
 }
 
+/** Whether a Playwright wait ran out, also when ready() wrapped it to say which control it was for. */
+const timedOut = (e) => !!e && (e.name === 'TimeoutError' || timedOut(e.cause));
+
 /**
  * Runs one scene on a page `open` loads and returns what `shoot` makes of it. A failure a new page
  * can undo gets one more try from one: the page navigated after the mock was ready (a dev-server
- * reload throws away everything the scene did, and a picture taken after one can't be trusted), or
- * a redraw dropped what frame() marked. A control that's really missing fails both times.
+ * reload throws away everything the scene did, and a picture taken after one can't be trusted), a
+ * redraw dropped what frame() marked, or a wait timed out, as any can on a loaded Mac. A control
+ * that's really missing fails both times. `flaky` gets a line for a scene that needed its second try.
  */
-export async function captureScene(id, scene, open, shoot, retried = false) {
+export async function captureScene(id, scene, open, shoot, flaky = [], retried = false) {
   let page, navigated = null;
   try {
     page = await open(scene.query);
@@ -151,18 +155,35 @@ export async function captureScene(id, scene, open, shoot, retried = false) {
       const marked = await page?.evaluate(() => window.__releaseFramed === true).catch(() => false);
       if (marked && (await page.locator('[data-release-frame]').count().catch(() => 1)) === 0) {
         again = 'the page redrew what frame() marked; give this scene a stable selector instead of frame()';
+      } else if (timedOut(e)) {
+        again = `timed out (${e.message.split('\n')[0]})`;
       }
     }
     if (again && !retried) {
       console.error(`Scene ${id}: ${again}; trying once more from a fresh page.`);
-      await page.context().close().catch(() => {});
+      await page?.context().close().catch(() => {});
       page = null;
-      return captureScene(id, scene, open, shoot, true);
+      const shot = await captureScene(id, scene, open, shoot, flaky, true);
+      flaky.push(`${id}: ${again}`);
+      return shot;
     }
     throw Error(`Scene ${id}: ${e.message}${navigated && !e.message.startsWith('the page navigated') ? ` (the page navigated to ${navigated} while the scene ran)` : ''}`, { cause: e });
   } finally {
     await page?.context().close();
   }
+}
+
+/** Captures each scene in turn, then names those that needed a second try, even when a later one fails. */
+export async function captureScenes(ids, scenes, open, shoot) {
+  const images = [], flaky = [];
+  try {
+    for (const id of ids) images.push(await captureScene(id, scenes[id], open, shoot, flaky));
+  } finally {
+    if (flaky.length) console.error(`Passed only on the second try, so still worth fixing (${flaky.length}):\n${flaky.map((f) => `  ${f}`).join('\n')}`);
+    // On the CI run's page too, since the job is green. Escaped as GitHub asks, so the text stays one command.
+    if (process.env.GITHUB_ACTIONS) for (const f of flaky) console.log(`::warning title=Release scene passed only on its second try::${f.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`);
+  }
+  return images;
 }
 
 /** The scenes `--scenes` names, each once and in the order given; throws for an id with no scene. */
@@ -203,7 +224,7 @@ async function main() {
   await mkdir(out, { recursive: true });
   for (const f of await readdir(out)) if (f.endsWith('.png')) await rm(join(out, f));
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
-  const images = [];
+  let images;
   try {
     // Each scene starts from a new context, so what one scene turns on (the mock keeps its state in
     // localStorage) never shows in the next.
@@ -216,7 +237,7 @@ async function main() {
       await page.screenshot({ path: join(out, file), clip });
       return { id, file, alt: SCENES[id].alt, steps: measuredSteps };
     };
-    for (const id of ids) images.push(await captureScene(id, SCENES[id], fresh, shoot));
+    images = await captureScenes(ids, SCENES, fresh, shoot);
   } finally {
     await browser.close();
   }

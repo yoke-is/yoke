@@ -393,6 +393,15 @@ describe("DELETE /api/account", () => {
       expect((await r.stub.fetch(r.at("a"), { method: "DELETE", headers: { authorization: `Bearer ${bearer}` } })).status).toBe(204);
     });
 
+    it("leave a moved project's room deletable: its log is gone already, so there is nothing to keep", async () => {
+      const r = await owned();
+      const remove = () => r.stub.fetch("https://room/", { method: "DELETE", headers: { authorization: `Bearer ${bearer}` } });
+      await runInDurableObject(r.stub, (_, state) => void state.storage.sql.exec("INSERT INTO meta (k, v) VALUES ('tasks_on_server', '1')"));
+      expect((await remove()).status).toBe(409);
+      expect((await call()).status).toBe(204);
+      expect((await remove()).status).toBe(204);
+    });
+
     it("stop working in a room made before quotas, which the person's directory doesn't list", async () => {
       const r = await owned({ claim: false });
       expect((await r.publish("a")).status).toBe(201);
@@ -557,7 +566,8 @@ describe("DELETE /api/account", () => {
 
     it("keep the Clerk user and the list when a room fails, and finish on a retry", async () => {
       const good = await joined(), bad = await joined();
-      // The room can't take anyone out until its table is back.
+      // The room can't take anyone out until its table is back. workerd logs the throw as an uncaught
+      // exception, as it does every error a Durable Object's method throws, though the Worker catches it.
       await runInDurableObject(bad.stub, (_, state) => void state.storage.sql.exec("ALTER TABLE members RENAME TO members_away"));
       const res = await call();
       expect([res.status, await res.json()]).toEqual([502, { error: "joined_projects_failed" }]);

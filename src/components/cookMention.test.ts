@@ -147,7 +147,7 @@ describe("@ a cook", () => {
     press("@codex-1 use the v2 API", { altKey: true });
     await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "use the v2 API", cook: "codex-1", steer: true }));
     press("@codex-1 then add tests", {});
-    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 then add tests", cook: "codex-1" }));
+    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 then add tests", cook: "codex-1", message: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/) }));
     // ⌥↩ on a message to the Concierge sends nothing and says why; the words stay.
     const sends = call.mock.calls.length;
     press("just a note", { altKey: true });

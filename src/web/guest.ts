@@ -16,6 +16,10 @@ const MEMBER_OWNER_ONLY = "Only an Owner can see who's here.";
 type MemberAck = { status?: unknown; reply?: unknown; error?: unknown };
 /** A connection that ends this soon after the host was told something may have lost it. */
 const READS_SURE = 10_000;
+/** The id of the sealed presence that tells the host's app this tab came, so it says it is here at
+ *  once. It starts like a Library part's: the relay passes a guest's presence with that start to
+ *  the host alone (`GUEST_HERE` in src-tauri/src/room.rs). */
+export const GUEST_HERE = 'lib-here';
 const CANVAS_INBOX_MAX = 400;
 const canvasSealId = (part: Part) => part.id + '-' + part.part;
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
@@ -184,6 +188,11 @@ export class GuestRoom {
       if (this.record.access !== 'owner' || !this.record.admitted) this.cancelMemberRequests();
       if (finishedJoin) await this.env.persist();
       await this.ask(); await this.flush(); await this.sayReads(); this.env.changed();
+      const ws = this.stopped ? undefined : await this.roomSocket();
+      if (ws && ws === this.socket) {
+        const here = seal(parseKey(this.record.key)!, 'guest', 'presence', this.record.room, GUEST_HERE, encode({}));
+        try { ws.send(JSON.stringify({ v: 1, type: 'presence', body: here })); } catch { /* the next connection says it again */ }
+      }
       if (!this.stopped && this.record.admitted && !this.waiting()) {
         this.canvasResync = true;
         this.env.canvasChanged?.(this);
@@ -382,7 +391,7 @@ export class GuestRoom {
         const members = JSON.parse(new TextDecoder().decode(opened.plain))?.members;
         if (opened.id !== id || !Array.isArray(members) || !members.every(m =>
           m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.admitted === 'boolean'
-          && (m.role === undefined || ['owner', 'collaborator', 'viewer'].includes(m.role)))) throw new Error();
+          && (m.role === undefined || ['owner', 'lead', 'collaborator', 'viewer'].includes(m.role)))) throw new Error();
         request.finish(members);
       } catch { request.finish(new Error("The host's Yoke didn't send a readable member list. Try again.")); }
     }

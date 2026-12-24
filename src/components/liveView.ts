@@ -3,22 +3,25 @@
 // on Enter; a pasted image goes in as a file path. One element lives across
 // renders so the scroll position and a half-typed line survive them.
 
-import { call, refreshProject, render, state } from "../app";
+import { call, refreshProject, render, select, state } from "../app";
 import { SquareTerminal, X } from "lucide";
 import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, heldTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { atTip } from "../agentPrompts";
+import { levelName } from "../agentAutonomyLogic";
 import { controlContext, withContext } from "../context";
 import { blobToBase64 } from "../base64";
-import { h, keepingFocus } from "../dom";
+import { button, h, keepingFocus } from "../dom";
 import { liveOwnerLine, ownerTitle } from "../ownerLogic";
 import { markdown } from "./markdownView";
 import type { AgentState, Project, UiError } from "../logic";
 import { macOverChat } from "./macOverChat";
 import { isGuestIn } from "../role";
+import { openAutonomy } from "./dialogs";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { questionsLink } from "./agentQuestions";
 import { withoutStatusLine } from "../previewLogic";
 import { attachInTerminal } from "./terminalDrawer";
 
@@ -38,6 +41,7 @@ interface Live {
   header: HTMLElement;
   headerText?: string;
   title: HTMLElement;
+  autonomy: HTMLElement;
   error: HTMLElement;
   control: HTMLElement;
   timer: number;
@@ -54,6 +58,8 @@ interface Live {
 }
 
 let live: Live | null = null;
+/** Brings the open live view's line about the agent's questions up to date. */
+let refreshAsks: (() => void) | null = null;
 
 export function liveCook(): { project: string; cook: string } | null {
   return live && { project: live.project.id, cook: live.cook };
@@ -78,6 +84,11 @@ export function openLive(p: Project, cook: string) {
   screen.textContent = "Reading the screen…";
   const header = h("div", { class: "live-line" });
   const title = h("span", { class: "live-name" });
+  const autonomy = button("", () => {
+    // A dialog shows only for the selected project, and another Mac's agent may be over this one's chat.
+    if (state.selected !== p.id) select(p.id);
+    openAutonomy(p.id, cook, who);
+  }, "btn live-autonomy");
   const error = h("p", { class: "live-error", role: "status" });
   // The pop-out's own note: each screen read clears `error`, which would wipe it.
   const popNote = h("p", { class: "live-error live-pop-note", role: "status" });
@@ -87,7 +98,7 @@ export function openLive(p: Project, cook: string) {
       "section",
       // Re-renders move this element; only opening slides it in.
       { class: "live-view entering", "aria-label": `Live view of ${who}` },
-      h("header", {}, title, popOut(p, cook, who, popNote), iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
+      h("header", {}, title, autonomy, popOut(p, cook, who, popNote), iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
       screen,
       error,
       popNote,
@@ -96,7 +107,7 @@ export function openLive(p: Project, cook: string) {
     controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
   );
   el.addEventListener("animationend", () => el.classList.remove("entering"), { once: true });
-  live = { project: p, cook, el, screen, header, title, error, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
+  live = { project: p, cook, el, screen, header, title, autonomy, error, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
   live.timer = window.setInterval(() => void peek(), PEEK_MS);
   live.briefTimer = window.setInterval(() => void refreshBrief(p.id), BRIEF_MS);
   void peek();
@@ -136,6 +147,7 @@ export function closeLive() {
   window.clearInterval(live.briefTimer);
   live.el.remove();
   live = null;
+  refreshAsks = null;
 }
 
 /** The overlay for the current render, or null; closes when its project isn't on screen. Another
@@ -167,6 +179,7 @@ function agentOf(l: Live): AgentState | undefined {
 /** The header from the last status, brief and screen. */
 function paint() {
   if (!live) return;
+  refreshAsks?.();
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
@@ -174,6 +187,14 @@ function paint() {
   const guest = isGuestIn(live.project.id);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);
   live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, guest) }, ` · ${owned}`) : "");
+  // The Concierge has no level of its own to set, and a guest isn't told an agent's. Until this
+  // view's own status read is in, the level on hand may be from before its last change.
+  const level = live.fresh && a && a.role !== "sous" && !guest ? a.autonomy : undefined;
+  live.autonomy.hidden = !level;
+  if (level) {
+    live.autonomy.textContent = `Autonomy: ${levelName(level.level)}`;
+    live.autonomy.title = level.inherited ? `From Settings. Give ${shown} a level of its own` : `Set for ${shown}. Change its level`;
+  }
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";
   const ticket = busy && a?.active ? brief?.tickets[a.active] || a.active : null;
@@ -338,7 +359,22 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
       }
     }),
   );
-  return h("footer", {}, note, form);
+  // Typing here is no answer to the agent's questions in the chat: while the person has words in the
+  // box, one line says where they are, as they stand now, and opens the chat at the oldest.
+  const asks = h("p", { class: "live-asks-row", role: "status", hidden: "" });
+  const showAsks = () => {
+    const st = state.status.get(p.id);
+    const a = st && typeof st === "object" && "agents" in st ? st.agents.find((x) => x.name === cook) : undefined;
+    // Before the status is read, the Concierge goes by its kitchen name.
+    const link = input.value.trim() ? questionsLink(p, a ?? { name: cook, role: cook === "sous" ? "sous" : "" }, "live-asks", closeLive) : null;
+    asks.hidden = !link;
+    // The same words keep the same link, so a repaint never takes it from under a press or focus.
+    if (link && asks.querySelector(".live-asks")?.textContent === link.textContent) return;
+    asks.replaceChildren(...(link ? [`${who}'s questions are in the chat, so typing here doesn't answer them: `, link] : []));
+  };
+  input.addEventListener("input", showAsks);
+  refreshAsks = showAsks;
+  return h("footer", {}, note, asks, form);
 }
 
 /** Put `text` at the caret, with a space on each side where it meets other words. */

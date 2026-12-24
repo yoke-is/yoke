@@ -9,10 +9,11 @@ import { DurableObject } from "cloudflare:workers";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { jsonWithin } from "./body";
 import type { Room } from "./room";
-import type { Page } from "./projectLog";
+import type { Answer, NodeWork, Page } from "./projectLog";
+import { leaseMs, type Lease, type LeaseEnv } from "./leases";
 import { dataName, type NodeData } from "./nodeData";
 
-export interface NodeEnv {
+export interface NodeEnv extends LeaseEnv {
   ROOMS?: DurableObjectNamespace<Room>;
   NODE_DATA?: DurableObjectNamespace<NodeData>;
   /** Seconds between a node's pings. */
@@ -32,6 +33,10 @@ const CHALLENGES_MAX = 20;
 const NODES_MAX = 50;
 /** Projects one node may follow at once. */
 const ATTACHED_MAX = 200;
+/** Tasks one node may hold at once, over all its projects. */
+const HELD_MAX = 200;
+/** How long before a project that couldn't be told a node was revoked is told again. */
+const TELL_AGAIN_MS = 60_000;
 /** How long a new connection, control or data, has to sign in. */
 export const AUTH_TIMEOUT_MS = 5000;
 
@@ -76,6 +81,7 @@ async function refusable<T>(run: () => T | Promise<T>): Promise<Refusable<T>> {
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const MACHINE = /^[A-Za-z0-9_-]{16,64}$/;
+const PROJECT = /^[0-9a-f]{32}$/;
 const NONCE = /^[A-Za-z0-9_-]{43}$/;
 /** A Clerk user id, bounded so a Durable Object name made from it stays short. */
 const USER = /^user_\w{1,64}$/;
@@ -143,6 +149,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
       CREATE TABLE IF NOT EXISTS challenges (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS changes (at INTEGER NOT NULL, kind TEXT NOT NULL, node TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS cursors (node TEXT NOT NULL, project TEXT NOT NULL, since INTEGER NOT NULL, live INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node, project));
+      CREATE TABLE IF NOT EXISTS work (node TEXT NOT NULL, project TEXT NOT NULL, user TEXT NOT NULL, tell INTEGER, PRIMARY KEY (node, project));
     `);
   }
 
@@ -194,15 +201,15 @@ export class NodeHub extends DurableObject<NodeEnv> {
       const ws = this.sockets(node)[0];
       if (!cursor || !ws) return;
       const { user } = ws.deserializeAttachment() as Attachment;
-      let read: { page: Page } | { error: string };
+      let read: { page: Page; stops: Pick<Lease, "task" | "fence">[] } | { error: string };
       try {
-        read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since)) as typeof read;
+        read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since, node)) as typeof read;
       } catch (e) {
         // What it missed may be a Stop: the node waits, then attaches again from the number it has.
         // Only this project is dropped, so the node's other projects, and their Stops, go on.
         console.error("reading a project for a node failed:", e);
         // Re-attached, detached or reconnected meanwhile: the cursor isn't this read's, so read again for it.
-        if (this.stale(node, project, cursor.since, ws)) {
+        if (this.stale(node, project, cursor, ws)) {
           if (this.cursorOf(node, project)) continue;
           return;
         }
@@ -210,7 +217,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
         return post(ws, { type: "detached", project, reason: "unread" });
       }
       // Re-attached, detached or disconnected meanwhile: this read is stale.
-      if (this.stale(node, project, cursor.since, ws)) {
+      if (this.stale(node, project, cursor, ws)) {
         if (this.cursorOf(node, project)) continue;
         return;
       }
@@ -219,6 +226,9 @@ export class NodeHub extends DurableObject<NodeEnv> {
         return post(ws, { type: "detached", project, reason: read.error });
       }
       const { events, seq, more } = read.page;
+      // Ahead of the events and of `live`, so a Mac that was away learns what was stopped before it
+      // runs anything. Sent with each read until the node answers them.
+      if (read.stops.length) post(ws, { type: "leases", project, lost: [], stops: read.stops });
       for (const event of events) post(ws, { type: "event", project, ...event });
       const live = !more && !cursor.live;
       this.sql.exec("UPDATE cursors SET since = ?, live = ? WHERE node = ? AND project = ?", seq, cursor.live || live ? 1 : 0, node, project);
@@ -227,21 +237,23 @@ export class NodeHub extends DurableObject<NodeEnv> {
     }
   }
 
-  private cursorOf(node: string, project: string): { since: number } | undefined {
-    return this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
+  private cursorOf(node: string, project: string): { since: number; live: number } | undefined {
+    return this.sql.exec<{ since: number; live: number }>("SELECT since, live FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
   }
 
-  /** Whether a read from `since` for `ws` no longer answers the node's cursor: it attached again from
-   *  another number, detached, or reconnected while the read was out. */
-  private stale(node: string, project: string, since: number, ws: WebSocket): boolean {
-    return this.cursorOf(node, project)?.since !== since || this.sockets(node)[0] !== ws;
+  /** Whether a read from `was` for `ws` no longer answers the node's cursor: it attached again,
+   *  detached, or reconnected while the read was out. Attaching again from the same number shows in
+   *  `live`, which the node is waiting to hear again. */
+  private stale(node: string, project: string, was: { since: number; live: number }, ws: WebSocket): boolean {
+    const now = this.cursorOf(node, project);
+    return now?.since !== was.since || now.live !== was.live || this.sockets(node)[0] !== ws;
   }
 
   /** The node asks to follow `project` from `since`, the last number it has: it is sent what came
    *  after, then `live`, then each event as it happens. */
   private async attach(ws: WebSocket, node: string, msg: Record<string, unknown>) {
     const { project, since } = msg;
-    if (typeof project !== "string" || !/^[0-9a-f]{32}$/.test(project)) return post(ws, { type: "refused", error: "bad_project" });
+    if (typeof project !== "string" || !PROJECT.test(project)) return post(ws, { type: "refused", error: "bad_project" });
     if (!Number.isSafeInteger(since) || (since as number) < 0) return post(ws, { type: "refused", project, error: "bad_since" });
     const known = this.sql.exec("SELECT 1 FROM cursors WHERE node = ? AND project = ?", node, project).toArray().length > 0;
     if (!known && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM cursors WHERE node = ?", node).one().n >= ATTACHED_MAX) {
@@ -249,6 +261,67 @@ export class NodeHub extends DurableObject<NodeEnv> {
     }
     this.sql.exec("INSERT INTO cursors (node, project, since) VALUES (?1, ?2, ?3) ON CONFLICT (node, project) DO UPDATE SET since = ?3, live = 0", node, project, since as number);
     await this.pull(project);
+  }
+
+  /** Passes on what the node says of a task, and answers under the id it gave. */
+  private async work(ws: WebSocket, user: string, node: string, type: NodeWork, msg: Record<string, unknown>) {
+    const { type: _type, project, id, ...fields } = msg;
+    const rooms = this.env.ROOMS;
+    if (!rooms || typeof project !== "string" || !PROJECT.test(project)) return post(ws, { type: "refused", id, error: "bad_project" });
+    if (type === "take") {
+      // Live means the node has been sent every Stop it hasn't answered there, so it starts nothing
+      // before hearing them, and that its person was let in, so only real projects are noted below.
+      if (!this.cursorOf(node, project)?.live) return post(ws, { type: "answer", id, project, status: 409, body: { error: "not_live" } });
+      // Noted first, so a revoke that lands meanwhile finds it.
+      this.sql.exec("INSERT INTO work (node, project, user) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", node, project, user);
+    }
+    let answer: Answer;
+    try {
+      answer = (await rooms.get(rooms.idFromName(project)).nodeWork(user, node, type, id, fields)) as Answer;
+    } catch (e) {
+      console.error("passing on a node's work failed:", e);
+      // It may have been stored: the same id sent again gets its answer.
+      answer = { status: 503, body: { error: "unavailable" } };
+    }
+    if (type === "take" && !this.accepts(node)) {
+      // Revoked while the take was out, which may have landed after the project was told.
+      this.sql.exec("INSERT OR REPLACE INTO work (node, project, user, tell) VALUES (?, ?, ?, ?)", node, project, user, Date.now());
+      await this.schedule();
+    }
+    post(ws, { type: "answer", id, project, status: answer.status, body: answer.body });
+  }
+
+  /** Renews the leases a ping names, and answers for each project which of them the node lost and
+   *  what was stopped. A project that can't be asked isn't answered for: the next ping asks again. */
+  private async renew(ws: WebSocket, user: string, node: string, held: unknown) {
+    const rooms = this.env.ROOMS;
+    const ok = Array.isArray(held) && held.length <= HELD_MAX && held.every((h) => h && typeof h === "object" && typeof h.project === "string" && PROJECT.test(h.project) && typeof h.task === "string" && Number.isSafeInteger(h.fence));
+    if (!rooms || !ok) return post(ws, { type: "refused", error: "bad_held" });
+    const by = new Map<string, Pick<Lease, "task" | "fence">[]>();
+    for (const { project, task, fence } of held as (Pick<Lease, "task" | "fence"> & { project: string })[]) by.set(project, [...(by.get(project) ?? []), { task, fence }]);
+    await Promise.all([...by].map(async ([project, tasks]) => {
+      try {
+        const { lost, stops } = await rooms.get(rooms.idFromName(project)).nodeRenew(user, node, tasks);
+        post(ws, { type: "leases", project, lost, stops });
+      } catch (e) {
+        console.error("renewing a node's leases failed:", e);
+      }
+    }));
+  }
+
+  /** Tells the projects a revoked node took work in that it will never answer for it, until each has heard. */
+  private async tellRevoked(now: number) {
+    const rooms = this.env.ROOMS;
+    if (!rooms) return;
+    const due = this.sql.exec<{ node: string; project: string; user: string }>("UPDATE work SET tell = ?2 WHERE tell <= ?1 RETURNING node, project, user", now, now + TELL_AGAIN_MS).toArray();
+    await Promise.all(due.map(async ({ node, project, user }) => {
+      try {
+        await rooms.get(rooms.idFromName(project)).nodeRemoved(user, node);
+        this.sql.exec("DELETE FROM work WHERE node = ? AND project = ? AND tell = ?", node, project, now + TELL_AGAIN_MS);
+      } catch (e) {
+        console.error("telling a project its node was revoked failed:", e);
+      }
+    }));
   }
 
   /** A challenge the Mac app has its node sign to pair. Each is answered once, within CHALLENGE_MS. */
@@ -287,7 +360,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
     const spent = this.sql.exec("DELETE FROM challenges WHERE nonce = ? AND expires > ? RETURNING nonce", nonce, Date.now()).toArray().length > 0;
     if (!spent) throw new NodeRefused("bad_nonce");
     if (!ok) throw new NodeRefused("bad_signature");
-    return this.ctx.storage.transactionSync(() => {
+    const paired = this.ctx.storage.transactionSync(() => {
       const was = this.row(id);
       if (was?.revoked) throw new NodeRefused("key_revoked");
       if (!was) {
@@ -300,6 +373,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
       }
       return this.info(this.row(id)!);
     });
+    await this.schedule();
+    return paired;
   }
 
   /** Every node the person paired, revoked ones too, newest first. */
@@ -312,18 +387,20 @@ export class NodeHub extends DurableObject<NodeEnv> {
     return refusable(() => this.revokeNode(id));
   }
 
-  private revokeNode(id: string): NodeInfo {
+  private async revokeNode(id: string): Promise<NodeInfo> {
     const r = this.row(id);
     if (!r) throw new NodeRefused("no_node");
     if (!r.revoked) this.ctx.storage.transactionSync(() => this.revokeRow(r, "revoked"));
+    await this.schedule();
     return this.info(this.row(id)!);
   }
 
   /** Revokes every node of the person's, whose account is being deleted: no key of theirs connects again. */
-  revokeAll(): void {
+  async revokeAll(): Promise<void> {
     this.ctx.storage.transactionSync(() => {
       for (const r of this.sql.exec<NodeRow>("SELECT * FROM nodes WHERE revoked IS NULL").toArray()) this.revokeRow(r, "account_deleted");
     });
+    await this.schedule();
   }
 
   /** What was paired and revoked, oldest first: the person's record of who could act as their Macs. */
@@ -334,6 +411,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
   private revokeRow(r: NodeRow, reason: string) {
     this.sql.exec("UPDATE nodes SET revoked = ?, reason = ? WHERE id = ?", Date.now(), reason, r.id);
     this.note(reason, r.id, { machine: r.machine, name: r.name });
+    // The alarm tells them, so it isn't lost if this object stops first.
+    this.sql.exec("UPDATE work SET tell = ? WHERE node = ?", Date.now(), r.id);
     for (const ws of this.sockets(r.id)) shut(ws, CLOSE_REVOKED, "revoked");
     void this.endData(r.id);
   }
@@ -424,7 +503,9 @@ export class NodeHub extends DurableObject<NodeEnv> {
     this.sql.exec("UPDATE nodes SET seen = ? WHERE id = ?", now, att.node);
     if (msg.type === "ping") post(ws, { type: "pong", at: now });
     await this.schedule();
-    if (msg.type === "attach") await this.attach(ws, att.node, msg);
+    if (msg.type === "ping" && msg.held !== undefined) await this.renew(ws, att.user, att.node, msg.held);
+    else if (msg.type === "take" || msg.type === "finish" || msg.type === "stopped") await this.work(ws, att.user, att.node, msg.type, msg);
+    else if (msg.type === "attach") await this.attach(ws, att.node, msg);
     else if (msg.type === "detach" && typeof msg.project === "string") this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", att.node, msg.project);
   }
 
@@ -444,14 +525,14 @@ export class NodeHub extends DurableObject<NodeEnv> {
     ws.serializeAttachment({ ...att, node: id, seen: now } satisfies Attachment);
     this.sql.exec("UPDATE nodes SET seen = ? WHERE id = ?", now, id);
     const { ping, offline } = timing(this.env);
-    post(ws, { type: "hello", node: id, ping_ms: ping, offline_ms: offline });
+    post(ws, { type: "hello", node: id, ping_ms: ping, offline_ms: offline, lease_ms: leaseMs(this.env) });
     await this.schedule();
   }
 
-  /** Wakes for the earliest auth deadline or node falling silent. */
+  /** Wakes for the earliest auth deadline, node falling silent or project to tell of a revoked node. */
   private async schedule() {
     const { offline } = timing(this.env);
-    let next = Infinity;
+    let next = this.sql.exec<{ at: number | null }>("SELECT min(tell) AS at FROM work").one().at ?? Infinity;
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
       if (ws.readyState !== WebSocket.OPEN || att.closed) continue;
@@ -470,6 +551,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
       if (!att.node && att.deadline <= now) shut(ws, 4001, "auth timeout");
       else if (att.node && att.seen! + offline <= now) shut(ws, CLOSE_SILENT, "no ping");
     }
+    await this.tellRevoked(now);
     await this.schedule();
   }
 
