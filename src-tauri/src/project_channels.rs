@@ -220,20 +220,6 @@ fn as_it_is(dir: &Path, project: &str, id: &str) -> Result<Option<Channel>> {
     Ok(all.into_iter().find(|c| c.id == id))
 }
 
-/// Channel `here` as it was before a change to it that the server `said` it made, which answers with
-/// the channel as it was there. It keeps its id here.
-fn was_there(here: Option<Channel>, said: Option<Value>) -> Option<Was> {
-    let here = here?;
-    let there = said
-        .and_then(|said| Channel::deserialize(said.get("was")?).ok())
-        .map(|c| Channel {
-            id: here.id.clone(),
-            at: here.at,
-            ..c
-        });
-    Some(Was { here, there })
-}
-
 /// Why the server didn't change a channel, in words for the host.
 fn refused(code: &str, why: String) -> BridgeError {
     BridgeError::Refused(match code {
@@ -348,6 +334,20 @@ pub fn add(
     }
     let view = channels::add_made(dir, project, &channel, by)?;
     Ok((channel, view))
+}
+
+/// Channel `here` as it was before a change to it that the server `said` it made, which answers with
+/// the channel as it was there. It keeps its id here.
+fn was_there(here: Option<Channel>, said: Option<Value>) -> Option<Was> {
+    let here = here?;
+    let there = said
+        .and_then(|said| Channel::deserialize(said.get("was")?).ok())
+        .map(|c| Channel {
+            id: here.id.clone(),
+            at: here.at,
+            ..c
+        });
+    Some(Was { here, there })
 }
 
 /// `channels::set_people`, on `server` first when the project moved to it.
