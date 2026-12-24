@@ -7206,6 +7206,15 @@ async fn server_move_state(
             room.as_ref(),
             &|room| Box::new(r.server(room)),
             &|| shared_bd(b, &project, room.as_ref().map_or("", |r| &r.room)),
+            &|room| {
+                b.local_search_path().is_ok_and(|path| {
+                    let folder = project.folder.clone().into();
+                    let room = room.into();
+                    project_tasks::Bd { folder, path, room }
+                        .shut_here()
+                        .unwrap_or(false)
+                })
+            },
         );
         Ok(look.map_err(BridgeError::Refused)?)
     })

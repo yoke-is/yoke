@@ -326,6 +326,7 @@ fn a_move_whose_end_is_unknown_keeps_bd_shut_until_the_server_says() {
             room,
             &|_| unreachable!("its server was asked"),
             &|| unreachable!("a move already started isn't held up"),
+            &|_| unreachable!("its record says enough"),
         )
     };
     let other = Room {
@@ -604,6 +605,7 @@ fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
         None,
         &|_| unreachable!(),
         &|| None,
+        &|_| false,
     );
     assert_eq!(see, Ok(State::Unfinished { people: 0 }));
     let why = rig.run(&Fake::default()).unwrap_err();
@@ -788,7 +790,7 @@ fn only_the_creator_of_a_shared_project_in_bd_on_this_mac_is_offered_the_move() 
     };
     let yes = says(Ok(json!({})));
     let see = |p: &Project, in_bd, room: Option<&Room>, s: &dyn Fn(&Room) -> Box<dyn Server>| {
-        look(app.path(), p, in_bd, room, s, &|| None)
+        look(app.path(), p, in_bd, room, s, &|| None, &|_| false)
     };
 
     assert_eq!(
@@ -940,6 +942,7 @@ fn a_record_that_cant_be_read_is_never_taken_for_no_move() {
             Some(&room()),
             &|_| unreachable!("its server isn't asked"),
             &|| None,
+            &|_| false,
         );
         let said = serde_json::to_value(state.unwrap()).unwrap();
         assert_eq!(said, json!({ "state": "unreadable", "why": unread }));
@@ -968,9 +971,15 @@ fn a_project_whose_room_is_gone_from_the_server_is_told_to_share_it_first() {
                 "The project server refused.",
             ))))
         };
-        let state = look(rig.dir(), &rig.project, true, Some(&room()), &gone, &|| {
-            None
-        });
+        let state = look(
+            rig.dir(),
+            &rig.project,
+            true,
+            Some(&room()),
+            &gone,
+            &|| None,
+            &|_| false,
+        );
         let said = serde_json::to_value(state.unwrap()).unwrap();
         assert_eq!(said, json!({ "state": "share_first" }), "{code}");
     }
@@ -1053,17 +1062,30 @@ fn a_project_whose_bd_another_one_uses_isnt_moved() {
     // The person is told when they ask, and the move itself refuses before anything is sent.
     let yes = |_: &Room| -> Box<dyn Server> { Box::new(Says(Ok(json!({})))) };
     let refused = Some(why.clone());
-    let state = look(rig.dir(), &rig.project, true, Some(&room()), &yes, &|| {
-        refused.clone()
-    });
+    let see = |shut: bool| {
+        look(
+            rig.dir(),
+            &rig.project,
+            true,
+            Some(&room()),
+            &yes,
+            &|| refused.clone(),
+            &|r| {
+                assert_eq!(r, "r1");
+                shut
+            },
+        )
+    };
+    // One whose move was cut off and lost its record is offered to be finished, which opens bd.
+    assert_eq!(see(true), Ok(State::Unfinished { people: 2 }));
     assert_eq!(
-        state,
+        see(false),
         Ok(State::Ready {
             people: 2,
             refused: refused.clone()
         })
     );
-    rig.refused.replace(refused);
+    rig.refused.replace(refused.clone());
     let fake = Fake::default();
     let server = Seen::new(&fake, |_, _| None);
     assert_eq!(rig.run(&server).unwrap_err(), why);
@@ -1147,7 +1169,11 @@ fn a_bd_left_shut_is_opened_once_its_folder_is_back_even_if_the_project_is_gone_
     let end = rig.log().pop().unwrap();
     assert_eq!(end, (7, "Yoke".into(), OPENED.into()));
     // One whose server may hold the tasks stays shut.
-    write(rig.dir(), ID, &started()).unwrap();
+    let unknown = Binding {
+        folder: Some(home.clone()),
+        ..started()
+    };
+    write(rig.dir(), ID, &unknown).unwrap();
     rig.bd.lock().unwrap();
     assert_eq!(open(true), (2, true));
     assert!(!rig.bd_takes_writes());
@@ -1186,4 +1212,17 @@ fn records_that_cant_be_read_are_each_logged_once() {
     assert!(say("one", "torn") && say("two", "torn"));
     assert!(!say("one", "torn") && !say("two", "torn"));
     assert!(say("one", "denied") && !say("two", "torn"));
+}
+
+#[test]
+fn a_move_that_crashed_doesnt_hold_up_the_next() {
+    let lock = Mutex::new(());
+    let crash = std::panic::AssertUnwindSafe(|| {
+        let _held = lock.lock().unwrap();
+        panic!("crashed");
+    });
+    assert!(std::panic::catch_unwind(crash).is_err());
+    assert!(no_other(&lock).is_some());
+    let _under_way = no_other(&lock);
+    assert!(no_other(&lock).is_none());
 }

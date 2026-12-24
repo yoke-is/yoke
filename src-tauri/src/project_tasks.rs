@@ -133,10 +133,17 @@ fn refused(code: &str, task: Option<&str>) -> String {
     match (code, code.strip_prefix("bad_"), task) {
         ("not_member" | "host_only" | "owner_only", ..) => NOT_THEIRS.into(),
         ("http_413", ..) => "What Yoke sent is too big for the project server.".into(),
-        (_, Some(field), Some(task)) => format!(
+        // A field the server doesn't know: which one isn't said, so nobody can change it.
+        (_, Some(field), Some(task)) if field != "field" => format!(
             "The project server can't take the {} of {task}. Change it in bd, then try again.",
             field.replace('_', " ")
         ),
+        (_, Some(field), None) if field != "field" => {
+            format!(
+                "The project server can't take the {} it was sent.",
+                field.replace('_', " ")
+            )
+        }
         (_, _, Some(task)) => {
             format!("The project server didn't take {task}. Yoke's log says why.")
         }

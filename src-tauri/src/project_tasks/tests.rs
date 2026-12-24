@@ -1108,6 +1108,16 @@ fn a_refusal_is_said_without_the_servers_code() {
                 .into(),
         ),
         (
+            "400 Bad Request",
+            r#"{"error":"bad_field","task":"tt-2"}"#,
+            format!("The project server didn't take tt-2. {LOG}"),
+        ),
+        (
+            "400 Bad Request",
+            r#"{"error":"bad_text"}"#,
+            "The project server can't take the text it was sent.".into(),
+        ),
+        (
             "409 Conflict",
             r#"{"error":"new_code","task":"tt-2"}"#,
             format!("The project server didn't take tt-2. {LOG}"),

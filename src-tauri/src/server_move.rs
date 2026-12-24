@@ -220,6 +220,7 @@ pub fn look(
     room: Option<&Room>,
     server: &dyn Fn(&Room) -> Box<dyn Server>,
     refused: &dyn Fn() -> Option<String>,
+    shut: &dyn Fn(&str) -> bool,
 ) -> Result<State, String> {
     let kept = match record(dir, &project.id) {
         Ok(kept) => kept,
@@ -248,6 +249,8 @@ pub fn look(
         return Ok(State::LiveServerFirst);
     }
     match server(room).ask("GET", IMPORT, None) {
+        // bd is shut by a move whose record is gone: finishing it is what opens bd.
+        Ok(_) if shut(&room.room) => Ok(State::Unfinished { people }),
         Ok(_) => Ok(State::Ready {
             people,
             refused: refused(),
@@ -354,6 +357,15 @@ impl Server for WhileRunning<'_> {
 /// One move at a time on this Mac, so a second press never runs beside the first.
 static ONE_MOVE: Mutex<()> = Mutex::new(());
 
+/// The right to move or settle, unless a move is under way. One that crashed is over.
+fn no_other(lock: &Mutex<()>) -> Option<std::sync::MutexGuard<'_, ()>> {
+    match lock.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// Whether a move is under way on this Mac.
 static MOVING: AtomicBool = AtomicBool::new(false);
 
@@ -407,7 +419,7 @@ pub fn open_left(
         }
         let path = search()?;
         // Read again once no move is under way: one may have settled it.
-        let Ok(_one) = ONE_MOVE.try_lock() else {
+        let Some(_one) = no_other(&ONE_MOVE) else {
             return Ok(());
         };
         let Some((folder, room)) = left().filter(|_| running()) else {
@@ -452,13 +464,8 @@ impl Move<'_> {
     /// it was, unless only the server knows whether it finished: then bd stays read-only, and the
     /// record stays, so this can be run again to find out.
     pub fn run(&self) -> Result<Binding, String> {
-        let _one = match ONE_MOVE.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                return Err("A project is already moving. Wait until it's done.".into())
-            }
-        };
+        let _one =
+            no_other(&ONE_MOVE).ok_or("A project is already moving. Wait until it's done.")?;
         if !OFFERED {
             return Err("This version of Yoke can't move a project to a server yet.".into());
         }
