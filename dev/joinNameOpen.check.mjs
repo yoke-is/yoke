@@ -163,7 +163,8 @@ try {
     await page.close();
   }
   // Someone typing keeps their words: the ask neither opens over them nor takes them, whether the
-  // account is read as they type or the palette closes and they start again at once.
+  // account is read as they type or the palette closes and they start again at once. A draft they
+  // leave in the box doesn't hold it back for good.
   {
     const { page, errors, dialog } = await mock([['mode', 'guest'], ['signincheck', 'late']]);
     await page.waitForTimeout(800);
@@ -174,8 +175,7 @@ try {
     await page.evaluate(() => { window.mockSignInReached = true; window.dispatchEvent(new Event('online')); });
     await page.keyboard.type('my password reset is broken', { delay: 60 });
     assert.equal(await words(), 'hold on, my password reset is broken');
-    await page.waitForTimeout(4000);
-    assert.equal(await dialog.count(), 0, 'not while the message waits in the box');
+    assert.equal(await dialog.count(), 0, 'not mid-sentence');
     await page.keyboard.press('Meta+k');
     await page.locator('.command-palette').waitFor();
     await page.keyboard.press('Escape');
@@ -183,18 +183,22 @@ try {
     await box.click();
     await page.keyboard.type(' again', { delay: 150 });
     assert.equal(await words(), 'hold on, my password reset is broken again');
-    // Sent, the box keeps the focus, empty, and that alone doesn't hold the ask back.
-    await page.keyboard.press('Enter');
+    assert.equal(await dialog.count(), 0, 'nor after the palette closes');
+    // They stop, with the words unsent: the ask comes, and the words stay.
     await dialog.waitFor();
     await page.screenshot({ path: `${out}/${tag}-asked-after-typing.png` });
     await page.keyboard.type('one more thing');
     await page.keyboard.press('Enter');
     assert.equal(await dialog.locator('input').inputValue(), '', 'letters typed as it opens are no name');
     assert.equal(await dialog.count(), 1, 'nor does Enter answer it');
+    assert.equal(await words(), 'hold on, my password reset is broken again', 'the draft is as they left it');
     await dialog.locator('input').click();
     await page.keyboard.type('Sam Rivera');
     await page.keyboard.press('Enter');
     await dialog.waitFor({ state: 'detached' });
+    // The keyboard is back in their message.
+    await page.keyboard.type('!');
+    assert.equal(await words(), 'hold on, my password reset is broken again!');
     assert.deepEqual(errors, []);
     await page.close();
   }

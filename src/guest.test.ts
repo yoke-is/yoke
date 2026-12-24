@@ -711,42 +711,39 @@ describe("opening a shared project with no name on the account", () => {
     await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
   });
 
-  it("waits while someone is typing, for as long as what they typed is still in the box", async () => {
+  it("waits while someone is typing, and still comes when they leave a draft in the box", async () => {
     const askNameOnOpen = await signIn(nameless);
     vi.useFakeTimers();
     const box = document.body.appendChild(document.createElement("textarea"));
     const asked = () => document.querySelector("dialog.join-name") !== null;
+    const key = () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }));
     box.focus();
     // The first key, before its letter is in the box.
-    box.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }));
+    key();
     void askNameOnOpen();
     expect(asked()).toBe(false);
     box.value = "hold on";
-    vi.advanceTimersByTime(60_000);
-    expect(asked()).toBe(false);
-    // Sent: the box is empty, and the next message can follow at once.
-    box.value = "";
-    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    vi.advanceTimersByTime(2_500);
-    expect(asked()).toBe(false);
-    // Focus alone doesn't hold it back: the message box usually has it.
-    vi.advanceTimersByTime(1_000);
+    // Each key starts the wait again.
+    for (let i = 0; i < 5; i++) {
+      vi.advanceTimersByTime(4_000);
+      expect(asked()).toBe(false);
+      key();
+    }
+    vi.advanceTimersByTime(5_500);
     expect(asked()).toBe(true);
+    expect(box.value).toBe("hold on");
   });
 
-  it("doesn't take a slider or a link to copy, which always hold something, for typing", async () => {
+  it("doesn't wait for a box that only has the focus, empty or with an old draft", async () => {
     const askNameOnOpen = await signIn(nameless);
-    const slider = document.body.appendChild(document.createElement("input"));
-    const link = document.body.appendChild(document.createElement("input"));
-    slider.type = "range";
-    slider.value = "50";
-    link.readOnly = true;
-    link.value = "https://example.com/";
-    for (const field of [slider, link]) {
-      field.focus();
+    const box = document.body.appendChild(document.createElement("textarea"));
+    for (const draft of ["", "from yesterday"]) {
+      box.value = draft;
+      box.focus();
       openedAgain(askNameOnOpen);
-      await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull(), { timeout: 200 });
+      expect(document.querySelector("dialog.join-name")).not.toBeNull();
       document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+      await new Promise((r) => setTimeout(r));
     }
   });
 
