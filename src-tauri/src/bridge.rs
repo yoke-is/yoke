@@ -3007,9 +3007,10 @@ impl KitchenBridge {
         fs::create_dir_all(&self.control_dir)?;
         set_private(&self.control_dir);
         let mut last = (host.to_string(), None::<String>);
+        let mut revoked = false;
         let reached = self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
             last = (address.to_string(), alias.map(str::to_string));
-            exec::run_until(
+            let out = exec::run_until(
                 Spec {
                     program: &ssh,
                     args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
@@ -3021,7 +3022,9 @@ impl KitchenBridge {
                 cancelled,
             )
             .map_err(|_| BridgeError::Failed("Yoke couldn't reach that Mac over SSH.".into()))?
-            .ok_or_else(|| BridgeError::Failed("Stopped.".into()))
+            .ok_or_else(|| BridgeError::Failed("Stopped.".into()))?;
+            revoked = host_key_revoked(&out.stderr);
+            Ok(out)
         });
         let (address, alias) = last;
         let step = match reached {
@@ -3032,10 +3035,17 @@ impl KitchenBridge {
             Err(e) => return Err(e),
         };
         Ok(WorkerReach {
+            revoked: revoked && step == ReachStep::HostKey,
             step,
             address,
             alias,
         })
+    }
+
+    /// ssh's arguments to print how it would reach `address`: those of `worker_reach` with `-G`, so
+    /// a config that goes by the host key alias, the command or the session answers the same.
+    pub(crate) fn resolve_args(&self, address: &str, alias: Option<&str>) -> Vec<String> {
+        resolve_args(&self.control_dir, address, alias)
     }
 
     /// The ssh program the bridge runs.
@@ -3759,6 +3769,8 @@ pub enum ReachStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerReach {
     pub step: ReachStep,
+    /// At `HostKey`: ssh refused the Mac's key as revoked here.
+    pub revoked: bool,
     /// The address ssh dialled (a short name may have become `<name>.local`).
     pub address: String,
     /// The `HostKeyAlias` Yoke gave ssh for it, if any.
@@ -3794,6 +3806,12 @@ fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     ]
 }
 
+pub(crate) fn resolve_args(control_dir: &Path, address: &str, alias: Option<&str>) -> Vec<String> {
+    let mut args = ssh_key_args(ssh_args(control_dir, address), alias);
+    args.insert(0, "-G".into());
+    args
+}
+
 fn ssh_hostname(host: &str) -> &str {
     host.rsplit_once('@').map_or(host, |(_, name)| name)
 }
@@ -3808,6 +3826,16 @@ fn mdns_address(host: &str) -> Option<String> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
     .then(|| format!("{host}.local"))
+}
+
+/// The other names the Mac at `reach` goes by here: `host` as the person gave it, and the name its
+/// key is saved under. Their ssh config can treat each apart.
+pub(crate) fn other_names(host: &str, reach: &WorkerReach) -> Vec<String> {
+    let alias = reach.alias.as_deref().map(|a| with_user(host, a));
+    [Some(host.to_string()), alias]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// The Bonjour name in `host` (`mini` in `mini`, `pat@mini` or `mini.local`), which may be
@@ -3910,6 +3938,13 @@ fn worker_unreachable(host: &str, why: &str) -> BridgeError {
 /// `e` is ssh refusing a Mac whose host key nobody has confirmed: only a person can fix it.
 pub(crate) fn host_key_unconfirmed_error(e: &BridgeError) -> bool {
     matches!(e, BridgeError::Unreachable(d) if d.contains(HOST_KEY_UNCONFIRMED))
+}
+
+/// ssh's own words that it refused a host key as revoked, by a `@revoked` known_hosts line or the
+/// config's `RevokedHostKeys`.
+pub(crate) fn host_key_revoked(stderr: &str) -> bool {
+    stderr.contains("Host key verification failed")
+        && (stderr.contains("REVOKED HOST KEY DETECTED") || stderr.contains(" revoked by file "))
 }
 
 /// What to do when ssh refuses a Mac whose key this Mac hasn't saved, or saved differently:
@@ -5514,6 +5549,39 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
         // Nothing that failed is tried first next time.
         let _ = rig.bridge.list_kitchens("mini");
         assert_eq!(dialled(&rig)[3].0, "mini");
+    }
+
+    #[test]
+    fn a_key_ssh_refuses_as_revoked_is_told_apart_from_an_unknown_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let said = [
+            ("@  WARNING: REVOKED HOST KEY DETECTED!  @\nHost key verification failed.", true),
+            ("Host key ED25519 SHA256:x revoked by file /r\nHost key verification failed.", true),
+            ("No ED25519 host key is known for m and you have requested strict checking.\nHost key verification failed.", false),
+        ];
+        for (words, revoked) in said {
+            fs::write(
+                &ssh,
+                format!("#!/bin/sh\ncat >&2 <<'E'\n{words}\nE\nexit 255\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+            let reach = rig
+                .bridge
+                .worker_reach("mini.local", Duration::from_secs(20), &|| false)
+                .unwrap();
+            assert_eq!(
+                (reach.step, reach.revoked),
+                (ReachStep::HostKey, revoked),
+                "{words}"
+            );
+        }
+        // A Mac's own banner can talk of revoked keys; ssh's refusal always ends in this line.
+        assert!(!host_key_revoked(
+            "REVOKED HOST KEY DETECTED! Permission denied (password)."
+        ));
     }
 
     #[test]
