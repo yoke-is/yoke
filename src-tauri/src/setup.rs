@@ -17,7 +17,7 @@ const KITCHEN_RELEASES: &str = "https://github.com/plow-pbc/kitchen/releases/lat
 /// The bd setup installs: the one CI runs the read-only bd copy's tests against. A newer bd can
 /// change what that copy depends on (bd 1.4 refuses writes and keys comments differently from
 /// 1.2), so move it only with CI's.
-const BD_VERSION: &str = "1.4.0";
+pub(crate) const BD_VERSION: &str = "1.4.0";
 const BD_RELEASES: &str = "https://github.com/gastownhall/beads/releases/download/v";
 const CLAUDE_INSTALLER: &str = "curl -fsSL https://claude.ai/install.sh | bash";
 /// Where claude and tmux are looked for after kitchen's own folder.
