@@ -1036,6 +1036,11 @@ describe("pending turns", () => {
     const alone = drawn(`![shot.png](${picture})`);
     expect(alone.querySelectorAll("img")).toHaveLength(1);
     expect(alone.textContent).toBe("shot.png");
+    // A file it names shows by name, with no link to this Mac's Finder.
+    const filed = drawn(`Look\n\nAttached:\n- /tmp/yoke/shot.png\n\n![shot.png](${picture})`);
+    expect(filed.querySelector(".attach-strip.sent img")?.getAttribute("src")).toBe(picture);
+    expect(filed.textContent).toBe("Lookshot.png");
+    expect(filed.querySelector("button.attach-caption")).toBeNull();
   });
 
   it("names the channel a message was written for once that channel is gone", () => {
