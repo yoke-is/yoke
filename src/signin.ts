@@ -4,13 +4,14 @@
 
 import { call, render, showNotice } from "./app";
 import { button, focusAgain, focusKeyed, h } from "./dom";
-import { plainWords, type UiError } from "./logic";
+import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
 import { modal } from "./components/modal";
 import { lostProjects, lostWith, readLost, type Lost } from "./components/lostProjects";
 import { agreement } from "./projectExportLogic";
 import { browserGuest } from "./platform";
 import { connectionsRunning } from "./stopSignal";
+import { plainWords } from "./logic";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
