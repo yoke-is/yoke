@@ -668,6 +668,17 @@ describe("sendMessage", () => {
         [fanHome.id, undefined, "@help How do I add @Dragon?"],
         [fanHome.id, "dragon", "@Dragon look at this"],
       ]);
+      // What answers an agent asked there goes to that agent; what answers Help, to Help.
+      const asked = { type: "sent" as const, id: "d1", at: 2, text: "@Dragon look at this", to: fanHome.id, cook: "dragon", label: "Dragon", context: inThread };
+      const said = { type: "reply" as const, id: "d1", at: 3, file: "d1.md", seq: null, is_final: true, text: "Which one?" };
+      chat.threads.set(fanHome.id, [help, asked, said]);
+      const quote = (source: string) => encodeReply({ id: "d1", source, from: "Dragon", text: "Which one?" });
+      await sendMessage(fanHome as never, "The blue one.", quote("reply|d1|d1.md"));
+      await sendMessage(fanHome as never, "Never mind.", quote("message|d1"));
+      expect(sent.slice(5).map(({ to, cook, text }) => [to, cook, text])).toEqual([
+        [fanHome.id, "dragon", "The blue one."],
+        [fanHome.id, undefined, "@help Never mind."],
+      ]);
     } finally { app.call.mockReset(); }
   });
 

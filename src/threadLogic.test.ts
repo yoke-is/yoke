@@ -53,7 +53,11 @@ describe("threads", () => {
     // Help's greeting and the Concierge answering as Help are one face.
     const sum = summarize(t.groups[0], t.under.get("h")!, () => true)!;
     expect(sum.count).toBe(3);
-    expect(sum.who.map((w) => ("agent" in w ? w.agent : w.person.role))).toEqual(["Help", "host"]);
+    const who = (s: typeof sum) => s.who.map((w) => ("agent" in w ? w.agent : w.person.role));
+    expect(who(sum)).toEqual(["Help", "host"]);
+    // A researcher Help asked keeps its name.
+    const found = threads(sent("r", 1, { text: "@help why?" }), { type: "bot", id: "r", at: 2, alias: "help", role: "bot", from: "Robin", text: "Because." });
+    expect(who(summarize(found.groups[0], [], () => true)!)).toEqual(["Robin"]);
   });
 });
 

@@ -311,12 +311,15 @@ describe("@help in chat", () => {
     expect((call.mock.calls.find(([c]) => c === "report_send")![1] as { report: { diagnostics: unknown } }).report.diagnostics).toBeNull();
   });
 
-  it("Not now files nothing, and Help says so", async () => {
+  it("Not now files nothing, and Help says so; until then the thread's line in the channel says it waits", async () => {
     const m = await withTicket();
+    const line = () => m.el().querySelector(".thread-bar")!.textContent;
+    expect(line()).toContain("Needs your answer");
     [...m.el().querySelectorAll<HTMLButtonElement>(".help-card button")].find((b) => b.textContent === "Not now")!.click();
     await vi.waitFor(() => expect(recorded()).toHaveLength(1));
     expect(call).not.toHaveBeenCalledWith("report_send", expect.anything());
     expect(m.el().querySelector(".help-card")).toBeNull();
+    expect(line()).not.toContain("Needs your answer");
   });
 });
 

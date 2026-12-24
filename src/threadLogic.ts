@@ -68,9 +68,11 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
 /** Whether what answers `t` goes in its thread: not the one reply a posted message is. */
 export const answersInThread = (t: Turn): boolean => !t.posted;
 
-/** Whether a message with this context is written in a thread that starts with a message to Help. */
+/** Whether a message with this context goes on with Help: it is written in a thread that starts with a
+ *  message to Help, and doesn't answer an agent someone asked there. */
 export function inHelpThread(turns: readonly Turn[], context: string | undefined): boolean {
-  if (!decodeReply(context)) return false;
+  const ref = decodeReply(context);
+  if (!ref || (!ref.source.startsWith("message|") && turns.some((t) => t.id === ref.id && t.cook))) return false;
   const { groups, firstId } = groupTurns([...turns]);
   const root = threadsIn(groups, firstId).goesTo(context);
   return groups.some(([first]) => first.id === root && isHelpTurn(first));
@@ -103,8 +105,8 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
         sum.progress = true;
         continue;
       }
-      // Help's own lines, and the Concierge answering as Help, are one.
-      const help = isHelpTurn(t);
+      // Help's own lines, and the Concierge answering as Help, are one. A researcher it asked keeps its name.
+      const help = isHelpTurn(t) && (!r.from || r.from === HELP);
       const agent = help ? HELP : r.from || t.cook || "";
       said.push({ at: r.at, key: help ? "help" : `a|${t.to}|${agent || t.label}`, by: { agent, turn: t }, own: false, text: r.text });
     }

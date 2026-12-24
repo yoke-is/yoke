@@ -564,7 +564,7 @@ export function threadsView(p: Project): HTMLElement {
   const all = myThreads(p);
   const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
+  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(p, t, answerIds) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.
   chatHidden();
@@ -591,12 +591,16 @@ export function threadsView(p: Project): HTMLElement {
   return main;
 }
 
-const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => answersInThread(x) && answerIds.has(x.id));
+const threadWaits = (p: Project, t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => waitsInThread(p, x, answerIds));
+/** Whether an answer to `t`, which only its thread shows, waits on the viewer: a question, or Help's ticket to file. */
+const waitsInThread = (p: Project, t: Turn, answerIds: ReadonlySet<string>) => answersInThread(t) && (answerIds.has(t.id) || !!ticketToFile(p, t));
+/** The ticket Help offers to file under `t`. Help is the host's, so filing it is theirs. */
+const ticketToFile = (p: Project, t: Turn) => (isGuestIn(p.id) || filedUnsaid(t) ? null : pendingTicket(t));
 
 function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTMLElement {
   const { root, channel, sum } = t;
   const unread = listedUnread(p, t);
-  const waiting = threadWaits(t, answerIds);
+  const waiting = threadWaits(p, t, answerIds);
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
@@ -714,7 +718,7 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
   const sum = summarize(top, replies, (t) => isMine(t, viewer));
   if (!sum && !state) return null;
   const root = top[0].id;
-  const waiting = [top, ...replies].some((group) => group.some((t) => answersInThread(t) && answerIds.has(t.id)));
+  const waiting = [top, ...replies].some((group) => group.some((t) => waitsInThread(p, t, answerIds)));
   const unread = !!sum?.lastOther && threadUnread(p.id, root, sum.lastOther);
   const label = sum ? repliesLabel(sum.count) : "Your reply";
   const el = focusKeyed(button([
@@ -1614,9 +1618,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     if (answersInThread(t)) for (const node of nodes) inThread.add(node);
     f.append(...nodes);
   }
-  const ticket = pendingTicket(t);
-  // Help is the host's, so filing its ticket is theirs.
-  const offered = ticket && !isGuestIn(p.id) && !filedUnsaid(t) ? helpCard(p, t, ticket) : null;
+  const ticket = ticketToFile(p, t);
+  const offered = ticket ? helpCard(p, t, ticket) : null;
   const filedTicket = isGuestIn(p.id) ? null : helpTicket(t);
   // Both go under the answer they are about, which is in the thread.
   for (const node of [offered, filedTicket]) if (node) {
