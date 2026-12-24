@@ -30,8 +30,8 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-fn unread_config() -> BridgeError {
-    failed("Yoke couldn't read how ssh reaches that Mac.")
+fn unread_config(name: &str) -> BridgeError {
+    failed(&format!("Yoke couldn't read what your ssh config sets for {name}, so it can't tell whether that Mac's key was revoked. Fix that part of the config, then check again."))
 }
 
 fn failed(message: &str) -> BridgeError {
@@ -217,51 +217,54 @@ impl Link for Live {
 
 /// Where `ssh` connects for `address`, with what its config revokes for the Mac's `others` names,
 /// for the host name and alias it gives any of these, and for each one's other spellings. `args`
-/// are ssh's arguments to print that for a name, and with `true`, with no alias of Yoke's.
+/// are ssh's arguments to print that for a name, and with `true`, with no alias of Yoke's: the
+/// config's own alias, and the paths it names by one, show only then.
 fn resolve(
     ssh: &str,
     address: &str,
     others: &[String],
     args: &dyn Fn(&str, bool) -> Vec<String>,
 ) -> Result<Target> {
-    // None for a name ssh won't take as a destination, so no config is kept for it either.
-    // Any other failure may hide what the config revokes.
-    let ask = |name: &str, own: bool| {
-        let out = run(ssh, &args(name, own), None)?;
-        if !out.success() {
-            let undialable = out.stderr.contains("hostname contains invalid characters");
-            return if undialable {
-                Ok(None)
-            } else {
-                Err(unread_config())
-            };
-        }
-        parse_target(&out.stdout)
-            .map(Some)
-            .ok_or_else(unread_config)
-    };
-    let mut known: Vec<(String, Target)> = vec![];
-    let mut aliases = vec![];
-    for name in [&[address.to_string()], others].concat() {
-        let reached = ask(&name, false)?.ok_or_else(unread_config)?;
-        aliases.extend(ask(&name, true)?.and_then(|t| t.alias));
-        known.push((name, reached));
-    }
-    // Not the host names of these again: a config that adds a domain to each name (`HostName
-    // %h.lan`) would go on for ever.
-    let mut names = vec![];
-    for (name, at) in &known {
-        let said = [Some(&at.host), at.alias.as_ref()].into_iter().flatten();
-        names.push(name.clone());
-        names.extend(said.map(|n| with_user(address, n)));
-    }
-    names.extend(aliases.iter().map(|n| with_user(address, n)));
-    for name in names.iter().flat_map(|n| spellings(n)) {
-        if !known.iter().any(|(n, _)| *n == name) {
-            if let Some(reached) = ask(&name, false)? {
-                known.push((name, reached));
+    // What ssh was asked, and what it said.
+    let mut known: Vec<(Vec<String>, Target)> = vec![];
+    let mut ask = |name: &str| -> Result<Vec<String>> {
+        let mut said = vec![];
+        for args in [args(name, false), args(name, true)] {
+            if known.iter().any(|(a, _)| *a == args) {
+                continue;
             }
+            let out = run(ssh, &args, None)?;
+            if !out.success() {
+                // ssh won't take such a name as a destination, so no config is kept for it. Any
+                // other failure may hide what the config revokes.
+                if out.stderr.contains("hostname contains invalid characters") {
+                    continue;
+                }
+                return Err(unread_config(name));
+            }
+            let at = parse_target(&out.stdout).ok_or_else(|| unread_config(name))?;
+            said.push(at.host.clone());
+            said.extend(at.alias.clone());
+            known.push((args, at));
         }
+        Ok(said)
+    };
+    let mut names = vec![];
+    for name in [&[address.to_string()], others].concat() {
+        let said = ask(&name)?;
+        names.push(name);
+        names.extend(said.iter().map(|n| with_user(address, n)));
+    }
+    // What these say isn't followed further: a config that adds a domain to each name (`HostName
+    // %h.lan`) would go on for ever.
+    for name in names.iter().flat_map(|n| spellings(n)) {
+        ask(&name)?;
+    }
+    if known
+        .first()
+        .is_none_or(|(a, _)| *a != args(address, false))
+    {
+        return Err(unread_config(address));
     }
     let (_, mut target) = known.remove(0);
     for (_, other) in known {
@@ -1140,11 +1143,23 @@ mod tests {
     }
 
     #[test]
+    fn paths_named_by_the_configs_own_alias_count_when_yoke_has_one_too() {
+        let config = "Host work\n HostKeyAlias studio\nHost *\n UserKnownHostsFile /u/kh/%k\n RevokedHostKeys /u/lists/%k\n";
+        let t = resolved(config, "work", &[], Some("mini"));
+        assert_eq!(t.user_files, [PathBuf::from("/u/kh/mini")]);
+        assert!(t.revoking_too.contains(&"/u/kh/studio".into()), "{t:?}");
+        assert!(t.revoked_lists.contains(&"/u/lists/studio".into()), "{t:?}");
+    }
+
+    #[test]
     fn a_setting_ssh_cant_read_for_another_of_the_macs_names_stops_the_look() {
         for list in ["~/.ssh/${YOKE_NOT_SET}", "/u/%Q"] {
             let config = format!("Host mini\n RevokedHostKeys {list}\n");
             let e = try_resolve(&config, "mini.local", &[], None).err().unwrap();
-            assert_eq!(e.to_string(), unread_config().to_string(), "{list}");
+            assert!(
+                e.to_string().contains("your ssh config sets for mini, so"),
+                "{e}"
+            );
             assert!(try_resolve(&config, "other.local", &[], None).is_ok());
         }
     }
@@ -1216,7 +1231,7 @@ mod tests {
         let path = |n: &str| dir.path().join(n);
         std::fs::write(
             path("config"),
-            "Host mini\n RevokedHostKeys /u/mini-list\nHost studio\n RevokedHostKeys /u/studio-list\n",
+            "Host mini\n RevokedHostKeys /u/mini-list\n HostKeyAlias desk\nHost studio\n RevokedHostKeys /u/studio-list\nHost desk\n RevokedHostKeys /u/desk-list\n",
         )
         .unwrap();
         let script = format!(
@@ -1246,7 +1261,7 @@ mod tests {
         };
         assert_eq!(
             live.target("mini", &reach).unwrap().revoked_lists,
-            [PathBuf::from("/u/mini-list"), "/u/studio-list".into()]
+            ["/u/mini-list", "/u/studio-list", "/u/desk-list"].map(PathBuf::from)
         );
     }
 
