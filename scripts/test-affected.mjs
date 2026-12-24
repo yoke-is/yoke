@@ -4,6 +4,7 @@
 //   npm run test:affected -- --list        name the tests without running them
 //   npm run test:affected -- --base REF    compare with REF instead of origin/main
 //   npm run test:affected -- --ui          only the UI tests among them
+//   npm run test:affected -- --anyway      run the rest even if the UI tests can't run; it still fails
 //
 // A test is picked when it changed, when it uses a changed file, or when it uses a file that uses
 // one. A file uses what it imports; a test or script also uses the files it names; a Rust module
@@ -281,7 +282,7 @@ function lacksWasmTarget(root) {
 const WASM_ADVICE = "\nThe relay tests need relay/src/redact.wasm, and Rust's wasm32-unknown-unknown target, which builds it, doesn't seem to be installed. If that is what failed, whoever looks after this computer runs `rustup target add wasm32-unknown-unknown` once; then run this again, which builds the file itself. Until then, CI's relay job runs these tests.";
 
 function main() {
-  const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false }, ui: { type: "boolean", default: false } } });
+  const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false }, ui: { type: "boolean", default: false }, anyway: { type: "boolean", default: false } } });
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const since = changedSince(root, values.base);
   if (!since) {
@@ -329,6 +330,15 @@ function main() {
   }
   if (values.list) return 0;
 
+  // Said before the Rust tests, which can take many minutes, rather than after them.
+  const uiCantRun = ui.length > 0 && !hasPackages(root);
+  if (uiCantRun && !values.anyway) {
+    console.log(installAdvice(root));
+    const others = shell.length || integration.length || picked.rust.length || picked.voice.length || picked.binaries || picked.relay;
+    console.log(`\nNo tests were run.${others ? ` To run all but the UI tests as things are: npm run test:affected -- --anyway${values.base === "origin/main" ? "" : ` --base ${values.base}`}` : ""}`);
+    return 1;
+  }
+
   const failed = [], advice = [], flakes = [];
   const cantRun = (name, text) => { console.log(text); advice.push(text); failed.push(name); };
   // `keep` takes the command's output, printed when it ends, instead of letting it through as it comes.
@@ -356,9 +366,8 @@ function main() {
     advice.push(`No UI test failed: this Mac was too busy to answer Vitest's worker in time. That isn't a clean run yet. Run the UI tests again by themselves: npm run test:affected -- --ui${values.base === "origin/main" ? "" : ` --base ${values.base}`}`);
   };
   const usual = ["--features", USUAL.join()];
-  if ((ui === "all" || ui.length) && !hasPackages(root)) {
-    cantRun("UI tests", installAdvice(root));
-  } else if (ui === "all") uiTests([]);
+  if (uiCantRun) cantRun("UI tests", installAdvice(root));
+  else if (ui === "all") uiTests([]);
   else if (ui.length) uiTests(["--", ...ui]);
   for (const f of shell) run(f, "", "bash", [f]);
   if (picked.relay && !hasPackages(join(root, "relay"))) cantRun("relay tests", installAdvice(root, "relay/"));
