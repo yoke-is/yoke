@@ -24,7 +24,7 @@ const ROOM = "0123456789abcdef0123456789abcdef";
 const LINK = `yoke://join/${ROOM}#k=key&i=secret`;
 const OTHER_LINK = "yoke://join/fedcba9876543210fedcba9876543210#k=key&i=secret";
 const own = { id: "own", name: "Harbor", folder: "/Users/me/harbor", kitchen: { host: "local", name: "harbor" }, chief: "" };
-const shared = { id: ROOM, name: "Rocket", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: "" };
+const shared = { id: ROOM, name: "Rocket", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" }, chief: "" };
 const room: GuestView = { room: ROOM, member: "user_ana", name: "Ana Lee", connected: true, host_online: true, admitted: true, access: "owner", removed: false, problem: null, omitted_beads: 0, outbox: [], host: { name: "Lena Ortiz" } };
 const ana = { id: "user_ana", name: "Ana Lee", role: "guest" as const };
 const lena = { name: "Lena Ortiz", role: "host" as const };
@@ -65,7 +65,7 @@ const threads: Record<string, ChatEvent[]> = {
 };
 
 async function backend(cmd: string, args: Record<string, unknown>): Promise<unknown> {
-  if (joined && refused({ cmd, args })) throw { kind: "host_only", message: "Only the host can do that." };
+  if (joined && refused({ cmd, args })) throw { kind: "host_only", message: "Only the owner can do that." };
   const id = args.id as string;
   const view = joined ? { ...room } : null;
   switch (cmd) {
@@ -245,7 +245,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
 
   it("keeps joined Owner controls separate from its own projects' tools", async () => {
     await openAnswers("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Admin"]);
     expect(texts(".thread .msg.them .who b")).toContain("Lena Ortiz");
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
@@ -355,7 +355,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     await launch();
     expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
     await openAnswers("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Admin"]);
   });
 
   it("keeps its own project when it leaves the shared one", async () => {

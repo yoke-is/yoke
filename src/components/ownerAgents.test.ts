@@ -14,5 +14,5 @@ it("names the project's owner on the status of an Owner's own agents, once the n
     return [...ownerAgentsGroup(project)!.querySelectorAll(".owner-offer .note")].map((n) => n.textContent);
   };
   expect(lines({ name: "Lena Ortiz" })).toEqual(["Waiting for Lena Ortiz's Approve", "Lena Ortiz declined it"]);
-  expect(lines(null)).toEqual(["Waiting for the host's Approve", "The host declined it"]);
+  expect(lines(null)).toEqual(["Waiting for the owner's Approve", "The owner declined it"]);
 });

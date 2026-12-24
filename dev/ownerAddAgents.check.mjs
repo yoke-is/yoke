@@ -20,7 +20,7 @@ try {
   const owner = await open("?mode=guest&access=owner&silent=1&update=none");
   const add = owner.locator('aside.panel .panel-add-agent');
   await add.waitFor();
-  if (await add.isDisabled()) throw new Error("an Owner guest's Add agents is disabled");
+  if (await add.isDisabled()) throw new Error("an Admin guest's Add agents is disabled");
   await add.click();
   const dialog = owner.locator('.dialog[aria-label="Add agents to Yoke"]');
   await dialog.waitFor();

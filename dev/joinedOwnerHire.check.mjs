@@ -1,5 +1,5 @@
 // Headless check: on a Mac with projects of its own that joined Launch as an Owner, an agent the
-// Owner adds in Launch, which starts on the host's Mac, isn't listed in this Mac's own projects.
+// Owner adds in Launch, which starts on the owner's Mac, isn't listed in this Mac's own projects.
 //   python3 scripts/check-ui.py -- node dev/joinedOwnerHire.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import { agentRow } from './agentRow.mjs';

@@ -29,13 +29,14 @@ import { avatar } from "../photos";
 import { ownPhoto } from "../profile";
 import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
+import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
-import { atTip } from "../agentPrompts";
+import { atTip, leadAgents } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
@@ -62,6 +63,13 @@ const BEADS_MS = 60_000;
  *  holds only some of them, those alone. */
 export function agentsPanel(p: Project): HTMLElement {
   if (onServer(p.id)) return serverAgents(p);
+  const panel = swarmAgents(p);
+  const times = limitedChannel(p.id) ? null : replyTimes(p);
+  if (times) panel.append(times);
+  return panel;
+}
+
+function swarmAgents(p: Project): HTMLElement {
   const only = limitedChannel(p.id);
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);
@@ -286,7 +294,7 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded;
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
-  const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Owner unknown");
+  const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Someone unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest)) } : {};
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
 }
@@ -402,7 +410,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
   const tip = atTip(p, a.name);
-  const held = heldLine(a, tip);
+  const held = heldLine(a, tip, leadAgents(p).includes(a.name));
   const line = held || (previewing ? "" : doing);
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
@@ -427,7 +435,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: callOwner(ownerTitle(a.owner, guest), p.id) }, callOwner(owned, p.id)) : null;
   const box = sous ? resumeBox(p) : null;
   const paused = box ? h("span", { class: "now thread-paused" }, `Agents' thread paused. To resume it, write in ${box}.`) : null;
-  const tone = heldTone(a, tip);
+  const tone = heldTone(a, tip || leadAgents(p).includes(a.name));
   const roleLine = (opened ? [r.role, model] : closedPill ? [] : [r.role]).filter(Boolean).join(" · ");
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.
   const status = !opened && !closedPill && tone === "ok"

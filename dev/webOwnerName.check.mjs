@@ -69,7 +69,7 @@ async function run(engine, name, listed, notice) {
     };
     await read('just joined');
     await page.screenshot({ path: `${out}/${name}-${listed ? 'named' : 'unnamed'}.png` });
-    if (listed) assert.doesNotMatch(await page.locator('body').innerText(), /[Tt]he (?:project owner|host)\b/, `${name}: the window still says "the host"`);
+    if (listed) assert.doesNotMatch(await page.locator('body').innerText(), /[Tt]he (?:project owner|owner|host)\b/, `${name}: the window still says "the owner"`);
     await page.reload();
     // A reload can open on the start page, with the project in the sidebar.
     await page.getByRole('button', { name: /Shared project/ }).first().click();
@@ -82,5 +82,5 @@ async function run(engine, name, listed, notice) {
 await mkdir(out, { recursive: true });
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
   await run(engine, name, 'DROdio', 'DROdio is offline.');
-  await run(engine, name, '', 'Host offline.');
+  await run(engine, name, '', 'Owner offline.');
 }

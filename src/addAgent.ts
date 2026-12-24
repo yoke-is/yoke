@@ -158,17 +158,17 @@ export type GuestHire = { state: "added" | "waiting"; name: string };
 export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "added" } | { state: "refused"; error: string });
 
 /** What Add agents says about one of those. */
-export function heldHireText(x: HeldHire, host = "the host"): string {
-  if (x.state === "waiting") return `${x.name} waits for ${host}'s approval.`;
-  if (x.state === "added") return `${host === "the host" ? "The host" : host} approved ${x.name}. It shows under Agents when it's ready.`;
+export function heldHireText(x: HeldHire, owner = "the owner"): string {
+  if (x.state === "waiting") return `${x.name} waits for ${owner}'s approval.`;
+  if (x.state === "added") return `${owner === "the owner" ? "The owner" : owner} approved ${x.name}. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
 }
 
 /** What Add agents says once the host's Yoke has answered `guest_hire`. */
-export function guestHireText(r: GuestHire, host = "the host"): string {
+export function guestHireText(r: GuestHire, owner = "the owner"): string {
   return r.state === "added"
-    ? `Added ${r.name} on ${host}'s Mac. It shows under Agents when it's ready.`
-    : `Asked ${host} to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
+    ? `Added ${r.name} on ${owner}'s Mac. It shows under Agents when it's ready.`
+    : `Asked ${owner} to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
 }
 
 /** What Add agents says of the person's own agent, for the joined project `project`. */
@@ -246,8 +246,16 @@ export function usedPercent(a: PickableAccount, nowSec: number): number | null {
   return live.length ? Math.max(...live.map((w) => w.used_percent)) : null;
 }
 
-/** The accounts a `backend` cook can be hired on: this Mac's login first, then the saved ones. */
-export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number): AccountChoice[] {
+/** Which saved Codex accounts a project's swarm can run agents on (agents.rs). */
+export interface CodexAccounts {
+  supported: boolean;
+  /** Accounts saved where Codex's daemon can't run: they need a fresh sign-in. */
+  sign_in_again: string[];
+}
+
+/** The accounts a `backend` cook can be hired on: this Mac's login first, then the saved ones.
+ * `codex` is unknown until the project's swarm has been asked, and offers no saved Codex account. */
+export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number, codex?: CodexAccounts): AccountChoice[] {
   const mine = accounts.filter((a) => a.provider === backend);
   const own = mine.find((a) => !a.dir);
   const usage = (a: PickableAccount) => {
@@ -267,9 +275,11 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
     const unchecked = a.sign_in === "unchecked";
     const disabled = !a.logged_in && !unchecked
       ? "signed out"
-      : backend === "codex"
+      : backend === "codex" && !codex?.supported
         ? "not yet usable by agents"
-        : null;
+        : backend === "codex" && codex?.sign_in_again.includes(a.id)
+          ? "sign in to it again to use it"
+          : null;
     choices.push({ id: a.id, text: `${a.label}${who(a)}${unchecked ? " · couldn't check sign-in" : usage(a)}`, disabled });
   }
   return choices;
@@ -328,8 +338,8 @@ export function preselect(choices: AccountChoice[], accounts: PickableAccount[],
   return best;
 }
 
-/** The words for a sign-in in progress. */
-export function signinText(s: Signin): string {
+/** The words for a sign-in in progress. `codexUsable`: agents can run on a saved Codex account. */
+export function signinText(s: Signin, codexUsable = false): string {
   const name = (p: HireBackend) => (p === "claude" ? "Claude" : "ChatGPT");
   switch (s.state) {
     case "idle":
@@ -343,7 +353,7 @@ export function signinText(s: Signin): string {
     case "needs_name":
       return "Signed in. Name this account, for example its email, so you can tell it apart later.";
     case "saved":
-      return s.account.provider === "codex"
+      return s.account.provider === "codex" && !codexUsable
         ? `Saved ${s.account.label}. Swarms use this Mac's Codex login for now, so agents can use ${s.account.label} once multiple Codex accounts are supported.`
         : `Saved ${s.account.label}. New agents can use it from now on.`;
     case "failed":

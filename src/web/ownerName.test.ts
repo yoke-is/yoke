@@ -91,6 +91,6 @@ it('gives no name when the server has none, and keeps the plain words', async ()
     await f.bridge.invoke('guest_join', { link: f.link, name: 'Ann' });
     await vi.waitFor(() => expect(f.asked).toHaveBeenCalled());
     expect((await f.bridge.invoke<Seen>('guest_view')).host).toBeNull();
-    expect(await f.bridge.invoke('list_projects')).toMatchObject([{ kitchen: { host: "the host's Mac" } }]);
+    expect(await f.bridge.invoke('list_projects')).toMatchObject([{ kitchen: { host: "the owner's Mac" } }]);
   } finally { f.close(); }
 });
