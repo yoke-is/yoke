@@ -1670,6 +1670,7 @@ fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<
     use std::io::{BufRead, BufReader, Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
+    // one-shot: answers this test's requests, then ends.
     let served = std::thread::spawn(move || {
         let mut asked = Vec::new();
         for (status, body) in answers {
