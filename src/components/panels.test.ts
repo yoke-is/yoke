@@ -170,7 +170,7 @@ describe("agents panel", () => {
       .map((li) => li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
     const host = await panel();
     expect(tree(host)).toEqual(["# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
-    expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("DROdio's agent, named from their Yoke sign-in");
     app.state.role = "guest";
     try {
       // A guest's own row comes first, even with none of their agents in the project yet.
@@ -543,6 +543,14 @@ describe("agents panel", () => {
       lv.openLive(p as never, "stuck");
       expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-amber");
       lv.closeLive();
+      // The project's lead has this one's permission prompt: it waits, and not on the person.
+      const { prompts } = await import("../agentPrompts");
+      prompts.open.set("p", [{ id: "x", project: "p", agent: "ops", question: "Proceed?", options: ["Yes", "No"], route: { at: "lead" } } as never]);
+      lv.openLive(p as never, "ops");
+      expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name problem mark-amber");
+      lv.closeLive();
+      expect(row(await panel(), "ops").className).toMatch(/ problem mark-amber/);
+      prompts.open.delete("p");
     } finally {
       call.mockImplementation(async () => null);
     }
@@ -681,7 +689,7 @@ describe("agents panel", () => {
     const el = await panel();
     const owner = (name: string) => row(el, name).querySelector(".owner");
     expect(owner("Concierge")!.textContent).toBe("DROdio's agent · this Mac");
-    expect(owner("Concierge")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(owner("Concierge")!.getAttribute("title")).toBe("DROdio's agent, named from their Yoke sign-in");
     expect(owner("app")!.textContent).toBe("Bo's agent · this Mac");
     expect(owner("rev")).toBeNull();
     // Under the name, above what it's doing (the live preview, or its line).
@@ -698,7 +706,7 @@ describe("agents panel", () => {
     st.agents[1].owner = { name: "drodio@example.org", this_mac: false, user_id: "someone-else" };
     const signin = await import("../signin");
     vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "", email: "drodio@example.com", org: null, org_name: null });
-    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Owner unknown"]);
+    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Someone unknown"]);
   });
 
   it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
@@ -727,8 +735,8 @@ describe("agents panel", () => {
     app.state.role = "guest";
     try {
       const owner = row(await panel(), "app").querySelector(".owner")!;
-      expect(owner.textContent).toBe("Dan Rodio's agent · the host's Mac");
-      expect(owner.getAttribute("title")).toContain("the host's Mac account");
+      expect(owner.textContent).toBe("Dan Rodio's agent · the owner's Mac");
+      expect(owner.getAttribute("title")).toContain("the owner's Mac account");
     } finally { app.state.role = "host"; }
   });
 
@@ -1603,7 +1611,7 @@ describe("remote agents", () => {
     click(agentsPanel(p as never).querySelector(".remote-mac .more-btn"));
     click([...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Forget this Mac")!);
     const ask = agentsPanel(p as never).querySelector(".remote-mac .ask-del")!;
-    expect(ask.textContent).toContain("Forget Pool House iMac?");
+    expect(ask.textContent).toContain("Forget Pool House iMac? Its Library and past sketches kept here are deleted. Links you shared from it stop working.");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
     await vi.waitFor(() => expect(app.forgetMac).toHaveBeenCalledWith(ph));
   });
