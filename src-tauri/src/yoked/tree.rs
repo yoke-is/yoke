@@ -695,12 +695,11 @@ mod tests {
         cmd.spawn().unwrap()
     }
 
-    #[test]
-    fn a_child_started_with_yoke_agent_is_read_as_that_agents() {
-        let dir = tempfile::tempdir().unwrap();
-        let sleep = dir.path().join("own-sleep");
+    /// A copy of `sleep` in `dir` whose environment can be read: Apple's own programs hide theirs,
+    /// and a copy signed again is not one of them.
+    fn own_sleep(dir: &std::path::Path) -> std::path::PathBuf {
+        let sleep = dir.join("own-sleep");
         std::fs::copy("/bin/sleep", &sleep).unwrap();
-        // Apple's own programs hide their environment; a copy signed again is not one of them.
         #[cfg(target_os = "macos")]
         assert!(std::process::Command::new("codesign")
             .args(["-f", "-s", "-"])
@@ -708,6 +707,13 @@ mod tests {
             .status()
             .unwrap()
             .success());
+        sleep
+    }
+
+    #[test]
+    fn a_child_started_with_yoke_agent_is_read_as_that_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let sleep = own_sleep(dir.path());
         let mut child = tagged_child(&sleep, "t-agent", &["30"]);
         let mut other = tagged_child(&sleep, "t-other-agent", &["30"]);
         let theirs = tag_of(child.id() as i32);
@@ -994,6 +1000,32 @@ int main(int argc, char **argv) {
         };
         assert!(!end_in(&procs, f.root(), Some("a1.t1"), Duration::ZERO));
         assert!(frozen(f.child));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stop_that_couldnt_list_before_the_kill_keeps_what_the_tag_still_leads_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let tag = own_id("t-kept");
+        // It goes on when asked to end, and may have started something no listing showed.
+        let run = format!(
+            "trap '' TERM; exec '{}' 60",
+            own_sleep(dir.path()).display()
+        );
+        let mut left = tagged_child("/bin/sh".as_ref(), &tag, &["-c", &run]);
+        let pid = left.id() as i32;
+        let until = Instant::now() + Duration::from_secs(10);
+        while tag_of(pid).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let procs = failing(|n| (2..7).contains(&n));
+        let ended = end_in(&procs, GONE, Some(&tag), Duration::from_millis(300));
+        let kept = frozen(pid);
+        let ended_next = end_in(&listed, GONE, Some(&tag), Duration::ZERO);
+        let _ = left.kill();
+        let _ = left.wait();
+        assert!(!ended && kept, "what it started can no longer be found");
+        assert!(ended_next);
     }
 
     #[test]
