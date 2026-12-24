@@ -715,6 +715,18 @@ it("a step that mentions merging without asking to approve it still leads to whe
   expect(actions(await shown())[0]).toEqual(["Open on the Board", ""]);
 });
 
+it("doesn't lead to a pull request GitHub says is merged, whether the merge was approved or only to be reviewed", async () => {
+  const comment = (text: string) => ({ author: "vale", text, created_at: "2026-12-17T10:00:00Z" });
+  for (const comments of [[comment("Unblock: approve merging PR #12.\n"), comment("Approved. Go ahead.")], [comment("Unblock: Review PR #12 and say whether to merge it.\n")]]) {
+    app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? { ...detail, comments } : cmd === "pull_request" ? { repo: "yoke-is/yoke", state: "merged", url: "" } : null));
+    const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+    openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "A merge" }, discuss: vi.fn() });
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("so there's nothing to merge"));
+    expect(actions(await shown())[0]).toEqual(["Open on the Board", ""]);
+    closeInboxCard();
+  }
+});
+
 it("a blocked task that names no place leads with the Board", async () => {
   // The pull request only explains the wait; it isn't where the step is done.
   await openTaskAsking("\nThe blocker: PR #12 needs a key from the portal.\nProposed fix: Make one there.\nWhat you can do: Sign in to the portal.");

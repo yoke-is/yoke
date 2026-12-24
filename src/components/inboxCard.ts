@@ -446,7 +446,9 @@ function leadOf(source: CardSource, card: InboxCard | null): Lead {
   }
   const step = stepPlace(card.needs, inThread(id));
   if (step?.kind === "message") return { kind: "chat", key: step.id };
-  return step?.kind === "pr" && reachable(step) ? step : { kind: "place" };
+  if (step?.kind !== "pr" || !reachable(step)) return { kind: "place" };
+  const settled = Array.isArray(merge) && merge.some((c) => c.status === "confirmed" && c.state !== "open" && c.number === step.number && (!step.repo || c.repo.endsWith(step.repo)));
+  return settled ? { kind: "place" } : step;
 }
 
 function cardOf(source: CardSource): { title: string; where: string; card: InboxCard | null; note: string } {
