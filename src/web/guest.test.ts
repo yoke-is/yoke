@@ -174,7 +174,7 @@ it('asks the host for the room key, waits for it, then opens what came meanwhile
   // Only the ask goes, in the shape the relay lets through, and nothing reads as let in yet.
   expect(sockets[0].wire.filter(f => f.type === 'send')).toEqual([{ v: 1, type: 'send', body: askBody(wrapped.secret, wrapped.token, wrapped.room, wrapped.member) }]);
   expect(g.view().admitted).toBe(false); expect(g.view()).not.toHaveProperty('key_ask');
-  await expect(g.send('hi')).rejects.toThrow('Wait for the host to let you in first.');
+  await expect(g.send('hi')).rejects.toThrow('Wait for the owner to let you in first.');
   const said = seal(roomKey, 'host', 'event', wrapped.room, 'e1', new TextEncoder().encode(JSON.stringify({ text: 'hello' })));
   await g.onFrame({ type: 'event', from: 'h', body: said, seq: 4 });
   expect(g.record.events).toBeUndefined(); expect(g.record.last_seq).toBe(3); expect(g.problem).toBeNull();
