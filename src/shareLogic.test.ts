@@ -34,13 +34,13 @@ describe("share logic", () => {
     const base: InviteView = { id: "a", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: null, revoked_by: null, people: [] };
     it("names the kind of invite and its role", () => {
       expect(inviteTitle(base)).toBe("Viewer secret link");
-      expect(inviteTitle({ ...base, role: "owner", reusable: false })).toBe("Owner single-use invite");
+      expect(inviteTitle({ ...base, role: "owner", reusable: false })).toBe("Admin single-use invite");
       expect(inviteTitle({ ...base, role: "lead", reusable: false })).toBe("Team lead single-use invite");
     });
     it("says who made it, and when, claiming no one when it isn't known", () => {
       expect(inviteMade({ ...base, by: "host" }, nameOf)).toBe("Made by you · Dec 14");
       expect(inviteMade({ ...base, by: { owner: "user_ana" }, created: null }, nameOf)).toBe("Made by Ana");
-      expect(inviteMade({ ...base, by: { owner: "user_gone" } }, nameOf)).toBe("Made by a former Owner · Dec 14");
+      expect(inviteMade({ ...base, by: { owner: "user_gone" } }, nameOf)).toBe("Made by a former Admin · Dec 14");
       expect(inviteMade(base, nameOf)).toBe("Made Dec 14");
       expect(inviteMade({ ...base, created: null }, nameOf)).toBe("");
     });

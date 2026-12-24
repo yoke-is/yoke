@@ -22,21 +22,22 @@ import { beadLabel } from "./boardLogic";
 import { threadLinked } from "./threadLogic";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
+import { ROLE_NAMES, roleName } from "./roleNames";
 import { Check, Globe, History, Link, Mail, Trash2, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
  *  Owner, above a Collaborator. */
 export type RoomRole = "owner" | "lead" | "collaborator" | "viewer";
 export const ROLES: readonly { role: RoomRole; label: string }[] = [
-  { role: "owner", label: "Owner" },
-  { role: "lead", label: "Team lead" },
-  { role: "collaborator", label: "Collaborator" },
-  { role: "viewer", label: "Viewer" },
+  { role: "owner", label: ROLE_NAMES.owner },
+  { role: "lead", label: ROLE_NAMES.lead },
+  { role: "collaborator", label: ROLE_NAMES.collaborator },
+  { role: "viewer", label: ROLE_NAMES.viewer },
 ];
 /** A role's name. No role is a Collaborator's; one this window doesn't know yet reads as the
  *  relay names it, never as another role. */
 export const roleLabel = (r: RoomRole | undefined) =>
-  !r ? "Collaborator" : ROLES.find((x) => x.role === r)?.label ?? `${r[0].toUpperCase()}${r.slice(1)}`;
+  roleName(r ?? "collaborator");
 
 export interface Member {
   id: string;

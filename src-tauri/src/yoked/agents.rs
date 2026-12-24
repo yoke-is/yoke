@@ -152,8 +152,24 @@ pub struct Agent {
     pub boot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    /// The model and effort it was started with, for a message that wakes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Its conversation, as its runtime names it, which a message that wakes it goes on with.
+    /// One started before this was kept, or that never began its first turn, has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The ids its earlier runs had, oldest first: a message starts it again under a new id
+    /// ([`Agents::wake`]), in place of the run before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub was: Vec<String>,
     pub at: u64,
 }
+
+/// How many of an agent's earlier ids are kept, after its first.
+pub const WAS_KEPT: usize = 100;
 
 impl Agent {
     /// Whether it is starting or may still run, in `procs` (a [`tree::listed`]). `running`
@@ -230,6 +246,33 @@ fn claude() -> String {
     "claude".into()
 }
 
+/// What `agent.message` asks for: the agent's next turn.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Wake {
+    /// The agent, by its id now or any earlier run's.
+    pub agent: String,
+    pub text: String,
+    /// The level its person has it at now: it wakes at this one, not the one it last ran at.
+    pub autonomy: Option<Autonomy>,
+}
+
+impl Wake {
+    /// The start that wakes `a`: `a` as it was started, with the message as what it does next.
+    pub fn start(self, a: &Agent) -> Start {
+        Start {
+            name: a.name.clone(),
+            project: a.project.clone(),
+            folder: a.folder.clone(),
+            runtime: a.runtime.clone(),
+            prompt: self.text,
+            model: a.model.clone(),
+            effort: a.effort.clone(),
+            role: a.role,
+            autonomy: self.autonomy,
+        }
+    }
+}
+
 impl Start {
     pub fn check(&self) -> Result<(), String> {
         // Each of these goes on the runtime's command line: none may start like a flag.
@@ -270,15 +313,16 @@ impl Start {
         Ok(())
     }
 
-    /// What the runtime's adapter is asked to start, as agent `id`.
-    pub fn want<'a>(&'a self, id: &'a str) -> adapters::Want<'a> {
+    /// What the runtime's adapter is asked to start, as agent `id`, going on with the
+    /// conversation `resume` when there is one.
+    pub fn want<'a>(&'a self, id: &'a str, resume: Option<&'a str>) -> adapters::Want<'a> {
         adapters::Want {
             id,
             name: &self.name,
             folder: Path::new(&self.folder),
             model: self.model.as_deref(),
             effort: self.effort.as_deref(),
-            resume: None,
+            resume,
             access: access(self.autonomy),
             tools: tools_for(self.role),
         }
@@ -362,6 +406,13 @@ impl Agents {
 
     pub fn get(&self, id: &str) -> Option<&Agent> {
         self.by_id.get(id)
+    }
+
+    /// The id agent `id` has now: its own, or its latest run's when `id` is an earlier run's.
+    pub fn now(&self, id: &str) -> Option<&str> {
+        let own = self.by_id.get(id);
+        own.or_else(|| self.by_id.values().find(|a| a.was.iter().any(|w| w == id)))
+            .map(|a| a.id.as_str())
     }
 
     /// Every agent as it is saved, without looking at what runs.
@@ -544,6 +595,21 @@ impl Agents {
     /// is started with, which this returns. Output an earlier agent left under this id goes: it
     /// may be of another project, and would be taken for this agent's.
     pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<String> {
+        self.put(id, s, None)
+    }
+
+    /// [`Agents::begin`] for an agent that ended, `from`, started again as `id` to go on with its
+    /// conversation: it takes `from`'s place, so the agent is listed once. The files of a run that
+    /// a message started go with it; its first run's stay.
+    pub fn wake(&mut self, id: &str, s: &Start, from: &Agent) -> io::Result<String> {
+        let tag = self.put(id, s, Some(from))?;
+        if !from.was.is_empty() {
+            let _ = fs::remove_dir_all(self.dir.join(&from.id));
+        }
+        Ok(tag)
+    }
+
+    fn put(&mut self, id: &str, s: &Start, from: Option<&Agent>) -> io::Result<String> {
         match fs::remove_file(self.output(id)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -552,6 +618,15 @@ impl Agents {
         getrandom::getrandom(&mut b).map_err(io::Error::other)?;
         let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
         let tag = format!("{id}.{token}");
+        let mut was = Vec::new();
+        if let Some(from) = from {
+            was.extend(from.was.iter().cloned());
+            was.push(from.id.clone());
+            if was.len() > WAS_KEPT + 1 {
+                was.drain(1..was.len() - WAS_KEPT);
+            }
+        }
+        let before = from.and_then(|from| self.by_id.remove(&from.id));
         self.by_id.insert(
             id.into(),
             Agent {
@@ -568,10 +643,21 @@ impl Agents {
                 started: None,
                 boot: None,
                 code: None,
+                model: s.model.clone(),
+                effort: s.effort.clone(),
+                session: from.and_then(|from| from.session.clone()),
+                was,
                 at: now_secs(),
             },
         );
-        self.save()?;
+        if let Err(e) = self.save() {
+            // Nothing is started then, so the run before keeps its place.
+            if let Some(before) = before {
+                self.by_id.remove(id);
+                self.by_id.insert(before.id.clone(), before);
+            }
+            return Err(e);
+        }
         Ok(tag)
     }
 
@@ -585,6 +671,15 @@ impl Agents {
             a.started = Some(leader.start);
             a.boot = tree::boot_id().map(str::to_owned);
             a.at = now_secs();
+        }
+        self.save()
+    }
+
+    /// Keep the name agent `id`'s runtime gives its conversation.
+    pub fn set_session(&mut self, id: &str, session: &str) -> io::Result<()> {
+        match self.by_id.get_mut(id) {
+            Some(a) if a.session.as_deref() != Some(session) => a.session = Some(session.into()),
+            _ => return Ok(()),
         }
         self.save()
     }

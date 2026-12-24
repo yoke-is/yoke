@@ -1,5 +1,5 @@
 // Headless check that Share offers Team lead: a choice in the secret link's role picker, between
-// Owner and Collaborator, and in Email invite's, that reaches the app as `lead`.
+// Admin and Collaborator, and in Email invite's, that reaches the app as `lead`.
 //   python3 scripts/check-ui.py -- node dev/teamLeadInvite.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -25,14 +25,14 @@ try {
   const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
   const role = dialog.locator('select.share-link-role');
   await role.waitFor();
-  assert.deepEqual(await role.locator('option').allInnerTexts(), ['Owner', 'Team lead', 'Collaborator', 'Viewer']);
+  assert.deepEqual(await role.locator('option').allInnerTexts(), ['Admin', 'Team lead', 'Collaborator', 'Viewer']);
   await role.selectOption('lead');
   assert.equal(await dialog.locator('.share-role-can').innerText(), 'Can add, like a Collaborator for now');
   await dialog.getByRole('button', { name: 'Create secret link' }).click();
   await dialog.locator('.share-invite', { hasText: 'Team lead secret link' }).waitFor();
 
   const pick = dialog.locator('select.room-role');
-  assert.deepEqual(await pick.locator('option').allInnerTexts(), ['Owner', 'Team lead', 'Collaborator', 'Viewer']);
+  assert.deepEqual(await pick.locator('option').allInnerTexts(), ['Admin', 'Team lead', 'Collaborator', 'Viewer']);
   await pick.selectOption('lead');
   await dialog.locator('input.room-email').fill('lee@example.com');
   await dialog.getByRole('button', { name: 'Email invite' }).click();

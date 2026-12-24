@@ -2078,6 +2078,7 @@ mod tests {
             user_id: "user_1".into(),
             name: "Ada".into(),
             email: "ada@example.com".into(),
+            email_verified: false,
             photo: None,
             org: org.map(String::from),
             org_name: None,
