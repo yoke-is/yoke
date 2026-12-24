@@ -438,7 +438,10 @@ mod tests {
         }
 
         fn limit(&self, n: u32, expect: usize) {
-            let limit = crate::request_cap::Limit { per_day: Some(n) };
+            let limit = crate::request_cap::Limit {
+                per_day: Some(n),
+                ..Default::default()
+            };
             crate::request_cap::set(self.dir.path(), "P", limit, "Dan", expect).unwrap();
         }
     }
@@ -645,6 +648,42 @@ mod tests {
         r.counted = None;
         let other = r.asks_as("P", "01B", "app", Act::Infer);
         assert!(held(Hold::Cap)(&other), "another message: {other:?}");
+    }
+
+    #[test]
+    fn a_limit_on_the_writer_s_role_counts_a_message_once_and_holds_the_next() {
+        let mut r = rig();
+        let one = crate::request_cap::Limit {
+            collaborators: Some(1),
+            ..Default::default()
+        };
+        crate::request_cap::set(r.dir.path(), "P", one, "Dan", 0).unwrap();
+        for act in [Act::Infer, Act::Handoff] {
+            let v = r.asks("app", act);
+            assert!(
+                matches!(
+                    v,
+                    Verdict::Go {
+                        counted: Some(_),
+                        ..
+                    }
+                ),
+                "{v:?}"
+            );
+        }
+        let next = r.asks_as("P", "01B", "app", Act::Infer);
+        let Verdict::Held {
+            why: Hold::Cap,
+            words: Some(words),
+        } = &next
+        else {
+            panic!("{next:?}")
+        };
+        assert!(words.contains("1 request from Collaborators"), "{words}");
+        // An Admin's has no limit here, so it isn't counted.
+        r.room.room.members = vec![sam(RoomRole::Owner, true)];
+        let v = r.asks_as("P", "01C", "app", Act::Infer);
+        assert!(matches!(v, Verdict::Go { counted: None, .. }), "{v:?}");
     }
 
     #[test]
