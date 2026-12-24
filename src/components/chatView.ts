@@ -574,7 +574,8 @@ export function threadsView(p: Project): HTMLElement {
     ...(all.length ? [] : [h("p", { class: "note" }, "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
     ...shown.map((t) => threadRow(p, t, answerIds)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
-      for (const t of all.filter((t) => !shown.includes(t)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
+      // Read at the press: a redraw keeps a button that looks the same, with this handler.
+      for (const t of myThreads(p).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
       render();
     }, "link threads-more")] : []),
   ]));

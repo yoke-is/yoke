@@ -22,7 +22,7 @@ async function run(engine, who) {
     const page = await browser.newPage({ viewport: { width: who === 'narrow' ? 760 : 1280, height: 860 }, deviceScaleFactor: 2 });
     const errors = [];
     page.on('pageerror', (e) => { if (!/access control/.test(e.message)) errors.push(e.message); });
-    const filler = Array.from({ length: 60 }, (_, i) => [sent(`f${i}`, 400 - i, `Question ${i}`, { author }), answer(`f${i}`, Date.now() - (300 - i) * 60_000, `Answer ${i}`)]).flat();
+    const filler = Array.from({ length: 160 }, (_, i) => [sent(`f${i}`, 400 - i, `Question ${i}`, { author }), answer(`f${i}`, Date.now() - (300 - i) * 60_000, `Answer ${i}`)]).flat();
     const events = [...filler, sent('g', 40, 'Can we ship the new pricing page this week?', { author }), answer('g', Date.now() - 35 * 60_000, 'Yes, two things are left.'),
       sent('o', 34, 'Only between others.', { author: { id: 'm9', name: 'Kim', role: 'guest' } }), answer('o', Date.now() - 33 * 60_000, 'Noted.')];
     // The oldest has a reply not read yet; everything else was read.
@@ -65,12 +65,18 @@ async function run(engine, who) {
     await page.locator('.thread-panel').waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(() => document.activeElement?.dataset.thread), 'f0');
     assert.equal(await page.locator('.threads-unread').count(), 0);
-    assert.equal(await page.locator('.threads-more').innerText(), `Show ${62 - first.length} more`);
-    await page.locator('.threads-more').click();
-    assert.equal(await items.count(), 62);
+    // Two presses with the same words on the button, then a last short one.
+    const more = page.locator('.threads-more');
+    for (const [words, count] of [['Show 50 more', first.length + 50], ['Show 50 more', first.length + 100], [`Show ${62 - first.length} more`, 162]]) {
+      assert.equal(await more.innerText(), words);
+      await more.click();
+      assert.equal(await items.count(), count);
+    }
+    assert.equal(await more.count(), 0);
     await page.locator('[data-channel="general"]').click();
     await row.click();
-    assert.ok(!(await listed()).includes('f2'), 'opened again, it starts from its first page');
+    const again = await listed();
+    assert.ok(again.includes('g') && !again.includes('f2') && again.length < 54, 'opened again, it starts from its first page');
     await page.locator('.threads-list').evaluate((el) => { el.scrollTop = 0; });
     assert.equal(await page.locator('main .composer-wrap').count(), 0, 'no message box for a channel out of sight');
 
