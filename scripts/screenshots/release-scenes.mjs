@@ -888,10 +888,11 @@ export const SCENES = {
       { text: 'Details and Discussion are always open.', at: '.drawer h3:text-matches("^Discussion")' },
     ],
     run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
-      await settled(page, '.drawer dl:has(.risk-pill)');
-      return { selector: '.drawer dl:has(.risk-pill)', pad: 110 };
+      await settled(page, '.drawer .task-layers:has(.risk-pill)');
+      return { selector: '.window', pad: 0 };
     },
   },
   'audit-log': {

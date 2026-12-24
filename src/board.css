@@ -163,6 +163,11 @@
   .board-view .drawer-head { align-items: flex-start; }
   .board-view .drawer-head h2.task-title, .board-view .drawer-head h2.task-title:not(:focus) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
 }
+/* The task's own title: the largest text in the panel, on a line under its ID and actions. */
+.board-view .drawer .drawer-head { flex-wrap: wrap; row-gap: 10px; margin-bottom: 12px; }
+.board-view .drawer .drawer-actions { margin-left: auto; }
+.board-view .drawer .drawer-head .task-title { flex: 1 0 100%; font-size: 22px; line-height: 1.25; letter-spacing: -0.01em; }
+.board-view .drawer .drawer-head h2.task-title { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
 .board-view .drawer h3 { font-size: 12.5px; color: var(--b-muted); margin: 18px 0 8px; }
 .board-view .drawer dl { display: grid; grid-template-columns: 80px 1fr; gap: 6px 12px; margin: 0 0 12px; font-size: 13px; }
 .board-view .drawer dt { color: var(--b-faint); }
@@ -452,3 +457,44 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .card-files.drop { outline: 2px dashed var(--b-muted); outline-offset: 4px; border-radius: var(--radius-control); }
 .card-files .card-files-actions { margin-top: 8px; }
 .board-view .drawer button.card-files-add { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12.5px; }
+
+/* The task panel's layers: what it says and what was said about it, beside its quiet properties.
+   A narrow panel puts the properties above, people beside details while both fit. */
+.board-view .drawer .task-layers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px 28px; align-items: start; }
+.board-view .drawer .task-properties {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 28px; min-width: 0; padding: 12px;
+  border-radius: 8px; background: var(--side); font-size: 12.5px;
+}
+.board-view .drawer .task-properties :is(.task-section, .task-assignee, dl) { margin: 0; }
+.board-view .drawer .task-properties dl { grid-template-columns: 64px minmax(0, 1fr); align-items: center; font-size: 12.5px; }
+.board-view .drawer .task-properties dd { min-width: 0; overflow-wrap: anywhere; }
+/* A name field shows its box only when it is pointed at or typed in; its hint says it is there. */
+.board-view .drawer .task-properties .task-person-input:not(:hover, :focus) { border-color: transparent; background: transparent; }
+.board-view .drawer .task-properties .task-person-input { padding-inline: 3px; }
+.board-view .drawer .task-properties :is(.assignee-row, .start-now) { min-width: 0; }
+.board-view .drawer .task-properties .start-why { display: block; margin-top: 4px; }
+.board-view .drawer .task-properties .task-person-input::placeholder { color: var(--b-faint); opacity: 1; }
+.board-view .drawer .task-main { min-width: 0; }
+.board-view .drawer .task-main > :first-child { margin-top: 0; }
+/* The description is the panel's body text, so it needs no visible heading; screen readers keep it. */
+.board-view .drawer .task-main .desc { overflow-wrap: anywhere; line-height: 1.6; font-size: 14.5px; }
+.board-view .drawer [data-task-section="description"] > h3 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.board-view .drawer .task-main > .task-section { margin-top: 24px; }
+.board-view .drawer .task-main > .task-section:first-child { margin-top: 0; }
+/* What was said about the task starts under a rule, in smaller, quieter text than the task's own. */
+.board-view .drawer .card-discussion { padding-top: 20px; border-top: 1px solid var(--b-rule); }
+.board-view .drawer .card-discussion > h3 { color: var(--ink); }
+.board-view .drawer .discussion-line .text { color: var(--b-muted); }
+@container task-drawer (min-width: 440px) {
+  .board-view .drawer .task-properties { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container task-drawer (min-width: 640px) {
+  .board-view .drawer .task-layers { grid-template-columns: minmax(0, 1fr) 252px; }
+  .board-view .drawer .task-properties { grid-column: 2; grid-row: 1; grid-template-columns: minmax(0, 1fr); }
+  .board-view .drawer .task-main { grid-column: 1; grid-row: 1; }
+}
+/* Beside the properties, an epic's four status columns go two by two, so its tasks' pills fit. */
+@container task-drawer (min-width: 640px) and (max-width: 1000px) {
+  .board-view .drawer .epic-board.titled { flex-wrap: wrap; row-gap: 14px; }
+  .board-view .drawer .epic-board.titled .status-col { flex-basis: calc(50% - 8px); }
+}

@@ -42,6 +42,33 @@ function sameChatBounds(before, after) {
   }
 }
 
+// Title, properties, description and discussion each look their own part.
+async function checkLayers(drawer, width) {
+  await drawer.locator('.discussion-line .text').first().waitFor();
+  const seen = await drawer.evaluate(el => {
+    const style = selector => getComputedStyle(el.querySelector(selector));
+    const box = selector => el.querySelector(selector).getBoundingClientRect();
+    const size = selector => parseFloat(style(selector).fontSize);
+    const main = box('.task-main'), properties = box('.task-properties');
+    const cut = [...el.querySelectorAll('.task-properties *')].filter(node => node.getClientRects().length
+      && node.getBoundingClientRect().right > properties.right + 1).map(node => node.className);
+    return {
+      sizes: { title: size('.task-title'), description: size('.desc'), discussion: size('.discussion-line .text'), properties: size('.task-properties dd') },
+      beside: properties.left >= main.right && Math.abs(properties.top - main.top) < 1,
+      above: properties.bottom <= main.top,
+      tinted: style('.task-properties').backgroundColor !== style('.drawer-head').backgroundColor
+        && style('.task-properties').backgroundColor !== getComputedStyle(el).backgroundColor,
+      ruled: style('.card-discussion').borderTopWidth,
+      quieter: style('.discussion-line .text').color !== style('.desc').color,
+      cut,
+    };
+  });
+  assert.deepEqual(seen, {
+    sizes: { title: 22, description: 14.5, discussion: 13, properties: 12.5 },
+    beside: width === 1440, above: width === 760, tinted: true, ruled: '1px', quieter: true, cut: [],
+  }, `the task's parts read apart at ${width}px`);
+}
+
 async function checkNarrowTaskHeader(browser) {
   const page = await browser.newPage({ viewport: { width: 760, height: 900 } });
   try {
@@ -159,9 +186,10 @@ try {
       assert.equal(await risk.textContent(), 'High', 'the Details row names the level beside its Risk label');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
       const titleBox = await title.boundingBox();
-      const row = await drawer.locator('.task-assignee').boundingBox();
+      const row = await drawer.locator('.task-properties:has(> .task-assignee:first-child)').boundingBox();
       const gap = row.y - (titleBox.y + titleBox.height);
-      assert.ok(gap >= 0 && gap <= 14, `assignee row ${gap}px under the title`);
+      assert.ok(gap >= 0 && gap <= 14, `the properties, assignee first, start ${gap}px under the title`);
+      await checkLayers(drawer, width);
     }
 
     await title.fill(longTitle);

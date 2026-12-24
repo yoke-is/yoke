@@ -382,10 +382,13 @@ it("shows every part of the task open: Needs you under the title, then the assig
   const needsYou = panel.querySelector(".unblock.needs-you")!;
   const assignee = panel.querySelector(".task-assignee")!;
   expect(head.nextElementSibling).toBe(needsYou);
-  expect(needsYou.nextElementSibling).toBe(assignee);
+  const [properties, main] = needsYou.nextElementSibling!.children;
+  expect([properties.className, main.className]).toEqual(["task-properties", "task-main"]);
+  expect(properties.firstElementChild).toBe(assignee);
   expect(assignee.nextElementSibling?.getAttribute("data-task-section")).toBe("details");
   expect([...panel.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section"))).toEqual(["details", "description", "discussion", "audit log"].filter((s) => panel.querySelector(`[data-task-section="${s}"]`)));
   expect(panel.querySelector('[data-task-section="details"] dl')!.textContent).toContain("Priority");
+  for (const part of ["description", "discussion", "audit log"]) expect(main.querySelector(`[data-task-section="${part}"]`), part).not.toBeNull();
   expect(panel.querySelector('[data-task-section="description"] .desc')!.textContent).toContain("Keep this exact description.");
   expect(panel.querySelector('[data-task-section="discussion"] .discussion-box')).not.toBeNull();
   expect(panel.querySelector('[data-task-section="discussion"]')!.textContent).toContain("Unblock: approve only the staging deploy.");

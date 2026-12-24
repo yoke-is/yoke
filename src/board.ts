@@ -1433,7 +1433,10 @@ class Board {
     })) : null;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => void this.close());
-    return h("div", { class: "drawer-head" }, this.idChip(id, data, heading, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
+    const chip = this.idChip(id, data, heading, canvasOpen);
+    const actions = h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close);
+    // The task's title has a line of its own under its ID and actions; the canvas keeps one short bar.
+    return h("div", { class: "drawer-head" }, ...(canvasOpen ? [chip, heading, actions] : [chip, actions, heading]));
   }
 
   /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
@@ -2610,7 +2613,8 @@ class Board {
       const unblock = this.unblockSection(known, byId, newer ?? data.comments, !!fromList && !newer);
       const waitsForPerson = needsYou(known);
       if (waitsForPerson) needsYouSection = unblock;
-      body = [
+      // Who and what it is, set apart from what it says and what was said about it.
+      const properties = h("div", { class: "task-properties" },
         this.peopleRows(assignee, byId, responsible),
         this.taskSection("Details", h(
           "dl",
@@ -2630,7 +2634,8 @@ class Board {
           parent ? h("dd", {}, parent.title) : null,
           labels.length ? h("dt", {}, "Labels") : null,
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
-        )),
+        )));
+      const content = [
         waitsForPerson ? null : unblock,
         b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
@@ -2651,6 +2656,7 @@ class Board {
         // The host's snapshot carries no comments: say so rather than count none.
         this.server ? null : this.room ? h("p", { class: "muted" }, "Comments stay on the project owner's Mac.") : fromList ?? this.auditSection(b, splitComments(this.withPosted(b.id, data.comments)).notes),
       ].filter((n): n is HTMLElement => n !== null);
+      body = [h("div", { class: "task-layers" }, properties, h("div", { class: "task-main" }, ...content))];
     }
     const head = this.taskHeader(id, data);
     const held = !this.snapshot && !fromList && data && !("kind" in data);
