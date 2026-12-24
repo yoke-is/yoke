@@ -323,7 +323,7 @@ pub struct Origin {
 /// An agent's `text` without what Yoke or a reply's reviewer put around the words: Yoke's markers, a
 /// notice that the reply wasn't reviewed, and a reviewer's edit note with the original it replaced.
 /// Code stays as written.
-fn words_said(text: &str) -> String {
+pub(crate) fn words_said(text: &str) -> String {
     static MARKUP: OnceLock<Regex> = OnceLock::new();
     static NOTICE: OnceLock<Regex> = OnceLock::new();
     // Code comes first, so markup inside it is kept with it.

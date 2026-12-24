@@ -1016,8 +1016,16 @@ impl Threads {
 
     fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
         let text = format!("{}Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.", crate::reply_review::URGENT_MARKER);
-        self.agent_note(thread, &format!("agent-uncertain-{id}.md"), &text)
+        self.agent_note(thread, &format!("{UNCERTAIN_NOTE}{id}.md"), &text)
     }
+}
+
+/// What the file name of a note that request `id` may not have arrived starts with; `id` follows.
+const UNCERTAIN_NOTE: &str = "agent-uncertain-";
+
+/// The agent request a post in `file` says may not have been delivered, when it is such a note.
+pub(crate) fn uncertain_request(file: &str) -> Option<&str> {
+    file.strip_prefix(UNCERTAIN_NOTE)?.strip_suffix(".md")
 }
 
 /// How many one-shot agent requests still wait for an answer. Thread posts don't count.
