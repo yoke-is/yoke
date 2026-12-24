@@ -6,7 +6,7 @@ import { SOON } from "../renderSoon";
 import { beginAccountsRead, type AccountView } from "../accounts";
 import { agents } from "../agents";
 import { button, focusKeyed, h } from "../dom";
-import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type KeptCook, type LastMove, LEAD_PENDING_FOR_SEC, type LimitLevel, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, signedOutBanner, type UsageLimitBanner } from "../limitBannerLogic";
+import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type KeptCook, type LastMove, LEAD_PENDING_FOR_SEC, type LimitLevel, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, signedOutBanner, type UsageLimitBanner, withHeldStep } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { withSettingsLinks } from "../settingsLink";
 import { stop } from "../stop";
@@ -126,7 +126,7 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   // A closed paused banner keeps its Move button, which is offered nowhere else.
   const pausedClosed = pausedNow?.key !== undefined && pausedStillClosed(closedAs(PAUSED), pausedNow.key);
   const paused = pausedClosed ? null : pausedNow;
-  const usageNow = limitBanner(accounts, nowSec, usageSwitchAt(), stopped);
+  const usageNow = withHeldStep(limitBanner(accounts, nowSec, usageSwitchAt(), stopped), movePlan);
   const usage = usageNow?.key !== undefined && isClosed(USAGE, usageNow.key) ? null : usageNow;
   const outNow = signedOutBanner(accounts, nowSec);
   if (!outNow) forgetBanner(SIGNED_OUT);

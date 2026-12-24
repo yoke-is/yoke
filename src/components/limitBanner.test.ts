@@ -135,6 +135,29 @@ describe("limitBar", () => {
     }
   });
 
+  it("doesn't say there is nothing to do while an agent on the account waits for the person", async () => {
+    state.role = "host";
+    setLimitSwitchAt(90);
+    const agent = (how: string, account: string) => ({ project: "p", cook: `${how}-${account}`, account, how });
+    const plan = [agent("held", "w"), agent("replaced", "claude-default")];
+    call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [reading(91), work] : cmd === "agent_move_plan" ? plan : null));
+    const said = () => details(limitBar(NOW * 1000)!).querySelector(".limit-plan")!.textContent;
+    vi.spyOn(Date, "now").mockReturnValue(NOW * 1000);
+    try {
+      await refreshLimits();
+      expect(said()).toContain("What you can do · You don’t need to do anything.");
+      plan.push(agent("held", "claude-default"));
+      await refreshLimits();
+      expect(said()).toContain("What you can do · If an agent waiting for you pauses on its limit, press Move paused agents. To give agents more room, add another Claude account");
+      expect(live().textContent).toContain("What you can do. If an agent waiting for you pauses");
+      expect(live().textContent).not.toContain("You don’t need to do anything");
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+      setLimitAccounts([]);
+      limitBar(NOW * 1000);
+    }
+  });
+
   it("keeps the keyboard on the step's Settings link while the countdown runs, and says nothing new", () => {
     state.role = "host";
     setLimitSwitchAt(90);
