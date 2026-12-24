@@ -80,7 +80,7 @@ async function checkLayers(drawer, width) {
     return found;
   });
   assert.equal(Object.keys(rooms).length, 9, `measured ${JSON.stringify(rooms)}`);
-  for (const [wide, room] of Object.entries(rooms)) assert.ok(room >= 76, `a ${wide}px panel leaves ${room}px for a name`);
+  for (const [wide, room] of Object.entries(rooms)) assert.ok(room >= (wide === '280' ? 76 : 88), `a ${wide}px panel leaves ${room}px for a name`);
   console.log('room for a name by panel width:', JSON.stringify(rooms));
 }
 
