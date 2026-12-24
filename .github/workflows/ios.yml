@@ -1,7 +1,7 @@
 name: iOS
 
-# Yoke for iPhone (src-tauri-ios/, src/mobile/): build it for the simulator, unsigned, launch it
-# there and keep a screenshot; then build it for a device in Release, unsigned, and check it carries
+# Yoke for iPhone (src-tauri-ios/, src/mobile/): build it for the simulator, launch it there,
+# keep screenshots and tap through the demo; then build it for a device in Release, unsigned, and check it carries
 # the production APNs settings and a build number. Signing and TestFlight upload come later.
 # Not part of ci-gate on purpose: a slow or flaky simulator must not hold up the merge queue
 # for the desktop app. A red run here still shows on the PR.

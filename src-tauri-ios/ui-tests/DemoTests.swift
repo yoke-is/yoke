@@ -20,6 +20,8 @@ final class DemoTests: XCTestCase {
     }
 
     private func shot(_ name: String) {
+        // A button exists a moment before the page that holds it is painted.
+        Thread.sleep(forTimeInterval: 2)
         let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         picture.name = name
         picture.lifetime = .keepAlways
