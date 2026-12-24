@@ -590,7 +590,10 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// ticket until someone releases it; queuing first left two cooks on one task, which nothing
 /// noticed.
 /// Each sync gets 150 seconds (`YOKE_SYNC_S`): on a large tracker one takes 5 to 90. The preamble
-/// tells agents to give the command 10 minutes, which covers the room checks and both syncs; starting over takes longer only on a slow tracker.
+/// tells agents to give the command 10 minutes, which covers the room checks and both syncs. A push
+/// that fails can take four more syncs and a fetch, which on a slow tracker may not fit; cut off
+/// there, the claim stays on this Mac with no ticket, as when the command is cut off anywhere
+/// between the two.
 /// The limit comes from a watchdog in the shell itself: stock macOS has no `timeout`, and a
 /// tool that execs `bd` would skip a shell function standing in for it. The watchdog polls, so
 /// no sleep outlives the sync. A sync cut off takes its children (git) with it: they are listed
@@ -2880,12 +2883,14 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     }
 
     /// How the shared tracker answers a push in [`refused`]. `CutOff` ran past its limit, which is
-    /// not tried again. With `NoFetch` pushes work, but Dolt's own fetch fails.
+    /// not tried again, and with `AllCutOff` so is any pull made while this Mac has a claim. With
+    /// `NoFetch` pushes work, but Dolt's own fetch fails.
     #[derive(Clone, Copy)]
     enum Push {
         Works,
         Refused,
         CutOff,
+        AllCutOff,
         NoFetch,
     }
 
@@ -2925,13 +2930,18 @@ date() {{ n=$(($(cat \"$HOME/now\") + {clock})); echo $n | tee \"$HOME/now\"; }}
 more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOME/claim\"; }}; \
 fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
 bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{READY}';; 'where '*) echo \"$HOME\";; \
-'dolt pull '*) fits;; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
+'dolt pull '*) {pulled};; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
 dolt() {{ case \"$*\" in fetch*) {fetched};; *CALL*) c=$(($(cat \"$HOME/tried\") + 1)); echo $c > \"$HOME/tried\"; [ $c -gt {failed_undos} ] && more;; *COALESCE*) printf 'id\\n{free}';; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
 kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             pushed = match push {
                 Push::Works | Push::NoFetch => "fits",
                 Push::Refused => "return 1",
-                Push::CutOff => "return 137",
+                Push::CutOff | Push::AllCutOff => "return 137",
+            },
+            pulled = if matches!(push, Push::AllCutOff) {
+                "[ ! -e \"$HOME/claim\" ] || return 137"
+            } else {
+                "fits"
             },
             fetched = !matches!(push, Push::NoFetch),
         );
@@ -3023,6 +3033,11 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         assert!(!out.contains("<ticket>"), "{out}");
         // No conflict: the task is queued, and its claim goes with a later sync.
         let (code, out) = refused("\\n", 0, Push::CutOff, 0, 0);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(out.contains("Could not send the claim on yet"), "{out}");
+        // The pull is cut off too: no sign of a conflict, so the claim isn't undone.
+        let (code, out) = refused("\\n", 9, Push::AllCutOff, 0, 0);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("Claimed x-1"), "{out}");
         assert!(out.contains("Could not send the claim on yet"), "{out}");
