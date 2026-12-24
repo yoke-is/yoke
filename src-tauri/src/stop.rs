@@ -1284,6 +1284,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_open",
     "library_remove",
     "library_restore",
+    "library_sketch",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_natural_preference",
     "tts_stop",

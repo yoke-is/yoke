@@ -1362,7 +1362,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const keepable = hostFiles && p.kitchen.host === "local";
     const editFile = (f: SentFile) => {
       const sketch = hostFiles ? sketchId(f.path) : undefined;
-      return sketch ? () => void editSketch(p, sketch, f.name) : undefined;
+      return sketch ? (orElse?: () => void) => void editSketch(p, sketch, f.name, orElse) : undefined;
     };
     // Each other person's message carries their photo, or their initials.
     const face = mine ? null : factsIn(p, t.author);

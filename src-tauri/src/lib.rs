@@ -442,6 +442,7 @@ const HOST_ONLY: &[&str] = &[
     // Opening or downloading a Library file acts on the host's Mac.
     "library_open",
     "library_preview",
+    "library_sketch",
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
     "library_add_sketch",
@@ -5590,6 +5591,16 @@ async fn library_open(b: State<'_, Bridge>, id: String, item: String) -> R<()> {
     .await
 }
 
+/// The attached sketch an item is a picture of, when its drawing is still on this Mac.
+#[tauri::command]
+async fn library_sketch(b: State<'_, Bridge>, id: String, item: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        let (_, picture) = project_library(b, &id)?.bytes(&item)?;
+        Ok(sketch::drawn_as(b.store().dir(), &picture)?)
+    })
+    .await
+}
+
 /// A guest's change to the host's Library: the host's app makes it if their role may.
 async fn library_change_in_room(
     b: &State<'_, Bridge>,
@@ -9954,6 +9965,7 @@ pub fn run() {
             library_content,
             library_preview,
             library_open,
+            library_sketch,
             library_add_attachment,
             library_add_sketch,
             library_download,

@@ -10,7 +10,7 @@ import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { keepAttachedSketch } from "./keepInLibrary";
 import { call, render, state } from "../app";
-import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
+import { adding, sketchId, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { button, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
@@ -279,12 +279,15 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
 const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
 
 /** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
- *  Attaching the new version takes the place of the old one when that is still in the composer. */
-export async function editSketch(p: Project, sketch: string, name: string) {
+ *  Attaching the new version takes the place of the old one when that is still in the composer.
+ *  `orElse` runs when the drawing can't be read, in place of the note that says so. */
+export async function editSketch(p: Project, sketch: string, name: string, orElse?: () => void) {
   const { channel, thread } = here(p);
   try {
-    const scene = await call<string>("sketch_scene", { id: p.id, sketch });
-    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
+    const read = call<string>("sketch_scene", { id: p.id, sketch });
+    const scene = orElse ? await read.catch(() => null) : await read;
+    if (scene === null) return orElse!();
+    await draw(p, scene, channel, { sketch, note: name === UNNAMED || sketchId(`/${name}`) ? "" : name, thread });
   } catch (e) {
     notes.set(heldAt(p.id, thread), { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
     render();

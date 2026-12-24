@@ -170,6 +170,35 @@ pub fn scene(root: &Path, id: &str) -> Result<String> {
     Ok(scene)
 }
 
+/// The attached sketch whose saved picture is exactly `picture`, the newest when several are:
+/// what a Library copy of it was made from. None when no saved pair has it.
+pub(crate) fn drawn_as(root: &Path, picture: &[u8]) -> Result<Option<String>> {
+    let entries = match fs::read_dir(root.join("sketches")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let id = (name.strip_prefix("Sketch-")).and_then(|n| n.strip_suffix(".png"));
+        if let Some(id) = id.filter(|_| {
+            (entry.metadata()).is_ok_and(|m| m.is_file() && m.len() == picture.len() as u64)
+        }) {
+            ids.push(id.to_string());
+        }
+    }
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    for id in ids {
+        let saved = sent_pictures(root, std::slice::from_ref(&id)).pop();
+        if saved.is_some_and(|path| fs::read(path).is_ok_and(|bytes| bytes == picture)) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
 /// Keep the saved picture at `path` in project `project`'s Library, named `title`, once: None when
 /// the Library already took it, even if it was removed there since.
 pub(crate) fn keep_in_library(
@@ -402,6 +431,32 @@ mod tests {
             let refused = scene(root.path(), id).unwrap_err().to_string();
             assert!(refused.contains("isn't on this Mac"), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_library_copy_leads_back_to_the_newest_sketch_with_its_drawing() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(drawn_as(root.path(), PNG).unwrap(), None);
+        let other = b"\x89PNG\r\n\x1a\nsynthetic pictura";
+        assert_eq!(other.len(), PNG.len());
+        let pair = |ulid: &str, png: &[u8]| {
+            let picture = directory(root.path())
+                .unwrap()
+                .join(format!("Sketch-{ulid}.png"));
+            fs::write(&picture, png).unwrap();
+            fs::write(picture.with_extension("excalidraw"), SCENE).unwrap();
+            picture
+        };
+        pair("01JF0000000000000000000001", PNG);
+        let newest = pair("01JF0000000000000000000002", PNG);
+        pair("01JF0000000000000000000003", other);
+        let found = |png: &[u8]| drawn_as(root.path(), png).unwrap();
+        assert_eq!(found(PNG).as_deref(), Some("01JF0000000000000000000002"));
+        assert_eq!(found(other).as_deref(), Some("01JF0000000000000000000003"));
+        assert_eq!(found(b"\x89PNG\r\n\x1a\nanother one"), None);
+        // One whose drawing is gone has nothing to edit.
+        fs::remove_file(newest.with_extension("excalidraw")).unwrap();
+        assert_eq!(found(PNG).as_deref(), Some("01JF0000000000000000000001"));
     }
 
     #[test]

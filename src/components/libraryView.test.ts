@@ -7,14 +7,20 @@ const items = [
   { id: "u1", kind: "url", title: "example.com", mime: "", size: 0, excerpt: "https://example.com", url: "https://example.com", added_by: "AD", added_at: 1 },
 ];
 let refuse: string | null = null;
+let drawing: string | null = null;
+const editSketch = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("./attachments", async (original) => ({ ...(await original<object>()), editSketch }));
 const app = {
   state: { role: "host" },
   call: vi.fn(async (cmd: string) => {
     if (cmd === "library_list") return items;
     if (refuse === cmd) throw { kind: "invalid", message: "This file can only be downloaded." };
+    if (cmd === "library_sketch") return drawing;
+    if (cmd === "library_content") return { mime: "image/png", data: "cGlj" };
     return cmd === "library_download" ? "deck.pdf" : null;
   }),
   render: vi.fn(),
+  setView: vi.fn(),
 };
 vi.mock("../app", () => app);
 
@@ -52,6 +58,39 @@ describe("Library file items", () => {
     [...show().querySelectorAll<HTMLElement>(".lib-name")].find((b) => b.textContent === "deck.pdf")!.click();
     await flush();
     expect(calls("library_open")).toEqual([{ id: "p1", item: "f1" }]);
+  });
+
+  it("opens a sketch's name in the sketch editor and any other picture's large in Yoke, never in a Mac app", async () => {
+    const picture = { id: "s1", kind: "file", title: "Make it blue", mime: "image/png", size: 4, excerpt: "", file: "s1.png", added_by: "AD", added_at: 3, opens: true };
+    items.push(picture);
+    try {
+      const { leaveLibrary } = await import("./libraryView");
+      leaveLibrary();
+      show();
+      await flush();
+      const press = async () => {
+        [...show().querySelectorAll<HTMLElement>(".lib-name")].find((b) => b.textContent === "Make it blue")!.click();
+        await flush();
+      };
+      drawing = "01JF0000000000000000000001";
+      await press();
+      expect(calls("library_sketch")).toEqual([{ id: "p1", item: "s1" }]);
+      expect(app.setView).toHaveBeenCalledWith("chat");
+      expect(editSketch).toHaveBeenCalledWith(project, "01JF0000000000000000000001", "Make it blue");
+      expect(document.querySelector(".image-dialog")).toBeNull();
+      drawing = null;
+      await press();
+      expect(document.querySelector(".image-dialog img")?.getAttribute("src")).toBe("data:image/png;base64,cGlj");
+      document.querySelector<HTMLElement>(".viewer-close")!.click();
+      expect(editSketch).toHaveBeenCalledTimes(1);
+      expect(calls("library_open")).toEqual([]);
+      button("Open Make it blue")!.click();
+      await flush();
+      expect(calls("library_open")).toEqual([{ id: "p1", item: "s1" }]);
+    } finally {
+      items.pop();
+      drawing = null;
+    }
   });
 
   it("keeps keyboard focus on Open, Download or the name across the redraw that follows", async () => {

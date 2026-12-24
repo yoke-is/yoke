@@ -447,6 +447,26 @@ describe("a sent message's attachments", () => {
     expect(app.call).toHaveBeenCalledWith("sketch_scene", { id: "p", sketch: id });
   });
 
+  it("open a sketch from its file name, and its picture when the drawing is gone", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const id = "01JF0000000000000000000001";
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: `Look\n\nAttached:\n- /store/sketches/Sketch-${id}.png\n\n![Make it blue](${pic})`, to: "p", label: "Concierge" }]);
+    const root = document.body.appendChild(document.createElement("main"));
+    root.append(chatView(p as never));
+    app.call.mockClear();
+    app.call.mockRejectedValueOnce({ kind: "invalid", message: "its drawing isn't on this Mac." });
+    root.querySelector<HTMLButtonElement>("button.attach-caption")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.call).toHaveBeenCalledWith("sketch_scene", { id: "p", sketch: id });
+    expect(app.call).not.toHaveBeenCalledWith("reveal_file", expect.anything());
+    expect(document.querySelector(".image-dialog img")?.getAttribute("src")).toBe(pic);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    root.remove();
+  });
+
   it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");

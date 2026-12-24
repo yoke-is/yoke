@@ -5,6 +5,8 @@ import { localThumbnailKind, MAX_BYTES, type EditVersion, type LibraryItem, type
 interface Stored {
   item: LibraryItem;
   data?: string;
+  /** The attached sketch it is a picture of. */
+  sketch?: string;
 }
 const shelves = new Map<string, Stored[]>();
 const removed = new Map<string, Stored>();
@@ -149,10 +151,12 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     case "library_add_sketch": {
       const name = cmd === "library_add_sketch" ? String(a.title) : String(a.path).split("/").pop() || "file";
       const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
-      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: cmd === "library_add_sketch" || /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now(), host_added: true }, data };
+      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: cmd === "library_add_sketch" || /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: cmd === "library_add_sketch" ? `${name}.png` : name, added_by: "AD", added_at: Date.now(), host_added: true }, data, sketch: a.sketch as string | undefined };
       shelf.push(s);
       return s.item;
     }
+    case "library_sketch":
+      return shelf.find((x) => x.item.id === a.item)?.sketch ?? null;
     case "library_content": {
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s?.data) throw { kind: "invalid", message: "Nothing saved for that item." };
