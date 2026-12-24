@@ -199,6 +199,13 @@ describe("mentions", () => {
   });
 });
 
+it("an older copy of a thread never moves a cursor back, though an event in it has a later time than the last one read", () => {
+  // The second line was stamped by a clock that runs ahead.
+  const said = [10, 90, 30].map((at, i): ChatEvent => ({ type: "sent", id: `m${i}`, at, text: "Hi", to: "p", label: "AD" }));
+  const older = said.slice(0, 2);
+  expect(isAhead(older, seenAll(said), seenAll(older))).toBe(false);
+});
+
 it("startCursors starts a project with a loaded thread after its last event, and leaves the rest", () => {
   expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6, t: 50 }, r: { k: "", n: 0 } });
   expect(startCursors([{ id: "q" }], new Map(), { q: { k: "x", n: 1 } })).toBeNull();
