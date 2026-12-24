@@ -1,4 +1,4 @@
-// An admitted Owner's own agent waiting for the host's Approve of its first join reads as that,
+// An admitted Owner's own agent the host removed, waiting for their Approve to return, reads as that,
 // in Share and in the Inbox, not as a message or a new agent on the host's Mac.
 // Run with scripts/check-ui.py (SHOT_DIR for the shots).
 import assert from 'node:assert/strict';
@@ -31,7 +31,7 @@ try {
   const inbox = await row.innerText();
   console.log('inbox:', JSON.stringify(inbox));
   assert.match(inbox, /→ their own agent/);
-  assert.match(inbox, /Let scout, a Gemini agent on their Mac, join\. It runs on their Mac, on their login\./);
+  assert.match(inbox, /Let scout, a Gemini agent on their Mac, join again\. It runs on their Mac, on their login\./);
   assert.equal(await row.getByRole('button', { name: 'Approve' }).getAttribute('title'), "Let scout join; it runs on their Mac, and isn't asked about again, in Yoke");
   await requests.screenshot({ path: `${out}/held-offer-inbox.png` });
   console.log('ok');
