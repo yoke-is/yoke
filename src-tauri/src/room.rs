@@ -4532,6 +4532,7 @@ impl HostRoom {
             m.admitted = false;
         }
         if !self.room.returned.iter().any(|r| r == id) {
+            self.owe_nothing(id);
             self.room.returned.push(id.into());
         }
     }
@@ -6710,6 +6711,19 @@ impl Gathered {
     /// so it stops. What is still too big gets `fit_event`'s notice, except that a line to go again
     /// waits for the next look when time ran out on it and it wasn't the first tried in this one.
     pub fn shrink(&mut self, from: usize, again: &BTreeSet<usize>, give_up: &dyn Fn() -> bool) {
+        self.shrink_by(from, again, give_up, &|text, excess| {
+            crate::chat::shrink_images(text, excess, give_up)
+        });
+    }
+
+    /// `shrink`, with `smaller` making a text's images take that many fewer bytes.
+    fn shrink_by(
+        &mut self,
+        from: usize,
+        again: &BTreeSet<usize>,
+        give_up: &dyn Fn() -> bool,
+        smaller: &dyn Fn(&str, usize) -> String,
+    ) {
         let mut tried = false;
         let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
         let events = self.events.iter_mut().flatten().enumerate();
@@ -6727,7 +6741,7 @@ impl Gathered {
             | Event::Bot { text, .. } = e
             {
                 if excess > 0 && !give_up() {
-                    *text = crate::chat::shrink_images(text, excess, give_up);
+                    *text = smaller(text, excess);
                     // A line that can wait does, unless it had all the time there is.
                     if at < from && tried && give_up() {
                         continue;
@@ -13081,9 +13095,16 @@ pub(crate) mod tests {
         // The relay removed them, but the answer never came: here they are still admitted.
         let mut h = admitted(d.path(), &sous);
         assert!(h.room.members[0].admitted);
+        h.room.missed.insert(0, BTreeSet::from(["m1".to_string()]));
         h.on_frame(relay_frame(SAM_BACK), &sous, &sam_back());
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
         assert_eq!(h.room.returned, vec!["m1"]);
+        assert!(h.room.missed.is_empty(), "nothing from before the removal");
+
+        // What they miss from then on stays owed when the relay says again that they came back.
+        h.room.missed.insert(1, BTreeSet::from(["m1".to_string()]));
+        h.on_frame(relay_frame(SAM_BACK), &sous, &sam_back());
+        assert_eq!(h.room.missed.keys().collect::<Vec<_>>(), [&1]);
     }
 
     #[test]
@@ -13598,35 +13619,30 @@ pub(crate) mod tests {
 
     #[test]
     fn a_line_to_go_again_waits_for_the_next_look_when_time_runs_out_on_its_picture() {
-        use base64::Engine;
-        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
-        let data = base64::engine::general_purpose::STANDARD.encode(png);
-        let shot = |id: &str| Event::Posted {
-            id: id.into(),
-            at: 1,
-            file: format!("{id}.md"),
-            text: format!("![Board](data:image/png;base64,{data})"),
-            by_concierge: false,
-        };
-        // Those done with when time runs out after `calls` looks at the clock, and how many it took.
-        let done = |ids: &[&str], calls: usize| {
+        // Which of two lines are done with when time runs out during the `nth` picture, from 1.
+        let done = |nth: usize| {
             let mut g = gather(&FakeSous::default(), false, &|_| Vec::new());
-            g.events = Some(ids.iter().map(|id| shot(id)).collect());
-            let again = (0..ids.len()).collect();
-            let looks = std::cell::Cell::new(0);
-            g.shrink(ids.len(), &again, &|| {
-                looks.set(looks.get() + 1);
-                looks.get() > calls
-            });
-            (g.again.into_iter().collect::<Vec<_>>(), looks.get())
+            let big = |id: &str| Event::Posted {
+                id: id.into(),
+                at: 1,
+                file: format!("{id}.md"),
+                text: "x".repeat(MAX_PLAIN + 1),
+                by_concierge: false,
+            };
+            g.events = Some(["A", "B"].map(big).into());
+            let pictures = std::cell::Cell::new(0);
+            let smaller = |_: &str, _: usize| {
+                pictures.set(pictures.get() + 1);
+                "small".to_string()
+            };
+            let out_of_time = || pictures.get() >= nth;
+            g.shrink_by(2, &BTreeSet::from([0, 1]), &out_of_time, &smaller);
+            g.again.into_iter().collect::<Vec<_>>()
         };
-        let (one, looks) = done(&["A"], usize::MAX);
-        assert_eq!(one, [0]);
-        assert_eq!(done(&["A", "B"], usize::MAX).0, [0, 1]);
-        // In the middle of the second, which waits; or of the first, which had all the time there is.
-        assert_eq!(done(&["A", "B"], looks + 2).0, [0]);
-        assert_eq!(done(&["A", "B"], 2).0, [0]);
-        assert_eq!(done(&["A", "B"], 0).0, [0; 0]);
+        assert_eq!(done(3), [0, 1]);
+        assert_eq!(done(2), [0], "the second waits");
+        assert_eq!(done(1), [0], "the first had all the time there is");
+        assert_eq!(done(0), [0; 0], "no time at all");
     }
 
     #[test]
