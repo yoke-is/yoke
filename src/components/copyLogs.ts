@@ -12,7 +12,7 @@ import { closeX } from "./closeX";
 import { writeClipboard } from "./copyButton";
 import { modal } from "./modal";
 
-export type LogLink = { url: string; expires_at: string };
+export type LogLink = { url: string; expires_at: string; pending?: boolean };
 
 type State = {
   /** The Mac is cleaning the log. */
@@ -176,6 +176,7 @@ function upload(s: State, again = false) {
       // The saved sign-in no longer works: the Sign in step comes up, and then goes on with the link.
       if (again && (e as { kind?: string } | null)?.kind === "auth") s.error = REFUSED;
       else if (!signInAgain(e, MAKE, () => upload(s, true))) s.error = message(e, "Couldn't make the link. Try again.");
+      loadLinks(s);
       if (state === s) render();
     },
   );
@@ -232,9 +233,9 @@ function linkRow(s: State, link: LogLink): HTMLElement {
   return h(
     "li",
     { class: "copy-logs-link", "data-url": link.url },
-    h("code", {}, link.url),
-    h("span", { class: "muted" }, deleting ? "Deleting…" : `Expires ${day(link.expires_at)}`),
-    button("Copy link", () => copyLink(link.url), "btn copy-logs-link-copy"),
+    link.pending ? h("span", {}, "Upload not confirmed. Delete any stored copy.") : h("code", {}, link.url),
+    h("span", { class: "muted" }, deleting ? "Deleting…" : link.pending ? "" : `Expires ${day(link.expires_at)}`),
+    link.pending ? null : button("Copy link", () => copyLink(link.url), "btn copy-logs-link-copy"),
     Object.assign(button("Delete link", () => deleteLink(link.url), "btn copy-logs-link-delete"), { disabled: deleting }),
   );
 }
