@@ -44,6 +44,18 @@ try {
   assert.match(said, /^Deployed to Metrics dashboard: https:\/\/ydp-01seedlocal-786b15ecd0f3da6e\./);
   await section.screenshot({ path: `${out}/epic-deploy-picked.png` });
 
+  // Dark, the button's words stay dark on its amber, and the drop-down is the page's colour.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.locator('html[data-theme="dark"]').waitFor({ state: 'attached' });
+  const dark = await section.evaluate((el) => {
+    const s = (q) => getComputedStyle(el.querySelector(q));
+    return { words: s('button.epic-deploy').color, amber: s('button.epic-deploy').backgroundColor, field: s('.epic-deploy-target').backgroundColor };
+  });
+  await section.screenshot({ path: `${out}/epic-deploy-dark.png` });
+  await page.screenshot({ path: `${out}/epic-deploy-dark-page.png` });
+  assert.deepEqual(dark, { words: 'rgb(21, 20, 15)', amber: 'rgb(255, 178, 0)', field: 'rgb(24, 23, 21)' });
+  await page.emulateMedia({ colorScheme: 'light' });
+
   // Another epic of the project still deploys to the project's own preview.
   const other = await openEpic('yoke-r4m');
   assert.equal(await other.locator('select.epic-deploy-target').inputValue(), '01SEEDLOCAL');

@@ -320,7 +320,7 @@ export function siteLine(v: SiteState, readAgain = "Refresh to check it."): stri
     const now = paused ? "Preview paused."
       : v.pack?.state === "down" ? "This preview is down. Deploy again to bring it back as Permissioned."
       : v.access === "public" ? "Public: anyone with the address can open it."
-      : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it."
+      : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Use, can open it."
       : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned."
       : `Preview access couldn't be read. ${readAgain}`;
     return [now, v.live ? againSends(v) : null].filter(Boolean).join(" ");
