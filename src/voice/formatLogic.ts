@@ -23,7 +23,8 @@ type Line = { start: number; end: number };
 /** The lines `start` to `end` touches. */
 function linesAt(text: string, start: number, end: number): Line[] {
   const out: Line[] = [];
-  let at = text.lastIndexOf("\n", start - 1) + 1;
+  // A search from -1 looks at the first character too, which may be the line break after an empty line.
+  let at = start ? text.lastIndexOf("\n", start - 1) + 1 : 0;
   for (;;) {
     const stop = text.indexOf("\n", at);
     const line = { start: at, end: stop === -1 ? text.length : stop };

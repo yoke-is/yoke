@@ -270,6 +270,14 @@ describe("inline formats", () => {
     expect(press("a\n```\n[x\n```\nb]", "fence")).toBe("a\n````\n```\n[x\n```\nb]\n````");
   });
 
+  it("works on an empty first line, not on the line below it", () => {
+    expect(press("|\nhello", "ul")).toBe("- |\nhello");
+    expect(press("|\nhello", "ol")).toBe("1. |\nhello");
+    expect(press("|\nhello", "fence")).toBe("```\n|\n```\nhello");
+    expect(press("|\n- one", "ul")).toBe("- |\n- one");
+    expect(on("|\n- one")).toEqual([]);
+  });
+
   it("reads lines as a list past the code block between them", () => {
     expect(on("[- a\n```\nb\n```\n- c]")).toEqual(["ul"]);
   });

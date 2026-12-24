@@ -59,7 +59,7 @@
 /* A list's - shows as a bullet in its place; the draft keeps the -. */
 .vc-is-bullet { position: relative; }
 .vc-text { caret-color: var(--vc-ink); }
-.vc-text .vc-is-bullet { color: transparent; }
+.vc-text .vc-is-bullet, .vc-text .vc-is-bullet::selection { color: transparent; }
 .vc-text .vc-is-bullet::before { content: "•"; position: absolute; left: 0; color: var(--vc-ink); pointer-events: none; }
 .vc-interim { color: var(--vc-muted); }
 .vc-text[data-empty]::before { content: attr(data-placeholder); position: absolute; top: 12px; left: 14px; right: 14px; color: var(--vc-muted); pointer-events: none; }
