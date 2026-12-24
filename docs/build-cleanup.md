@@ -22,6 +22,7 @@ folder is put back whole. If files were already going, it stops there: what is l
 Settings names the worktree. The next run after Resume checks that folder again like any other. A Mac
 that can't be reached can't be told, so the removal there goes on until it can: Yoke keeps trying for up
 to an hour. When Yoke loses touch with a removal, it tells it to end whether or not Stop was pressed.
+It does the same at launch for one that was going when Yoke quit or crashed within the last day.
 
 ## What goes
 
@@ -62,7 +63,7 @@ folders. Source files, branches and the worktrees themselves stay.
 `build-cleanups.jsonl` in Yoke's folder has a line before each removal that names the folders it may
 take, which are the only ones it does take, with the command that brings each
 back (`npm ci` or `cargo build`), and one for each run, with the disk's own free space
-before and after. That is what the disk gained, other programs' writes included; it can be less than
+before and after. It also notes when each removal is over or was told to end. The free space is what the disk gained, other programs' writes included; it can be less than
 the folders' sizes, since copies on a Mac share their blocks. If that log can't be written, nothing is
 removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`. If a removal is cut off there, by a crash say, the next run
 gives the folder that list names its own name back, notes that there, and checks it again like any other.
