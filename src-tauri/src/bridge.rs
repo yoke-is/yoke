@@ -3151,6 +3151,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         plow: None,
         improving: me.improving,
         helper_reply: None,
+        context: None,
         share: None,
         library: None,
         jobs: None,
@@ -3159,7 +3160,6 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         waiting: None,
         hand_off: false,
         owner: false,
-        context: None,
     }
 }
 
@@ -7377,23 +7377,34 @@ esac
     }
 
     #[test]
-    fn a_message_to_help_about_a_selection_carries_the_help_brief() {
-        for (context, text, help) in [
-            ("[Selected in Yoke]\nx", "@help what is this?", true),
-            ("[Selected in Yoke]\n@help x", "what is this?", false),
-            ("@help x", "what is this?", false),
-        ] {
-            let rig = Rig::new();
-            let p = rig.project(LOCAL, "chef", "/work/chef");
-            rig.bridge
-                .send_to_sous_with(&p, text, Some(context), &rig.bridge.host_author())
-                .unwrap();
-            let body = &rig.calls()[0][5];
-            assert!(
-                body.ends_with(&format!("\n\n{context}\n\n{text}\n")),
-                "{body}"
-            );
-            assert_eq!(body.contains(preamble::HELP), help, "{context}: {body}");
+    fn what_a_message_starts_with_picks_its_brief_whatever_is_quoted_ahead_of_it() {
+        const CARD: &str = "posted in a card's Discussion";
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let guest = Author {
+            role: Role::Guest,
+            name: "Sam".into(),
+            ..Author::default()
+        };
+        for author in [rig.bridge.host_author(), guest] {
+            for (context, text, help, card) in [
+                ("[Selected in Yoke]\nx", "@help what is this?", true, false),
+                ("[Selected in Yoke]\nx", "re: task-x1 grill it", false, true),
+                ("@help x", "what is this?", false, false),
+                ("re: task-x1 x", "what is this?", false, false),
+            ] {
+                rig.bridge
+                    .send_to_sous_with(&p, text, Some(context), &author)
+                    .unwrap();
+                let calls = rig.calls();
+                let body = &calls.iter().rev().find(|c| c[0] == "ticket").unwrap()[5];
+                assert!(
+                    body.ends_with(&format!("\n\n{context}\n\n{text}\n")),
+                    "{body}"
+                );
+                assert_eq!(body.contains(preamble::HELP), help, "{text}: {body}");
+                assert_eq!(body.contains(CARD), card, "{text}: {body}");
+            }
         }
     }
 

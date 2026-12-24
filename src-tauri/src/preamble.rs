@@ -19,6 +19,9 @@ pub struct Scope {
     pub folder: String,
     /// A delegated reply gets its own file while citations name the original message.
     pub helper_reply: Option<String>,
+    /// The block of what the person selected or replied to, which goes ahead of their words. Kept
+    /// apart from them: the brief depends on how the words themselves start.
+    pub context: Option<String>,
     /// Other projects with their own kitchen on the same machine, for a sous that
     /// hands work on (the concierge's). Empty for every other project.
     pub peers: Vec<Peer>,
@@ -47,9 +50,6 @@ pub struct Scope {
     /// The message's author was invited as an Owner and let in
     /// ([`crate::room::is_admitted_owner`]): what a merge for them takes depends on it.
     pub owner: bool,
-    /// The block of what the person selected, which goes ahead of their words. Kept apart from
-    /// them: the brief depends on how the words themselves start.
-    pub context: Option<String>,
 }
 
 /// A project's share of the agents, from the split the person set in the sidebar.
@@ -747,6 +747,7 @@ fn scope(id: &str) -> Scope {
         name: "Proj".into(),
         folder: "/work/proj".into(),
         helper_reply: None,
+        context: None,
         peers: Vec::new(),
         plow: None,
         improving: false,
@@ -758,7 +759,6 @@ fn scope(id: &str) -> Scope {
         waiting: None,
         hand_off: false,
         owner: false,
-        context: None,
     }
 }
 
