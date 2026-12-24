@@ -1165,6 +1165,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
+    ("guest_channel_join", "join or leave a channel"),
     ("guest_hire", "add an agent"),
     ("guest_invite", "invite someone"),
     ("guest_join", "join a project"),
@@ -1200,6 +1201,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     // Renewing a link that ran out lets people in again.
     ("room_link_lasts", "invite someone"),
     ("room_move", "move a project's sharing"),
+    ("screen_video_prepare", "record a video"),
     ("screen_video_reveal", "show a video in Finder"),
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
@@ -1261,6 +1263,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_people",
     "channel_remove",
     "channels_list",
+    // How long people's messages waited, read from files on this Mac.
+    "message_timing_read",
     // An answer to two asks is saved while stopped; its message to the Concierge waits for Resume.
     "reading_answer",
     "reading_undo",
@@ -1279,6 +1283,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "hands_set_done",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
+    // Which saved Codex accounts it can offer: files on this Mac, and kitchen's own list and help.
+    "codex_accounts",
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_add",
     "library_add_attachment",
@@ -1446,6 +1452,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions_reset",
     "agent_instructions_set",
     "agent_keep_paused",
+    "agent_owner_claim",
     "agent_peek",
     "agent_prompts",
     "ai_status",
@@ -1460,6 +1467,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
+    "help_tickets",
     "instruction_scan_status",
     "instruction_update_accept",
     "instruction_update_skip",
