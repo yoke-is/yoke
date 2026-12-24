@@ -72,6 +72,9 @@ export interface GuestView {
   outbox: Pending[];
   /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
   host?: { name: string; photo?: string | null } | null;
+  /** Who else is in the project by name, as the host sent them with the tasks: the host too while
+   *  `host` is missing. Only the web app gives it. */
+  people?: string[];
   /** The host's member id once the relay has named it: whom a direct message to the host goes to. */
   host_id?: string | null;
   /** The channels this person can read, where each message is, and the names of the people the
