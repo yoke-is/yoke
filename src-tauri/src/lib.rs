@@ -8417,6 +8417,7 @@ async fn node_agent_start(
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         let invalid = |m: &str| -> R<String> { Err(BridgeError::Invalid(m.into()).into()) };
+        preamble::refuse_help(&name).map_err(BridgeError::from)?;
         if !project.is_local() {
             return invalid("Only a project on this Mac runs agents on this Mac's node.");
         }

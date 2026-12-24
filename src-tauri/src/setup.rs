@@ -336,6 +336,10 @@ pub(crate) fn add_project(
     name: &str,
     storage: crate::storage::Setup,
 ) -> BResult<Project> {
+    if folder.trim().is_empty() {
+        // Before a folder is made for it.
+        crate::preamble::refuse_help(name)?;
+    }
     let (folder, made) = folder_for_new(home, host, folder, name)?;
     open_in(b, host, &folder, name, storage, made.as_deref())
 }
@@ -355,6 +359,22 @@ fn open_in(
         return Err(crate::bridge::BridgeError::Invalid(
             "the project's folder must be an absolute path".into(),
         ));
+    }
+    let shown = |folder: &str| match name.trim() {
+        "" => Path::new(folder)
+            .file_name()
+            .map_or("Project".into(), |n| n.to_string_lossy().to_string()),
+        n => n.to_string(),
+    };
+    // Before a swarm starts for it. A folder that already has a project opens that one, whatever
+    // it is called.
+    if let Err(e) = crate::preamble::refuse_help(&shown(folder)) {
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        if !(projects.iter())
+            .any(|p| p.kitchen.host == host && same_project_folder(host, &p.folder, folder))
+        {
+            return Err(e.into());
+        }
     }
     let kitchen = ensure_kitchen_on(b, host, folder).map_err(|e| {
         eprintln!("yoke: preparing project swarm: {e}");
@@ -389,12 +409,7 @@ fn open_in(
         }
         return Ok(p);
     }
-    let name = match name.trim() {
-        "" => Path::new(folder)
-            .file_name()
-            .map_or("Project".into(), |n| n.to_string_lossy().to_string()),
-        n => n.to_string(),
-    };
+    let name = shown(folder);
     let id = store::new_id();
     storage.prepare(b.store().dir(), &id)?;
     let p = b
@@ -1444,6 +1459,59 @@ mod tests {
         }
         assert_eq!(store.storage(&p.id).unwrap(), plan);
         assert_eq!(store.load_projects().unwrap().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_project_named_help_is_refused_before_anything_is_made_for_it() {
+        let rig = crate::bridge::tests::Rig::new();
+        let home = tempfile::tempdir().unwrap();
+        let add = |folder: &str, name: &str| {
+            super::add_project(
+                &rig.bridge,
+                home.path(),
+                LOCAL,
+                folder,
+                name,
+                Default::default(),
+            )
+        };
+        // By its own name, or by its folder's when it is given none.
+        for (folder, name, said) in [
+            ("", "help", "help"),
+            ("", "Help", "Help"),
+            ("/work/chef", "help", "help"),
+            ("/work/chef", "Help", "Help"),
+            ("/work/help", "", "help"),
+            ("/work/Help", " ", "Help"),
+        ] {
+            let e = add(folder, name).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("{said} is used by Yoke's Help: choose another name.")
+            );
+        }
+        assert!(!home.path().join("Projects").exists());
+        assert!(rig.calls().is_empty(), "{:?}", rig.calls());
+
+        let p = add("/work/chef", "helper").unwrap();
+        for name in ["help", "Help"] {
+            let e = super::edit_project(&rig.bridge, &p.id, name, None, None).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("{name} is used by Yoke's Help: choose another name.")
+            );
+        }
+
+        // One already called Help opens from its folder, and its other details can change.
+        let old = crate::store::Project {
+            name: "Help".into(),
+            ..p
+        };
+        let store = rig.bridge.store();
+        store.save_projects(std::slice::from_ref(&old)).unwrap();
+        assert_eq!(add("/work/chef", "Help").unwrap(), old);
+        let p = super::edit_project(&rig.bridge, &old.id, "Help", Some("the desk"), None).unwrap();
+        assert_eq!((p.name.as_str(), p.subtitle.as_str()), ("Help", "the desk"));
     }
 
     #[test]

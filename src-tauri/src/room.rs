@@ -1515,6 +1515,8 @@ pub const REMOVE_STOPPED: &str = "Everything is stopped; remove the agent after 
 pub const NO_OFFERED_AGENT: &str = "You haven't offered an agent by that name";
 /// Why the host turns down an offered agent named as the Concierge is.
 pub const AGENT_NAME_RESERVED: &str = "That name is the Concierge's; pick another for your agent";
+/// Why the host turns down a new or offered agent named "help".
+pub const AGENT_NAME_HELP: &str = "That name is used by Yoke's Help; pick another for your agent";
 /// How many of one Owner's offers may wait for the host's Approve at once.
 const OFFERS_WAITING_MAX: usize = 20;
 /// Why the host turns down an offer past `OFFERS_WAITING_MAX`.
@@ -3046,6 +3048,9 @@ impl HostRoom {
                 OwnerAsk::Hire { name, .. } if crate::agents::check_cook(name).is_err() => {
                     (Vec::new(), Err(AGENT_NAME.into()))
                 }
+                OwnerAsk::Hire { name, .. } if crate::preamble::refuse_help(name).is_err() => {
+                    (Vec::new(), Err(AGENT_NAME_HELP.into()))
+                }
                 OwnerAsk::Hire { backend, .. } if !HIRE_RUNTIMES.contains(&backend.as_str()) => {
                     (Vec::new(), Err(NOT_A_RUNTIME.into()))
                 }
@@ -3087,6 +3092,13 @@ impl HostRoom {
                     if ["sous", "concierge"].contains(&name.to_ascii_lowercase().as_str()) =>
                 {
                     (Vec::new(), Err(AGENT_NAME_RESERVED.into()))
+                }
+                // One already in under it is answered from the record, below.
+                OwnerAsk::OfferAgent { name, .. }
+                    if crate::preamble::refuse_help(name).is_err()
+                        && self.owner_agent(member, name).is_none() =>
+                {
+                    (Vec::new(), Err(AGENT_NAME_HELP.into()))
                 }
                 OwnerAsk::OfferAgent { .. } if !self.running() => {
                     (Vec::new(), Err(OFFER_STOPPED.into()))

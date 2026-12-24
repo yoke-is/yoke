@@ -80,7 +80,17 @@ impl std::error::Error for BridgeError {}
 
 impl From<std::io::Error> for BridgeError {
     fn from(e: std::io::Error) -> Self {
+        // Worded for the person, so it goes without "settings:" ahead of it.
+        if e.get_ref().is_some_and(|e| e.is::<preamble::HelpName>()) {
+            return BridgeError::Invalid(e.to_string());
+        }
         BridgeError::Store(e.to_string())
+    }
+}
+
+impl From<preamble::HelpName> for BridgeError {
+    fn from(e: preamble::HelpName) -> Self {
+        BridgeError::Invalid(e.to_string())
     }
 }
 
@@ -2986,7 +2996,11 @@ impl KitchenBridge {
                 .into_iter()
                 .filter(|k| k.running)
                 .map(|k| store::SeedProject {
-                    name: title_case(&k.name),
+                    // Yoke picks this name, so a swarm called "help" gets one its Help doesn't use.
+                    name: match preamble::refuse_help(&k.name) {
+                        Ok(()) => title_case(&k.name),
+                        Err(_) => format!("{} project", title_case(&k.name)),
+                    },
                     folder: k.cwd.unwrap_or_default(),
                     kitchen: KitchenRef {
                         host: LOCAL.into(),
@@ -7461,6 +7475,19 @@ esac
         // Seeding happens once: the saved list is returned from then on.
         let again = rig.bridge.ensure_seeded().unwrap();
         assert_eq!(again, ps);
+    }
+
+    #[test]
+    fn a_running_swarm_called_help_is_seeded_under_a_name_help_doesnt_use() {
+        let rig = Rig::new();
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i1","name":"help","cwd":"/work/help","running":true}]}' ;;"#,
+        );
+        let ps = rig.bridge.ensure_seeded().unwrap();
+        assert_eq!(
+            (ps[0].name.as_str(), ps[0].kitchen.name.as_str()),
+            ("Help project", "help")
+        );
     }
 
     #[test]

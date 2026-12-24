@@ -517,6 +517,28 @@ pub fn is_help(text: &str) -> bool {
         && !t[5..].starts_with(|c: char| c.is_alphanumeric() || "_.-".contains(c))
 }
 
+/// A name nobody here can be given: `@help` reaches Yoke's Help, not whoever has it.
+#[derive(Debug)]
+pub(crate) struct HelpName(String);
+
+impl std::fmt::Display for HelpName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is used by Yoke's Help: choose another name.", self.0)
+    }
+}
+
+impl std::error::Error for HelpName {}
+
+/// Refuse `name` for an agent, a session, a Concierge or a project when its handle (its other
+/// characters turned into `-`) is "help". Only for a name being given: one already in use stays.
+pub(crate) fn refuse_help(name: &str) -> Result<(), HelpName> {
+    let handle = name.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if handle.eq_ignore_ascii_case("help") {
+        return Err(HelpName(name.trim().to_string()));
+    }
+    Ok(())
+}
+
 /// The next tasks to take, first line first: ready, unclaimed, non-retro tasks by
 /// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age. A task
@@ -2973,6 +2995,28 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         assert!(
             head.contains("none of these invited-person lines")
                 && body.ends_with("OK, go ahead.\n")
+        );
+    }
+
+    #[test]
+    fn only_a_name_whose_handle_is_help_is_refused() {
+        for name in ["help", "Help", "HELP", " Help ", "Help!", "-help-", "help_"] {
+            assert!(refuse_help(name).is_err(), "{name:?}");
+        }
+        for name in [
+            "helper",
+            "Help desk",
+            "help-2",
+            "myhelp",
+            "he-lp",
+            "hel",
+            "",
+        ] {
+            assert!(refuse_help(name).is_ok(), "{name:?}");
+        }
+        assert_eq!(
+            refuse_help(" Help ").unwrap_err().to_string(),
+            "Help is used by Yoke's Help: choose another name."
         );
     }
 
