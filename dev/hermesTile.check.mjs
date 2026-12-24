@@ -12,7 +12,7 @@ const openHermes = async (width, query) => {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}${query}`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+  await page.locator('.panel-add-agent').click();
   const dialog = page.getByRole('dialog', { name: 'Add agents' });
   await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Hermes' }).click();
