@@ -1,12 +1,12 @@
 // A small, safe Markdown subset for chat messages: paragraphs, bullet and
-// numbered lists, tables, fenced code, `>` quotes, headings (shown bold), bold, italic, inline
-// code, http(s) links, links to a document in the project's folder, and bare domains such as yoke.is.
+// numbered lists, tables, fenced code, `>` quotes, headings (shown bold), bold, italic,
+// ~~strikethrough~~, inline code, http(s) links, links to a document in the project's folder, and bare domains such as yoke.is.
 // It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
 export type Inline =
   | { kind: "text"; text: string }
-  | { kind: "strong" | "em"; children: Inline[] }
+  | { kind: "strong" | "em" | "del"; children: Inline[] }
   | { kind: "code"; text: string }
   | { kind: "link"; href: string; children: Inline[] }
   /** A document in the project's folder, by the path the message gives (`docPath`). */
@@ -226,29 +226,11 @@ export function codeRanges(text: string, depth = 0): CodeRange[] {
   let para = null as { start: number; end: number } | null;
   const flush = () => {
     if (!para) return;
-    const s = text.slice(para.start, para.end);
-    const scan = newScan(s);
-    for (let i = 0; i < s.length; ) {
-      if (s[i] === "\\" && PUNCT.test(s[i + 1] ?? "")) {
-        i += 2;
-        continue;
-      }
-      if (s[i] !== "`") {
-        i++;
-        continue;
-      }
-      let n = 1;
-      while (s[i + n] === "`") n++;
-      const end = codeEnd(scan, i, n);
-      if (end === -1) {
-        i += n;
-        continue;
-      }
-      const at = para.start + i;
-      add(at, at + n, "tick");
-      add(at + n, para.start + end - n, "code");
-      add(para.start + end - n, para.start + end, "tick");
-      i = end;
+    const from = para.start;
+    for (const c of codeSpans(text.slice(from, para.end))) {
+      add(from + c.start, from + c.start + c.ticks, "tick");
+      add(from + c.start + c.ticks, from + c.end - c.ticks, "code");
+      add(from + c.end - c.ticks, from + c.end, "tick");
     }
     para = null;
   };
@@ -301,6 +283,149 @@ export function codeRanges(text: string, depth = 0): CodeRange[] {
     start = end + 1;
   }
   flush();
+  return out;
+}
+
+/**
+ * A stretch of a draft the sent message formats, by offset: its markers are its first `open` and
+ * last `close` characters. A list item (`ul`, `ol`) runs from its bullet or number to its line's
+ * end, a heading from its `#`, a `fence` from its opening line to its closing one.
+ */
+export type FormatSpan = { kind: "strong" | "em" | "del" | "code" | "heading" | "ul" | "ol" | "fence"; start: number; end: number; open: number; close: number };
+
+/**
+ * Where `text`'s formatting is, in order, found in each paragraph, list item, table cell and quote
+ * the way {@link parseMarkdown} finds it, so a draft can show what its message will.
+ */
+export function formatSpans(text: string): FormatSpan[] {
+  const out: FormatSpan[] = [];
+  let at = 0;
+  const lines = text.split("\n").map((words) => {
+    const line = { words, at };
+    at += words.length + 1;
+    return line;
+  });
+  blockSpans(lines, 0, out);
+  return out.sort((a, b) => a.start - b.start || b.end - a.end);
+}
+
+type DraftLine = { words: string; at: number };
+
+function blockSpans(lines: DraftLine[], depth: number, out: FormatSpan[]) {
+  /** The words being gathered, and where each of their characters is in the draft. */
+  let words = "";
+  let places: number[] = [];
+  let inItem = false;
+  const take = (more: string, at: number) => {
+    words += more;
+    for (let i = 0; i < more.length; i++) places.push(at + i);
+  };
+  const flush = () => {
+    const from = places;
+    const add = (kind: FormatSpan["kind"], start: number, end: number, open: number) =>
+      out.push({ kind, start: from[start], end: from[end - 1] + 1, open, close: open });
+    if (/[*_~]/.test(words)) parseInline(words, undefined, true, add);
+    for (const c of codeSpans(words)) add("code", c.start, c.end, c.ticks);
+    words = "";
+    places = [];
+    inItem = false;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const { words: line, at } = lines[i];
+    if (!line.trim()) {
+      flush();
+      continue;
+    }
+    if (depth < QUOTE_DEPTH && QUOTE.test(line)) {
+      flush();
+      const inner: DraftLine[] = [];
+      for (; i < lines.length && QUOTE.test(lines[i].words); i++) {
+        const marker = QUOTE.exec(lines[i].words)![0].length;
+        inner.push({ words: lines[i].words.slice(marker), at: lines[i].at + marker });
+      }
+      i--;
+      blockSpans(inner, depth + 1, out);
+      continue;
+    }
+    const fence = codeFenceMarker(line);
+    if (fence) {
+      flush();
+      let n = i + 1;
+      while (n < lines.length && !closesCodeFence(lines[n].words, fence)) n++;
+      const last = lines[Math.min(n, lines.length - 1)];
+      const end = last.at + last.words.length;
+      const open = i + 1 < lines.length ? lines[i + 1].at - at : line.length;
+      out.push({ kind: "fence", start: at, end, open, close: n < lines.length ? last.words.length : 0 });
+      i = n;
+      continue;
+    }
+    if (startsTable(line, lines[i + 1]?.words)) {
+      flush();
+      const separator = i + 1;
+      for (; i < lines.length && (i <= separator || !endsTable(lines[i].words)); i++) {
+        for (const cell of lines[i].words.matchAll(/(?:\\.|[^|\\])+/g)) {
+          take(cell[0], lines[i].at + cell.index);
+          flush();
+        }
+      }
+      i--;
+      continue;
+    }
+    const heading = HEADING.exec(line);
+    if (heading) {
+      flush();
+      // The pattern's last group is the heading's words.
+      const inner = heading[heading.length - 1] ?? "";
+      const start = line.search(/#/);
+      const open = /^#+\s+/.exec(line.slice(start))![0].length;
+      if (inner) out.push({ kind: "heading", start: at + start, end: at + line.length, open, close: line.length - start - open - inner.length });
+      take(inner, at + start + open);
+      flush();
+      continue;
+    }
+    const item = listItem(line);
+    if (item) {
+      flush();
+      const start = line.search(/\S/);
+      const open = /^\S+\s+/.exec(line.slice(start))?.[0].length ?? line.length - start;
+      out.push({ kind: item.kind, start: at + start, end: at + line.length, open, close: 0 });
+      take(line.slice(start + open).trimEnd(), at + start + open);
+      inItem = true;
+      continue;
+    }
+    if (inItem && /^\s/.test(line)) {
+      // The line break stands for the space the item joins its lines with.
+      take(" ", at - 1);
+      take(line.trim(), at + line.search(/\S/));
+      continue;
+    }
+    if (inItem) flush();
+    if (words) take("\n", at - 1);
+    take(line, at);
+  }
+  flush();
+}
+
+/** The inline code in one paragraph, its backticks included, as {@link parseInline} finds it. */
+function codeSpans(s: string): { start: number; end: number; ticks: number }[] {
+  const out: { start: number; end: number; ticks: number }[] = [];
+  if (!s.includes("`")) return out;
+  const scan = newScan(s);
+  for (let i = 0; i < s.length; ) {
+    if (s[i] === "\\" && PUNCT.test(s[i + 1] ?? "")) {
+      i += 2;
+      continue;
+    }
+    if (s[i] !== "`") {
+      i++;
+      continue;
+    }
+    let ticks = 1;
+    while (s[i + ticks] === "`") ticks++;
+    const end = codeEnd(scan, i, ticks);
+    if (end !== -1) out.push({ start: i, end, ticks });
+    i = end === -1 ? i + ticks : end;
+  }
   return out;
 }
 
@@ -396,13 +521,13 @@ function parseBlocks(src: string, depth: number): Block[] {
     }
     const header = tableCells(line);
     const separator = tableCells(lines[i + 1] ?? "");
-    if (line.includes("|") && !listItem(line) && header.length === separator.length && separator.length && separator.every(c => /^:?-{3,}:?$/.test(c))) {
+    if (startsTable(line, lines[i + 1])) {
       flushPara();
       flushList();
       const align = separator.map(c => c.startsWith(":") ? c.endsWith(":") ? "center" as const : "left" as const : c.endsWith(":") ? "right" as const : null);
       const rows: Inline[][][] = [];
       i += 2;
-      for (; i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && !HEADING.test(lines[i]) && !listItem(lines[i]); i++) {
+      for (; i < lines.length && !endsTable(lines[i]); i++) {
         const cells = tableCells(lines[i]);
         rows.push(header.map((_, n) => parseInline(cells[n] ?? "")));
       }
@@ -437,6 +562,16 @@ function parseBlocks(src: string, depth: number): Block[] {
   flushList();
   return blocks;
 }
+
+/** Whether `line`, with `next` under it, is a table's header. */
+function startsTable(line: string, next: string | undefined): boolean {
+  if (!line.includes("|") || listItem(line)) return false;
+  const separator = tableCells(next ?? "");
+  return separator.length > 0 && tableCells(line).length === separator.length && separator.every((c) => /^:?-{3,}:?$/.test(c));
+}
+
+/** Whether `line` ends the table above it. */
+const endsTable = (line: string) => !line.trim() || FENCE.test(line) || HEADING.test(line) || !!listItem(line);
 
 /** Split on unescaped pipes; escaped pipes stay inside their cell, including code spans. */
 function tableCells(line: string): string[] {
@@ -580,7 +715,7 @@ function closer(scan: Scan, start: number, delim: string): number {
       s.startsWith(delim, j) &&
       !isSpace(s[j - 1]) &&
       !(ch === "_" && isWord(s[j + delim.length])) &&
-      inner % 2 === 0 &&
+      (ch === "~" || inner % 2 === 0) &&
       !(delim.length === 1 && s[j + 1] === ch);
     if (closes) return j;
     inner++;
@@ -592,8 +727,12 @@ function closer(scan: Scan, start: number, delim: string): number {
 // text, further openers of that kind are taken literally, which keeps pathological input linear.
 const MAX_FAILED_OPENERS = 200;
 
-/** `failed` is shared with nested calls, so nesting can't multiply the budget. */
-export function parseInline(s: string, failed = new Map<string, number>(), autolink = true): Inline[] {
+/** Told where a format was found: its offsets in the text, its markers included, and their length. */
+type Found = (kind: "strong" | "em" | "del", start: number, end: number, marker: number) => void;
+
+/** `failed` is shared with nested calls, so nesting can't multiply the budget. `found` hears of each
+ *  bold, italic and struck run, at its place in the text `s` starts at `base` of. */
+export function parseInline(s: string, failed = new Map<string, number>(), autolink = true, found?: Found, base = 0): Inline[] {
   const out: Inline[] = [];
   const scan = newScan(s);
   let buf = "";
@@ -631,7 +770,7 @@ export function parseInline(s: string, failed = new Map<string, number>(), autol
       if (link) {
         flush();
         // A link's label never holds another link.
-        const children = parseInline(link.label, failed, false);
+        const children = parseInline(link.label, failed, false, found, base + i + 1);
         out.push("href" in link.to ? { kind: "link", href: link.to.href, children } : { kind: "doc", path: link.to.path, children });
         i += link.length;
         continue;
@@ -647,7 +786,14 @@ export function parseInline(s: string, failed = new Map<string, number>(), autol
       i += bare.length;
       continue;
     }
-    if (c === "*" || c === "_") {
+    // One tilde is a word's own (~/Projects, ~5), and three or more are no marker.
+    if (c === "~" && (s[i + 1] !== "~" || s[i + 2] === "~")) {
+      const run = /^~+/.exec(s.slice(i))![0];
+      buf += run;
+      i += run.length;
+      continue;
+    }
+    if (c === "*" || c === "_" || c === "~") {
       const delim = s[i + 1] === c ? c + c : c;
       const opens =
         !isSpace(s[i + delim.length]) && !(c === "_" && isWord(s[i - 1])) && (failed.get(delim) ?? 0) < MAX_FAILED_OPENERS;
@@ -655,7 +801,9 @@ export function parseInline(s: string, failed = new Map<string, number>(), autol
       if (opens && j === -1) failed.set(delim, (failed.get(delim) ?? 0) + 1);
       if (j > i + delim.length) {
         flush();
-        out.push({ kind: delim.length === 2 ? "strong" : "em", children: parseInline(s.slice(i + delim.length, j), failed, autolink) });
+        const kind = c === "~" ? "del" : delim.length === 2 ? "strong" : "em";
+        found?.(kind, base + i, base + j + delim.length, delim.length);
+        out.push({ kind, children: parseInline(s.slice(i + delim.length, j), failed, autolink, found, base + i + delim.length) });
         i = j + delim.length;
       } else {
         buf += delim;

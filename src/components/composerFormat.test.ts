@@ -1,0 +1,129 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> =>
+  cmd === "chat_send" ? { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" } : null);
+const app = {
+  call, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), statusWriter: vi.fn(),
+  selectedProject: () => p,
+  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+};
+vi.mock("../app", () => app);
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
+const box = () => document.querySelector<TextBox>(".vc-text")!;
+const button = (name: string) => document.querySelector<HTMLButtonElement>(`.vc-format [aria-label="${name}"]`)!;
+const write = (words: string, start = words.length, end = start) => {
+  box().focus();
+  box().value = words;
+  box().dispatchEvent(new Event("input"));
+  box().setSelectionRange(start, end);
+};
+const key = (init: KeyboardEventInit) => {
+  const e = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  box().dispatchEvent(e);
+  return e.defaultPrevented;
+};
+/** The words drawn in `look`, in the box. */
+const drawn = (look: string) => [...box().querySelectorAll(`.vc-is-${look}`)].map((e) => e.textContent);
+
+beforeEach(async () => {
+  vi.resetModules();
+  call.mockClear();
+  document.body.replaceChildren();
+  const { composer } = await import("./composer");
+  (await import("../stopSignal")).observeStop(false);
+  const draw = () => document.body.replaceChildren(composer(p as never));
+  app.render.mockImplementation(draw);
+  draw();
+});
+
+it("draws the draft's formats over its own words, markers apart, and sends it as written", async () => {
+  const words = "## Plan\n- **Owner:** *Sam* ~~Lee~~ `npm **x**`";
+  write(words);
+  expect(box().value).toBe(words);
+  expect(drawn("heading").join("")).toBe("## Plan");
+  expect(drawn("bullet")).toEqual(["-"]);
+  expect(drawn("strong")).toEqual(["**", "Owner:", "**"]);
+  expect(drawn("em")).toEqual(["*", "Sam", "*"]);
+  expect(drawn("del")).toEqual(["~~", "Lee", "~~"]);
+  expect(drawn("mark")).toEqual(["## ", "**", "**", "*", "*", "~~", "~~"]);
+  document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+  await flush();
+  expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: words }));
+});
+
+it("keeps an agent's name a whole pill inside bold words", () => {
+  write("**ask @AD now**");
+  expect([...box().querySelectorAll(".vc-mark")].map((e) => e.textContent)).toEqual(["@AD"]);
+  expect(drawn("strong")).toEqual(["**", "ask ", " now", "**"]);
+});
+
+it("never cuts a pill where a format starts or ends inside its name", async () => {
+  const { formatted } = await import("./composer");
+  const runs = formatted([{ text: "hi " }, { text: "@Al _Bo_", mark: "pill" }], [{ kind: "em", start: 7, end: 11, open: 1, close: 1 }]);
+  expect(runs).toEqual([{ text: "hi " }, { text: "@Al _Bo_", mark: "pill" }]);
+});
+
+it("formats the selection from a button, says it is on, and takes it off again", () => {
+  write("say hello now", 4, 9);
+  button("Bold").click();
+  expect(box().value).toBe("say **hello** now");
+  expect([box().selectionStart, box().selectionEnd]).toEqual([6, 11]);
+  expect(button("Bold").getAttribute("aria-pressed")).toBe("true");
+  expect(button("Italic").getAttribute("aria-pressed")).toBe("false");
+  button("Bold").click();
+  expect(box().value).toBe("say hello now");
+  expect(button("Bold").getAttribute("aria-pressed")).toBe("false");
+});
+
+it.each([
+  ["Bold", { code: "KeyB", key: "b" }, "**hello**"],
+  ["Italic", { code: "KeyI", key: "i" }, "*hello*"],
+  ["Strikethrough", { code: "KeyX", key: "x", shiftKey: true }, "~~hello~~"],
+  ["Numbered list", { code: "Digit7", key: "7", shiftKey: true }, "1. hello"],
+  ["Bulleted list", { code: "Digit8", key: "8", shiftKey: true }, "- hello"],
+  ["Code", { code: "KeyE", key: "e" }, "`hello`"],
+])("%s has a key, which one Undo takes back", (name, init, now) => {
+  write("hello", 0, 5);
+  expect(key({ ...init, metaKey: true })).toBe(true);
+  expect(box().value).toBe(now);
+  expect(button(name).title).toContain("⌘");
+  key({ key: "z", metaKey: true, ctrlKey: false });
+  key({ key: "z", metaKey: false, ctrlKey: true });
+  expect(box().value).toBe("hello");
+});
+
+it("leaves cut and other keys to the box", () => {
+  write("hello", 0, 5);
+  expect(key({ code: "KeyX", key: "x", metaKey: true })).toBe(false);
+  expect(key({ code: "KeyB", key: "b", metaKey: true, shiftKey: true })).toBe(false);
+  expect(key({ code: "KeyE", key: "e", ctrlKey: true, altKey: true, metaKey: true })).toBe(false);
+  expect(box().value).toBe("hello");
+});
+
+it("starts a list's next item on Shift+Return, and still sends on Return", async () => {
+  write("- one");
+  expect(key({ key: "Enter", shiftKey: true })).toBe(true);
+  expect(box().value).toBe("- one\n- ");
+  expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
+  write("- one\n- two");
+  key({ key: "Enter" });
+  await flush();
+  expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "- one\n- two" }));
+});
+
+it("pastes rich text as Markdown over the selection, in one step of Undo", () => {
+  write("see this please", 4, 8);
+  const e = new Event("paste", { bubbles: true, cancelable: true });
+  const data: Record<string, string> = { "text/plain": "Owner: Sam", "text/html": "<p><b>Owner:</b> Sam</p>" };
+  Object.defineProperty(e, "clipboardData", { value: { getData: (type: string) => data[type] ?? "" } });
+  box().dispatchEvent(e);
+  expect(e.defaultPrevented).toBe(true);
+  expect(box().value).toBe("see **Owner:** Sam please");
+  expect(drawn("strong")).toEqual(["**", "Owner:", "**"]);
+});

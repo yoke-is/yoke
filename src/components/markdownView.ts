@@ -28,7 +28,7 @@ export type CodeAction = (text: string, lang: string | undefined) => HTMLElement
  *  and in list items too, even where nothing says "PR". `folder`: where `text` is itself a document,
  *  its folder with a final slash, which its links to other documents start from. */
 export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false, folder = ""): HTMLElement[] {
-  const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
+  const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" || x.kind === "del" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
     const context = saysPr(literal(prose(xs)));
     const pr = agent ? (t: string) => prText(t, project, decorate, call, context, true) : (t: string) => prText(t, project, decorate, call, context);
@@ -72,6 +72,7 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
       return [inLink ? codeText(literal(x.text)) : codeChip(literal(x.text))];
     case "strong":
     case "em":
+    case "del":
       return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink)))];
     case "link":
       return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), project)];

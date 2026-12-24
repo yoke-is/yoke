@@ -9,10 +9,13 @@
 // is the box's own: the native history doesn't survive a redraw.
 
 export type Mark = "pill" | "code" | "tick" | "quote";
+/** How a run of the draft's words is formatted: `mark` is a format's own marker (`**`, `##`), `bullet`
+ *  a list's `-`. */
+export type Look = "strong" | "em" | "del" | "heading" | "mark" | "bullet";
 /** `agent`, on a pill, marks an agent's @name: what runs it (empty when not known), for its icon.
  *  `quote`: the run is in a quote's lines, drawn inside one `.vc-quote` with the runs beside it. A
- *  `quote` mark is a quote line's `>` marker. */
-export type Run = { text: string; mark?: Mark; agent?: string; quote?: boolean };
+ *  `quote` mark is a quote line's `>` marker. `looks`: the formats its words show in. */
+export type Run = { text: string; mark?: Mark; agent?: string; quote?: boolean; looks?: Look[] };
 /** The icon for what runs an agent, or null for none. */
 export type AgentIcon = (kind: string) => Node | null;
 
@@ -51,6 +54,15 @@ export function runNodes(runs: readonly Run[], icon?: AgentIcon): Node[] {
   return nodes;
 }
 
+/** `r`'s words in their formats, or as plain text. */
+function dressed(r: Run): Node {
+  if (!r.looks?.length) return document.createTextNode(r.text);
+  const span = document.createElement("span");
+  span.className = r.looks.map((l) => `vc-is-${l}`).join(" ");
+  span.textContent = r.text;
+  return span;
+}
+
 function plainNodes(runs: readonly Run[], icon?: AgentIcon): Node[] {
   const nodes: Node[] = [];
   let code: HTMLElement | null = null;
@@ -66,7 +78,7 @@ function plainNodes(runs: readonly Run[], icon?: AgentIcon): Node[] {
         tick.className = "vc-tick";
         tick.textContent = r.text;
         code.append(tick);
-      } else code.append(r.text);
+      } else code.append(dressed(r));
       continue;
     }
     code = null;
@@ -100,7 +112,7 @@ function plainNodes(runs: readonly Run[], icon?: AgentIcon): Node[] {
       span.className = r.mark === "pill" ? "vc-mark" : "vc-quote-mark";
       span.textContent = r.text;
       nodes.push(span);
-    } else nodes.push(document.createTextNode(r.text));
+    } else nodes.push(dressed(r));
   }
   return nodes;
 }

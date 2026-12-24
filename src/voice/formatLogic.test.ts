@@ -1,0 +1,150 @@
+import { describe, expect, it } from "vitest";
+import { formatsAt, nextItem, toggleFormat, type DraftEdit, type Format } from "./formatLogic";
+
+/** A draft with its selection written in it: `|` at a caret, or `[` and `]` around the selected words. */
+const read = (s: string) => {
+  const caret = s.indexOf("|");
+  if (caret >= 0) return { text: s.replace("|", ""), start: caret, end: caret };
+  return { text: s.replace("[", "").replace("]", ""), start: s.indexOf("["), end: s.indexOf("]") - 1 };
+};
+const write = (text: string, e: DraftEdit) => {
+  const now = text.slice(0, e.start) + e.insert + text.slice(e.end);
+  return e.from === e.to ? `${now.slice(0, e.from)}|${now.slice(e.from)}` : `${now.slice(0, e.from)}[${now.slice(e.from, e.to)}]${now.slice(e.to)}`;
+};
+const press = (s: string, f: Format) => {
+  const { text, start, end } = read(s);
+  const e = toggleFormat(text, start, end, f);
+  return e && write(text, e);
+};
+const on = (s: string) => {
+  const { text, start, end } = read(s);
+  return [...formatsAt(text, start, end)].sort();
+};
+
+describe("inline formats", () => {
+  it.each<[string, Format, string]>([
+    ["say [hello] now", "strong", "say **[hello]** now"],
+    ["say [hello] now", "em", "say *[hello]* now"],
+    ["say [hello] now", "del", "say ~~[hello]~~ now"],
+    ["run [npm test] now", "code", "run `[npm test]` now"],
+    ["run [a ` b]", "code", "run `` [a ` b] ``"],
+    ["**[a]**", "em", "***[a]***"],
+    // A selection's outer spaces stay outside the markers, or they wouldn't format.
+    ["say[ hello ]now", "strong", "say[ **hello** ]now"],
+  ])("%s, %s: %s", (from, f, to) => expect(press(from, f)).toBe(to));
+
+  it("takes a format off from its words, its markers or a caret in it", () => {
+    expect(press("say **[hello]** now", "strong")).toBe("say [hello] now");
+    expect(press("say [**hello**] now", "strong")).toBe("say [hello] now");
+    expect(press("say **he|llo** now", "strong")).toBe("say he|llo now");
+    expect(press("***[a]***", "em")).toBe("**[a]**");
+    expect(press("`[a]`", "code")).toBe("[a]");
+  });
+
+  it("at a caret puts in a pair to write between, and pressed again takes it out", () => {
+    expect(press("say |", "strong")).toBe("say **|**");
+    expect(press("say **|**", "strong")).toBe("say |");
+    expect(press("say *|*", "em")).toBe("say |");
+    expect(press("|", "code")).toBe("`|`");
+    expect(press("~~|~~", "del")).toBe("|");
+    expect(press("**|**", "em")).toBe("***|***");
+    expect(press("***|***", "strong")).toBe("*|*");
+  });
+
+  it("goes on each line of its own, past bullets, numbers, # and quote marks", () => {
+    expect(press("[- one\n2. two\n\n> three]", "strong")).toBe("[- **one**\n2. **two**\n\n> **three]**");
+    expect(press("# [Title]", "em")).toBe("# *[Title]*");
+  });
+
+  it("holds the whole of a format it cuts through, with one pair of markers of its own", () => {
+    expect(press("**a[b** c]d", "strong")).toBe("**a[b c]**d");
+    expect(press("*a[b* c]d", "strong")).toBe("***a[b* c]**d");
+    expect(press("[a **b** c]", "strong")).toBe("**[a b c]**");
+  });
+
+  it("does nothing in code, where markers would show as words", () => {
+    expect(press("`a [b] c`", "strong")).toBeNull();
+    expect(press("```\n[a]\n```", "strong")).toBeNull();
+  });
+});
+
+describe("lists", () => {
+  it("makes each line an item, and lines again", () => {
+    expect(press("[one\ntwo]", "ul")).toBe("- [one\n- two]");
+    expect(press("[one\n\ntwo]", "ol")).toBe("1. [one\n\n2. two]");
+    expect(press("- [one\n- two]", "ul")).toBe("[one\ntwo]");
+    expect(press("- [one\n- two]", "ol")).toBe("1. [one\n2. two]");
+    expect(press("|", "ul")).toBe("- |");
+    expect(press("- |", "ul")).toBe("|");
+    expect(press("> o|ne", "ul")).toBe("> - o|ne");
+  });
+  it("counts on from the numbered line above", () => {
+    expect(press("3. a\nb|", "ol")).toBe("3. a\n4. b|");
+  });
+  it("starts the next item on a new line, and ends on one with no words", () => {
+    const enter = (s: string) => {
+      const { text, start, end } = read(s);
+      const e = nextItem(text, start, end);
+      return e && write(text, e);
+    };
+    expect(enter("- one|")).toBe("- one\n- |");
+    expect(enter("9. on|e")).toBe("9. on\n10. |e");
+    expect(enter("> - one|")).toBe("> - one\n> - |");
+    expect(enter("- one\n- |")).toBe("- one\n|");
+    expect(enter("plain|")).toBeNull();
+    expect(enter("|- one")).toBeNull();
+    expect(enter("```\n- one|")).toBeNull();
+  });
+});
+
+describe("a code block", () => {
+  it("takes the lines in, and gives them back", () => {
+    expect(press("|", "fence")).toBe("```\n|\n```");
+    expect(press("a\nb [c]\nd", "fence")).toBe("a\n```\nb [c]\n```\nd");
+    expect(press("a\n```\nb [c]\n```\nd", "fence")).toBe("a\nb [c]\nd");
+    expect(press("```ts\nb|", "fence")).toBe("b|");
+    expect(press("[```\na\n```]", "fence")).toBe("[a]");
+    expect(press("> a|", "fence")).toBe("> ```\n> a|\n> ```");
+  });
+  it("uses a longer fence than any the lines hold", () => {
+    expect(press("x ``` [y]", "fence")).toBe("````\nx ``` [y]\n````");
+  });
+});
+
+describe("what is on", () => {
+  it("is what every selected word has, or what holds the caret", () => {
+    expect(on("**a [b] c**")).toEqual(["strong"]);
+    expect(on("**[a** b]")).toEqual([]);
+    expect(on("- **a|**")).toEqual(["strong", "ul"]);
+    expect(on("**a**|")).toEqual([]);
+    expect(on("```\n**a|**\n```")).toEqual(["fence"]);
+    expect(on("1. [a\n2. b]")).toEqual(["ol"]);
+    expect(on("# a|")).toEqual([]);
+    expect(on("|")).toEqual([]);
+    expect(on("***|***")).toEqual(["em", "strong"]);
+    expect(on("~~|~~")).toEqual(["del"]);
+  });
+});
+
+it("a second press puts the draft back as it was, wherever the words are", () => {
+  let seed = 11;
+  const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const bits = ["one", "two three", " ", "\n", "- ", "2. ", "# ", "é", ", "];
+  let tried = 0;
+  for (let i = 0; i < 4000; i++) {
+    const text = Array.from({ length: 1 + next(9) }, () => bits[next(bits.length)]).join("");
+    const a = next(text.length + 1);
+    const b = a + next(text.length + 1 - a);
+    for (const f of ["strong", "em", "del", "code", "fence"] as const) {
+      const e = toggleFormat(text, a, b, f);
+      if (!e) continue;
+      tried++;
+      const now = text.slice(0, e.start) + e.insert + text.slice(e.end);
+      const back = toggleFormat(now, e.from, e.to, f)!;
+      const why = JSON.stringify([text, a, b, f, now, e.from, e.to]);
+      expect(back, why).not.toBeNull();
+      expect(now.slice(0, back.start) + back.insert + now.slice(back.end), why).toBe(text);
+    }
+  }
+  expect(tried).toBeGreaterThan(5000);
+});

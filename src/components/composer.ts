@@ -9,13 +9,14 @@ import { andList } from "../addAgent";
 import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
+import { afterPrefix, codeRanges, formatSpans, quoteRanges, type FormatSpan } from "../markdown";
+import { pastedAt, pastedWords } from "../richPasteLogic";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
-import type { Run, TextBox } from "../voice/textBox";
+import type { Look, Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
@@ -817,8 +818,8 @@ function setDraft(b: Built, text: string) {
   b.text.dispatchEvent(new Event("input"));
 }
 
-/** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, and
- *  its quotes. `agentKind` says what runs the agent a mention names ("" when not known), or
+/** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, its
+ *  quotes and its formats. `agentKind` says what runs the agent a mention names ("" when not known), or
  *  undefined when it names no agent. */
 export function draftMarks(draft: string, mentions: { text: string; mention: boolean }[], agentKind: (written: string) => string | undefined = () => undefined): Run[] {
   const ranges: { start: number; end: number; mark: "pill" | "code" | "tick"; agent?: string }[] = codeRanges(draft).map((r) => ({ start: r.start, end: r.end, mark: r.kind }));
@@ -840,7 +841,36 @@ export function draftMarks(draft: string, mentions: { text: string; mention: boo
     last = r.end;
   }
   if (last < draft.length) out.push({ text: draft.slice(last) });
-  return quoted(out, quoteRanges(draft));
+  return formatted(quoted(out, quoteRanges(draft)), formatSpans(draft));
+}
+
+/** `runs` cut where a format or its markers start or end, each piece with the looks it shows in. A
+ *  pill stays whole and keeps its own. */
+export function formatted(runs: Run[], spans: FormatSpan[]): Run[] {
+  const looks: { start: number; end: number; look: Look }[] = [];
+  for (const s of spans) {
+    if (s.kind === "strong" || s.kind === "em" || s.kind === "del" || s.kind === "heading") {
+      looks.push({ start: s.start, end: s.end, look: s.kind });
+      looks.push({ start: s.start, end: s.start + s.open, look: "mark" }, { start: s.end - s.close, end: s.end, look: "mark" });
+    } else if (s.kind === "ul") looks.push({ start: s.start, end: s.start + 1, look: "bullet" });
+  }
+  if (!looks.length) return runs;
+  const cuts = [...new Set(looks.flatMap((l) => [l.start, l.end]))].sort((a, b) => a - b);
+  const out: Run[] = [];
+  let at = 0;
+  for (const r of runs) {
+    const end = at + r.text.length;
+    let from = at;
+    for (const cut of r.mark && r.mark !== "code" ? [end] : [...cuts.filter((c) => c > at && c < end), end]) {
+      const piece: Run = { ...r, text: r.text.slice(from - at, cut - at) };
+      const on = r.mark && r.mark !== "code" ? [] : [...new Set(looks.filter((l) => l.start <= from && cut <= l.end).map((l) => l.look))];
+      if (on.length) piece.looks = on;
+      out.push(piece);
+      from = cut;
+    }
+    at = end;
+  }
+  return out;
 }
 
 /** `runs` cut where a quote or its `>` marker starts or ends: those in a quote say so, and a marker
@@ -910,6 +940,7 @@ function build(): Built {
       const k = kindOf(kind);
       return k ? kindIcon(k) : null;
     },
+    format: true,
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const steer = steerNext;
@@ -1254,8 +1285,18 @@ function build(): Built {
       return;
     }
     // Windows and old Mac line endings, as a textarea would store them.
-    const words = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
-    if (!current || !isLongPaste(words)) return;
+    const plain = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+    const from = text.selectionStart;
+    const to = text.selectionEnd;
+    const words = pastedWords(plain, e.clipboardData?.getData("text/html") ?? "", text.value, from);
+    if (!current) return;
+    if (!isLongPaste(words)) {
+      // The box puts plain words in itself.
+      if (words === plain) return;
+      e.preventDefault();
+      text.setRangeText(pastedAt(words, text.value, from, to), from, to, "end");
+      return;
+    }
     e.preventDefault();
     wroteIn(current.id);
     pastes.set(current.id, [...(pastes.get(current.id) ?? []), { text: words }]);

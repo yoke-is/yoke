@@ -1,0 +1,144 @@
+// python3 scripts/check-ui.py --timeout 300 -- node dev/composerFormat.check.mjs OUT_DIR
+// Formatting in the chat's message box, in Chromium and in WebKit (the Mac app's engine), light and
+// dark: Markdown shows formatted as it is typed with the caret where it was, the format buttons and
+// keys work and say what is on, a pasted web page keeps its formats, words being said still start
+// where the draft ends, and the sent message shows the same formats.
+import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { chromium, webkit } from 'playwright-core';
+
+const out = process.argv[2] ?? '.';
+mkdirSync(out, { recursive: true });
+const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+
+for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    for (const colorScheme of ['light', 'dark']) {
+      const page = await browser.newPage({ viewport: { width: 1100, height: 820 }, deviceScaleFactor: 2, colorScheme });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`${process.env.YOKE_MOCK_URL}?silent=1&update=none`);
+      await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+      const box = page.locator('.composer-wrap .vc-text').first();
+      await box.waitFor();
+      const shot = (what) => page.locator('.composer-wrap .vc-box').first().screenshot({ path: join(out, `composer-format-${what}-${name}-${colorScheme}.png`), caret: 'initial' });
+      const value = () => box.evaluate((el) => el.value);
+      const selection = () => box.evaluate((el) => [el.selectionStart, el.selectionEnd]);
+      const pressed = () => page.locator('.vc-format button[aria-pressed="true"]').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-label')));
+      const button = (label) => page.locator('.vc-format').getByRole('button', { name: label, exact: true });
+      const clear = () => box.evaluate((el) => { el.value = ''; el.dispatchEvent(new Event('input')); el.focus(); });
+      const look = (selector) => box.locator(selector).first().evaluate((e) => {
+        const s = getComputedStyle(e);
+        return { weight: s.fontWeight, style: s.fontStyle, line: s.textDecorationLine, size: parseFloat(s.fontSize), color: s.color };
+      });
+
+      await box.click();
+      await shot('empty');
+      // Typed key by key: the caret stays after each one through every redraw.
+      const lines = ['## Release plan', '**Owner:** Sam, *today*, not ~~Friday~~', '- run `npm test`', 'tag it'];
+      for (const [i, line] of lines.entries()) {
+        if (i) await page.keyboard.press('Shift+Enter');
+        await page.keyboard.type(line);
+      }
+      const words = '## Release plan\n**Owner:** Sam, *today*, not ~~Friday~~\n- run `npm test`\n- tag it';
+      assert.equal(await value(), words, 'the list went on to its next item');
+      assert.deepEqual(await selection(), [words.length, words.length]);
+      const plain = await box.evaluate((e) => ({ size: parseFloat(getComputedStyle(e).fontSize), color: getComputedStyle(e).color }));
+      const heading = await look('.vc-is-heading:not(.vc-is-mark)');
+      assert.equal(heading.weight, '700');
+      assert.ok(heading.size > plain.size, `heading ${heading.size}px over ${plain.size}px`);
+      assert.equal((await look('.vc-is-strong:not(.vc-is-mark)')).weight, '700');
+      assert.equal((await look('.vc-is-em:not(.vc-is-mark)')).style, 'italic');
+      assert.equal((await look('.vc-is-del:not(.vc-is-mark)')).line, 'line-through');
+      const mark = await look('.vc-is-mark');
+      assert.equal(mark.weight, '400');
+      assert.notEqual(mark.color, plain.color, 'markers are dimmed');
+      assert.equal(await box.locator('.vc-is-bullet').count(), 2);
+      assert.deepEqual(await pressed(), ['Bulleted list']);
+      await shot('typed');
+
+      // The layer that shows words being said keeps to the draft's own wrapping and height.
+      const layers = await page.locator('.composer-wrap .vc-field').first().evaluate((f) => {
+        const end = (root) => {
+          const r = document.createRange();
+          r.selectNodeContents(root);
+          const all = [...r.getClientRects()].filter((x) => x.width);
+          const last = all[all.length - 1];
+          return [Math.round(last.right), Math.round(last.bottom)];
+        };
+        return [end(f.querySelector('.vc-text')), end(f.querySelector('.vc-ghost-draft'))];
+      });
+      assert.deepEqual(layers[0], layers[1], 'words being said start where the draft ends');
+
+      // A button formats the selection and keeps it, and the box keeps the focus.
+      await clear();
+      await page.keyboard.type('ship it today');
+      await box.evaluate((el) => el.setSelectionRange(5, 7));
+      await button('Bold').click();
+      assert.equal(await value(), 'ship **it** today');
+      assert.deepEqual(await selection(), [7, 9]);
+      assert.ok(await box.evaluate((el) => document.activeElement === el), 'the box keeps the focus');
+      assert.deepEqual(await pressed(), ['Bold']);
+      await page.keyboard.press(`${mod}+i`);
+      assert.equal(await value(), 'ship ***it*** today');
+      assert.deepEqual((await pressed()).sort(), ['Bold', 'Italic']);
+      await shot('selected');
+      await page.keyboard.press(`${mod}+z`);
+      await page.keyboard.press(`${mod}+z`);
+      assert.equal(await value(), 'ship it today', 'each press is one step of Undo');
+
+      // Pressed at a caret, what is typed next takes the format, and moving out turns it off.
+      await clear();
+      await page.keyboard.press(`${mod}+b`);
+      assert.deepEqual(await pressed(), ['Bold']);
+      await page.keyboard.type('now');
+      assert.equal(await value(), '**now**');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(() => !document.querySelector('.vc-format button[aria-pressed="true"]'), null, { timeout: 1000 });
+
+      await clear();
+      await button('Code block').click();
+      await page.keyboard.type('npm ci');
+      assert.equal(await value(), '```\nnpm ci\n```');
+      await shot('block');
+
+      // A paste from a web page.
+      await clear();
+      await box.evaluate((el) => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', 'Release plan\nOwner: Sam\nrun npm test');
+        dt.setData('text/html', '<h2>Release plan</h2><p><strong>Owner:</strong> Sam</p><ul><li>run <code>npm test</code></li></ul>');
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+      const pasted = '## Release plan\n\n**Owner:** Sam\n\n- run `npm test`';
+      assert.equal(await value(), pasted);
+      await shot('pasted');
+      await page.keyboard.press('Enter');
+      const sent = page.locator('.msg, .message, article').filter({ hasText: 'Release plan' }).last();
+      await sent.waitFor();
+      assert.equal(await sent.locator('strong', { hasText: 'Owner:' }).count(), 1);
+      assert.equal(await sent.locator('li', { hasText: 'run npm test' }).count(), 1);
+      assert.doesNotMatch(await sent.innerText(), /##|\*\*/);
+      assert.equal(await value(), '');
+      assert.deepEqual(await pressed(), [], 'nothing is on in the empty box');
+
+      // The narrowest window: every button is inside the box.
+      await page.setViewportSize({ width: 760, height: 600 });
+      await box.click();
+      const inside = await page.locator('.composer-wrap .vc-box').first().evaluate((b) => {
+        const r = b.getBoundingClientRect();
+        return [...b.querySelectorAll('.vc-format button')].every((x) => x.getBoundingClientRect().right <= r.right);
+      });
+      assert.ok(inside, 'the format buttons fit the narrow box');
+      await shot('narrow');
+      assert.deepEqual(errors, []);
+      console.log(`${name} ${colorScheme}: ok`);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+}
