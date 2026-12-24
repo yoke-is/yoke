@@ -163,15 +163,24 @@ fn for_agent(a: &HeldAsk, owner: &str, project: &str) -> String {
     format!("{from}\n\n{}", a.ask.text)
 }
 
+/// `text`, cut to what a frame carries: counted as JSON writes it, which can be six times as long.
 fn cut(text: String) -> String {
-    if text.len() <= crate::dm::MAX_ANSWER {
+    let written = |c: char| match c {
+        '"' | '\\' | '\n' | '\r' | '\t' => 2,
+        c if c.is_control() => 6,
+        c => c.len_utf8(),
+    };
+    let (mut size, mut fits) = (0, 0);
+    for (at, c) in text.char_indices() {
+        size += written(c);
+        if size <= crate::dm::MAX_ANSWER - 2 * CUT.len() {
+            fits = at + c.len_utf8();
+        }
+    }
+    if size <= crate::dm::MAX_ANSWER {
         return text;
     }
-    let mut end = crate::dm::MAX_ANSWER - CUT.len();
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{CUT}", &text[..end])
+    format!("{}{CUT}", &text[..fits])
 }
 
 impl HeldAsk {
@@ -219,6 +228,11 @@ impl GuestRoom {
                 .push_back(self.stands(&ask.id, &ask.agent, AskState::Stopped));
             return true;
         }
+        // Added from another of this person's Macs, perhaps: that one answers for it.
+        if !self.offered(&ask.agent) {
+            eprintln!("yoke: a message for an agent this Mac didn't add was refused");
+            return true;
+        }
         let own = OwnAsk {
             agent: ask.agent.clone(),
             text: ask.text.clone(),
@@ -230,9 +244,7 @@ impl GuestRoom {
         if let Some(at) = sent.filter(|_| mine) {
             self.j.own_asks.remove(at);
         }
-        let step = if !self.offered(&ask.agent) {
-            Step::failed("it isn't in this project any more.")
-        } else if self.j.asks.len() >= MAX_HELD {
+        let step = if self.j.asks.len() >= MAX_HELD {
             Step::failed("too many messages are waiting for it.")
         } else {
             Step::New
@@ -273,19 +285,23 @@ impl GuestRoom {
         }
     }
 
-    /// The host's Stop of this person's agent `agent`: what the project's messages have it doing.
-    pub(super) fn on_halt(&mut self, agent: &str) {
-        for a in &mut self.j.asks {
-            a.halt |= !a.step.ended() && a.ask.agent.eq_ignore_ascii_case(agent);
+    /// Message `id` is over for the host's app: it was stopped, or whoever sent it can't any more.
+    pub(super) fn on_halt(&mut self, id: &str) {
+        if let Some(a) = self.j.asks.iter_mut().find(|a| a.ask.id == id) {
+            a.halt |= !a.step.ended();
+            // Said again even when it had ended: the host's app may have missed that.
+            a.told = false;
+            self.persist();
         }
-        self.persist();
     }
 
-    /// Whether this person's agent `name` is in the project now.
+    /// Whether `name` is an agent this person added from this Mac, and is in the project now. One
+    /// known only from the host's list isn't: that list can name any agent.
     fn offered(&self, name: &str) -> bool {
+        let added = |o: &Offer| o.chosen && o.state == OfferState::Approved;
         self.j.access == crate::room::RoomRole::Owner
             && !self.j.removed
-            && (self.offer_at(name)).is_ok_and(|at| self.j.offers[at].state == OfferState::Approved)
+            && (self.offer_at(name)).is_ok_and(|at| added(&self.j.offers[at]))
     }
 
     fn stands(&self, id: &str, agent: &str, state: AskState) -> Frame {
@@ -507,13 +523,13 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
             state: AskState::Stopped,
         };
         let running = matches!(a.step, Step::Running { .. });
-        // The host stopped it, or the agent left the project.
+        // It is over for the host's app, or the agent left the project.
         if a.halt || !here {
             if running && !node.stop(&run) {
                 done.troubled = true;
             } else {
                 let why = if here {
-                    "the host's Stop"
+                    "the host's app ended it"
                 } else {
                     "the agent left the project"
                 };
@@ -620,7 +636,10 @@ impl OwnNode for ThisMac {
         runtime: &str,
         pinned: Option<&str>,
     ) -> Option<Result<OwnRun, String>> {
-        let found = crate::node_local::own_run(&crate::store::home(), name, runtime, pinned)?;
+        let home = crate::store::home();
+        let ask = || crate::node_local::own_run(&home, name, runtime, pinned);
+        // A node that isn't running is started, as for a message.
+        let found = ask().or_else(|| crate::node_local::ready(&home).then(ask).flatten())?;
         Some(found.map(|(id, project)| OwnRun { id, project }))
     }
 

@@ -87,12 +87,12 @@ pub enum Sealed {
         id: String,
         ended: bool,
     },
-    /// From the host's app: end what the project's messages have their agent `agent` doing, and
-    /// drop the ones still waiting for it.
+    /// From the host's app: message `id` is over there. End the run it has their agent in, or
+    /// drop it if it waits.
     Halt {
         from: String,
         to: String,
-        agent: String,
+        id: String,
     },
 }
 

@@ -590,8 +590,8 @@ const GUEST_SAFE: &[&str] = &[
     // An Owner guest's own agents, offered to the host's project from this Mac.
     "guest_answer_agent_ask",
     "guest_offer_agent",
-    "owner_agent_ask",
     "guest_withdraw_agent",
+    "owner_agent_ask",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
@@ -8126,10 +8126,12 @@ async fn room_act(
                 h.remove_agent(&m, agent.as_deref().unwrap_or_default()),
                 Vec::new(),
             ),
-            "stop_agent" => match h.stop_owner_agent(&m, agent.as_deref().unwrap_or_default()) {
-                Ok(frames) => (Ok(()), frames),
-                Err(e) => (Err(e), Vec::new()),
-            },
+            "stop_agent" => {
+                match h.stop_owner_agent(&m, agent.as_deref().unwrap_or_default(), sous) {
+                    Ok(frames) => (Ok(()), frames),
+                    Err(e) => (Err(e), Vec::new()),
+                }
+            }
             other => (Err(format!("unknown room action {other:?}")), Vec::new()),
         })?;
         Ok(r.view(&id))

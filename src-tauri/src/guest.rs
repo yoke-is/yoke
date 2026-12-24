@@ -1969,7 +1969,7 @@ impl GuestRoom {
             Ok(dm::Sealed::Heard { id, ended, .. }) if sender == Sender::Host => {
                 self.on_heard(&id, ended)
             }
-            Ok(dm::Sealed::Halt { agent, .. }) if sender == Sender::Host => self.on_halt(&agent),
+            Ok(dm::Sealed::Halt { id, .. }) if sender == Sender::Host => self.on_halt(&id),
             Ok(dm::Sealed::Ask(_) | dm::Sealed::Heard { .. } | dm::Sealed::Halt { .. }) => {
                 eprintln!(
                     "yoke: a message for an agent from {from:?}, who isn't the host, was refused"

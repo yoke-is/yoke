@@ -182,6 +182,15 @@ impl HostRoom {
         dm::seal(&self.key, Sender::Host, &self.room.room, s)
     }
 
+    /// Tells `person`'s app that message `id` is over here.
+    fn halt(&self, person: &str, id: &str) -> Frame {
+        self.to_owner(&dm::Sealed::Halt {
+            from: self.me.clone().unwrap_or_default(),
+            to: person.into(),
+            id: id.into(),
+        })
+    }
+
     /// Why a message from `sender` (none: the host) can't reach the agent of `person` in
     /// `channel`: either can't read it, or it holds only chosen agents, all the project's own.
     fn ask_refusal(
@@ -241,6 +250,10 @@ impl HostRoom {
         let Some(me) = self.me.clone() else {
             return Vec::new();
         };
+        // Over here, but still going there: that app missed the word, so it goes again.
+        if at.is_none() && !ended {
+            return vec![self.halt(from, id)];
+        }
         vec![self.to_owner(&dm::Sealed::Heard {
             from: me,
             to: from.into(),
@@ -261,7 +274,7 @@ impl HostRoom {
                 format!("Waiting for {person} to approve this for {agent}."),
             ),
             AskState::Declined => ("note", format!("{person} declined this for {agent}.")),
-            AskState::Stopped => ("note", format!("{agent} was stopped before it answered.")),
+            AskState::Stopped => ("note", format!("This was stopped before {agent} answered.")),
             AskState::Failed { error } => ("note", format!("{agent} didn't answer: {error}")),
         };
         sous.record_line(&Event::Bot {
@@ -275,9 +288,10 @@ impl HostRoom {
         })
     }
 
-    /// Send again, once on each connection, every message no Owner's app has said it has, and say
-    /// so of one that can't be answered any more: its agent left the project, the relay has
-    /// dropped it, or its person's app never came back to it. Nothing goes while the project is
+    /// Send again, once on each connection, every message no Owner's app has said it has, and end
+    /// one that can't be answered any more, there too: its agent left the project, its sender may
+    /// not send now, either can't read its channel, the relay has dropped it, or its person's app
+    /// never came back to it. Nothing goes while the project is
     /// stopped. Whether anything changed goes with the frames.
     pub fn settle_asked(&mut self, now: u64, sous: &dyn Sous) -> (Vec<Frame>, bool) {
         let mut frames = Vec::new();
@@ -294,20 +308,27 @@ impl HostRoom {
                 self.let_in(&a.ask.to) && self.owner_agent(&a.ask.to, &a.ask.agent).is_some();
             let unheard = a.state.is_none();
             let sender = Some(a.ask.sender.as_str()).filter(|s| Some(*s) != self.me.as_deref());
+            // A higher role waits for Admit again, so it isn't always that they left.
+            let may_send = sender.is_none_or(|s| {
+                self.let_in(s) && self.member(s).is_some_and(|m| m.role != RoomRole::Viewer)
+            });
             let error = if !here {
                 Some("it's no longer in this project.".to_string())
-            } else if unheard && sender.is_some_and(|s| !self.let_in(s)) {
-                Some("whoever asked is no longer in this project.".to_string())
+            } else if !may_send {
+                Some("whoever asked can't send messages here now.".to_string())
             } else if unheard && age > RELAY_KEEPS_MS {
                 Some(format!("{person}'s Yoke wasn't open for a day."))
             } else if age > WAIT_MS {
                 Some(format!("{person}'s Yoke hasn't said anything for 30 days."))
-            } else if unheard && !self.asks_sent.contains(&a.ask.id) {
-                // Checked again: the channel's people can change while it waits.
-                self.ask_refusal(sender, &a.ask.to, a.channel.as_deref())
-                    .map(str::to_string)
             } else {
-                None
+                match self.ask_refusal(sender, &a.ask.to, a.channel.as_deref()) {
+                    // Not known for now: it stays, and isn't sent.
+                    Some(CHANNELS_UNREAD) => {
+                        at += 1;
+                        continue;
+                    }
+                    why => why.map(str::to_string),
+                }
             };
             if let Some(error) = error {
                 if let Err(e) = self.say(at, &AskState::Failed { error }, sous) {
@@ -316,6 +337,7 @@ impl HostRoom {
                 }
                 self.room.asked.remove(at);
                 self.persist();
+                frames.push(self.halt(&a.ask.to, &a.ask.id));
                 changed = true;
                 continue;
             }
@@ -328,10 +350,16 @@ impl HostRoom {
     }
 
     /// The host's Stop of an Owner's own agent, for what this project's messages have it doing:
-    /// their app ends that and drops the messages waiting for it. The agent stays in the project,
-    /// and its person's own work with it goes on.
-    pub fn stop_owner_agent(&mut self, member: &str, name: &str) -> Result<Vec<Frame>, String> {
-        let me = self.dm_ready()?;
+    /// each is over here at once, and that Owner's app ends it there (`on_stands` tells it again
+    /// if it missed that). The agent stays in the project, and its person's own work with it goes
+    /// on.
+    pub fn stop_owner_agent(
+        &mut self,
+        member: &str,
+        name: &str,
+        sous: &dyn Sous,
+    ) -> Result<Vec<Frame>, String> {
+        self.dm_ready()?;
         let Some(agent) = self.owner_agent(member, name).cloned() else {
             return Err(NOT_OWNER_AGENT.into());
         };
@@ -342,11 +370,18 @@ impl HostRoom {
             "agent": agent.name,
             "undo": "send the messages again",
         }));
-        Ok(vec![self.to_owner(&dm::Sealed::Halt {
-            from: me,
-            to: member.into(),
-            agent: agent.name,
-        })])
+        let mut frames = Vec::new();
+        let is = |a: &Asked| a.ask.to == member && a.ask.agent == agent.name;
+        while let Some(at) = self.room.asked.iter().position(is) {
+            // Over even when the thread can't take the line: a Stop doesn't wait on that.
+            if let Err(e) = self.say(at, &AskState::Stopped, sous) {
+                eprintln!("yoke: saying an Owner's agent was stopped: {e}");
+            }
+            let a = self.room.asked.remove(at);
+            frames.push(self.halt(member, &a.ask.id));
+        }
+        self.persist();
+        Ok(frames)
     }
 
     /// One line in `room-owner-actions.jsonl` for what the host did.

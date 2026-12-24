@@ -820,7 +820,13 @@ fn own_run_of(
     }
 }
 
-/// The node's id for this Mac's own agent `name`, as [`own_agents`] picks it.
+/// The id `a` was started with, which the node keeps however often a message wakes it.
+fn first_id(a: &Value) -> Option<String> {
+    let id = a["was"].get(0).unwrap_or(&a["id"]);
+    Some(id.as_str()?.into())
+}
+
+/// The first id of this Mac's own agent `name`, as [`own_agents`] picks it.
 pub fn own_agent_id(home: &Path, name: &str) -> Option<String> {
     let body = ask(&contract::dir(home), "agent.list", json!({})).ok()?;
     let live = own_live(&body["agents"]);
@@ -829,7 +835,23 @@ pub fn own_agent_id(home: &Path, name: &str) -> Option<String> {
             .as_str()
             .is_some_and(|n| n.eq_ignore_ascii_case(name))
     });
-    a.and_then(|a| Some(a["id"].as_str()?.into()))
+    a.and_then(|a| first_id(a))
+}
+
+/// Start this Mac's node for a message, or replace an older one: whether one runs now.
+pub fn ready(home: &Path) -> bool {
+    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    ready_held(home)
+}
+
+/// [`ready`], for a caller that holds [`NODE`].
+fn ready_held(home: &Path) -> bool {
+    let done =
+        bundled().and_then(|b| ensure_from(home, &b, Path::new("/bin/launchctl"), START_TIMEOUT));
+    if let Err(e) = &done {
+        eprintln!("yoke: a message for an agent waits for this Mac's node: {e}");
+    }
+    done.is_ok()
 }
 
 /// Wake `agent` with `text` at `level`, as the run `run`, once whatever is sent again: the node
@@ -843,13 +865,7 @@ pub fn message_agent(
     go_on: &dyn Fn() -> bool,
 ) -> Taken {
     let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
-    let ready =
-        bundled().and_then(|b| ensure_from(home, &b, Path::new("/bin/launchctl"), START_TIMEOUT));
-    if let Err(e) = ready {
-        eprintln!("yoke: a message for an agent waits for this Mac's node: {e}");
-        return Taken::Later;
-    }
-    if !go_on() {
+    if !ready_held(home) || !go_on() {
         return Taken::Later;
     }
     let params = json!({"agent": agent, "text": text, "autonomy": level});
@@ -865,8 +881,10 @@ fn taken(sent: Sent) -> Taken {
         Sent::Answer { body, .. } => {
             let on = |k: &str| body.get(k) == Some(&Value::Bool(true));
             let why = body.get("error").and_then(Value::as_str).unwrap_or("");
-            // The node keeps a Stop until it hears of the Resume.
-            if on("busy") || on("retry") || why == crate::yoked::server::STOPPED {
+            // The node keeps a Stop until it hears of the Resume, and an older one stays until no
+            // agent runs on it.
+            let older = why == contract::not_taken("agent.message");
+            if on("busy") || on("retry") || older || why == crate::yoked::server::STOPPED {
                 Taken::Later
             } else if unsure(&body) {
                 Taken::No("its Mac's node ended before it could say whether it started.".into())
@@ -1723,6 +1741,9 @@ mod tests {
         assert_eq!(find("Probe", "codex", None), is("d", "one"));
         assert!(find("probe", "claude", None).is_err());
         assert!(find("AD", "claude", Some("e")).is_err());
+        // It is remembered by its first id, which its node keeps.
+        assert_eq!(first_id(&agents[0]).as_deref(), Some("a"));
+        assert_eq!(first_id(&agents[1]).as_deref(), Some("c"));
     }
 
     #[test]
@@ -1738,6 +1759,8 @@ mod tests {
         assert_eq!(taken(yes), Taken::Yes);
         assert_eq!(taken(no(json!({"error": "x", "busy": true}))), Taken::Later);
         assert_eq!(taken(Sent::NotTaken("x".into())), Taken::Later);
+        let older = "This Mac's Yoke node doesn't take \"agent.message\".";
+        assert_eq!(taken(no(json!({"error": older}))), Taken::Later);
         assert_eq!(taken(no(json!({"error": "No."}))), Taken::No("No.".into()));
 
         let said = |v: Value| said_of(v.as_object().unwrap());

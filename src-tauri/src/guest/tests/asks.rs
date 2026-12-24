@@ -453,8 +453,10 @@ fn the_hosts_stop_ends_what_the_project_has_the_agent_doing_and_drops_the_rest()
     t.kim_asks("one", None).unwrap();
     t.kim_asks("two", None).unwrap();
     t.step(&node);
-    let frames = t.h.stop_owner_agent("m1", "Scout").unwrap();
-    t.deliver(frames);
+    let frames = t.h.stop_owner_agent("m1", "Scout", &t.sous).unwrap();
+    assert_eq!(frames.len(), 2);
+    // Lost on the way: what Sam's Yoke says next brings the Stop again.
+    t.trade();
     // One that can't be ended yet is tried again.
     node.stops.set(false);
     assert!(t.step(&node).troubled);
@@ -466,7 +468,7 @@ fn the_hosts_stop_ends_what_the_project_has_the_agent_doing_and_drops_the_rest()
     t.trade();
     let stopped = (
         "note".to_string(),
-        "scout was stopped before it answered.".to_string(),
+        "This was stopped before scout answered.".to_string(),
     );
     let said: Vec<_> = (t.thread().into_iter().skip(2))
         .map(|l| (l.0, l.2))
@@ -493,8 +495,8 @@ fn an_agent_taken_out_of_the_project_stops_and_its_messages_say_so() {
     t.trade();
     t.step(&node);
     assert_eq!(node.stopped.borrow().len(), 1);
-    let (frames, changed) = t.h.settle_asked(now_ms(), &t.sous);
-    assert!(frames.is_empty() && changed);
+    let (_, changed) = t.h.settle_asked(now_ms(), &t.sous);
+    assert!(changed);
     assert_eq!(
         t.last(),
         pair_of(
@@ -506,6 +508,78 @@ fn an_agent_taken_out_of_the_project_stops_and_its_messages_say_so() {
         t.kim_asks("two", None).unwrap_err(),
         "That agent is no longer in the project"
     );
+}
+
+#[test]
+fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    {
+        let mut g = t.g.lock().unwrap();
+        // As one known only from the host's list is kept (`show_listed`).
+        g.j.offers[0].chosen = false;
+        g.j.offers[0].node = None;
+    }
+    t.kim_asks("run this", None).unwrap();
+    t.step(&node);
+    assert!(node.messages.borrow().is_empty() && node.asked_for.borrow().is_empty());
+    assert!(t.g.lock().unwrap().j.asks.is_empty());
+    // Another of Sam's Macs may have it: this one says nothing of it.
+    t.trade();
+    assert_eq!(t.thread().len(), 1);
+}
+
+#[test]
+fn a_message_whose_sender_was_removed_ends_wherever_it_got_to() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    t.kim_asks("one", None).unwrap();
+    t.kim_asks("two", None).unwrap();
+    t.step(&node);
+    t.trade();
+    // One runs and one is queued behind it. The host makes Kim a Viewer.
+    t.h.refresh(&people(Owner, Viewer)).unwrap();
+    let (frames, changed) = t.h.settle_asked(now_ms(), &t.sous);
+    assert!(changed);
+    assert_eq!(
+        t.last(),
+        pair_of(
+            "note",
+            "scout didn't answer: whoever asked can't send messages here now."
+        )
+    );
+    t.deliver(frames);
+    node.answers("too late");
+    t.step(&node);
+    t.step(&node);
+    assert_eq!(node.words(), ["one"]);
+    assert_eq!(node.stopped.borrow().len(), 1);
+    t.trade();
+    assert!(t.thread().iter().all(|l| l.2 != "too late"));
+    assert!(t.g.lock().unwrap().j.asks.is_empty(), "both heard");
+}
+
+#[test]
+fn an_answer_too_long_to_share_is_cut_to_what_the_relay_takes() {
+    for text in [
+        "\u{1}".repeat(300_000),
+        "\"\n".repeat(200_000),
+        "é".repeat(90_000),
+    ] {
+        let mut t = Two::new();
+        let node = FakeNode::new(true);
+        t.kim_asks("all of it", None).unwrap();
+        t.step(&node);
+        node.answers(&text);
+        t.step(&node);
+        let out = t.g.lock().unwrap().asks_out();
+        let size = out[0].body.as_ref().unwrap().len();
+        assert!(size > 60_000 && size < 256 * 1024, "{size}");
+        for f in relayed(out, "m1", &mut t.seq) {
+            t.h.on_frame(f, &t.sous, &t.relay);
+        }
+        assert!(t.last().1.ends_with("[Cut here: too long to share.]"));
+    }
 }
 
 #[test]
