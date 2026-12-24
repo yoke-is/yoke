@@ -5,7 +5,7 @@ import { LifeBuoy } from "lucide";
 import { call, render, selectedProject, setMode, setView } from "../app";
 import { helpLine, record, startHelp } from "../chat";
 import { button, h } from "../dom";
-import { ASK_ANYTHING, GREETING, readyHelpOffers, type Ticket } from "../help";
+import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, type Ticket } from "../help";
 import type { Project } from "../logic";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
@@ -15,7 +15,8 @@ type Preview = { diagnostics: string };
 type Card = { email: HTMLInputElement; include: boolean; preview: Preview | null | "failed"; sending: boolean; error: string };
 const cards = new Map<string, Card>();
 
-/** Help's name in the thread, with its own avatar. */
+/** Help's name in the thread, and its picture. */
+export const helpName = () => h("b", {}, HELP);
 export const helpFace = () => h("span", { class: "kind", "aria-hidden": "true" }, icon(LifeBuoy, 22));
 
 /** Ask Help in the selected project's chat: from the account menu. */

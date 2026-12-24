@@ -689,11 +689,12 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .md-quote { margin: 0 0 6px; padding: 1px 0 1px 10px; border-left: 3px solid var(--amber); color: var(--ink-2); }
 .md-quote > :last-child { margin-bottom: 0; }
 .msg a, .doc-body a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
+.msg.me { display: flex; justify-content: flex-end; }
 .bubble { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble > :last-child { margin-bottom: 0; }
 /* A message in the chat, whoever wrote it: a picture at the left edge as tall as the two rows beside
    it, the name over the time, then the words under the name, all on the page's own ground. */
-.msg.spoken { --face: 36px; --words: 46px; padding-left: var(--words); }
+.msg.spoken { --face: 36px; --words: 46px; display: block; padding-left: var(--words); }
 .msg.spoken > .who { position: relative; box-sizing: border-box; height: var(--face); align-items: center; padding-bottom: 16px; }
 .msg.spoken > .who > b, .msg.spoken > .who > .person-pill b { font-weight: 700; }
 .msg.spoken > .who > :is(b, .person-pill) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

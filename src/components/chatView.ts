@@ -48,7 +48,7 @@ import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
 import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
-import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
+import { helpCard, helpFace, helpName, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
@@ -1473,7 +1473,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           // A Plow chat can answer with a person's words, and nothing here says which it was.
           : t.bot ? asFace(memberAvatar(initials(who), who, null, null))
           : agentFace(kindOf(agent?.backend)),
-        h("b", {}, who),
+        who === HELP ? helpName() : h("b", {}, who),
         r.isFinal && !help ? answerRole(agent) : null,
         h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.review),

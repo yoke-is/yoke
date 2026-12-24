@@ -23,7 +23,6 @@
 .yk-pop-thread .msg { margin-bottom: 10px; }
 .yk-pop-thread .msg p { font-size: 13px; }
 /* The popover names nobody over what you asked, so there it keeps a bubble on the right. */
-.yk-pop-thread .msg.me { display: flex; justify-content: flex-end; }
 .yk-pop-thread .msg.me .bubble { max-width: 70%; padding: 9px 13px; border-radius: 14px 14px 4px 14px; background: var(--wash); }
 .yk-pop-thread .working { margin-bottom: 8px; }
 .yk-pop .muted { color: var(--faint); margin: 0; }
