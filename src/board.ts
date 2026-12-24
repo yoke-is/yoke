@@ -241,7 +241,7 @@ class Board {
   /** Open epics in rank order as the lanes were last drawn: an epic card's #N is its place here. */
   private ranks: string[] = [];
   /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
-  private labelFilter: string | null = null;
+  labelFilter: string | null = null;
   /** "Not updated in": In progress shows only tasks that haven't moved for this long. */
   private staleFilter: StaleFilter = { key: "any" };
   /** Which kinds of card the lanes show: epics, tasks or both. */
@@ -557,7 +557,7 @@ class Board {
     this.detail = { id, data: this.snapshot ? null : (lastDetail(this.project, id) ?? null) };
     this.detailError = null;
     this.focusDrawer = true;
-    taskMoved();
+    boardMoved();
     // A guest's card is drawn from the snapshot as it is at each render.
     if (this.snapshot) {
       // Who is Accountable came with the host's tasks.
@@ -1103,15 +1103,16 @@ class Board {
     return this.detail ? this.close() : Promise.resolve(true);
   }
 
-  /** False when the canvas couldn't save, so the panel stays open. */
-  private async close(): Promise<boolean> {
+  /** False when the canvas couldn't save, so the panel stays open. `label`: narrow the lanes to it too. */
+  private async close(label: string | null = null): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
     // An unsent post goes with its card: nothing else would show it, or keep it through a restart.
     if (this.detail) this.discussionDrafts.delete(this.detail.id);
     this.detail = null;
+    if (label !== null) this.labelFilter = label;
     this.render();
     this.presentation?.close();
-    taskMoved();
+    boardMoved();
     return true;
   }
 
@@ -1650,18 +1651,17 @@ class Board {
     return nodes;
   }
 
-  filterLabel(label: string) {
+  filterLabel(label: string | null) {
+    if (label === this.labelFilter) return;
     this.labelFilter = label;
     this.render();
+    boardMoved();
   }
 
   /** Says which label the lanes are narrowed to, with the button that shows every task again. */
   private labelFilterBar(label: string): HTMLElement {
     const clear = h("button", { type: "button", class: "clear", title: "Show every task" }, icon(X, 13), "Clear");
-    clear.addEventListener("click", () => {
-      this.labelFilter = null;
-      this.render();
-    });
+    clear.addEventListener("click", () => this.filterLabel(null));
     return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
   }
 
@@ -2924,10 +2924,7 @@ class Board {
     const chip = h("button", { type: "button", class: "label-chip", title: `Show every task labelled ${label}` }, label);
     chip.addEventListener("click", async () => {
       const show = this.presentation?.showLabel;
-      if (!(await this.close())) return;
-      if (show) return show(label);
-      this.labelFilter = label;
-      this.render();
+      if (await this.close(show ? null : label)) show?.(label);
     });
     return chip;
   }
@@ -3210,21 +3207,33 @@ let landingInvite = false;
 /** The canvas an invite link named (`c=`): opened if the host lists it, else the card's first. */
 let landingCanvasId: string | null = null;
 
-export function landOn(bead: string, invite = true, canvas: string | null = null) {
+let landings = 0;
+
+/** Gives back what calls it off, unless another card was asked for since. */
+export function landOn(bead: string, invite = true, canvas: string | null = null): () => void {
   landing = bead;
   landingInvite = invite;
   landingCanvasId = canvas;
+  const mine = ++landings;
+  return () => {
+    if (mine === landings) landing = null;
+  };
 }
 
-let taskMoved: () => void = () => {};
-/** Tell `fn` when the shown board opens or closes a card (⌘← records it as a place). */
+let boardMoved: () => void = () => {};
+/** Tell `fn` when the shown board opens or closes a card, or changes its label (Back records each as a place). */
 export function onBoardTask(fn: () => void) {
-  taskMoved = fn;
+  boardMoved = fn;
 }
 
 /** The card open on the shown board, for `project`. */
 export function boardTask(project: string): string | null {
   return current?.project.id === project ? current.openTask : null;
+}
+
+/** The label the shown board is narrowed to, for `project`. */
+export function boardLabel(project: string): string | null {
+  return current?.project.id === project ? current.labelFilter : null;
 }
 
 /** Close the shown board's card, as its X does. */
@@ -3246,15 +3255,19 @@ export function boardView(
   roster?: () => string[],
   informedAgents?: () => string[] | null,
 ): HTMLElement {
+  const label = nextLabel;
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) stopBoard();
   if (!current) {
     current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster, informedAgents);
+    if (!presentation) current.labelFilter = label;
+    nextLabel = null;
     current.start();
   } else current.chatChanged();
   return current.el;
 }
 
 export function stopBoard() {
+  nextLabel = null;
   current?.stop();
   current = null;
 }
@@ -3292,9 +3305,13 @@ export function boardFilters(project: string): HTMLElement | null {
   return current && current.project.id === project && !current.presentation ? current.filtersEl : null;
 }
 
-/** Open the Board at a label selected in a task panel. */
-export function filterBoardLabel(label: string) {
-  current?.filterLabel(label);
+/** The label a board made in the next draw starts with. */
+let nextLabel: string | null = null;
+
+/** Narrow the shown Board to a label, or the one the caller draws next; null shows every task. */
+export function filterBoardLabel(label: string | null) {
+  if (current && !current.presentation) current.filterLabel(label);
+  else nextLabel = label;
 }
 
 /** The project's Show: Epics, Tasks choice as last saved on this Mac. */

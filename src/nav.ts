@@ -1,7 +1,7 @@
 // Back and Forward through where the person has been: the project, its view, the channel, thread and
 // task they had open there, and how far they had scrolled.
 import { render, select, setMode, setView, state } from "./app";
-import { boardTask, closeBoardTask, landOn, openBead } from "./board";
+import { boardLabel, boardTask, closeBoardTask, filterBoardLabel, landOn, openBead } from "./board";
 import { channelGone, currentChannel, moveTo } from "./components/channelsPanel";
 import { chatTask, clearChatTask, openChatTask } from "./components/chatTaskPanel";
 import { readAt, readingPlace, type ReadingPlace } from "./components/chatView";
@@ -13,6 +13,10 @@ interface Kept { spots: Spots; chat: ReadingPlace | null }
 const history = new NavHistory<Kept>();
 /** The place last noted, whose scroll is kept as it is left. */
 let last: Place | null = null;
+/** Drawing a place gone back to: only what those draws end at is noted. */
+let restoring = false;
+/** Stops the card gone back to from opening once the Board lists it. */
+let dropCard = () => {};
 
 /** Where the window is now, or null while there's nothing to come back to (no project yet, renaming). */
 function here(): Place | null {
@@ -24,7 +28,10 @@ function here(): Place | null {
   // A task's epic opens in the same panel, which then shows another card than the one asked for.
   const beside = state.view === "board" ? null : chatTask(p);
   const task = state.view === "board" ? boardTask(p) : beside && (boardTask(p) ?? beside);
-  if (state.view !== "chat") return { project: p, mode, view: state.view, task };
+  if (state.view !== "chat") {
+    const label = state.view === "board" ? boardLabel(p) : null;
+    return { project: p, mode, view: state.view, task, ...(label !== null && { label }) };
+  }
   const thread = openThread(p)?.root;
   return { project: p, mode, view: state.view, task, channel: currentChannel(p), ...(thread && { thread }) };
 }
@@ -33,11 +40,14 @@ nameThread(() => (state.selected && openThread(state.selected)?.root) || "");
 
 const keep = (): Kept => ({ spots: spots(), chat: last?.project && last.channel !== undefined ? readingPlace(last.project, last.channel) : null });
 
-/** Record the window's place; the app calls this after every draw and when the Board opens or closes a card. */
+/** Record the window's place; the app calls this after every draw and when the Board opens or closes a card or changes its label. */
 export function notePlace() {
-  const place = here();
+  const place = restoring ? null : here();
   if (!place) return;
-  if (history.visit(place, Date.now(), keep)) newPlace();
+  if (history.visit(place, keep)) {
+    dropCard();
+    newPlace();
+  }
   last = place;
   markButtons();
 }
@@ -61,9 +71,16 @@ export const goBack = () => go(-1);
 export const goForward = () => go(1);
 
 function go(by: 1 | -1): boolean {
-  const step = history.go(by, exists, Date.now(), keep);
+  const step = history.go(by, exists, keep);
   if (!step) return false;
-  restore(step.place, step.kept?.chat ?? null);
+  dropCard();
+  restoring = true;
+  try {
+    restore(step.place, step.kept?.chat ?? null);
+  } finally {
+    restoring = false;
+  }
+  notePlace();
   bringBack(step.kept?.spots ?? new Map());
   return true;
 }
@@ -82,8 +99,9 @@ function restore(place: Place, chat: ReadingPlace | null) {
   if (place.view === "board") {
     // A board already on screen opens or closes the card now; a new one opens it when it lists its tasks.
     if (place.task && onBoard) openBead(place.task);
-    else if (place.task) landOn(place.task, false);
+    else if (place.task) dropCard = landOn(place.task, false);
     else if (onBoard) closeBoardTask();
+    filterBoardLabel(place.label ?? null);
     if (state.view !== "board") setView("board");
     return;
   }

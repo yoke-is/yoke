@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 const app = vi.hoisted(() => {
   const state = { mode: { kind: "view" } as { kind: string }, view: "chat", selected: "a" as string | null, projects: [{ id: "a" }, { id: "b" }] };
   return {
@@ -10,12 +10,14 @@ const app = vi.hoisted(() => {
     setView: vi.fn((v: string) => { state.view = v; }),
   };
 });
-const board = vi.hoisted(() => ({ task: null as string | null, notify: null as null | (() => void) }));
+const board = vi.hoisted(() => ({ task: null as string | null, label: null as string | null, dropped: 0, notify: null as null | (() => void) }));
 vi.mock("./app", () => app);
 vi.mock("./board", () => ({
   boardTask: () => board.task,
+  boardLabel: () => board.label,
+  filterBoardLabel: (label: string | null) => { board.label = label; },
   closeBoardTask: vi.fn(() => { board.task = null; }),
-  landOn: vi.fn(),
+  landOn: vi.fn(() => () => { board.dropped++; }),
   openBead: vi.fn((id: string) => { board.task = id; }),
   onBoardTask: (fn: () => void) => { board.notify = fn; },
 }));
@@ -40,12 +42,7 @@ import { canGoBack, canGoForward, goBack, goForward, notePlace } from "./nav";
 import { landOn, openBead } from "./board";
 import { openChatTask } from "./components/chatTaskPanel";
 
-let now = 0;
-beforeEach(() => {
-  now += 60_000;
-  vi.spyOn(Date, "now").mockImplementation(() => now);
-});
-const go = (fn: () => void) => { fn(); notePlace(); now += 10; };
+const go = (fn: () => void) => { fn(); notePlace(); };
 
 it("goes back from a message opened on the Board to the Board with that card still open", () => {
   go(() => { app.state.view = "board"; });
@@ -61,6 +58,37 @@ it("goes back from a message opened on the Board to the Board with that card sti
   expect(board.task).toBeNull();
   notePlace();
   expect(goBack()).toBe(false);
+});
+
+it("drops the card it was going back to when the person goes elsewhere before it opens", () => {
+  const start = () => {
+    go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "board"; board.task = null; chatPanel.task = null; });
+    go(() => { board.task = "t1"; });
+    go(() => { app.state.view = "chat"; board.task = null; });
+    expect(goBack()).toBe(true);
+    board.dropped = 0;
+    // The Board draws again without its tasks.
+    notePlace();
+    expect(board.dropped).toBe(0);
+  };
+  start();
+  expect(goBack()).toBe(true);
+  expect(board.dropped).toBe(1);
+
+  start();
+  go(() => { app.state.mode = { kind: "settings" }; });
+  expect(board.dropped).toBe(1);
+  expect(canGoForward()).toBe(false);
+});
+
+it("goes back to the Board with the label it was narrowed to", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "board"; board.task = null; board.label = null; chatPanel.task = null; });
+  go(() => { board.label = "voice"; });
+  go(() => { app.state.view = "chat"; board.label = null; });
+  expect(goBack()).toBe(true);
+  expect(board.label).toBe("voice");
+  expect(goBack()).toBe(true);
+  expect(board.label).toBeNull();
 });
 
 it("goes back across projects and reopens a task beside Chat", () => {

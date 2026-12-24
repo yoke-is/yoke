@@ -2,7 +2,8 @@
 // Back and Forward in Chromium and WebKit: from a channel to a thread in it, a task the thread
 // links to and that task's epic, then back through them and forward again. Each step brings back
 // what was open and how far it was scrolled: with the bar's buttons, ⌘[ and ⌘] (from the message box
-// too), the mouse's side buttons and a sideways swipe.
+// too), the mouse's side buttons and a sideways swipe. Then the Board: its label, and going elsewhere
+// while the card gone back to waits for the list of tasks.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
@@ -196,6 +197,71 @@ async function run(engine) {
     await settle();
     await back.click();
     await same(end, 'Back from an old thread to the end of the channel');
+
+    // The Board's label, and its card while the list of tasks is slow to come.
+    const app = (f, ...args) => page.evaluate(async ([f, args]) => (await import('/src/app.ts'))[f](...args), [f, args]);
+    const board = () => page.evaluate(async (id) => {
+      const b = await import('/src/board.ts');
+      return { main: document.querySelector('main')?.className.split(' ')[0], task: b.boardTask(id), label: document.querySelector('.board-filter .label-chip')?.textContent ?? null, cards: document.querySelectorAll('main .card').length };
+    }, ID);
+    const boardIs = async (want, what) => {
+      for (const until = Date.now() + 2_500; Date.now() < until && !near(await board(), want);) await page.waitForTimeout(100);
+      await settle();
+      assert.deepEqual(await board(), want, `${name}: ${what}`);
+      console.log(`${name}: ${what}: ${JSON.stringify(want)}`);
+    };
+    await app('setView', 'board');
+    await page.locator('main.board .card').first().waitFor();
+    await settle();
+    const whole = await board();
+    const labelled = await page.evaluate(async (id) => (await (await import('/src/app.ts')).call('beads_list', { id })).find((b) => b.labels?.includes('voice')).id, ID);
+    const openCard = async (id) => { await page.evaluate(async (id) => (await import('/src/board.ts')).openBead(id), id); await settle(); };
+    await openCard(labelled);
+    await page.locator('.drawer .label-chip', { hasText: 'voice' }).first().click();
+    await settle();
+    const voice = await board();
+    assert.ok(voice.label === 'voice' && voice.cards > 0 && voice.cards < whole.cards, JSON.stringify([whole, voice]));
+    await app('setView', 'chat');
+    await settle();
+    await back.click();
+    await boardIs(voice, 'Back to the Board at its label');
+    await back.click();
+    await boardIs({ ...whole, task: labelled }, 'Back to the card the label was picked in');
+    await back.click();
+    await boardIs(whole, 'Back to the whole Board');
+
+    await page.evaluate(() => {
+      const tauri = window.__TAURI_INTERNALS__;
+      const invoke = tauri.invoke;
+      let held = null;
+      tauri.invoke = async (cmd, ...rest) => {
+        if (cmd === 'beads_list') await held;
+        return invoke(cmd, ...rest);
+      };
+      window.__holdTasks = () => { held = new Promise((go) => { window.__freeTasks = () => { held = null; go(); }; }); };
+    });
+    const backToSlowCard = async () => {
+      await openCard(TASK);
+      await app('setView', 'chat');
+      await settle();
+      await page.evaluate(() => window.__holdTasks());
+      await back.click();
+      await settle();
+      assert.equal((await board()).task, null, `${name}: the Board has no tasks yet`);
+    };
+    await backToSlowCard();
+    await back.click();
+    await page.evaluate(() => window.__freeTasks());
+    await boardIs(whole, 'Back again before the card opened');
+    await backToSlowCard();
+    await app('setMode', { kind: 'settings' });
+    await settle();
+    assert.equal(await forward.isDisabled(), true, `${name}: Settings opened before the card did drops the places ahead`);
+    await page.evaluate(() => window.__freeTasks());
+    await settle();
+    assert.equal(await forward.isDisabled(), true);
+    await back.click();
+    await boardIs({ ...whole, task: TASK }, 'Back from Settings to the card');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

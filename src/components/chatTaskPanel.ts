@@ -82,8 +82,9 @@ export function chatTaskPanel(p: Project): HTMLElement | null {
   const el = taskDetailsView(of, close, label => {
     // The label filters the Board of the task's own project.
     if (of !== p) select(of.id);
-    setView("board");
+    // Before the draw, so the whole Board is no step on the way.
     filterBoardLabel(label);
+    setView("board");
   });
   // An agent chat log opened over the task stops its Board. Reopen the task when it comes back.
   if (mounted !== request || mountedEl !== el) {
