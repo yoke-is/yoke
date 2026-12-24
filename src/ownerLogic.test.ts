@@ -14,7 +14,7 @@ describe("owner line", () => {
   });
 
   it("says in the tooltip where the name came from", () => {
-    expect(ownerTitle({ name: "DROdio", this_mac: false })).toBe("Owner: DROdio, signed in to Yoke");
+    expect(ownerTitle({ name: "DROdio", this_mac: false })).toBe("DROdio's agent, named from their Yoke sign-in");
     expect(ownerTitle({ name: "Dan Rodio", this_mac: true })).toMatch(/this Mac's account/);
   });
 });

@@ -32,45 +32,65 @@ const RETRY: Duration = Duration::from_secs(5);
 const RETRY_CAP: Duration = Duration::from_secs(60);
 /// How long a node just loaded under launchd gets to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// What an install says of a node that didn't answer in its time.
+const DIDNT_START: &str = "This Mac's Yoke node didn't start.";
 /// How often the app looks again whether an older node can be replaced.
 const UPDATE_EVERY: Duration = Duration::from_secs(60);
 /// How often a wait on the node looks again.
 const LOOK: Duration = Duration::from_millis(50);
 
-/// Held while the app starts an agent or installs the node, so neither an install nor an update
-/// takes the node away from under a start.
+/// Held while the app installs the node or makes sure it runs, one at a time. A start lets go of it
+/// once it is in [`AT_NODE`], so starts wait on the node side by side; no node is taken away while
+/// one is there.
 static NODE: Mutex<()> = Mutex::new(());
 
-/// The start this app is waiting on the node in a folder to answer, with whether everything was
-/// stopped since it was sent. [`NODE`] is held meanwhile, so there is at most one.
-static AT_NODE: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
+/// The starts this app is waiting on a node to answer. One is added only while [`NODE`] is held.
+static AT_NODE: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 
-fn at_node() -> MutexGuard<'static, Option<(PathBuf, bool)>> {
+struct Waiting {
+    id: u64,
+    /// The node's folder.
+    dir: PathBuf,
+    /// Whether everything was stopped since it was sent.
+    stopped: bool,
+}
+
+fn at_node() -> MutexGuard<'static, Vec<Waiting>> {
     AT_NODE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the node in `dir` still has a start to answer.
+fn starting(dir: &Path) -> bool {
+    at_node().iter().any(|w| w.dir == dir)
 }
 
 /// Whether the node in `dir` still has a start sent before everything was stopped. A node from
 /// before it kept count of that itself refuses such a start only while it is stopped, so it isn't
 /// resumed until it has answered.
 fn start_before_stop(dir: &Path) -> bool {
-    at_node()
-        .as_ref()
-        .is_some_and(|(d, stopped)| *stopped && d == dir)
+    at_node().iter().any(|w| w.stopped && w.dir == dir)
 }
 
 /// A start at the node in `dir`, until this is dropped.
-struct AtNode;
+struct AtNode(u64);
 
 impl AtNode {
     fn new(dir: &Path) -> AtNode {
-        *at_node() = Some((dir.to_path_buf(), false));
-        AtNode
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let id = N.fetch_add(1, Ordering::Relaxed);
+        at_node().push(Waiting {
+            id,
+            dir: dir.to_path_buf(),
+            stopped: false,
+        });
+        AtNode(id)
     }
 }
 
 impl Drop for AtNode {
     fn drop(&mut self) {
-        *at_node() = None;
+        at_node().retain(|w| w.id != self.0);
     }
 }
 
@@ -288,6 +308,11 @@ fn find(dir: &Path, bundled: &Path) -> Result<Found, String> {
 
 /// Whether no agent runs on the node answering in `dir`; from a yes on, it takes no starts.
 fn idle(dir: &Path) -> bool {
+    // One this app is still starting isn't listed yet, and a node too old for `node.replace`
+    // can't say so.
+    if starting(dir) {
+        return false;
+    }
     // A list that can't be read may hold a running agent.
     let idle = ask(dir, "agent.list", json!({}))
         .ok()
@@ -431,8 +456,18 @@ fn ensure_from(
     launchctl: &Path,
     wait: Duration,
 ) -> Result<(), String> {
-    match find(&contract::dir(home), bundled)? {
+    let dir = contract::dir(home);
+    match find(&dir, bundled)? {
         Found::Current | Found::OlderBusy => Ok(()),
+        // It crashed with a start to go again. launchd brings it back and may have it take that
+        // start before an install would take it down, so it is waited for.
+        Found::Missing
+            if starting(&dir)
+                && contract::binary(home).is_file()
+                && loaded(launchctl, &label()) =>
+        {
+            answered(&dir, wait)
+        }
         found @ (Found::Missing | Found::Older) => match install(
             home,
             bundled,
@@ -452,6 +487,9 @@ pub fn update(home: &Path) -> bool {
     let Some(_held) = node_free() else {
         return false;
     };
+    if starting(&contract::dir(home)) {
+        return false;
+    }
     match bundled() {
         Ok(b) => update_from(home, &b, Path::new("/bin/launchctl"), START_TIMEOUT),
         Err(_) => true,
@@ -607,14 +645,19 @@ fn install(
             return Err("launchd didn't start this Mac's Yoke node.".into());
         }
     }
+    answered(&dir, wait)
+}
+
+/// Wait up to `wait` for the node in `dir` to answer.
+fn answered(dir: &Path, wait: Duration) -> Result<(), String> {
     let until = Instant::now() + wait;
     while Instant::now() < until {
-        if ask(&dir, "node.status", json!({})).is_ok() {
+        if ask(dir, "node.status", json!({})).is_ok() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Err("This Mac's Yoke node didn't start.".into())
+    Err(DIDNT_START.into())
 }
 
 /// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id. It is asked
@@ -653,8 +696,9 @@ pub fn start_agent(
         .ok_or_else(|| "This Mac's Yoke node didn't say which agent it started.".into())
 }
 
-/// Send `agent.start` with `params` once the node runs. Another start's sign-in check or an
-/// install can hold this up for long enough for a Stop and a Resume, so `go_on` is asked last.
+/// Send `agent.start` with `params` once the node runs, beside any other start it is still
+/// answering. An install can hold this up for long enough for a Stop and a Resume, so `go_on` is
+/// asked last.
 fn start_from(
     home: &Path,
     bundled: &Path,
@@ -663,18 +707,26 @@ fn start_from(
     params: Value,
     go_on: &dyn Fn() -> bool,
 ) -> Result<Map<String, Value>, String> {
-    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    let held = NODE.lock().unwrap_or_else(|e| e.into_inner());
     ensure_from(home, bundled, launchctl, wait)?;
     let dir = contract::dir(home);
-    // Before `go_on` is asked, so a Stop from here on is either seen by it or noted there.
+    // Before `go_on` is asked, so a Stop from here on is either seen by it or noted there. Before
+    // `NODE` is let go, so whoever holds it next leaves this start its node.
     let _at = AtNode::new(&dir);
+    drop(held);
     // It may not have heard of the person's Resume yet.
-    let until = Instant::now() + wait;
+    let mut until = Instant::now() + wait;
     loop {
         if !go_on() {
             return Err(
                 "Everything was stopped before this agent was started, so it wasn't.".into(),
             );
+        }
+        // The node hears of the Resume only once every start from before the Stop has answered.
+        if start_before_stop(&dir) {
+            std::thread::sleep(LOOK);
+            until = Instant::now() + wait;
+            continue;
         }
         // Every sending is under this one id, which is also its agent's.
         let id = new_id("start");
@@ -872,8 +924,8 @@ impl Follower {
     /// The app is now stopped (`true`) or resumed.
     pub fn set(&self, stopped: bool) {
         if stopped {
-            if let Some((d, since)) = at_node().as_mut() {
-                *since |= *d == self.dir;
+            for w in at_node().iter_mut().filter(|w| w.dir == self.dir) {
+                w.stopped = true;
             }
         }
         let (m, wake) = &*self.want;
@@ -954,8 +1006,8 @@ fn follow(
                     w = m.lock().unwrap_or_else(|e| e.into_inner());
                     // A node an update installed starts unstopped, so a Stop the old one took goes
                     // again. Each node binds a socket of its own, so a new one means a new node.
-                    // Not when a Resume waits for a start from before the Stop: the update ran only
-                    // once that start had answered, so the Resume is the state to keep.
+                    // Not when a Resume waits for a start from before the Stop: an update runs only
+                    // once every start has answered, so the Resume is the state to keep.
                     let resume_waits = matches!(again, Some((false, ..)));
                     if last
                         && w.is_none()
@@ -2225,6 +2277,132 @@ mod tests {
             "the new node was stopped though the person resumed"
         );
         assert_eq!(old.lock().unwrap()[1..], ["stop"]);
+    }
+
+    #[test]
+    fn two_starts_go_to_the_node_at_once_and_a_stop_between_them_reaches_both() {
+        for wire in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let h = home.path().to_path_buf();
+            let (open, gate) = std::sync::mpsc::channel();
+            let (seen, _) = node_without_count(&h, gate, "cancelled");
+            let stop = std::sync::Arc::new(crate::stop::Stop::load(&h));
+            if wire {
+                wired(&contract::dir(&h), &stop);
+            }
+            let start = || {
+                let (h, go_on) = (h.clone(), stop.unstopped_since());
+                // one-shot: a test's start, joined below.
+                std::thread::spawn(move || start_on(&h, &go_on))
+            };
+            let (first, second) = (start(), start());
+            until(|| seen.lock().unwrap().len() == 2);
+            let starts = seen.lock().unwrap().clone();
+            assert_eq!(starts.len(), 2, "one waited for the other: {starts:?}");
+            stop.stop("test");
+            if wire {
+                until(|| seen.lock().unwrap().len() == 3);
+            }
+            stop.resume(&[]).unwrap();
+            let said = "Everything was stopped while this agent was starting, so it ";
+            open.send(()).unwrap();
+            until(|| first.is_finished() || second.is_finished());
+            if wire {
+                // One has answered; the node still has the other from before the Stop.
+                std::thread::sleep(Duration::from_millis(500));
+                assert_eq!(seen.lock().unwrap()[2..], ["stop"], "resumed too early");
+            }
+            open.send(()).unwrap();
+            for start in [first, second] {
+                let e = start.join().unwrap().unwrap_err();
+                assert!(e.starts_with(said), "{e}");
+            }
+            if wire {
+                until(|| seen.lock().unwrap().len() == 4);
+                assert_eq!(seen.lock().unwrap()[2..], ["stop", "resume"]);
+            } else {
+                // Nothing told the node, so it ran both, and both are ended.
+                let mut ended = seen.lock().unwrap()[2..].to_vec();
+                let mut want: Vec<_> = starts
+                    .iter()
+                    .map(|s| s.replacen("start", "end", 1))
+                    .collect();
+                ended.sort();
+                want.sort();
+                assert_eq!(ended, want);
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_asked_for_after_resume_waits_out_one_from_before_the_stop() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_path_buf();
+        let (open, gate) = std::sync::mpsc::channel();
+        let (seen, _) = node_without_count(&h, gate, "not_found");
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&h));
+        wired(&contract::dir(&h), &stop);
+        let start = |wait| {
+            let (h, go_on) = (h.clone(), stop.unstopped_since());
+            // one-shot: a test's start, joined below.
+            std::thread::spawn(move || {
+                let none = h.join("none");
+                start_from(&h, &none, &none, wait, json!({}), &go_on)
+            })
+        };
+        let old = start(Duration::from_secs(5));
+        until(|| seen.lock().unwrap().len() == 1);
+        stop.stop("test");
+        until(|| seen.lock().unwrap().len() == 2);
+        stop.resume(&[]).unwrap();
+        // The old start is held for longer than the new one waits for a Resume to reach the node.
+        let new = start(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!new.is_finished(), "{:?}", new.join());
+        assert_eq!(seen.lock().unwrap()[1..], ["stop"]);
+        drop(open);
+        old.join().unwrap().unwrap_err();
+        new.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_node_with_a_start_under_way_isnt_replaced_by_another_start() {
+        let mac = Mac::running("0.1.2", json!([]));
+        // Too old to say it can't be replaced, and it lists no agent until its sign-in check ends.
+        mac.set_replace(Value::Null);
+        let dir = contract::dir(mac.home.path());
+        let at = AtNode::new(&dir);
+        mac.ensure().unwrap();
+        assert_eq!(mac.did(), (String::new(), false));
+        assert_eq!(mac.asked(), "", "starts were refused meanwhile");
+        // A start on another node is no reason to wait.
+        let elsewhere = AtNode::new(Path::new("/elsewhere"));
+        drop(at);
+        mac.ensure().unwrap();
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+        drop(elsewhere);
+    }
+
+    #[test]
+    fn a_crashed_node_with_a_start_to_go_again_is_left_to_launchd() {
+        let mac = Mac::running(VERSION, json!([]));
+        let dir = contract::dir(mac.home.path());
+        std::fs::remove_file(dir.join(contract::CALL_SOCKET)).unwrap();
+        let bin = contract::binary(mac.home.path());
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "the crashed node").unwrap();
+        let ensure = || {
+            let wait = Duration::from_millis(300);
+            ensure_from(mac.home.path(), &mac.bundled, &mac.launchctl, wait)
+        };
+        let at = AtNode::new(&dir);
+        assert_eq!(ensure().unwrap_err(), DIDNT_START);
+        assert_eq!(mac.did(), ("print\n".into(), false));
+        // Back, it is used as it is.
+        let _seen = node(&dir, |_, _| false, None);
+        ensure().unwrap();
+        assert!(!mac.did().1);
+        drop(at);
     }
 
     #[test]
