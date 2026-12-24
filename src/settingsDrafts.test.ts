@@ -15,6 +15,11 @@ const call = vi.fn(async (cmd: string, args?: Data) => {
   if (cmd === "blog_connect") return { id: "b", name: "Mine", url: "u", can_undo: true };
   if (cmd === "blog_list" || cmd === "bot_poll") return [];
   if (cmd === "bot_send") return { chat: "cht_1", baseline: null, sent_uid: null, outcome_unknown: false };
+  if (cmd === "instruction_updates") return data.updates ?? [];
+  if (cmd === "instruction_update_accept") {
+    data.instructions = "Be kind. Added.";
+    return [];
+  }
   if (cmd === "set_guidelines") data.guidelines = `${String(args!.text).trim()}\n`;
   if (cmd === "set_default_instructions") data.instructions = args!.text;
   if (cmd === "set_risk_levels") data.risk_levels = args!.definitions;
@@ -219,6 +224,36 @@ it("an autonomy save or an account added after Settings was left leaves the word
   call.mockImplementation(base);
   const back = await open(true);
   expect([back.box("autonomy-instructions").value, back.box("Account name").value]).toEqual(["Second", "Home"]);
+});
+
+it("an update accepted before Settings was left leaves the words typed since alone, and shows in one opened since", async () => {
+  data.updates = [{ id: "s1#1", scan: "s1", target: "Instructions for new agents", replace: null, text: "Added.", why: "", source: "", state: "pending" }];
+  for (const types of [true, false]) {
+    data.instructions = "Be kind.\n";
+    const s = await open();
+    let done!: () => void;
+    const gate = new Promise<void>((r) => (done = r));
+    const base = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, args) => { if (cmd === "instruction_update_accept") await gate; return base(cmd, args); });
+    // Words left in the old screen, so that it would say they are unsaved.
+    s.type("instructions", "Older");
+    s.el.querySelector<HTMLButtonElement>('button[aria-label="Accept update 1"]')!.click();
+    if (!types) s.type("instructions", "Be kind.");
+    await leave();
+    const again = await open();
+    if (types) for (const name of ["instructions", "Write, row 1"]) again.type(name, "Newer");
+    if (types) await leave();
+    done();
+    await settle();
+    call.mockImplementation(base);
+    if (!types) expect(again.box("instructions").value).toBe("Be kind. Added.");
+    await leave();
+    const back = await open(true);
+    if (types) expect([back.box("instructions").value, back.box("Write, row 1").value]).toEqual(["Newer", "Newer"]);
+    await leave();
+    store.clear();
+    vi.resetModules();
+  }
 });
 
 it("a box saved here follows what is saved elsewhere afterwards", async () => {

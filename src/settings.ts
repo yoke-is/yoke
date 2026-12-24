@@ -531,8 +531,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     replacementRows.querySelector<HTMLInputElement>("tr:last-child input")?.focus();
   };
   const instructionUpdates = instructionUpdatesSection(call, () => {
+    if (left()) return reload?.();
     void call<SettingsData>("get_settings")
       .then((s) => {
+        if (left()) return reload?.();
         instructionsSaved = s.instructions;
         instructionsKept.loaded();
         if (!instructionsKept.note.hidden) {
@@ -573,6 +575,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   });
 
   function draw() {
+    if (left()) return;
     const d = data;
     const aliases = d ? Object.entries(d.bots.aliases) : [];
     if (d && replacements === null) {
