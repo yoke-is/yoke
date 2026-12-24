@@ -105,6 +105,8 @@
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
+//   nodepaired=yes|unknown|stuck  this Mac's node keeps a pairing, Yoke can't tell, or keeps one
+//                       whose Unpair fails because the node isn't running: Sign out and Remove this Mac ask first
 //   members=N           the first room is open with N admitted people and one waiting; the app
 //                       bar's member circles, room reads and the Share dialog also need relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
@@ -113,6 +115,7 @@
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   mode=guest          this Mac is a guest in every project
+//   movedproject        every project is on its project server: a private channel can't be opened again
 //   movefail            moving a limit-paused agent to another account fails
 //   moved[=handoff]     Yoke moved an agent to another account a minute ago; =handoff: and the
 //                       handover of its tickets to the replacement failed
@@ -268,6 +271,8 @@ let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
+/** This Mac's node's pairing (`?nodepaired=`): true, false, or null when it can't be read. */
+let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null : ["yes", "stuck"].includes(params.get("nodepaired") ?? "");
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
@@ -791,7 +796,7 @@ const mockChannels = (project: string) => {
 };
 const channelsView = (project: string) => {
   const saved = mockChannels(project);
-  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed } };
+  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed }, ...(params.has("movedproject") ? { moved: true } : {}) };
 };
 /** The channels the host's app shares with an invited person (`shared_with` in channels.rs): never one they aren't in. */
 const channelsForGuest = (project: string) => {
@@ -1106,7 +1111,8 @@ const record = (id: string, e: ChatEvent) => {
   const held = heldThreads.get(id);
   if (held) held.push(e);
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
-  if (!params.has("nopush")) void emit("thread-changed", id);
+  // Nothing answers an event until mockIPC below, and a line seeded before it is in the app's first read.
+  if (!params.has("nopush") && "__TAURI_INTERNALS__" in window) void emit("thread-changed", id);
 };
 // window.__agentMentions(project, text, channel?): Sam asks something and the agent Dragon answers with
 // `text`, which can @-mention the host, as a check of mention banners needs. With `channel`, both
@@ -1781,6 +1787,7 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 1000));
       return (person = MOCK_PERSON);
     case "auth_sign_out":
+      if (a.expectedUser && a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_remove_mac":
     case "auth_delete_account":
@@ -1788,6 +1795,14 @@ mockIPC(async (cmd, args) => {
       if (a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_cancel_sign_in":
+      return null;
+    case "node_paired":
+      return mockNodePaired;
+    case "node_unpair":
+      await new Promise((r) => setTimeout(r, 600));
+      if (params.get("nodepaired") === "stuck") throw { kind: "refused", message: "This Mac's Yoke node isn't running." };
+      if (!mockNodePaired) throw { kind: "invalid", message: "This Mac isn't paired." };
+      mockNodePaired = false;
       return null;
     // `?erases`: deleting the account takes projects on the server with it.
     case "auth_projects":
