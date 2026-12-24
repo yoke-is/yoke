@@ -1017,6 +1017,20 @@ describe("pending turns", () => {
     expect(el.textContent).not.toContain("Selected:");
   });
 
+  it("names the channel a message was written for once that channel is gone", () => {
+    app.state.role = "guest";
+    const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });
+    const outbox = [{ id: "o1", at: 1, text: "Our secret", channel: "c1", ack: { status: "refused", error: "That channel is gone. Choose another one." } }];
+    const project = { id: "gone", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([{ id: "c1", name: "secret", at: 1 }]) });
+    // In its own channel, so not in General, where the chat is.
+    expect(pendingTurns(project as never)).toEqual([]);
+    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([]) });
+    const said = pendingTurns(project as never)[0].textContent;
+    expect(said).toContain("Our secret");
+    expect(said).toContain("Written for secret, not for this channel. Not sent: That channel is gone.");
+  });
+
   const here = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } } as never;
   const drawn = () => pendingTurns(here).map((el) => [el.querySelector(".working")!.textContent, el.classList.contains("saved")]);
   const AWAY = (what: string) => `Saved. It goes to the host when they're back. You can keep sending, or close ${what}. If they're away more than a day, open Yoke again so it still goes.`;
@@ -1071,20 +1085,6 @@ describe("pending turns", () => {
     expect(drawn()).toEqual([["Saved on this Mac. It goes after you press Resume.", true]]);
     observeStop(false);
     expect(drawn()).toEqual([[CUT("on this Mac"), true]]);
-  });
-
-  it("names the channel a message was written for once that channel is gone", () => {
-    app.state.role = "guest";
-    const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });
-    const outbox = [{ id: "o1", at: 1, text: "Our secret", channel: "c1", ack: { status: "refused", error: "That channel is gone. Choose another one." } }];
-    const project = { id: "gone", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
-    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([{ id: "c1", name: "secret", at: 1 }]) });
-    // In its own channel, so not in General, where the chat is.
-    expect(pendingTurns(project as never)).toEqual([]);
-    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([]) });
-    const said = pendingTurns(project as never)[0].textContent;
-    expect(said).toContain("Our secret");
-    expect(said).toContain("Written for secret, not for this channel. Not sent: That channel is gone.");
   });
 
   // Held for the host's approval, a message waits on the host, not on whoever wrote last.
