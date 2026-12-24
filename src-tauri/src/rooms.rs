@@ -1184,7 +1184,16 @@ impl Rooms {
         let waits = match &room {
             Some(h) => h.waits_in(id),
             // Not connected yet, or never shared: what it has saved.
-            None => HostRoom::load(&self.dir, project)?.is_some_and(|h| h.waits_in(id)),
+            None => HostRoom::load(&self.dir, project)
+                .map_err(|e| {
+                    eprintln!("yoke: reading a room before removing a channel: {e}");
+                    crate::bridge::BridgeError::Refused(
+                        "Yoke couldn't read who this project is shared with, so it can't tell \
+                         whether a message waits in this channel. Nothing was removed."
+                            .into(),
+                    )
+                })?
+                .is_some_and(|h| h.waits_in(id)),
         };
         if waits {
             let all = crate::channels::view(&self.dir, project)?.channels;
@@ -1195,7 +1204,8 @@ impl Rooms {
             )));
         }
         // Held until the channel is gone, so none comes to wait in it meanwhile. Not over a
-        // server's answer: the room takes no messages for a project that moved to one.
+        // server's answer: one held meanwhile is refused as moved, and one delivered puts the
+        // channel back.
         let _room = room.filter(|_| server.is_none());
         crate::project_channels::remove(&self.dir, project, server, id, by)
     }
@@ -2362,7 +2372,8 @@ mod tests {
         again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
         // Nor is it removed when what waits can't be read.
         std::fs::write(d.path().join("rooms").join("P.json"), "{").unwrap();
-        again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
+        let why = again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
+        assert!(why.to_string().contains("Nothing was removed"), "{why}");
         assert!(crate::channels::has(d.path(), "P", &ideas).unwrap());
     }
 

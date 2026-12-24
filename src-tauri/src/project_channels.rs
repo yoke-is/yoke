@@ -220,7 +220,7 @@ fn as_it_is(dir: &Path, project: &str, id: &str) -> Result<Option<Channel>> {
 }
 
 /// `project`'s channels, read from `server` first when the project moved to it and channel `id`
-/// isn't only here. None is added there for it, and nothing is asked once everything is stopped.
+/// isn't only here. None is added there for it, but one asked for already may be.
 pub fn latest(dir: &Path, project: &str, server: Option<&dyn Server>, id: &str) -> Result<View> {
     let shared = !channels::is_refused(dir, project, id)?;
     if let Some(server) = server.filter(|_| shared) {
@@ -243,15 +243,40 @@ pub fn latest(dir: &Path, project: &str, server: Option<&dyn Server>, id: &str) 
     channels::view(dir, project)
 }
 
+/// A project's server, asked nothing more once everything is stopped.
+struct UntilStopped<'a> {
+    dir: &'a Path,
+    server: &'a dyn Server,
+}
+
+impl Server for UntilStopped<'_> {
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> std::result::Result<Value, Refusal> {
+        if stopped(self.dir) {
+            return Err(Refusal {
+                code: None,
+                why: crate::beads::STOPPED_ON_SERVER.into(),
+            });
+        }
+        self.server.ask(method, path, body)
+    }
+
+    fn person(&self) -> Option<String> {
+        self.server.person()
+    }
+}
+
 /// Read `project`'s channels from its server without adding this Mac's others there. One asked for
 /// already may be in the list, not known for this Mac's until its answer is recorded, so those are
-/// asked for again first.
+/// asked for again first. Ends once everything is stopped.
 fn look(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<Took, String> {
+    let server = &UntilStopped { dir, server };
     for id in channels::unanswered(dir, project).map_err(|e| e.to_string())? {
         carry(dir, project, server, Some(&id), &|| !stopped(dir))?;
-    }
-    if stopped(dir) {
-        return Err(crate::beads::STOPPED_ON_SERVER.into());
     }
     read(dir, project, server)
 }

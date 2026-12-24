@@ -1347,46 +1347,60 @@ fn reading_the_latest_channels_adds_none_to_the_server() {
     assert!(!there.iter().any(|c| c["name"] == "Older"), "{there:?}");
 }
 
-#[test]
-fn stop_pressed_while_the_latest_channels_are_read_sends_nothing_more() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    moved(d);
-    let log = Log::new();
-    // Asked for before, with no answer: these are asked for again, or the list would show them twice.
-    let mut last = String::new();
-    for name in ["One", "Two", "Three"] {
-        let (c, _) = channels::add(d, PROJECT, name, None, None, "Hana").unwrap();
-        channels::asked_as(d, PROJECT, &c.id, None).unwrap();
-        last = c.id;
+/// Everything is stopped while the server answers the first request like `at`.
+struct StopAt<'a> {
+    log: &'a Log,
+    dir: &'a Path,
+    at: &'a str,
+    asked: std::cell::RefCell<Vec<String>>,
+}
+
+impl Server for StopAt<'_> {
+    fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+        let asked = format!("{m} {p}");
+        let stop = asked == self.at;
+        self.asked.borrow_mut().push(asked);
+        let said = self.log.ask(m, p, b);
+        if stop {
+            std::fs::write(self.dir.join(crate::stop::FILE), "{}").unwrap();
+        }
+        said
     }
-    let stop = || std::fs::write(d.join(crate::stop::FILE), "{}").unwrap();
-    let server = During {
-        log: &log,
-        then: std::cell::RefCell::new(Some(Box::new(stop))),
-    };
-    let why = latest(d, PROJECT, Some(&server), &last).unwrap_err();
-    assert!(why.to_string().contains("Everything is stopped"), "{why}");
-    assert_eq!(log.channels.borrow().len(), 1);
-    // Nor is the server read once everything is stopped.
-    let asked = log.events.borrow().len();
-    latest(d, PROJECT, Some(&log), &last).unwrap_err();
-    assert_eq!(log.events.borrow().len(), asked);
 }
 
 #[test]
-fn stop_pressed_during_the_last_adding_leaves_the_channels_unread() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    moved(d);
-    let log = Log::new();
-    let (c, _) = channels::add(d, PROJECT, "One", None, None, "Hana").unwrap();
-    channels::asked_as(d, PROJECT, &c.id, None).unwrap();
-    let stop = || std::fs::write(d.join(crate::stop::FILE), "{}").unwrap();
-    let server = During {
-        log: &log,
-        then: std::cell::RefCell::new(Some(Box::new(stop))),
-    };
-    let why = latest(d, PROJECT, Some(&server), &c.id).unwrap_err();
-    assert!(why.to_string().contains("Everything is stopped"), "{why}");
+fn stop_pressed_while_the_latest_channels_are_read_sends_nothing_more() {
+    for at in ["GET /members", "POST /channels", "GET /channels"] {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        moved(d);
+        let log = Log::new();
+        // Asked for before, with no answer: they are asked for again, or the list would show them
+        // twice.
+        let mut last = String::new();
+        for name in ["One", "Two"] {
+            let people = some(&["user_web"]);
+            let (c, _) = channels::add(d, PROJECT, name, None, people, "Hana").unwrap();
+            channels::asked_as(d, PROJECT, &c.id, None).unwrap();
+            last = c.id;
+        }
+        let asked = Default::default();
+        let log = &log;
+        let server = StopAt {
+            log,
+            dir: d,
+            at,
+            asked,
+        };
+        let done = latest(d, PROJECT, Some(&server), &last);
+        assert_eq!(server.asked.borrow().last().unwrap(), at);
+        // The last answer may have come whole. Before it, the host is told why.
+        if at != "GET /channels" {
+            let why = done.unwrap_err().to_string();
+            assert!(why.contains("Everything is stopped"), "{why}");
+        }
+        let asked = server.asked.borrow().len();
+        latest(d, PROJECT, Some(&server), &last).unwrap_err();
+        assert_eq!(server.asked.borrow().len(), asked, "{at}");
+    }
 }
