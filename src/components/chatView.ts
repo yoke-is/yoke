@@ -32,7 +32,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, isUrgent, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, isUrgent, isQuiet, asksUnmarked, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -1488,8 +1488,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     const words = paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey));
     // A question still waiting for its answer shows whole, as does a reading still to be agreed,
-    // and one that @-mentions the viewer or warns of something urgent: on screen, it counts as seen.
-    const whole = isUrgent(r.text) || (r.text.includes("@") && mentionsAny(r.text, ownHandles(p))) || (r.isFinal && needsAnswer(r.text) && settledBy === undefined) || (!!reading && !reading.closed);
+    // and one that needs the viewer (it @-mentions them, warns of something urgent, or is a post
+    // asking something its agent didn't mark): on screen, it counts as seen.
+    const whole = isUrgent(r.text) || (t.posted && !isQuiet(r.text) && !needsAnswer(r.text) && asksUnmarked(r.text)) || (r.text.includes("@") && mentionsAny(r.text, ownHandles(p))) || (r.isFinal && needsAnswer(r.text) && settledBy === undefined) || (!!reading && !reading.closed);
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },

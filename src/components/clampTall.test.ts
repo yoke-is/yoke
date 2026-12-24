@@ -80,7 +80,7 @@ it("shows the message a jump went to whole, until the next jump", async () => {
   expect(more(view, "b#0")).toBeUndefined();
 });
 
-it("shows whole what counts as seen once it is on screen: a mention of the viewer, or a warning", async () => {
+it("shows whole what counts as seen once it is on screen: a mention of the viewer, a warning, or an unmarked question", async () => {
   const { chat } = await import("../chat");
   const { chatView } = await import("./threadTestHelpers");
   const from = (id: string, at: number, text: string, author?: object) => ({ type: "sent", id, at, text, to: p.id, label: "Concierge", ...(author ? { author } : {}) }) as never;
@@ -91,7 +91,10 @@ it("shows whole what counts as seen once it is on screen: a mention of the viewe
     from("theirs", 3, "Background.\n\n@all-people thoughts?", priya),
     from("plain", 4, "Background.", priya),
     from("mine", 5, "@all-people thoughts?"),
+    post("asks", 6, "Background.\n\nWhich one do you want me to ship?"),
+    post("quotes", 7, "They wrote \"which one?\" and `ls ?`."),
+    post("quiet", 8, "<!-- yoke:quiet -->\nAll fine. Anything else? No."),
   ]);
   const view = chatView(p);
-  expect(["named#0", "urgent#0", "theirs", "plain", "mine"].filter((key) => more(view, key))).toEqual(["plain", "mine"]);
+  expect(["named#0", "urgent#0", "theirs", "plain", "mine", "asks#0", "quotes#0", "quiet#0"].filter((key) => more(view, key))).toEqual(["plain", "mine", "quotes#0", "quiet#0"]);
 });
