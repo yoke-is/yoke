@@ -1142,6 +1142,7 @@ describe("remote agents", () => {
     const off = () => app.state.status.set(id, { kind: "not_running", message: "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume" });
     const draw = async () => (await import("./agentsPanel")).agentsPanel(p as never);
     const startButton = (panel: HTMLElement) => panel.querySelector<HTMLButtonElement>(`${at}.concierge-start`);
+    beforeEach(async () => (await import("../stopSignal")).observeStop(false));
 
     it("says so in plain words and starts that Mac's Concierge once, however often it is pressed", async () => {
       off();
@@ -1162,6 +1163,19 @@ describe("remote agents", () => {
       await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledWith(id));
       await vi.waitFor(async () => expect(startButton(await draw())!.hasAttribute("aria-disabled")).toBe(false));
       expect(app.showNotice).not.toHaveBeenCalled();
+    });
+
+    it("offers no start while everything is stopped, and offers it again on Resume, before its status is read again", async () => {
+      const { observeStop } = await import("../stopSignal");
+      off();
+      const drawn = async (stopped: boolean) => {
+        observeStop(stopped);
+        const panel = await draw();
+        return [panel.querySelector(`${at}.restart-off p`)!.textContent, startButton(panel)?.textContent];
+      };
+      expect(await drawn(false)).toEqual([says, `Start ${who}`]);
+      expect(await drawn(true)).toEqual([says, undefined]);
+      expect(await drawn(false)).toEqual([says, `Start ${who}`]);
     });
 
     it("says why it couldn't start, and offers it again", async () => {

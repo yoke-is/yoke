@@ -3,6 +3,7 @@ import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
+import { connectionsRunning } from "../stopSignal";
 import { NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, conciergeOff, restartOf, type Restart } from "../kitchenRestartLogic";
 
 /** The failures whose Details the person opened. */
@@ -40,10 +41,10 @@ export function announceRestarts(root: ParentNode) {
 
 /** The agents panel's note while Yoke starts a project's agents again, or after it couldn't: plain
  *  words, a Try again, and kitchen's own error only under Details; or that they aren't running, with
- *  the button that starts them. `says` words it for agents that aren't the panel's own project's. */
+ *  the button that starts them unless everything is stopped. `says` words it for agents that aren't the panel's own project's. */
 export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : r.state === "off" ? NOT_RUNNING : RESTART_FAILED): HTMLElement {
   if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, says);
-  if (r.state === "off") return h("div", { class: "note restart-off" }, h("p", {}, says), startConcierge(p));
+  if (r.state === "off") return h("div", { class: "note restart-off" }, h("p", {}, says), connectionsRunning() ? startConcierge(p) : null);
   const failure = failureKey(p.id, r.details);
   const retry = withContext(
     button("Try again", () => void tryAgain(p), "btn restart-retry"),
