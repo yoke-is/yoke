@@ -11895,6 +11895,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_a_message_the_room_is_sent_begins_a_named_thread() {
+        let v = |x: serde_json::Value| serde_json::from_value::<Event>(x).unwrap();
+        let bot = |id: &str, role: &str| {
+            v(
+                serde_json::json!({"type": "bot", "id": id, "at": 1, "alias": "ap", "role": role,
+                "from": "AP", "text": "hi"}),
+            )
+        };
+        let mut notice = said("notice", "for an agent");
+        if let Event::Sent { author, .. } = &mut notice {
+            author.role = crate::chat::Role::Notice;
+        }
+        let events = [
+            said("sent", "hi"),
+            v(
+                serde_json::json!({"type": "steered", "id": "steered", "at": 1, "text": "hi",
+                "to": "P", "label": "fern", "cook": "fern", "entered": true}),
+            ),
+            bot("asked", "me"),
+            bot("bot-answered", "bot"),
+            bot("bot-noted", "note"),
+            v(serde_json::json!({"type": "cancelled", "id": "cancelled", "at": 1})),
+            notice,
+        ];
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        for e in &events {
+            let id = crate::channels::message_of(e).unwrap();
+            crate::channels::name_thread(&d.path().join("host"), "P", id, id, "Dan").unwrap();
+        }
+        let handed = names_handed(&mut h, &mut g, &events);
+        assert_eq!(handed, ["asked", "sent", "steered"]);
+    }
+
+    #[test]
     fn a_room_from_before_thread_names_shares_only_those_of_threads_begun_since() {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
