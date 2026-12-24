@@ -22,6 +22,7 @@ import { createPushRegistration } from "./pushLogic";
 import { followControl, inboxFor, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
+import "../theme.css";
 import "./mobile.css";
 
 /** A pairing step is under way: a second tap waits for it. */

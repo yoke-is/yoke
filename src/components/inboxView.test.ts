@@ -5,6 +5,7 @@ import { HOST, NEEDS_ANSWER_MARKER, eventKey, type ChatEvent } from "../thread";
 const app = vi.hoisted(() => ({
   state: { role: "host", status: new Map(), projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
   call: vi.fn(async () => "DROdio"),
+  refreshProject: vi.fn(async () => {}),
   render: vi.fn(),
   select: vi.fn(),
   setMode: vi.fn(),
@@ -50,6 +51,13 @@ const wholeLights = vi.hoisted(() => new Map<string, { color: string; why: strin
 vi.mock("../statusLights", () => ({ lightOf: (p: { id: string }) => wholeLights.get(p.id) ?? null, lightBesidesInbox: (p: { id: string }) => lights.get(p.id) ?? null }));
 vi.mock("../room", () => ({ roomMembers: () => [], heldRequests: () => room.held, answerHeld: room.answerHeld }));
 
+const support = vi.hoisted(() => ({ unread: [] as import("../supportDmLogic").SupportInboxItem[], markRead: vi.fn() }));
+vi.mock("../supportDm", async (original) => ({
+  ...await original<typeof import("../supportDm")>(),
+  unreadSupportMessages: () => support.unread,
+  markSupportRead: support.markRead,
+}));
+
 const events: ChatEvent[] = [
   { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" },
   { type: "reply", id: "s1", at: 20, file: "f", seq: 1, is_final: true, text: "Shipped." },
@@ -59,6 +67,8 @@ const events: ChatEvent[] = [
 beforeEach(async () => {
   // The filter is kept in the module across draws, so each test starts with none.
   (await import("./inboxView")).clearInboxFilter();
+  support.unread = [];
+  support.markRead.mockClear();
   room.held = [];
   room.answerHeld.mockReset();
   room.answerHeld.mockImplementation(async () => null);
@@ -117,6 +127,51 @@ it("a question opens its card, whose Discuss opens it in the chat", async () => 
   source.discuss();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   expect(showAnswerInChat).toHaveBeenCalledWith(expect.objectContaining({ key: "q1" }));
+});
+
+it("each kind of item that opens another project names that project over it, and Back to Inbox brings back the search", async () => {
+  const { inboxView, noteInboxSeen } = await import("./inboxView");
+  const { arrivalBar } = await import("./inboxArrival");
+  const { dmLists } = await import("../dm");
+  const q = { id: "q", name: "Atlas", chief: "AQ", kitchen: { host: "local" } };
+  app.state.projects.push(q);
+  chat.threads = new Map([["q", events]]);
+  chat.beadMarks.set("q", new Map([["t-1", { epic: false }]]));
+  needs.q = ["t-1"];
+  lights.set("q", { color: "red", why: "1 agent is blocked" });
+  dmLists.set("q", { conversations: [{ with: "user_sam", unread: 1, last: { text: "Hello", when: 50 } }] } as never);
+  app.setMode.mockImplementation((mode: { kind: string }) => { app.state.mode = mode; });
+  app.select.mockImplementation((id: string) => { app.state.selected = id; });
+  const named: Record<string, string | undefined> = {};
+  try {
+    for (const title of ["Needs you", "New in your threads", "Tasks that need you", "Direct messages", "Projects that need you"]) {
+      app.state.mode = { kind: "inbox" };
+      app.state.selected = "p";
+      // Opening a project's chat reads it, so each round starts with its reply unread.
+      localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { q: { k: "sent|s1", n: 1 } } }));
+      card.openInboxCard.mockReset();
+      const el = inboxView();
+      const search = el.querySelector<HTMLInputElement>(".inbox-search")!;
+      search.value = "Atlas";
+      search.dispatchEvent(new Event("input"));
+      inboxView().querySelector<HTMLButtonElement>(`section[aria-label='${title}'] .inbox-item`)!.click();
+      card.openInboxCard.mock.calls[0]?.[0].discuss();
+      noteInboxSeen();
+      expect(search.value).toBe("");
+      const bar = arrivalBar(q as never);
+      named[title] = bar?.querySelector("strong")?.textContent ?? undefined;
+      [...(bar?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Back to Inbox")?.click();
+      expect([title, app.state.mode.kind, app.state.selected, search.value]).toEqual([title, "inbox", "p", "Atlas"]);
+      search.value = "";
+      search.dispatchEvent(new Event("input"));
+    }
+  } finally {
+    dmLists.delete("q");
+    app.state.selected = "p";
+    app.setMode.mockReset();
+    app.select.mockReset();
+  }
+  expect(named).toEqual({ "Needs you": "Atlas", "New in your threads": "Atlas", "Tasks that need you": "Atlas", "Direct messages": "Atlas", "Projects that need you": "Atlas" });
 });
 
 it("a reply after the cursor shows under your threads, opens in its chat, and Mark all read clears it", async () => {
@@ -956,4 +1011,41 @@ it("a priority filter never hides a request waiting on your Approve; the project
   expect(requests()).toBe(0);
   [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
   room.held = [];
+});
+
+it("says how long a task labelled needs-you has been blocked, on its row", async () => {
+  const { noteBlockStarts } = await import("../blockedFor");
+  needs.ids = ["t-1"];
+  const row = async () => {
+    const section = (await import("./inboxView")).inboxView().querySelector("[aria-label='Tasks that need you']");
+    return section?.querySelector(".inbox-ago")?.textContent;
+  };
+  noteBlockStarts("p", { version: "v", blocked_since: { "t-1": Date.now() - 17.5 * 3_600_000 } });
+  expect(await row()).toBe("Blocked for 17 h");
+  noteBlockStarts("p", { version: "v", blocked_since: { "t-1": null } });
+  expect(await row()).toBe("Blocked, start time not known");
+  noteBlockStarts("p", null);
+  needs.ids = [];
+});
+
+it("represents unread Yoke team messages on the phone without copying the conversation", async () => {
+  const { inboxView, inboxBadge, phoneInboxEntries } = await import("./inboxView");
+  const { phoneInbox } = await import("../phoneInboxLogic");
+  chat.threads = new Map([["p", []]]);
+  support.unread = [{ conversation: 876543210987654, who: "PRIVATE_TEAM_SENDER", text: "PRIVATE_TEAM_MESSAGE", at: 100, unread: 43 }];
+  inboxView();
+  await vi.waitFor(() => expect(inboxBadge()).toBe(1));
+  const phone = phoneInbox(phoneInboxEntries);
+  const items = phone.items();
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({ id: "notice:support", section: "Yoke team messages", title: "Read on your Mac", body: "Open Yoke on your Mac to read and reply to these messages." });
+  expect(items[0].actions.map((a) => a.id)).toEqual(["open", "close", "keep"]);
+  const wire = JSON.stringify(items);
+  for (const privateValue of ["876543210987654", "PRIVATE_TEAM_SENDER", "PRIVATE_TEAM_MESSAGE", '"unread":']) expect(wire).not.toContain(privateValue);
+  support.unread[0] = { ...support.unread[0], text: "ANOTHER_PRIVATE_TEAM_MESSAGE", unread: 1 };
+  expect(phone.items()).toEqual(items);
+  await phone.act({ item: items[0].id, revision: items[0].revision, action: "open", view: "phone-support" });
+  expect(support.markRead).not.toHaveBeenCalled();
+  support.unread = [];
+  expect(phone.items()).toEqual([]);
 });

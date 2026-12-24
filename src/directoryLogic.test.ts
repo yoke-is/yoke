@@ -1,34 +1,49 @@
 import { describe, expect, it } from "vitest";
-import { CAN, directory, personKey, roleLabel } from "./directoryLogic";
+import { CAN, directory, personKey } from "./directoryLogic";
+import { roleName } from "./roleNames";
 
-const owner = (name: string) => ({ name, this_mac: false, user_id: name.toLowerCase() });
 
 const v = (user_id: string, name = "") => ({ user_id, name });
 
 describe("directory", () => {
   const projects = [
     {
-      id: "p", name: "Yoke", local: true, remote: false, mac: "this Mac",
+      id: "p", name: "Yoke", remote: false, mac: "this Mac",
       members: [
-        { name: "Ana", admitted: true, role: "owner" },
-        { name: "Ben", admitted: true },
-        { name: "Cy", admitted: false, role: "viewer" },
+        { id: "u-ana", name: "Ana", admitted: true, role: "owner" },
+        { id: "u-ben", name: "Ben", admitted: true },
+        { id: "u-cy", name: "Cy", admitted: false, role: "viewer" },
       ],
       agents: [
-        // Named from this Mac's account (no sign-in recorded): the host's while nobody is signed in.
+        // Named from this Mac's account (no sign-in recorded): the host's.
         { name: "AD", role: "sous", state: "idle", owner: { name: "DROdio", this_mac: true } },
-        { name: "fern", role: "eng", state: "busy", active: "t-1", on: "Tidy the map", model: "opus", owner: owner("Ana") },
+        { name: "fern", role: "eng", state: "busy", active: "t-1", on: "Tidy the map", model: "opus", owner: { name: "Ana", user_id: "u-ana", this_mac: false } },
         { name: "cl-1", role: "reviewer", state: "idle" },
-        { name: "wren", role: "eng", state: "idle", blocked: "permission prompt", owner: owner("Zed") },
+        { name: "wren", role: "eng", state: "idle", blocked: "permission prompt", owner: { name: "Zed", user_id: "u-zed", this_mac: false } },
       ],
     },
-    { id: "q", name: "Site", local: true, remote: false, mac: "this Mac", members: [{ name: "Ana", admitted: true, role: "viewer" }], agents: [{ name: "lark", role: "eng", state: "idle", paused: "limit", owner: owner("ana") }] },
+    { id: "q", name: "Site", remote: false, mac: "this Mac", members: [{ id: "u-ana", name: "Ana", admitted: true, role: "viewer" }], agents: [{ name: "lark", role: "eng", state: "idle", paused: "limit", owner: { name: "ana", user_id: "u-ana", this_mac: false } }] },
   ];
 
-  it("lists the viewer once after they sign in to another account on this Mac", () => {
-    const old = { name: "drodio", user_id: "u-old", this_mac: false };
-    const people = directory("DROdio", v("u-new", "DROdio"), [{ id: "p", name: "Yoke", members: [], agents: [{ name: "app", role: "eng", owner: old }], local: true, remote: false, mac: "this Mac" }] as never);
-    expect(people.map((p) => [p.you, p.agents.map((a) => a.name)])).toEqual([[true, ["app"]]]);
+  it("lists the host once, with every agent added under their sign-ins and this Mac's account; anyone else stays apart", () => {
+    const by = (name: string, owner: { name: string; user_id?: string; this_mac?: boolean; same_as?: string }) => ({ name, role: "eng", state: "idle", owner: { this_mac: false, ...owner } });
+    const project = { id: "p", name: "Yoke", remote: false, mac: "this Mac", members: [{ id: "u-ana", name: "Ana", admitted: true, role: "viewer" }], agents: [
+      by("now", { name: "drodio@example.com", user_id: "u-new" }),
+      by("before", { name: "drodio@example.com", user_id: "u-old", same_as: "u-new" }),
+      by("renamed", { name: "DROdio", user_id: "u-old", same_as: "u-new" }),
+      by("mac", { name: "drodio-mac", this_mac: true }),
+      by("same-name", { name: "DROdio", user_id: "u-x" }),
+      by("same-email", { name: "drodio@example.com", user_id: "u-y" }),
+      by("ana-1", { name: "Ana", user_id: "u-ana" }),
+    ] };
+    const viewer = { user_id: "u-new", name: "DROdio", email: "drodio@example.com" };
+    expect(directory("DROdio", viewer, [project]).map((p) => [p.key, p.roles.map((r) => r.role), p.agents.map((a) => a.name)])).toEqual([
+      ["you", ["host"], ["now", "before", "renamed", "mac"]],
+      ["id:u-ana", ["viewer"], ["ana-1"]],
+      // Neither has a role: being shown under someone, or not, never makes anyone a member.
+      ["id:u-x", [], ["same-name"]],
+      ["id:u-y", [], ["same-email"]],
+    ]);
   });
 
   it("lists the host first, then everyone else by name; someone waiting to join isn't listed", () => {
@@ -39,8 +54,8 @@ describe("directory", () => {
     const at = (n: string) => `https://img.clerk.com/${n}`;
     const [p, q] = projects;
     const people = directory("DROdio", null, [
-      { ...p, members: [{ name: "Ana", admitted: true, photo: null }, { name: "Ben", admitted: true }, { name: "Cy", admitted: false, photo: at("cy") }] },
-      { ...q, members: [{ name: "Ana", admitted: true, photo: at("ana") }] },
+      { ...p, members: [{ id: "u-ana", name: "Ana", admitted: true, photo: null }, { id: "u-ben", name: "Ben", admitted: true }, { id: "u-cy", name: "Cy", admitted: false, photo: at("cy") }] },
+      { ...q, members: [{ id: "u-ana", name: "Ana", admitted: true, photo: at("ana") }] },
     ]);
     expect(people.map((x) => [x.name, x.photo])).toEqual([["DROdio", null], ["Ana", at("ana")], ["Ben", null], ["Zed", null]]);
   });
@@ -64,7 +79,7 @@ describe("directory", () => {
 
   it("keeps agents under a renamed room member", () => {
     const project = {
-      id: "p", name: "Yoke", local: true, remote: false, mac: "this Mac",
+      id: "p", name: "Yoke", remote: false, mac: "this Mac",
       members: [{ id: "user_ana", name: "Ana Lee", admitted: true, photo: "https://img.clerk.com/ana" }],
       agents: [{ name: "fern", role: "eng", state: "idle", owner: { name: "Ana", user_id: "user_ana", this_mac: false } }],
     };
@@ -77,7 +92,7 @@ describe("directory", () => {
     const first = { id: "user_first", name: "Sam", admitted: true, photo: "https://img.clerk.com/first", role: "owner" };
     const second = { id: "user_second", name: "Sam", admitted: true, photo: "https://img.clerk.com/second", role: "viewer" };
     const project = {
-      id: "p", name: "Yoke", local: true, remote: false, mac: "this Mac",
+      id: "p", name: "Yoke", remote: false, mac: "this Mac",
       members: [first, second],
       agents: [
         { name: "fern", role: "eng", state: "idle", owner: { name: first.name, user_id: first.id, this_mac: false } },
@@ -96,24 +111,22 @@ describe("directory", () => {
     ]));
   });
 
-  it("the host's own agents are theirs by sign-in or this Mac's account; another Mac's list gives no role", () => {
+  it("the host's own agents are theirs by sign-in or this Mac's account, on every Mac; another Mac's list gives no role", () => {
     const mac = { name: "drodio-mac", this_mac: true };
-    const remote = { id: "r", name: "Pool House iMac", local: false, remote: true, mac: "imac", members: [], agents: [
+    const remote = { id: "r", name: "Pool House iMac", remote: true, mac: "imac", members: [], agents: [
       { name: "ap", role: "eng", state: "idle", owner: { name: "D", user_id: "u1", this_mac: false } },
       { name: "aq", role: "eng", state: "idle", owner: { ...mac } },
     ] };
-    const local = { id: "l", name: "Yoke", local: true, remote: false, mac: "this Mac", members: [], agents: [{ name: "x", role: "eng", state: "idle", owner: mac }] };
+    const local = { id: "l", name: "Yoke", remote: false, mac: "this Mac", members: [], agents: [{ name: "x", role: "eng", state: "idle", owner: mac }] };
     const [me, ...rest] = directory("DROdio", v("u1"), [local, remote]);
-    expect(me.agents.map((a) => a.name)).toEqual(["ap"]);
+    expect(me.agents.map((a) => a.name)).toEqual(["x", "ap", "aq"]);
     expect(me.roles.map((r) => r.projectName)).toEqual(["Yoke"]);
-    // Signed in, a Mac account's name doesn't say who it is; on another Mac it never was the host.
-    // The same account name on two Macs is two accounts.
-    expect(rest.map((p) => [p.name, p.mac, p.agents.map((a) => a.name)])).toEqual([["drodio-mac", "this Mac", ["x"]], ["drodio-mac", "imac", ["aq"]]]);
+    expect(rest).toEqual([]);
     expect(directory("DROdio", null, [local])[0].agents.map((a) => a.name)).toEqual(["x"]);
   });
 
   it("only an idle agent is Free; a stopped one says so; rows keep the runtime name to open by", () => {
-    const p = { id: "s", name: "S", local: true, remote: false, mac: "this Mac", members: [], agents: [
+    const p = { id: "s", name: "S", remote: false, mac: "this Mac", members: [], agents: [
       { name: "sous", shown: "AD", role: "sous", state: "idle" },
       { name: "a1", role: "eng", state: "stopped" },
       { name: "a2", role: "eng", state: "idle", blocked: "Claude stopped picking up tickets" },
@@ -127,39 +140,37 @@ describe("directory", () => {
   });
 
   it("an owner signed in as someone else isn't the host, even with the host's name", () => {
-    const p = { id: "s", name: "S", local: true, remote: false, mac: "this Mac", members: [], agents: [{ name: "x", role: "eng", state: "idle", owner: { name: "DROdio", user_id: "u2", this_mac: false } }] };
-    const people = directory("DROdio", v("u1"), [p]);
+    const p = { id: "s", name: "S", remote: false, mac: "this Mac", members: [], agents: [{ name: "x", role: "eng", state: "idle", owner: { name: "DROdio", user_id: "u2", this_mac: false } }] };
+    const people = directory("DROdio", v("u1", "DROdio"), [p]);
     expect(people[0].agents).toEqual([]);
     expect(people.map((p) => [p.name, p.you, p.agents.map((a) => a.name)])).toEqual([["DROdio", true, []], ["DROdio", false, ["x"]]]);
   });
 
   it("a guest with the host's name is someone else, with their roles and agents together", () => {
-    const p = { id: "s", name: "S", local: true, remote: false, mac: "this Mac", members: [{ name: "DROdio", admitted: true, role: "owner" }],
+    const p = { id: "s", name: "S", remote: false, mac: "this Mac", members: [{ id: "u2", name: "DROdio", admitted: true, role: "owner" }],
       agents: [{ name: "x", role: "eng", state: "idle", owner: { name: "DROdio", user_id: "u2", this_mac: false } }] };
-    const people = directory("DROdio", v("u1"), [p]);
+    const people = directory("DROdio", v("u1", "DROdio"), [p]);
     expect(people.map((q) => [q.you, q.roles.map((r) => r.role), q.agents.map((a) => a.name)])).toEqual([[true, ["host"], []], [false, ["owner"], ["x"]]]);
   });
 
-  it("a Mac account's name makes an agent the host's only while nobody is signed in, as the agents panel says", () => {
-    const p = { id: "s", name: "S", local: true, remote: false, mac: "this Mac", members: [], agents: [{ name: "x", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] };
+  it("this Mac's account makes an agent the host's, signed in or not, as the agents panel says", () => {
+    const p = { id: "s", name: "S", remote: false, mac: "this Mac", members: [], agents: [{ name: "x", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] };
     expect(directory("DROdio", null, [p])[0].agents.map((a) => a.name)).toEqual(["x"]);
-    expect(directory("DROdio", v("u1"), [p]).map((q) => [q.name, q.mac, q.agents.map((a) => a.name)])).toEqual([["DROdio", null, []], ["mac-user", "this Mac", ["x"]]]);
+    expect(directory("DROdio", v("u1"), [p]).map((q) => [q.name, q.mac, q.agents.map((a) => a.name)])).toEqual([["DROdio", null, ["x"]]]);
   });
 
-  it("signed in, a Mac account named like the host or a guest is its own entry, never merged with theirs", () => {
+  it("this Mac's account is the host even when it is named like a guest, never that guest", () => {
     const agent = (name: string) => ({ name, role: "eng", state: "idle", owner: { name: "Ana", this_mac: true } });
-    const host = { id: "s", name: "S", local: true, remote: false, mac: "this Mac", members: [{ name: "Ana", admitted: true, role: "owner" }], agents: [agent("x"), { ...agent("y"), owner: { name: "DROdio", this_mac: true } }] };
+    const host = { id: "s", name: "S", remote: false, mac: "this Mac", members: [{ name: "Ana", admitted: true, role: "owner" }], agents: [agent("x"), { ...agent("y"), owner: { name: "DROdio", this_mac: true } }] };
     expect(directory("DROdio", v("u1"), [host]).map((q) => [q.name, q.you, q.mac, q.roles.map((r) => r.role), q.agents.map((a) => a.name)])).toEqual([
-      ["DROdio", true, null, ["host"], []],
+      ["DROdio", true, null, ["host"], ["x", "y"]],
       ["Ana", false, null, ["owner"], []],
-      ["Ana", false, "this Mac", [], ["x"]],
-      ["DROdio", false, "this Mac", [], ["y"]],
     ]);
   });
 
-  it("a Mac's account is keyed by its Mac, not its project: two projects on one Mac share it, same-named projects on two Macs don't", () => {
-    const on = (id: string, name: string, mac: string) => ({ id, name, local: false, remote: false, mac, members: [], agents: [{ name: `${id}-a`, role: "eng", state: "idle", owner: { name: "drodio", this_mac: true } }] });
-    const people = directory("H", v("u1"), [on("a", "Yoke", "imac"), on("b", "Site", "iMac"), on("c", "Yoke", "mini")]);
+  it("an invited person sees a Mac's account keyed by its Mac, not its project: two projects on one Mac share it, same-named projects on two Macs don't", () => {
+    const on = (id: string, name: string, mac: string) => ({ id, name, remote: false, mac, members: [], agents: [{ name: `${id}-a`, role: "eng", state: "idle", owner: { name: "drodio", this_mac: true } }] });
+    const people = directory("H", v("u1"), [on("a", "Yoke", "imac"), on("b", "Site", "iMac"), on("c", "Yoke", "mini")], { member: "u1", hostId: "h", hostPhoto: null });
     expect(people.slice(1).map((p) => [p.mac, p.agents.map((a) => a.name)])).toEqual([["imac", ["a-a", "b-a"]], ["mini", ["c-a"]]]);
   });
 
@@ -169,20 +180,20 @@ describe("directory", () => {
 
   it("keys each person apart, even two who share a name, as a mention of them is keyed", () => {
     const people = directory("Me", v("u1"), [{
-      id: "p", name: "Yoke", local: true, remote: false, mac: "this Mac",
+      id: "p", name: "Yoke", remote: false, mac: "this Mac",
       members: [{ id: "a", name: "Ana Lee", admitted: true }, { id: "b", name: "Ana Lee", admitted: true }],
       agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }],
-    }]);
-    expect(people.map((p) => p.key)).toEqual(["you", "id:a", "id:b", `name:${JSON.stringify(["mac-user", "this mac"])}`]);
+    }], { member: "a", hostId: "h", hostPhoto: null });
+    expect(people.map((p) => p.key)).toEqual(["id:h", "you", "id:b", `name:${JSON.stringify(["mac-user", "this mac"])}`]);
     expect(personKey({ id: "a", name: "Ana Lee" })).toBe("id:a");
     expect(personKey({ you: true, id: "a", name: "Me" })).toBe("you");
   });
 });
 
-it("names every role Owner, Collaborator or Viewer; the person who runs the project is its Owner", () => {
-  expect(["host", "owner", "collaborator", "viewer"].map((r) => `${roleLabel(r)} in Yoke: ${CAN[r]}`)).toEqual([
-    "Owner in Yoke: runs the project from this Mac and approves what ships",
-    "Owner in Yoke: invites people, sets the project's jobs and edits the Library",
+it("names the person who runs the project its Owner, and the stored role 'owner' an Admin", () => {
+  expect(["host", "owner", "collaborator", "viewer"].map((r) => `${roleName(r)} in Yoke: ${CAN[r]}`)).toEqual([
+    "Owner in Yoke: manages the project and approves what ships",
+    "Admin in Yoke: invites people, sets the project's jobs and edits the Library",
     "Collaborator in Yoke: messages the agents and adds to the Library",
     "Viewer in Yoke: can look, not act",
   ]);
@@ -190,7 +201,7 @@ it("names every role Owner, Collaborator or Viewer; the person who runs the proj
 
 describe("directory for an invited person", () => {
   const joinedProject = (agents: object[]) => [{
-    id: "r", name: "Shared", local: false, remote: false, mac: "the host's Mac",
+    id: "r", name: "Shared", remote: false, mac: "the owner's Mac",
     members: [
       { id: "sam", name: "Sam", admitted: true, role: "owner" },
       { id: "kim", name: "Kim", admitted: true, role: "collaborator" },
@@ -212,13 +223,13 @@ describe("directory for an invited person", () => {
     expect(shown(people)).toEqual([
       ["DROdio", false, "id:host-1", "AD,app,old"],
       // A Mac account's agents stay that account's, on the host's Mac.
-      ["Bo", false, personKey({ name: "Bo", mac: "the host's Mac" }), "reviewer"],
+      ["Bo", false, personKey({ name: "Bo", mac: "the owner's Mac" }), "reviewer"],
       ["Kim", false, "id:kim", "moss"],
       ["Sam", true, "you", ""],
     ]);
     expect(people[0].photo).toBe("https://img.clerk.com/host");
-    expect(people[0].roles).toEqual([{ project: "r", projectName: "Shared", role: "host", can: "runs the project from their Mac and approves what ships" }]);
-    expect(people[1].mac).toBe("the host's Mac");
+    expect(people[0].roles).toEqual([{ project: "r", projectName: "Shared", role: "host", can: "manages the project and approves what ships" }]);
+    expect(people[1].mac).toBe("the owner's Mac");
   });
 
   it("before the relay names the host, finds the host's agents by name and lists the host once", () => {
@@ -238,5 +249,5 @@ describe("directory for an invited person", () => {
 });
 
 it("names a Team lead as every other place does", () => {
-  expect(roleLabel("lead")).toBe("Team lead");
+  expect(roleName("lead")).toBe("Team lead");
 });

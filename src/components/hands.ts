@@ -10,6 +10,7 @@ import { priorityIcon } from "./chiclet";
 import { byPriority, type Priority } from "../inboxPriority";
 import { markdown } from "./markdownView";
 import { tellAboutTask } from "../attention";
+import { leaveInboxFor } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { KEEP_SHOWN, ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
 import { roleIn } from "../role";
@@ -95,6 +96,7 @@ export async function setDone(item: HandsItem): Promise<boolean> {
 
 /** Leaves the Inbox for a project, as opening anything from it does. */
 function goTo(project: string) {
+  leaveInboxFor(project);
   setMode({ kind: "view" });
   select(project);
 }

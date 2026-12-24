@@ -281,6 +281,19 @@ describe("an invited person's message the lead has picked up", () => {
   });
 });
 
+describe("an invited person's chat before the channel list comes", () => {
+  it("says the list hasn't arrived where the channels go", async () => {
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    (app.state as Record<string, unknown>).joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [], channels: null };
+    try {
+      expect(chatView(p as never).querySelector(".thread-box > .channels")?.textContent).toContain("The channel list hasn't arrived yet");
+    } finally {
+      delete (app.state as Record<string, unknown>).joined;
+    }
+  });
+});
+
 describe("a host's message to a lead that is mid-turn", () => {
   afterEach(() => {
     app.state.status = new Map();
@@ -503,7 +516,7 @@ describe("the user's own message bubble", () => {
     const named = chatView(p as never).querySelector(".msg.me .bubble")!;
     expect([named.querySelector(":is(.mention, .agent-pill)")?.textContent, named.querySelector("em")]).toEqual(["@my_agent_name", null]);
     // The copy button still copies the text as typed.
-    expect(bubble.querySelector(":scope > .copy")).not.toBeNull();
+    expect(bubble.closest(".msg")!.querySelector(":scope > .who .copy")).not.toBeNull();
   });
 });
 

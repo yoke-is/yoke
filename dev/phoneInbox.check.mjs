@@ -23,6 +23,8 @@ function core() {
       id: `item${i}`, project: 'Garden plan', section, title: `${section} item`, body: 'The complete item, not just its first line.', actions: i === 0 ? [{ id: 'comment', label: 'Comment', text: true }] : [],
     })),
   ];
+  items.push({ id: 'notice:support', project: 'Yoke team', section: 'Yoke team messages', title: 'Read on your Mac',
+    body: 'Open Yoke on your Mac to read and reply to these messages.', actions: [] });
   const visible = new Set(items.map((i) => i.id));
   const entry = (item) => ({ ...item,
     refresh: item.id === 'request' ? undefined : () => entry(item),
@@ -135,7 +137,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       console.log(name, await page.evaluate(() => ({ producerError: window.core.producerError, headings: [...document.querySelectorAll('h2')].map((h) => h.textContent), calls: window.core.calls.map(([command]) => command) })));
       throw error;
     }
-    assert.equal(await page.locator('.inbox-row').count(), 8, 'all Inbox sections arrived');
+    assert.equal(await page.locator('.inbox-row').count(), 9, 'all Inbox rows arrived, including the read-on-Mac notice');
     const shot = async (label) => out && page.screenshot({ path: `${out}/${name}-${label}.png` });
     const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390 && document.querySelector('.phone-page').scrollWidth <= 390));
     await fits();
@@ -273,9 +275,26 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.evaluate(() => window.core.renameItem('item0', 'replacement'));
     await page.getByRole('button', { name: 'Mentions item Garden plan' }).tap();
     await page.locator('.inbox-detail[data-inbox-item="replacement"]').waitFor();
+    await page.getByRole('button', { name: 'Back to Inbox', exact: true }).tap();
+    await page.getByRole('button', { name: 'Read on your Mac Yoke team', exact: true }).tap();
+    await page.getByRole('heading', { name: 'Read on your Mac', exact: true }).waitFor();
+    assert.equal(await page.locator('.inbox-body').textContent(), 'Open Yoke on your Mac to read and reply to these messages.');
+    assert.equal(await page.locator('.inbox-actions button').count(), 0);
+    await shot('team-notice');
+    await page.getByRole('button', { name: 'Back to Inbox', exact: true }).tap();
+    await page.getByRole('button', { name: 'Mentions item Garden plan' }).tap();
+    await page.locator('.inbox-detail[data-inbox-item="replacement"]').waitFor();
     await page.evaluate(() => { window.core.mirror.inbox_owner = 'another-owner'; window.core.pulse(); });
     await page.getByRole('heading', { name: 'Signed in as someone else', exact: true }).waitFor();
     assert.equal(await page.locator('.inbox-body').count(), 0, 'another account sees no cached item');
+    await page.evaluate(async () => {
+      window.core.mirror.inbox_owner = 'owner';
+      await window.core.pulse();
+      window.core.link({ kind: 'unpaired' });
+    });
+    await page.getByRole('button', { name: 'Scan the code', exact: true }).waitFor();
+    assert.equal(await page.locator('h1').innerText(), 'Inbox');
+    await shot('unpaired-inbox');
     assert.deepEqual(errors, []);
     console.log(`${name}: Inbox membership, opening, lazy task read, drafts, receipt states, double press, account isolation and moving scroll passed`);
   } finally { await browser.close(); }
