@@ -1,9 +1,11 @@
-// What a person typed in Settings and hasn't saved or sent, by box. Kept on this Mac, so it is there
-// when Settings is opened again, after a restart too. A browser, which others may use, holds it only
+// What a person typed in Settings, or in one of a project's forms, and hasn't saved or sent, by box.
+// Kept on this Mac, so it is there when the form is opened again, after a restart too. A browser, which others may use, holds it only
 // until its tab closes. Never given a password or a key: those boxes start empty.
 import { browserGuest } from "./platform";
 
 const KEY = "yoke.settings-drafts";
+/** Longer words are here only until Yoke quits: the window's storage is small, and other settings share it. */
+export const KEPT_CHARS = 200_000;
 let drafts: Record<string, string> | null = null;
 
 function all(): Record<string, string> {
@@ -23,9 +25,18 @@ export function keepSettingsDraft(name: string, words: string | null) {
   if (words === null) delete all()[name];
   else all()[name] = words;
   if (!browserGuest) try {
-    if (Object.keys(all()).length) localStorage.setItem(KEY, JSON.stringify(all()));
+    const kept = Object.entries(all()).filter(([, w]) => w.length <= KEPT_CHARS);
+    if (kept.length) localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(kept)));
     else localStorage.removeItem(KEY);
   } catch { /* kept until Yoke quits */ }
+}
+
+/** The name of the box `what` in `project`'s own forms. */
+export const projectBox = (what: string, project: string) => `${what}:${project}`;
+
+/** A project removed from Yoke, or left, takes its unsent words with it. */
+export function forgetProjectDrafts(project: string) {
+  for (const name of Object.keys(all())) if (name.endsWith(projectBox("", project))) keepSettingsDraft(name, null);
 }
 
 type Box = HTMLInputElement | HTMLTextAreaElement;
@@ -93,14 +104,19 @@ export function keptBox(name: string, box: Box, saved: () => string | undefined,
   };
 }
 
-/** Keeps what is typed in a box of a form that adds or sends something, until `sent`. */
-export function keptEntry(name: string, box: Box): { sent: () => void } {
+export type Entry = Record<"keep" | "unkeep" | "sent", () => void>;
+
+/** Keeps what is typed in a box of a form that adds or sends something, until `sent`. `unkeep` leaves
+ *  the words in the box alone, for a form that was cancelled, and `keep` keeps them again. */
+export function keptEntry(name: string, box: Box): Entry {
   box.value = settingsDraft(name) ?? "";
   const keep = () => keepSettingsDraft(name, box.value || null);
   box.addEventListener("input", keep);
   return {
+    keep,
+    unkeep: () => keepSettingsDraft(name, null),
     sent: () => {
-      // Another Settings opened since may hold newer words.
+      // The same form opened since may hold newer words.
       if (settingsDraft(name) === box.value) keepSettingsDraft(name, null);
       box.value = "";
     },

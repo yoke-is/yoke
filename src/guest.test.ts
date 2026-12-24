@@ -285,6 +285,23 @@ describe("the sidebar's Leave", () => {
     expect(document.querySelector("dialog")).toBeNull();
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", {}));
   });
+  it("takes the project's unsent words with it once left, and not when leaving fails", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    const { keepSettingsDraft, settingsDraft } = await import("./settingsDrafts");
+    keepSettingsDraft("library-paste:r", "Notes");
+    keepSettingsDraft("library-paste:other", "Theirs");
+    app.state.joined = view({ removed: true });
+    app.call.mockRejectedValue({ kind: "failed", message: "No answer." });
+    guestLeaveButton(rocket as never)!.click();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", {}));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(settingsDraft("library-paste:r")).toBe("Notes");
+    app.call.mockResolvedValue(null);
+    guestLeaveButton(rocket as never)!.click();
+    await vi.waitFor(() => expect(settingsDraft("library-paste:r")).toBeUndefined());
+    expect(settingsDraft("library-paste:other")).toBe("Theirs");
+    keepSettingsDraft("library-paste:other", null);
+  });
   it("isn't there for a project the guest didn't join", async () => {
     const { guestLeaveButton } = await import("./guest");
     app.state.joined = view({ admitted: true });
@@ -915,7 +932,12 @@ describe("a room forgotten in another browser tab", () => {
 
       await watchJoinLinks();
       expect(forgotten).toBeDefined();
+      const { keepSettingsDraft, settingsDraft } = await import("./settingsDrafts");
+      keepSettingsDraft("library-paste:r", "Notes");
+      keepSettingsDraft("library-paste:next", "Theirs");
       forgotten({ payload: { room: "r" } });
+      expect([settingsDraft("library-paste:r"), settingsDraft("library-paste:next")]).toEqual([undefined, "Theirs"]);
+      keepSettingsDraft("library-paste:next", null);
 
       expect(app.state.projects).toEqual([keptProject]);
       expect(app.state.role).toBe(roleAfter);

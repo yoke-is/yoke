@@ -11,6 +11,7 @@ import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
 import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
 import { pullRequestSection, reloadPullCount, type OpenPull } from "./deployPulls";
+import { keptEntry, projectBox } from "../settingsDrafts";
 import { reloadShipping, shippingSection } from "./shippingStats";
 
 export interface DeployDiscovery {
@@ -110,7 +111,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
     ask.pulls.length ? null : h("p", {}, "No open pull requests."),
   ];
 }
-type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: boolean; saveError?: string;
+type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; saving?: boolean; saveError?: string;
   /** The saved note open for editing, as typed so far. */ editing?: string; changing?: boolean; changeError?: string;
   /** The last edit or clear: the note before it, which Undo puts back, and the note it left (null when cleared). */ undo?: { was: string; left: string | null } };
 /** How often, and for how long, the tab looks for the note the Concierge was asked to write. */
@@ -144,8 +145,9 @@ function watchNote(p: Project, state: Loaded) {
 /** The person writes the note themselves: how it ships, or a link to where that is written down. */
 function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement {
   const box = h("textarea", { class: "deploy-note-text", rows: "4", "aria-label": "How this project ships", placeholder: "For example: this ships through the release workflow in GitHub Actions, with its link" }) as HTMLTextAreaElement;
-  box.value = state.draft ?? "";
-  box.addEventListener("input", () => (state.draft = box.value));
+  const kept = keptEntry(projectBox("deploy-note", p.id), box);
+  // The form goes once the note is saved, and words typed meanwhile would go with it.
+  box.readOnly = !!state.saving;
   const save = button(state.saving ? "Saving…" : "Save note", () => {
     const text = box.value.trim();
     if (!text) return box.focus();
@@ -153,12 +155,12 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
     state.saveError = undefined;
     render();
     call("deploy_note_save", { id: p.id, text }).then(
-      () => { state.draft = undefined; refresh(); },
+      () => { kept.sent(); refresh(); },
       (e) => { state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
     ).finally(() => { state.saving = false; render(); });
   }, "deploy-note-save");
   save.disabled = !!state.saving;
-  return h("details", { class: "deploy-note-write", ...(state.draft ? { open: "" } : {}) },
+  return h("details", { class: "deploy-note-write", ...(box.value ? { open: "" } : {}) },
     h("summary", {}, "Or write it yourself"),
     h("p", {}, "Saved as .yoke/deploy.md in the project. Nothing is deployed."),
     box, save,
