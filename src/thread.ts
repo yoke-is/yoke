@@ -908,10 +908,16 @@ export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
   return said && !movedPast(turns(events), id);
 }
 
-/** Whether Yoke couldn't confirm that `t` reached its agent, and nothing has shown since that it did:
- *  no word on it, and no sending it again. */
+/** Whether Yoke couldn't confirm that `t`, still open, reached its agent, and nothing has shown since
+ *  that it did: no word on it (a handoff's receipt is one too), and no sending it again. */
 export function deliveryUnconfirmed(events: ChatEvent[], t: Turn): boolean {
-  return t.unconfirmed !== undefined && !t.askedAgain && !t.replies.some((r) => !r.note) && !events.some((e) => e.type === "agent_chat" && e.reply_to === t.id && (!!e.file || e.id.startsWith("picked-up-")));
+  return t.unconfirmed !== undefined && !t.answered && !t.cancelled && !t.askedAgain && !t.replies.length
+    && !events.some((e) => e.type === "agent_chat" && e.reply_to === t.id && (!!e.file || e.id.startsWith("picked-up-")));
+}
+
+/** What a hover over `t`'s waiting line says while it may not have reached `name`; else null. */
+export function deliveryDetail(events: ChatEvent[], t: Turn, name: string): string | null {
+  return deliveryUnconfirmed(events, t) ? `Yoke couldn't confirm that ${name} got this message. It may have arrived: check before sending it again.` : null;
 }
 
 /** Whether its agent may or may not have message `id`: Yoke couldn't confirm that it arrived, or the

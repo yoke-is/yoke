@@ -897,7 +897,7 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
         Event::Reply { text, .. } | Event::Posted { text, .. } => feedback_markers(text),
         _ => (false, false, ""),
     };
-    if quiet {
+    if quiet || matches!(e, Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(file)) {
         return None;
     }
     let host_request = |id: &str| {
@@ -2477,6 +2477,21 @@ mod hands_feedback_tests {
             by_concierge: false,
         };
         assert!(feedback("p", &[], &urgent).is_some());
+    }
+
+    #[test]
+    fn a_note_that_a_message_may_not_have_arrived_stays_in_yoke_urgent_or_not() {
+        let note = crate::chat::unconfirmed_note("AD");
+        for text in [format!("<!-- yoke:urgent -->\n{note}"), note] {
+            let post = Event::Posted {
+                id: "n1".into(),
+                at: 1,
+                file: crate::chat::unconfirmed_file("m1"),
+                text,
+                by_concierge: false,
+            };
+            assert!(feedback("p", &[], &post).is_none());
+        }
     }
 }
 

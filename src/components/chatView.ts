@@ -21,7 +21,7 @@ import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
-import { inCardOnly } from "../cardChatLogic";
+import { inCardOnly as saidInCard } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
@@ -32,7 +32,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, deliveryUnconfirmed, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, deliveryDetail, deliveryUnconfirmed, unconfirmedSend, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -284,6 +284,12 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
   // One whose roster isn't read here (or a Plow chat's) has no live view or state to show.
   return h("span", { class: "chip agent-pill", title: found.name }, ...pillWords(kindOf(found.kind), said));
 }
+
+/** Whether what was said inside an Inbox card stays there: all but the viewer's own message that may
+ *  not have arrived and has no answer past the wait, which only the chat offers to ask again. A card
+ *  writes to its own project's lead, so `t.to` is the thread it is in. */
+const inCardOnly = (t: Turn) => saidInCard(t)
+  && !(isMine(t, viewerIn(t.to)) && Date.now() - t.at >= SLOW_MS && deliveryUnconfirmed(chat.threads.get(t.to) ?? [], t));
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
  *  need to act on once the Ask window is closed (an answer waiting on them, or no answer past the
@@ -834,10 +840,12 @@ export function threadSecretLink(p: Project, root: string): HTMLButtonElement | 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */
 export const keepTurns = { on: true };
 
-/** Whether what `t` quotes is in the thread it is drawn in, so the quote says nothing new. One of a
- *  single image still says which. */
+/** Whether what `t` quotes is in the thread it is drawn in, so the quote says nothing new, or is
+ *  Yoke's note that a message may not have arrived, which is no message. One of a single image still
+ *  says which. */
 function quotesItsThread(p: Project, t: Turn): boolean {
   const ref = decodeReply(t.context);
+  if (ref?.text.startsWith("Yoke couldn't confirm that ") && (chat.threads.get(p.id) ?? []).some((e) => e.id === ref.id && unconfirmedSend(e) !== undefined)) return true;
   return !!ref && ref.image === undefined && drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id);
 }
 
@@ -1484,18 +1492,12 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = turnNodes(p, t, known, after, group);
-  const why = undelivered(p, t);
+  const why = deliveryDetail(chat.threads.get(p.id) ?? [], t, answererOf(p, t));
   for (const el of f.children) if (el.classList.contains("working")) {
     el.setAttribute("data-for", t.id);
     if (why && !el.hasAttribute("title")) el.setAttribute("title", why);
   }
   return f;
-}
-
-/** What a hover over the lines under `t` says while it may not have reached its agent. */
-function undelivered(p: Project, t: Turn): string | null {
-  if (t.answered || t.cancelled || !deliveryUnconfirmed(chat.threads.get(p.id) ?? [], t)) return null;
-  return `Yoke couldn't confirm that ${answererOf(p, t)} got this message. It may have arrived: check before sending it again.`;
 }
 
 function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {

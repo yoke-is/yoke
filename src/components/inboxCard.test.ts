@@ -17,7 +17,7 @@ const chat = vi.hoisted(() => ({
   tellConcierge: vi.fn(async (..._a: unknown[]) => true),
   sendToLead: vi.fn(async (..._a: unknown[]) => true),
   threadTurns: vi.fn((_id: string): unknown[] => []),
-  chat: { sendError: new Map<string, string>() },
+  chat: { sendError: new Map<string, string>(), threads: new Map<string, unknown[]>() },
 }));
 vi.mock("../chat", () => chat);
 const channels = vi.hoisted(() => ({
@@ -594,4 +594,19 @@ it("reads no more than five pull requests for one card, and then offers no Appro
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("More than 5, too many to check here"));
   expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
   expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
+});
+
+it("says as a detail of the card's wait that a message may not have reached the lead", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const item = { project: "p", projectName: "Yoke", key: "q8", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." };
+  const sent = { id: "c8", at: 2, text: "Why now?", to: "p", label: "AD", answered: false, author: { role: "host", name: "Dana" }, context: encodeCardChat({ card: "ask:p:q8", about: "x" }), replies: [] };
+  chat.threadTurns.mockReturnValue([sent]);
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  const wait = () => inboxCardOverlay()!.querySelector<HTMLElement>('.card-chat-lines [role="status"]')!;
+  expect([wait().textContent, wait().title]).toEqual(["Waiting for AD…", ""]);
+  chat.threadTurns.mockReturnValue([{ ...sent, unconfirmed: "n8" }]);
+  expect(wait().title).toMatch(/^Yoke couldn't confirm that AD got this message\./);
+  closeInboxCard();
 });

@@ -11,7 +11,7 @@ import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../ch
 import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
 import { GENERAL } from "../channelsLogic";
 import { isGuestIn } from "../role";
-import { chiefLabel } from "../thread";
+import { chiefLabel, deliveryDetail } from "../thread";
 import { button, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
@@ -335,8 +335,10 @@ function drawTalk(source: CardSource) {
   const unmoved = unmovedLines(turns, key).length > 0;
   const waiting = cardTurns(turns, key).some((t) => !t.answered && !t.cancelled);
   const lead = p ? chiefLabel(p) : "the project lead";
+  const events = (p && chat.threads.get(p.id)) ?? [];
+  const unsure = cardTurns(turns, key).map((t) => deliveryDetail(events, t, lead)).find((x) => x) ?? null;
   const inFlight = moving.has(key);
-  const sig = JSON.stringify([lines, moved, unmoved, waiting, talk.sending, talk.problem, lead, inFlight]);
+  const sig = JSON.stringify([lines, moved, unmoved, waiting, unsure, talk.sending, talk.problem, lead, inFlight]);
   const button_ = talk.el.querySelector<HTMLButtonElement>(".card-chat-box button")!;
   button_.disabled = talk.sending;
   if (sig === talk.drawn) return;
@@ -345,7 +347,7 @@ function drawTalk(source: CardSource) {
   list.replaceChildren(
     ...(lines.length ? [] : [h("p", { class: "muted" }, `These go to ${lead}. They stay in this card, not the main chat, until you take them there.`)]),
     ...lines.map((l) => h("div", { class: l.reply ? "card-chat-line reply" : "card-chat-line", "data-msg": l.key }, h("b", {}, l.who), h("p", {}, l.text))),
-    ...(waiting ? [h("p", { class: "muted", role: "status" }, `Waiting for ${lead}…`)] : []),
+    ...(waiting ? [h("p", { class: "muted", role: "status", ...(unsure ? { title: unsure } : {}) }, `Waiting for ${lead}…`)] : []),
   );
   list.scrollTop = list.scrollHeight;
   const foot = talk.el.querySelector(".card-chat-foot")!;
