@@ -23,7 +23,7 @@ const ASKS: Ask[] = [
     id: "demo-ask",
     project: "demo-bakery",
     agent: "Maple",
-    question: "Should the order form take same-day orders? I recommend no: the kitchen needs a day's notice.",
+    question: "Should the order form take same-day orders? I recommend no: the bakers need a day's notice.",
   },
 ];
 

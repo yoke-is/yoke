@@ -57,6 +57,8 @@ function openDemo() {
     demo = null;
     state.tab = "projects";
     render();
+    // What coming back to the app does, which the demo held off.
+    invoke("link_wake").catch(() => {});
   });
   document.getElementById("app")!.replaceChildren(demo);
 }

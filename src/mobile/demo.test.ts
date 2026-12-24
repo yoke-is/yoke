@@ -92,6 +92,9 @@ describe("the demo", () => {
       await settle();
       expect(core.invoke.mock.calls).toEqual([]);
       expect(net).not.toHaveBeenCalled();
+      // Leaving does the wake that was held off: it also retries what an offline unpair left undone.
+      tap("Leave demo");
+      expect(core.invoke.mock.calls).toEqual([["link_wake"]]);
     } finally {
       vi.unstubAllGlobals();
     }
