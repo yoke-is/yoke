@@ -219,12 +219,12 @@ impl Definitions {
             .map(Level::name)
             .collect::<Vec<_>>()
             .join(", ");
-        text.push_str(&format!("- Merge approval policy from Settings: Ask before merging at: {}.\n  Ask the owner before merging: {asking}.\n  Below this threshold, merge without asking after checks and reviews pass.\n  For tasks at or above this threshold, add needs-you and post a comment starting\n  \"Unblock: approve merging\" with the change and consequences, then wait for\n  the owner's approval before queueing or merging. The Board's Approve button\n  records \"Approved. Go ahead.\". Remove needs-you after approval.\n", self.ask_before_merging_at.name()));
-        text.push_str(&format!("- Autonomy from Settings: {}. Read-only research is allowed at every level. For non-merge actions, ask the owner at {} risk or higher; research and decide lower-risk details without asking. Read the project context and try reversible solutions before asking a person.\n", self.autonomy_label(), self.action_threshold().name()));
+        text.push_str(&format!("- Merge approval policy from Settings: Ask before merging at: {}.\n  Ask the owner before merging: {asking}.\n  Below this threshold, merge without asking after checks and reviews pass.\n  At or above it, add needs-you and post a comment starting\n  \"Unblock: approve merging\" with the change and consequences, then wait for\n  the owner's approval before queueing or merging. The Board's Approve button\n  records \"Approved. Go ahead.\". Remove needs-you after approval.\n", self.ask_before_merging_at.name()));
+        text.push_str(&format!("- Autonomy from Settings: {}. Read-only research is allowed at every level. For non-merge actions, ask the owner at {} risk or higher; decide lower-risk details without asking. Read the project context and try reversible solutions before asking a person.\n", self.autonomy_label(), self.action_threshold().name()));
         if self.deploys_automatically() {
             text.push_str("  Deploy reversible work automatically after checks pass, within the action risk threshold.\n");
         } else {
-            text.push_str("  Automatic deploys are off: ask the owner before every deployment, even if its risk is below the action threshold.\n");
+            text.push_str("  Automatic deploys are off: ask the owner before every deployment, whatever its risk.\n");
         }
         text.push_str("  Always ask before unrecoverable loss or irreversible commitments, regardless of overrides. This setting does not authorize reading secrets, acting as another person, or ignoring an explicit instruction. Only the owner can change this policy.\n");
         text
