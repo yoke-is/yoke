@@ -10,11 +10,12 @@ export function endStreamsByServer(project: string, reachedEnd: boolean): void {
   ended.set(project, { project, reached_end: reachedEnd });
 }
 const randomHex = () => crypto.randomUUID().replaceAll("-", "");
+let elsewhere = false;
+/** From now on each stream is on a server this Yoke doesn't use, so a stop only forgets it. */
+export function putStreamsElsewhere(): void { elsewhere = true; }
 /** With `hang`, the relay never confirms a stop, as when it can't be reached; with `lost`, the answer
- *  to each stream's first change of who can watch never arrives; with `elsewhere`, each is on a
- *  server this Yoke doesn't use, so a stop only forgets it. */
+ *  to each stream's first change of who can watch never arrives. */
 export function streamMock(command: string, raw: unknown, hang = false, lost = false): StreamView | StreamView[] | StreamEnded | null {
-  const elsewhere = new URLSearchParams(location.search).has("streamelsewhere");
   const args = raw as { id: string; stream?: string; visibility?: unknown; hide?: unknown };
   if (!args.id) throw new Error("mock: no project");
   const list = streams.get(args.id) ?? [];
