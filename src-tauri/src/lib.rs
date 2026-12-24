@@ -5412,6 +5412,7 @@ async fn set_sparkle_key(key: String) -> R<()> {
 #[tauri::command]
 async fn library_list(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
 ) -> R<Vec<library::Shown>> {
@@ -5428,10 +5429,29 @@ async fn library_list(
         })
         .await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
-        Ok(shown(project_library(b, &id)?.list()?, true))
+        Ok(shown_here(&t, &id, project_library(b, &id)?.list()?))
     })
     .await
+}
+
+/// This Mac's items for the window, each with whether a sent message carries it.
+fn shown_here(t: &Threads, id: &str, items: Vec<library::Item>) -> Vec<library::Shown> {
+    let copies = items.iter().any(|i| i.copied_from.is_some());
+    let mut out = shown(items, true);
+    if copies {
+        match t.load(id) {
+            Ok(events) => library::mark_attached(&mut out, &events),
+            Err(e) => eprintln!("yoke: couldn't read which Library items messages carry: {e}"),
+        }
+    }
+    out
+}
+
+/// One item as [`shown_here`] gives it.
+fn one_shown_here(t: &Threads, id: &str, item: library::Item) -> library::Shown {
+    shown_here(t, id, vec![item]).remove(0)
 }
 
 /// Items for the window; see [`library::Item::shown`].
@@ -5551,9 +5571,8 @@ async fn library_add_attachment(
         }
         let library = project_library(b, &id)?;
         let by = b.host_author().name;
-        Ok(library
-            .add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?
-            .shown(true))
+        let item = library.add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?;
+        Ok(one_shown_here(&t, &id, item))
     })
     .await
 }
@@ -5632,6 +5651,7 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
 #[tauri::command]
 async fn library_edit(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
     item: String,
@@ -5649,11 +5669,11 @@ async fn library_edit(
         };
         return library_change_in_room(&b, &g, id, ask, payload).await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        Ok(project_library(b, &id)?
-            .edit(&item, change, &host, chat::now_ms())?
-            .shown(true))
+        let item = project_library(b, &id)?.edit(&item, change, &host, chat::now_ms())?;
+        Ok(one_shown_here(&t, &id, item))
     })
     .await
 }
@@ -5662,6 +5682,7 @@ async fn library_edit(
 #[tauri::command]
 async fn library_remove(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
     item: String,
@@ -5670,11 +5691,11 @@ async fn library_remove(
         return library_change_in_room(&b, &g, id, library_room::Ask::Remove { item }, Vec::new())
             .await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        Ok(project_library(b, &id)?
-            .remove(&item, &host, chat::now_ms())?
-            .shown(true))
+        let item = project_library(b, &id)?.remove(&item, &host, chat::now_ms())?;
+        Ok(one_shown_here(&t, &id, item))
     })
     .await
 }
@@ -5683,6 +5704,7 @@ async fn library_remove(
 #[tauri::command]
 async fn library_restore(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
     item: String,
@@ -5698,15 +5720,16 @@ async fn library_restore(
         )
         .await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let lib = project_library(b, &id)?;
         let host = b.host_author().name;
         let now = chat::now_ms();
-        Ok(match edit {
+        let item = match edit {
             Some(edit) => lib.undo_edit(&item, edit, &host, now, false)?,
             None => lib.restore(&item, &host, now)?,
-        }
-        .shown(true))
+        };
+        Ok(one_shown_here(&t, &id, item))
     })
     .await
 }

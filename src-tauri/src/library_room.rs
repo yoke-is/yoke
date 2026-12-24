@@ -127,16 +127,19 @@ pub enum Reply {
 impl Reply {
     /// The reply as a guest receives it: without whether an item is still the host's own or its
     /// title was typed ([`crate::library::Item::host_added`], `titled`), which only the host's
-    /// agents use, or who in the room added it (`room_adder`), which only the host's checks use.
+    /// agents use, who in the room added it (`room_adder`), which only the host's checks use, or
+    /// whether it is a draft and which file on the host's Mac it copies (`draft`, `copied_from`).
     pub fn for_guests(mut self) -> Self {
+        let hide = |item: &mut crate::library::Item| {
+            (item.host_added, item.titled, item.room_adder) = (false, false, None);
+            (item.draft, item.copied_from) = (false, None);
+        };
         match &mut self {
             Reply::Items { items } => {
-                for item in items {
-                    (item.host_added, item.titled, item.room_adder) = (false, false, None);
-                }
+                items.iter_mut().for_each(hide);
             }
             Reply::Added { item } | Reply::Changed { item } => {
-                (item.host_added, item.titled, item.room_adder) = (false, false, None);
+                hide(item);
             }
             Reply::Memory { moments } => {
                 for moment in moments {
@@ -601,7 +604,7 @@ mod tests {
     fn a_guest_never_learns_whether_an_item_is_still_the_hosts() {
         let dir = tempfile::tempdir().unwrap();
         let lib = crate::library::Library::of(dir.path(), "P1").unwrap();
-        let item = lib
+        let mut item = lib
             .add(
                 crate::library::NewItem {
                     kind: Some(crate::library::Kind::Url),
@@ -615,6 +618,8 @@ mod tests {
             )
             .unwrap();
         assert!(item.host_added && item.titled);
+        item.draft = true;
+        item.copied_from = Some("/Users/pat/plan.png".into());
         for reply in [
             Reply::Items {
                 items: vec![item.clone()],
@@ -625,6 +630,10 @@ mod tests {
             let sent = serde_json::to_string(&reply.for_guests()).unwrap();
             assert!(
                 !sent.contains("host_added") && !sent.contains("titled"),
+                "{sent}"
+            );
+            assert!(
+                !sent.contains("draft") && !sent.contains("/Users/pat"),
                 "{sent}"
             );
             assert!(sent.contains("https://example.com"), "{sent}");
@@ -797,6 +806,8 @@ mod tests {
             card: None,
             labels: vec![],
             sketch: false,
+            draft: false,
+            copied_from: None,
         };
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());

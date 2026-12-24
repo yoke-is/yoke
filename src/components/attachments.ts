@@ -43,6 +43,13 @@ const unplacedTracker = {
   place: (id: string) => attached(id).forEach((f) => unplaced.delete(first(f))),
 };
 
+/** Whether project `id`'s message box, in its channel or any of its threads, holds the file `path`,
+ *  which the Library kept a copy of. A sketch attached for another Mac has a path there, so it goes by its id. */
+export function inMessageBox(id: string, path: string): boolean {
+  return [...files].some(([held, list]) => held.split("\0")[0] === id
+    && list.some((f) => f.path !== undefined && (f.path === path || (!!f.sketch && path.endsWith(`/Sketch-${f.sketch}.png`)))));
+}
+
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string): Outgoing {
   const sent = attached(id);

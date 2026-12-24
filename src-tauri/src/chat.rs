@@ -3706,7 +3706,15 @@ mod tests {
         assert!(kept.sketch, "it gets the Sketch label");
         assert!(kept.shown(true).opens);
         assert!(attach(&first, "Again").is_none());
+        let attached = || {
+            let items = library.list().unwrap().into_iter();
+            let mut items: Vec<_> = items.map(|i| i.shown(true)).collect();
+            crate::library::mark_attached(&mut items, &threads.load(&p.id).unwrap());
+            items.iter().map(|i| i.attached).collect::<Vec<_>>()
+        };
+        assert_eq!(attached(), [false], "no message carries it yet");
         send(&first);
+        assert_eq!(attached(), [true]);
         assert_eq!(library.list().unwrap().len(), 1);
 
         // Removed before the message goes: sending doesn't bring it back.
