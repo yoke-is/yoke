@@ -156,7 +156,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
             "div",
             { class: "phone-pair" },
             qrImage(pairing.svg),
-            h("p", { class: "help" }, "Scan this with Yoke on your iPhone and log in as yourself. Keep it to yourself: it opens your projects. It hides once your phone pairs, or in 3 minutes."),
+            h("p", { class: "help" }, "Open Yoke on your iPhone, tap Scan the code and point it here: the Camera app can't pair. Log in as yourself. Keep the code to yourself: it opens your projects. It hides once your phone pairs, or in 3 minutes."),
             button("Hide code", () => {
               hide();
               draw();

@@ -67,7 +67,7 @@ async function check(name, engine, stage, line) {
 
 const results = await Promise.allSettled([['chromium', chromium], ['webkit', webkit]].flatMap(([name, engine]) => [
   check(name, engine, 'sending', 'Sending…'),
-  check(name, engine, 'held', "Waiting for the host's approval"),
+  check(name, engine, 'held', "Waiting for the owner's approval"),
 ]));
 for (const r of results) if (r.status === 'rejected') console.error(r.reason);
 if (results.some((r) => r.status === 'rejected')) process.exit(1);

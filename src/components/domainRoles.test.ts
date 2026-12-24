@@ -16,7 +16,7 @@ it("offers every role the server takes, and adds the domain at the one picked", 
   await vi.waitFor(() => { draw(); expect(document.querySelector(".domain-role")).not.toBeNull(); });
   const pick = document.querySelector<HTMLSelectElement>(".domain-role")!;
   expect([...pick.options].map((o) => [o.value, o.textContent])).toEqual([
-    ["owner", "Owner"], ["lead", "Team lead"], ["collaborator", "Collaborator"], ["viewer", "Viewer"],
+    ["owner", "Admin"], ["lead", "Team lead"], ["collaborator", "Collaborator"], ["viewer", "Viewer"],
   ]);
   pick.value = "lead";
   pick.dispatchEvent(new Event("change"));
