@@ -1,5 +1,6 @@
 // Before an invite lets someone in, their account needs a name the project's people can see:
 // without one the host sees "Someone with no name" and can't tell who joined.
+import { render } from "../app";
 import { button, h } from "../dom";
 import { closeX } from "./closeX";
 import { usableName } from "../joinNameLogic";
@@ -47,6 +48,9 @@ export function askJoinName(save: (name: string) => Promise<string | null>, word
       if (dialog.open) dialog.close();
       dialog.remove();
       resolve(saved);
+      // What waited for this dialog, such as What's new, can show now. Drawn once the answer has
+      // been taken, so a Join that was closed reads Join again.
+      setTimeout(() => render());
     };
     const form = h(
       "form",

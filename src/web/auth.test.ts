@@ -381,13 +381,13 @@ describe("auth_set_name", () => {
   });
 });
 
-it('carries the username, which others see when the account has no name', async () => {
+it('goes by the username, which others see, when the account has no name', async () => {
   const c = clerk();
   const info = { sub: 'user_1', preferred_username: 'sam_r', email: 'sam@x.test' };
   const s = setup({ fetch: (async (url, init) => String(url).endsWith('/oauth/userinfo') ? new Response(JSON.stringify(info)) : c.fetch(String(url), init)) as typeof fetch });
   const person = await signIn(s);
-  expect(person).toMatchObject({ username: 'sam_r', email: 'sam@x.test' });
-  expect(needsName(person as { name: string; username?: string })).toBe(false);
+  expect(person).toMatchObject({ name: 'sam_r', email: 'sam@x.test' });
+  expect(needsName(person as { name: string })).toBe(false);
 });
 
 it('keeps sign-in successful when userinfo cannot be read', async () => {

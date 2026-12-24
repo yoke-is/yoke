@@ -174,11 +174,11 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
         }
       }
     } catch { /* The token identifies the person even if the display name is unavailable. */ }
-    const name = i.name?.trim() || [i.given_name, i.family_name].filter(Boolean).join(" ").trim() || i.email || "another person";
+    const name = i.name?.trim() || [i.given_name, i.family_name].filter(Boolean).join(" ").trim() || i.preferred_username?.trim() || i.email || "another person";
     if (epoch !== started) return null;
     const sub = claims(token)?.sub;
     if (typeof sub !== "string") throw fail("auth", "unreadable sign-in");
-    return (person = { user_id: sub, name, ...(i.preferred_username && { username: i.preferred_username }), email: i.email ?? "", ...org(token) });
+    return (person = { user_id: sub, name, email: i.email ?? "", ...org(token) });
   }
 
   /** Start a sign-in: the tab leaves for the relay's hosted page and comes back to the callback.

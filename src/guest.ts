@@ -26,7 +26,7 @@ import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { typingNow } from "./typing";
 import { needsName, seenByOthers } from "./joinNameLogic";
-import { ALREADY_IN, askJoinName, askingName, type NameWords } from "./components/joinName";
+import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
@@ -254,22 +254,6 @@ export async function openBrowserRoom(id: string, start?: () => void) {
   }
 }
 
-/** Keep `name` on the signed-in person's account; null once saved, else the words to show. */
-async function saveName(name: string): Promise<string | null> {
-  const owner = signedInPerson()?.user_id;
-  if (!owner) return "You're signed out now. Sign in again, then try again.";
-  try {
-    const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
-    personEdited(after);
-    return needsName(after) ? "Your name couldn't be saved. Try another." : null;
-  } catch (e) {
-    return accountFailure(e);
-  }
-}
-
-/** Ask for a name; What's new waits while this is open, so draw again once it is answered. */
-const askForName = (words?: NameWords) => askJoinName(saveName, words).finally(render);
-
 /** Join with `invite`. The relay can still find no name it would show (one changed since this Mac
  *  read it): then ask, and use the same link once more. Null when the person closes the dialog. */
 async function redeemNamed(invite: string): Promise<GuestView | null> {
@@ -278,7 +262,7 @@ async function redeemNamed(invite: string): Promise<GuestView | null> {
     return await join();
   } catch (e) {
     if ((e as UiError).kind !== "name_needed") throw e;
-    if (!(await askForName())) return null;
+    if (!(await askJoinName(saveName))) return null;
     return await join();
   }
 }
@@ -303,7 +287,20 @@ export async function askNameOnOpen(): Promise<void> {
     return;
   }
   askedOn = id;
-  await askForName(ALREADY_IN);
+  await askJoinName(saveName, ALREADY_IN);
+}
+
+/** Keep `name` on the signed-in person's account; null once saved, else the words to show. */
+async function saveName(name: string): Promise<string | null> {
+  const owner = signedInPerson()?.user_id;
+  if (!owner) return "You're signed out now. Sign in again, then try again.";
+  try {
+    const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
+    personEdited(after);
+    return needsName(after) ? "Your name couldn't be saved. Try another." : null;
+  } catch (e) {
+    return accountFailure(e);
+  }
 }
 
 async function joinRoom(invite: string, joined: () => void, failed: (error: UiError) => void) {
@@ -311,10 +308,7 @@ async function joinRoom(invite: string, joined: () => void, failed: (error: UiEr
   // The host learns who joined from the account's name, so one without a name adds it first.
   if (needsName(signedInPerson())) {
     busy = true;
-    const named = await askJoinName(saveName).finally(() => {
-      busy = false;
-      render();
-    });
+    const named = await askJoinName(saveName).finally(() => (busy = false));
     if (!named) return;
   }
   busy = true;
