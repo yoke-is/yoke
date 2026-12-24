@@ -2,6 +2,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: false } }));
+// It reads for itself: videoShare.test.ts covers it.
+vi.mock("./components/videoLinks", () => ({ videoLinkRows: () => null }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));

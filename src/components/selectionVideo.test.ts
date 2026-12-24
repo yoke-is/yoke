@@ -51,6 +51,19 @@ it("records the selected area until Stop, then offers the saved video in Finder"
   expect(say).not.toHaveBeenCalled();
 });
 
+it("offers Share for the saved video only where the project can share it", async () => {
+  const share = vi.fn();
+  await startSelectionVideo(call as never, rect, say, share);
+  bar()!.querySelector<HTMLButtonElement>(".screen-video-stop")!.click();
+  await flush();
+  bar()!.querySelector<HTMLButtonElement>(".screen-video-share")!.click();
+  expect(share).toHaveBeenCalledWith("/Users/me/Library/Application Support/is.yoke.app/screen-videos/Yoke-video-01ABC.mp4");
+  await startSelectionVideo(call as never, rect, say);
+  bar()!.querySelector<HTMLButtonElement>(".screen-video-stop")!.click();
+  await flush();
+  expect(bar()!.querySelector(".screen-video-share")).toBeNull();
+});
+
 it("says Saving while the file is written, and Stop pressed twice stops once", async () => {
   let finish!: (saved: { path: string; early: boolean }) => void;
   stopAnswer = () => new Promise((r) => (finish = r));

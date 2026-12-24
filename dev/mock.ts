@@ -100,6 +100,7 @@
 //   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
+//   videofull           sharing a screen video is refused: the person's shared videos fill their space
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
@@ -709,6 +710,16 @@ const stoppedKitchens = (how: string | null): MockKitchen[] => [
   ...(how === "partial" ? [{ host: "local", name: "docs", id: "k3", before: "running", result: "running", problem: "kitchen suspend on local: busy" }] : []),
 ];
 (window as unknown as { __captureAnywhere: () => void }).__captureAnywhere = () => void emit("capture-anywhere", null);
+type MockVideo = { project: string; path: string; title: string; visibility: string; unconfirmed: boolean; sent: number; total: number; status: string; problem: string | null };
+let mockVideos: MockVideo[] = [];
+/** A stand-in for a video's first frame: the app's colors, with a line of text. */
+function mockVideoFrame(): string {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 640, height: 360 });
+  const draw = canvas.getContext("2d")!;
+  draw.fillStyle = "#f4f1e8"; draw.fillRect(0, 0, 640, 360);
+  draw.fillStyle = "#15140f"; draw.font = "24px sans-serif"; draw.fillText("First frame", 40, 60);
+  return canvas.toDataURL("image/png");
+}
 let mockStop: {
   stopped: boolean;
   at?: number;
@@ -3654,6 +3665,25 @@ mockIPC(async (cmd, args) => {
     case "screen_video_recording":
       return !mockStop.stopped;
     case "screen_video_reveal":
+      return null;
+    // Sharing one: its upload moves on by a quarter with each read, and `videofull` refuses it.
+    case "screen_video_frame":
+      return mockVideoFrame();
+    case "video_links":
+      for (const v of mockVideos) if (v.project === a.id && v.status === "uploading" && !mockStop.stopped && ++v.sent === v.total) v.status = "live";
+      return mockVideos.filter((v) => v.project === a.id).map(({ project: _, ...v }) => ({ ...v, url: v.status === "live" ? `https://yoke.is/s/v/${"0".repeat(32)}/${"1".repeat(32)}#k=mock` : null }));
+    case "video_link_share": {
+      const full = params.has("videofull");
+      mockVideos = mockVideos.filter((v) => v.path !== a.path);
+      mockVideos.push({ project: a.id, path: a.path, title: a.title || "Screen video", visibility: a.visibility, unconfirmed: false, sent: 0, total: 4,
+        status: full ? "failed" : "uploading", problem: full ? "Your shared videos already take up all the space they can (5 GB, or 500 videos). Revoke one you no longer need, then share this one." : null });
+      return null;
+    }
+    case "video_link_visibility":
+      for (const v of mockVideos) if (v.path === a.path) v.visibility = a.visibility;
+      return null;
+    case "video_link_revoke":
+      mockVideos = mockVideos.filter((v) => v.path !== a.path);
       return null;
     case "page_preview_open": {
       const url = new URL(String(a.url));

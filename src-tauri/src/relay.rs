@@ -584,6 +584,20 @@ impl Api {
         sub: &str,
         may_send: &dyn Fn() -> bool,
     ) -> Result<ureq::Request, String> {
+        self.link_request(method, "shares", id, sub, Duration::from_secs(15), may_send)
+    }
+
+    /// `method` on the secret link `id` of `kind` (`shares` or `videos`) in this room, signed as
+    /// the host.
+    fn link_request(
+        &self,
+        method: &str,
+        kind: &str,
+        id: &str,
+        sub: &str,
+        timeout: Duration,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ureq::Request, String> {
         if id.len() != 32
             || !id
                 .bytes()
@@ -601,11 +615,11 @@ impl Api {
         }
         let (base, room) = self.url.rsplit_once("/api/rooms/").ok_or(SHARING_FAILED)?;
         let url = format!(
-            "{}/api/rooms/{room}/shares/{id}{sub}",
+            "{}/api/rooms/{room}/{kind}/{id}{sub}",
             base.trim_end_matches('/')
         );
         Ok(ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(15))
+            .timeout(timeout)
             .redirects(0)
             .build()
             .request(method, &url)
@@ -761,6 +775,184 @@ impl Api {
             },
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(item_share_error(error)),
+        }
+    }
+}
+
+/// Why the relay didn't do what a video link asked.
+#[derive(Debug, PartialEq)]
+pub(crate) enum VideoError {
+    /// The relay has no such link: it ended, or its room did.
+    Gone,
+    /// The id was used before, perhaps by this same create whose answer was lost.
+    Used,
+    /// The relay keeps no videos yet.
+    Unavailable,
+    /// Asking again changes nothing.
+    Refused(String),
+    /// Worth trying again.
+    Later(String),
+}
+
+const VIDEO_CALL_TIME: Duration = Duration::from_secs(15);
+/// One sealed chunk is 1 MiB: enough for a slow uplink. A stop ends it sooner.
+const VIDEO_CHUNK_TIME: Duration = Duration::from_secs(120);
+
+fn video_error(error: ureq::Error) -> VideoError {
+    let (status, response) = match error {
+        ureq::Error::Status(status, response) => (status, response),
+        error => return VideoError::Later(why(error)),
+    };
+    let mut body = std::io::Read::take(response.into_reader(), 4096);
+    let answer: serde_json::Value = serde_json::from_reader(&mut body).unwrap_or_default();
+    let code = answer["error"].as_str().unwrap_or_default();
+    match (status, code) {
+        (404, "not_found" | "no_room") => VideoError::Gone,
+        (409, "share_id_used") => VideoError::Used,
+        (503, "videos_unavailable") => VideoError::Unavailable,
+        (403, "video_quota") => VideoError::Refused(
+            "Your shared videos already take up all the space they can (5 GB, or 500 videos). Revoke one you no longer need, then share this one."
+                .into(),
+        ),
+        (413, _) => VideoError::Refused(VIDEO_TOO_LARGE.into()),
+        (429, "video_day_limit") => VideoError::Later(
+            "Today's limit for shared videos is used up. Yoke goes on when it resets.".into(),
+        ),
+        (429, _) => VideoError::Later(SHARING_THROTTLED.into()),
+        (401, _) => VideoError::Later(SIGN_IN_REFUSED.into()),
+        (400 | 403, _) => {
+            eprintln!("yoke: the relay refused a video link ({status} {code})");
+            VideoError::Refused(SHARING_FAILED.into())
+        }
+        _ => {
+            eprintln!("yoke: the relay answered a video link {status} {code}");
+            VideoError::Later(SHARING_FAILED.into())
+        }
+    }
+}
+
+pub(crate) const VIDEO_TOO_LARGE: &str =
+    "This video is over 250 MB, too large to share as a link. Record a shorter one or a smaller area.";
+
+/// The relay's own success. Anything else that isn't an error (a sign-in page a network puts in the
+/// way, a redirect) did nothing there.
+fn video_done(
+    answer: Result<ureq::Response, ureq::Error>,
+    status: u16,
+) -> Result<ureq::Response, VideoError> {
+    match answer {
+        Ok(response) if response.status() == status => Ok(response),
+        Ok(_) => Err(VideoError::Later(SHARING_FAILED.into())),
+        Err(error) => Err(video_error(error)),
+    }
+}
+
+/// A chunk's bytes, which stop coming once `may_send` says no, so a stop cuts the request short.
+struct WhileAllowed<'a> {
+    left: &'a [u8],
+    may_send: &'a dyn Fn() -> bool,
+}
+
+impl std::io::Read for WhileAllowed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if !(self.may_send)() {
+            return Err(std::io::Error::other("stopped"));
+        }
+        let n = buf.len().min(self.left.len()).min(16 * 1024);
+        buf[..n].copy_from_slice(&self.left[..n]);
+        self.left = &self.left[n..];
+        Ok(n)
+    }
+}
+
+impl Api {
+    fn video_request(
+        &self,
+        method: &str,
+        id: &str,
+        sub: &str,
+        timeout: Duration,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ureq::Request, VideoError> {
+        self.link_request(method, "videos", id, sub, timeout, may_send)
+            .map_err(VideoError::Later)
+    }
+
+    /// Make video link `id`, ready for its chunks. `sealed` describes the video, whose own size is
+    /// `bytes`.
+    pub(crate) fn create_video(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        sealed: &str,
+        bytes: u64,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), VideoError> {
+        let body =
+            serde_json::json!({ "visibility": visibility, "sealed": sealed, "bytes": bytes });
+        let request = self.video_request("POST", id, "", VIDEO_CALL_TIME, may_send)?;
+        video_done(request.send_json(body), 201).map(drop)
+    }
+
+    /// The chunks of video link `id` the relay still waits for; none once it can be opened.
+    pub(crate) fn missing_video_chunks(
+        &self,
+        id: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<Vec<usize>, VideoError> {
+        #[derive(serde::Deserialize)]
+        struct Upload {
+            missing: Vec<usize>,
+        }
+        let request = self.video_request("GET", id, "/upload", VIDEO_CALL_TIME, may_send)?;
+        video_done(request.call(), 200)?
+            .into_json::<Upload>()
+            .map(|upload| upload.missing)
+            .map_err(|_| VideoError::Later(SHARING_FAILED.into()))
+    }
+
+    pub(crate) fn put_video_chunk(
+        &self,
+        id: &str,
+        n: usize,
+        sealed: &[u8],
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), VideoError> {
+        let answer = self
+            .video_request(
+                "PUT",
+                id,
+                &format!("/chunks/{n}"),
+                VIDEO_CHUNK_TIME,
+                may_send,
+            )?
+            .set("Content-Type", "application/octet-stream")
+            .set("Content-Length", &sealed.len().to_string())
+            .send(WhileAllowed {
+                left: sealed,
+                may_send,
+            });
+        video_done(answer, 204).map(drop)
+    }
+
+    pub(crate) fn set_video_visibility(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), VideoError> {
+        let request = self.video_request("PATCH", id, "", VIDEO_CALL_TIME, may_send)?;
+        let body = serde_json::json!({ "visibility": visibility });
+        video_done(request.send_json(body), 204).map(drop)
+    }
+
+    /// End video link `id`: nothing opens it from then on. One the relay no longer has is ended
+    /// too. It only ends exposure, so it goes while everything is stopped.
+    pub(crate) fn end_video(&self, id: &str) -> Result<(), VideoError> {
+        let request = self.video_request("DELETE", id, "", VIDEO_CALL_TIME, &|| true)?;
+        match video_done(request.call(), 204) {
+            Ok(_) | Err(VideoError::Gone) => Ok(()),
+            Err(error) => Err(error),
         }
     }
 }

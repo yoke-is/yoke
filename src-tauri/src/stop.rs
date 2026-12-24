@@ -1218,6 +1218,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("tts_preview", "preview a voice"),
     ("tts_speak", "read a reply aloud"),
     ("update_check", "check for updates"),
+    ("video_link_share", "share a video"),
+    ("video_link_visibility", "change link visibility"),
     ("voice_enroll", "use voice"),
     ("voice_prepare", "use voice"),
     ("voice_start", "use voice"),
@@ -1242,6 +1244,8 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Reads one picture out of a video on this Mac.
+    "screen_video_frame",
     // Stop ends a video at once; these only say whether it still records and how it ended.
     "screen_video_recording",
     "screen_video_stop",
@@ -1548,6 +1552,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "terminal_open",
     "terminal_resize",
     "terminal_write",
+    "video_link_revoke",
+    "video_links",
     "voice_forget",
     "voice_log",
     "voice_open_settings",

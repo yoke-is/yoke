@@ -1,0 +1,83 @@
+// python3 scripts/check-ui.py -- node dev/videoShare.check.mjs OUT_DIR
+// Share on a saved screen video: project members only until changed, its upload, then its link;
+// Share this Project lists it afterwards, where it can be revoked. `videofull` says why it can't.
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { chromium } from "playwright-core";
+
+const out = process.argv[2] ?? ".";
+mkdirSync(out, { recursive: true });
+const browser = await chromium.launch({ headless: true });
+const errors = [];
+
+/** The mock page with a video just saved, and its Share dialog open. */
+async function saved(query, viewport = { width: 1024, height: 900 }) {
+  const url = new URL(process.env.YOKE_MOCK_URL);
+  url.searchParams.set("update", "none");
+  url.searchParams.set("signedin", "");
+  url.searchParams.set("relay", "up");
+  if (query) url.searchParams.set(query, "");
+  const page = await browser.newPage({ viewport, deviceScaleFactor: 2 });
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(url.href);
+  await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  const { x, y, width, height } = await page.getByRole("img", { name: "Yoke", exact: true }).boundingBox();
+  await page.mouse.move(x + 2, y + 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width - 2, y + height - 2, { steps: 5 });
+  await page.mouse.up();
+  await page.getByRole("dialog", { name: "Selection" }).getByRole("button", { name: "Video", exact: true }).click();
+  const bar = page.locator(".screen-video-bar");
+  await bar.getByRole("button", { name: "Stop", exact: true }).click();
+  await bar.getByRole("button", { name: "Share", exact: true }).waitFor();
+  return { page, bar, dialog: page.getByRole("dialog", { name: "Share this video" }) };
+}
+
+try {
+  const { page, bar, dialog } = await saved();
+  await bar.screenshot({ path: `${out}/video-saved-bar.png` });
+  await bar.getByRole("button", { name: "Share", exact: true }).click();
+  await dialog.waitFor();
+  await dialog.getByRole("img", { name: "First frame of the video" }).waitFor();
+  assert.equal(await dialog.getByLabel("Visibility").inputValue(), "members");
+  assert.match(await dialog.innerText(), /shows whatever was on screen/);
+  assert.equal(await dialog.getByRole("button", { name: "Copy link" }).count(), 0, "no link before it is shared");
+  await dialog.screenshot({ path: `${out}/video-share-new.png` });
+  await dialog.getByLabel("Title", { exact: true }).fill("How the board works");
+  await dialog.getByRole("button", { name: "Share video", exact: true }).click();
+  await dialog.getByRole("status").filter({ hasText: /Uploading: \d+%/ }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Copy link" }).count(), 0, "no link while it uploads");
+  await dialog.screenshot({ path: `${out}/video-share-uploading.png` });
+  await dialog.getByRole("button", { name: "Copy link" }).waitFor({ timeout: 10_000 });
+  assert.match(await dialog.getByLabel("Secret link").inputValue(), /\/s\/v\/\w+\/\w+#k=/);
+  await dialog.screenshot({ path: `${out}/video-share-link.png` });
+  await dialog.getByLabel("Visibility").selectOption("anyone");
+  await dialog.getByText("without signing in").waitFor();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await bar.getByRole("button", { name: "Close", exact: true }).click();
+
+  // The bar is gone; the project's Share dialog still reaches the video.
+  await page.evaluate(async () => (await import("/src/app.ts")).setView("chat"));
+  await page.getByRole("button", { name: /invite people/i }).first().click();
+  const card = page.locator(".share-card").filter({ hasText: "Shared videos" });
+  await card.getByText("Anyone with the link").waitFor();
+  await card.scrollIntoViewIfNeeded();
+  await card.screenshot({ path: `${out}/video-share-list.png` });
+  await card.getByRole("button", { name: "Manage" }).click();
+  await dialog.getByRole("button", { name: "Revoke link", exact: true }).click();
+  await dialog.getByRole("button", { name: "Revoke: it stops opening for everyone" }).click();
+  await dialog.getByRole("button", { name: "Share video", exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await card.waitFor({ state: "detached" });
+
+  const narrow = await saved("videofull", { width: 480, height: 800 });
+  await narrow.bar.getByRole("button", { name: "Share", exact: true }).click();
+  await narrow.dialog.getByRole("button", { name: "Share video", exact: true }).click();
+  await narrow.dialog.getByRole("status").filter({ hasText: "5 GB, or 500 videos" }).waitFor();
+  assert.ok(await narrow.dialog.evaluate((d) => d.scrollWidth <= d.clientWidth), "fits a narrow window");
+  await narrow.dialog.screenshot({ path: `${out}/video-share-full.png` });
+  assert.deepEqual(errors, []);
+  console.log(`Screenshots in ${out}`);
+} finally {
+  await browser.close();
+}

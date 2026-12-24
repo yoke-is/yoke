@@ -342,9 +342,9 @@ Mac app as `yoke://join/<room>#…`, with display hints for older apps.
 
 ### Video links
 
-A screen video opens at `/s/v/<room>/<id>#k=<key>`. No released app makes one yet. The id and key are
-made as a shared item's are, and the key stays in the fragment: the relay and its bucket hold only
-ciphertext. The host's Mac seals the video in chunks of 1 MiB (1,048,576 bytes; the last holds the rest).
+A screen video opens at `/s/v/<room>/<id>#k=<key>`. The host's Mac makes one when the host presses Share
+on a saved video (`src-tauri/src/video_links.rs`). The id and key are made as a shared item's are, and the
+key stays in the fragment: the relay and its bucket hold only ciphertext. The host's Mac seals the video in chunks of 1 MiB (1,048,576 bytes; the last holds the rest).
 Each chunk, and the description, is a fresh random 12-byte nonce, then the AES-256-GCM ciphertext and
 its tag, so 28 bytes longer than what it holds. The additional data, in ASCII, says what it is:
 
@@ -377,7 +377,8 @@ host's account ends every link in it, and isn't done until their chunks are dele
 
 The chunks are in an R2 bucket bound as `VIDEOS`, under `videos/<room object id>/<id>/<n>`. While none
 is bound every route but DELETE answers 503 `videos_unavailable`. `npm run test:shared-item -- sharedVideo`
-plays one in Chromium against a local relay and bucket.
+plays one in Chromium against a local relay and bucket. With `YOKE_HOST_TESTS` set to the path of the app's
+compiled library tests (`cargo test --lib --no-run` prints it), the app's own code makes and revokes one there.
 
 ## Control rooms
 

@@ -1,6 +1,6 @@
 // A screen video of the area dragged out in the selection viewer: the Mac records Yoke's
 // own windows there, with the microphone, until the person presses Stop here or the cap ends it.
-// The file stays on the Mac; Show in Finder is how the person reaches it.
+// The file stays on the Mac unless the person presses Share; Show in Finder is how they reach it.
 import { button, h } from "../dom";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -30,8 +30,9 @@ export function startRefusal(e: unknown): string {
 }
 
 /** Start recording `rect` of the page. `say` shows a refusal. A finished bar gives way to the
- *  next video; one still starting or recording is left as it is. */
-export async function startSelectionVideo(call: Call, rect: PageRect, say: (text: string) => void): Promise<void> {
+ *  next video; one still starting or recording is left as it is. `share` opens Share for the saved
+ *  file; without it (a project someone else hosts) the bar has no Share. */
+export async function startSelectionVideo(call: Call, rect: PageRect, say: (text: string) => void, share?: (path: string) => void): Promise<void> {
   if (current?.live) return;
   current?.bar.remove();
   const bar = h("div", { class: "screen-video-bar", role: "status" }, h("span", {}, "Starting the video…"));
@@ -88,7 +89,7 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
         const show = button("Show in Finder", () => {
           call("screen_video_reveal", { path }).catch(() => { said.textContent = `Couldn't show ${name} in Finder.`; });
         }, "btn screen-video-show");
-        bar.replaceChildren(said, show, close);
+        bar.replaceChildren(said, ...(share ? [button("Share", () => share(path), "btn primary screen-video-share")] : []), show, close);
       }
     } catch {
       bar.replaceChildren(h("span", {}, "Couldn't save the video."), close);
