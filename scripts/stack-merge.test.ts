@@ -457,7 +457,8 @@ it("runs the post-commit hook on every merge commit it makes, so the review hook
   const log = join(hooks, "post-commit.log");
   try {
     writeFileSync(join(hooks, "post-commit"), `#!/bin/sh\ngit rev-parse HEAD >>"${log}"\n`, { mode: 0o755 });
-    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env: { ...env, GIT_CONFIG_VALUE_0: hooks } });
+    const hooked = gitFixtureEnv({ ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: hooks });
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env: hooked });
     expect(run.status).toBe(0);
     // The base PR's late review fix merges with no conflict (git merge alone would skip the hook), then main.
     expect(readFileSync(log, "utf8")).toBe(`${git("rev-parse", "HEAD^1")}\n${git("rev-parse", "HEAD")}\n`);
