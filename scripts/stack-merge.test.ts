@@ -525,7 +525,7 @@ it("leaves for a person a file the stack deleted that another PR then changed on
     git("commit", "-qm", "drop the check");
     const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
     expect(run.status).toBe(1);
-    expect(run.stdout).toContain("  dev/slider.check.mjs (your branch deleted it and main changed it since the base PR: keep it, or git rm it)");
+    expect(run.stdout).toContain("  dev/slider.check.mjs (your branch deleted it and main changed it since the base PR's head: keep it, or git rm it)");
     expect(readFileSync(join(dir, "dev/slider.check.mjs"), "utf8")).toBe("check, other PR\n");
     expect(git("rev-parse", "MERGE_HEAD")).toBe(git("rev-parse", "main"));
   } finally {
@@ -688,6 +688,140 @@ it.each(["at main", "past an earlier merge of main"])("says the message went unu
     expect(run.status).toBe(where === "at main" ? 1 : 0);
     expect(run.stdout).not.toContain("fast-forwarded");
     expect(git("rev-parse", "HEAD")).toBe(before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// chat.ts before and after a function lands in it. When main also edits the line above, git reads the
+// function as added after the shared "}" on one side and before it on the other, and keeps both.
+const chat = lines("fn first {", "  a", "}", "", "NAME", "1", "2", "3", "4", "bottom");
+const withSecond = lines("fn first {", "  a", "}", "", "fn second {", "  s", "}", "", "NAME", "1", "2", "3", "4", "bottom");
+
+// A repo whose main holds chat.ts and own.ts, with `on(branch, files)` to commit on a branch.
+function repo() {
+  const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
+  const on = (branch: string, files: Record<string, string>) => {
+    git("switch", "-q", branch);
+    for (const [path, data] of Object.entries(files)) writeFileSync(join(dir, path), data);
+    git("add", "-A");
+    git("commit", "-qm", `change on ${branch}`);
+    return git("rev-parse", "HEAD");
+  };
+  const squash = () => {
+    git("switch", "-q", "main");
+    git("merge", "-q", "--squash", "base");
+    git("commit", "-qm", "base PR (squashed)");
+  };
+  const read = (path: string) => readFileSync(join(dir, path), "utf8");
+  const run = () => spawnSync("bash", [script, "base", "main"], { cwd: dir, encoding: "utf8", env });
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(dir, "seed"), "");
+  git("add", "-A");
+  git("commit", "-qm", "seed");
+  on("main", { "chat.ts": chat, "own.ts": "own\n" });
+  git("branch", "base");
+  return { dir, git, on, squash, read, run };
+}
+
+it("takes main's copy of a file the stack never changed, where git doubles the base PR's lines", () => {
+  const { dir, git, on, squash, read, run } = repo();
+  try {
+    on("base", { "chat.ts": withSecond });
+    git("switch", "-qc", "stack");
+    on("stack", { "own.ts": "own, mine\n" });
+    squash();
+    on("main", { "chat.ts": withSecond.replace("  a\n", "  a, other PR\n") });
+    git("switch", "-q", "stack");
+
+    const { status, stdout } = run();
+    expect(read("chat.ts")).toBe(lines("fn first {", "  a, other PR", "}", "", "fn second {", "  s", "}", "", "NAME", "1", "2", "3", "4", "bottom"));
+    expect(stdout).toContain("took main's copy, as your branch didn't change it: chat.ts");
+    expect(git("diff", "--name-only", "main", "HEAD")).toBe("own.ts");
+    expect(status, stdout).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The stack merged a newer main, then the base PR's head, whose main is older.
+function heldNewerMain(stackEdit: Record<string, string>) {
+  const r = repo();
+  r.git("branch", "stack", "base");
+  r.on("main", { "chat.ts": withSecond });
+  r.on("base", { "base.ts": "base PR\n" });
+  r.git("switch", "-q", "stack");
+  r.git("merge", "-q", "--no-edit", "main");
+  r.git("merge", "-q", "--no-edit", "base");
+  r.on("stack", stackEdit);
+  r.squash();
+  r.on("main", { "chat.ts": withSecond.replace("  a\n", "  a, other PR\n") });
+  r.git("switch", "-q", "stack");
+  return r;
+}
+
+it.each([
+  ["a file the stack never changed", { "own.ts": "own, mine\n" }, "own.ts", "bottom"],
+  ["a file the stack edited", { "chat.ts": withSecond.replace("bottom\n", "bottom, mine\n") }, "chat.ts", "bottom, mine"],
+])("doesn't double a newer main's lines the stack already held, in %s", (_, stackEdit, changed, bottom) => {
+  const { dir, git, read, run } = heldNewerMain(stackEdit as Record<string, string>);
+  try {
+    const { status, stdout } = run();
+    expect(read("chat.ts")).toBe(lines("fn first {", "  a, other PR", "}", "", "fn second {", "  s", "}", "", "NAME", "1", "2", "3", "4", bottom));
+    expect(read("base.ts")).toBe("base PR\n");
+    // The diff the run says to read holds the stack's own work and none of main's.
+    const shown = stdout.split("\n").find((l) => l.startsWith("  git diff "))!.trim().split(" ").slice(1);
+    expect(git(...shown, "--name-only")).toBe(changed);
+    expect(git(...shown).split("\n").filter((l) => /^[-+](?![-+])/.test(l))).toHaveLength(2);
+    // An earlier merge on the stack could have lost work, which this can't see.
+    expect(status).toBe(1);
+    expect(stdout).toContain("not checked: your branch already held commits of main that the base PR's head lacks");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("after a conflict, compares with the stack's own work and not a newer main's lines it held", () => {
+  const { dir, git, on, run } = heldNewerMain({ "own.ts": "own, mine\n" });
+  try {
+    on("main", { "own.ts": "own, theirs\n" });
+    git("switch", "-q", "stack");
+    const { status, stdout } = run();
+    expect(status).toBe(1);
+    expect(stdout).toContain("  own.ts (markers against the base PR's head and the main your branch held)");
+    writeFileSync(join(dir, "own.ts"), "own, mine\n");
+    git("add", "own.ts");
+    git("commit", "-q", "--no-edit");
+    expect(flaggedLines(stdout, dir)).toEqual(["< -own, theirs", "> -own"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps git's own merge of a file where the base PR and the newer main the stack held clash", () => {
+  const { dir, git, on, read, run } = repo();
+  try {
+    git("branch", "stack", "base");
+    on("main", { "chat.ts": chat.replace("NAME\n", "NAME, newer main\n") });
+    on("base", { "chat.ts": chat.replace("NAME\n", "NAME, base PR\n") });
+    const both = chat.replace("NAME\n", "NAME, both\n");
+    for (const [branch, other] of [["stack", "main"], ["stack", "base"], ["main", "base"]]) {
+      git("switch", "-q", branch);
+      const squashed = branch === "main" ? ["--squash"] : ["--no-edit"];
+      if (spawnSync("git", ["merge", "-q", ...squashed, other], { cwd: dir, env }).status !== 0) {
+        writeFileSync(join(dir, "chat.ts"), both);
+        git("commit", "-qam", "resolved");
+      }
+    }
+    on("main", { "chat.ts": both.replace("bottom\n", "bottom, other PR\n") });
+    on("stack", { "own.ts": "own, mine\n" });
+
+    const { status, stdout } = run();
+    expect(status).toBe(1);
+    expect(stdout).toContain("kept git's own merge, so read it (the base PR and the main your branch held clash in it): chat.ts");
+    expect(read("chat.ts")).toBe(both.replace("bottom\n", "bottom, other PR\n"));
+    expect(git("diff", "--name-only", "main", "HEAD")).toBe("own.ts");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

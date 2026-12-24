@@ -9,8 +9,10 @@
 # PR's last head (BASE_HEAD, e.g. `gh pr view N --json headRefOid -q .headRefOid`) as the base,
 # which leaves only your own edits on top of main, and deletes again each file your branch deleted.
 # A file git merged with no conflict can still hold the base PR's lines twice, when the old fork
-# point lets git read them as two inserts. A file that still conflicts is left with markers for
-# you to resolve.
+# point lets git read them as two inserts. A file your branch didn't change becomes MAIN's copy.
+# When your branch already held a newer main than BASE_HEAD, the base is BASE_HEAD merged with that
+# main, so main's own lines don't count as yours. A file that still conflicts is left with markers
+# for you to resolve.
 #
 # On success it commits the merge and checks that your changes against MAIN are exactly your
 # changes against BASE_HEAD. Run again after that, it checks the same merge again; after a
@@ -120,6 +122,30 @@ if [ "$has_message" -eq 1 ] && git merge-base --is-ancestor "$main_sha" "$mine";
   echo "stack-merge: $main is already in your branch, so the message you passed went unused"
 fi
 
+# What your branch started from: the base PR's head, with any newer main your branch already held.
+# Against the head alone, that main's lines would count as yours and land a second time.
+file_base=$base; file_label="the base PR's head"; unsure=$(mktemp); trap 'rm -f "$unsure"' EXIT
+if ! git merge-base --is-ancestor "$main_sha" "$mine"; then
+  for held in $(git merge-base --all "$mine" "$main_sha" || true); do
+    ! git merge-base --is-ancestor "$held" "$head" || continue
+    status=0; merged_tree=$(mktemp)
+    git merge-tree --write-tree --name-only --no-messages -z "$file_base" "$held" >"$merged_tree" || status=$?
+    [ "$status" -le 1 ] || { rm -f "$merged_tree"; echo "stack-merge: nothing merged: couldn't work out what your branch started from (above); this needs git 2.38 or newer"; exit 2; }
+    # The tree, then each file in which the base PR and that main clash.
+    { IFS= read -r -d '' tree; cat >>"$unsure"; } <"$merged_tree"
+    rm -f "$merged_tree"
+    file_base=$(git commit-tree "$tree" -p "$file_base" -p "$held" -m "what the branch started from")
+    file_label="the base PR's head and the main your branch held"
+  done
+fi
+is_unsure() {
+  local u
+  while IFS= read -r -d '' u; do [ "$u" != "$1" ] || return 0; done <"$unsure"
+  return 1
+}
+# COMMIT FILE: the file's mode and content there, empty when it has none.
+entry() { git --literal-pathspecs ls-tree "$1" -- "$2"; }
+
 conflicted=0
 if git merge-base --is-ancestor "$mine" "$main_sha"; then
   if [ "$has_message" -eq 0 ]; then
@@ -141,17 +167,30 @@ fi
 keep_message
 if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
   left=()
-  # Each file git left conflicted, then each file your branch changed that git merged on its own.
+  # Each file git left conflicted, each file your branch changed that git merged on its own, and
+  # each other file that didn't come out as main has it.
   while IFS= read -r -d '' f; do
     clash=0; [ -n "$(git --literal-pathspecs ls-files -u -- "$f")" ] && clash=1
+    # The base PR and the main your branch held clash here, so nothing says which lines are yours.
+    if is_unsure "$f"; then
+      if [ "$clash" -eq 1 ]; then left+=("$f (left as git left it: the base PR and the main your branch held clash in it)")
+      else echo "kept git's own merge, so read it (the base PR and the main your branch held clash in it): $f"; fi
+      continue
+    fi
+    if [ "$(entry "$mine" "$f")" = "$(entry "$file_base" "$f")" ]; then
+      if [ -n "$(entry "$main_sha" "$f")" ]; then git --literal-pathspecs checkout -q "$main_sha" -- "$f"
+      else git --literal-pathspecs rm -q -f --ignore-unmatch -- "$f"; fi
+      echo "took main's copy, as your branch didn't change it: $f"
+      continue
+    fi
     # A file the base PR added and your branch deleted is absent at the old fork point, so git
     # takes main's squashed copy as a fresh add and brings it back.
     if ! git cat-file -e "$mine:$f" 2>/dev/null; then
       [ -n "$(git --literal-pathspecs ls-files -- "$f")" ] || continue
-      if [ "$(git rev-parse -q --verify "$main_sha:$f" || true)" = "$(git rev-parse -q --verify "$base:$f" || true)" ]; then
+      if [ "$(git rev-parse -q --verify "$main_sha:$f" || true)" = "$(git rev-parse -q --verify "$file_base:$f" || true)" ]; then
         git --literal-pathspecs rm -q -f -- "$f"; echo "kept deleted, as your branch has it: $f"
       else
-        left+=("$f (your branch deleted it and main changed it since the base PR: keep it, or git rm it)")
+        left+=("$f (your branch deleted it and main changed it since $file_label: keep it, or git rm it)")
       fi
       continue
     fi
@@ -162,20 +201,20 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
       continue
     fi
     ours=$(mktemp); theirs=$(mktemp); old=$(mktemp)
-    if git show "$mine:$f" >"$ours" 2>/dev/null && git show "$main_sha:$f" >"$theirs" 2>/dev/null && git show "$base:$f" >"$old" 2>/dev/null; then
-      status=0; git merge-file -L mine -L "$base" -L "$main" "$ours" "$old" "$theirs" || status=$?
+    if git show "$mine:$f" >"$ours" 2>/dev/null && git show "$main_sha:$f" >"$theirs" 2>/dev/null && git show "$file_base:$f" >"$old" 2>/dev/null; then
+      status=0; git merge-file -L mine -L "$file_base" -L "$main" "$ours" "$old" "$theirs" || status=$?
       if [ "$status" -eq 0 ]; then
         if [ "$clash" -eq 1 ]; then
-          echo "resolved against the base PR's head: $f"
+          echo "resolved against $file_label: $f"
         elif ! cmp -s "$ours" "$f"; then
-          echo "re-merged against the base PR's head: $f"
+          echo "re-merged against $file_label: $f"
         fi
         cat "$ours" >"$f"; git add -- "$f"
       elif [ "$clash" -eq 0 ]; then
-        echo "kept git's own merge (it doesn't re-merge against the base PR's head): $f"
+        echo "kept git's own merge (it doesn't re-merge against $file_label): $f"
       elif [ "$status" -le 127 ]; then
-        # Markers now show only what clashes against the base PR's head.
-        cat "$ours" >"$f"; left+=("$f (markers against the base PR's head)")
+        # Markers now show only what clashes with your own edits.
+        cat "$ours" >"$f"; left+=("$f (markers against $file_label)")
       else
         left+=("$f (left as git left it: merge-file can't merge it)")
       fi
@@ -183,14 +222,14 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
       left+=("$f (added or deleted on one side: left as git left it)")
     fi
     rm -f "$ours" "$theirs" "$old"
-  done < <({ git diff -z --name-only --diff-filter=U; git diff -z --no-renames --name-only "$base" "$mine"; } | sort -zu)
+  done < <({ git diff -z --name-only --diff-filter=U; git diff -z --no-renames --name-only "$file_base" "$mine"; git diff -z --cached --no-renames --name-only "$main_sha"; } | sort -zu)
   [ "$conflicted" -eq 1 ] || echo "stack-merge: $main merged with no conflicts"
   if [ ${#left[@]} -gt 0 ]; then
     echo "stack-merge: still conflicted; resolve these by hand, git add them and commit:"
     [ "$has_message" -eq 0 ] || echo "  (git commit --no-edit keeps the message you passed)"
     printf '  %s\n' "${left[@]}"
     echo "then compare with your own changes; only the lines you resolved should differ:"
-    echo "  $(compare "$mine")"
+    echo "  $(base=$file_base; compare "$mine")"
     echo "$build"
     exit 1
   fi
