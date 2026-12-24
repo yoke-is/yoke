@@ -67,9 +67,12 @@ function restoreWords(d: Drawn) {
   if (kept.error) showError(d, kept.error);
 }
 
+/** Panels with a message on its way, drawn or not. */
+const onTheWay = new Set<Drawn>();
+
 // Words typed before anyone was known, filed under no account ("|project|person").
 whenKnown((account) => {
-  if (drawn?.draft.startsWith("|")) drawn.draft = account + drawn.draft;
+  for (const d of new Set([...onTheWay, ...(drawn ? [drawn] : [])])) if (d.draft.startsWith("|")) d.draft = account + d.draft;
   for (const [k, kept] of [...unsent]) {
     if (!k.startsWith("|")) continue;
     unsent.delete(k);
@@ -122,9 +125,11 @@ function make(p: Project, other: string, name: string): Drawn {
     const text = box.value.trim();
     if (!text || d.sending) return;
     d.sending = true;
+    onTheWay.add(d);
     d.send.disabled = true;
     void sendDm(text).then((e) => {
       d.sending = false;
+      onTheWay.delete(d);
       d.send.disabled = false;
       showError(d, e);
       // Words typed while it was on its way stay.

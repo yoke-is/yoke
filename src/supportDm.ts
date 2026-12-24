@@ -262,7 +262,7 @@ export async function writeToFounder(prefill: string): Promise<void> {
     // Closed, or another conversation opened, while the list was on its way: that stays, and its To
     // now lists the team.
     if (open !== finding) return render();
-    if (unread) {
+    if (unread && !everRead) {
       finding.error = unread;
       return render();
     }

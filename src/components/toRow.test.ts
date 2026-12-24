@@ -265,6 +265,46 @@ describe("who Send DM can write to", () => {
     }
   });
 
+  it("a send begun before the sign-in is known that fails after it goes back to that account alone", async () => {
+    who.id = null;
+    const { s, draw } = await load();
+    s.setSupportAccount(() => who.id);
+    const { openDm, closeDm } = await import("../dm");
+    openDm("p", "user_sam");
+    draw().querySelector("textarea")!.value = "Lunch?";
+    let fail!: (e: unknown) => void;
+    app.call.mockImplementationOnce(() => new Promise((_, no) => { fail = no; }));
+    draw().querySelector<HTMLButtonElement>(".dm-send")!.click();
+    closeDm();
+    who.id = "user_me";
+    draw();
+    fail({ kind: "failed", message: "offline" });
+    await settle();
+    // Signed out, then someone else in.
+    who.id = null;
+    draw();
+    for (const [id, words] of [["user_bo", ""], ["user_me", "Lunch?"]]) {
+      who.id = id;
+      draw();
+      openDm("p", "user_sam");
+      expect(draw().querySelector("textarea")!.value).toBe(words);
+      closeDm();
+    }
+  });
+
+  it("opens the founder's conversation when only a later page of messages can't be read", async () => {
+    const { s, draw } = await load();
+    let pages = 0;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "support_dm_team") return answers.support_dm_team;
+      if (pages++) throw { kind: "failed", message: "offline" };
+      return { ok: true, member: null, conversations: [], last: 1, next: 1 };
+    });
+    await s.writeToFounder(HEY);
+    expect(pages).toBe(2);
+    expect(chosen(draw())).toBe("DROdio");
+  });
+
   it("says so, and writes to no one yet, when it can't tell whether this person is the founder", async () => {
     answers.support_dm_list = new Error("offline");
     const { s, draw } = await load();
