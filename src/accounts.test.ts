@@ -239,13 +239,13 @@ describe("accountsSection", () => {
     expect(labels("k")).not.toContain("Ask before working in each project");
     const line = (id: string) => el.querySelector(`.account[data-id="${id}"] .trust p`)?.textContent;
     // What Yoke couldn't save yet isn't claimed.
-    expect(el.querySelector('.account[data-id="n"]')?.textContent).toContain("Agents on this account may stop and wait for you the first time they work in each project. Yoke hasn't saved your projects to it yet.");
-    expect(line("w")).toBe("Agents on this account start work in your projects without asking. Press this and they'll stop and wait for you the first time they work in each project.");
+    expect(el.querySelector('.account[data-id="n"]')?.textContent).toContain("Agents on this account may stop and wait for you once in each project. Yoke hasn't saved your projects to it yet.");
+    expect(line("w")).toBe("Agents on this account start work in your projects without asking. Press this and they'll stop and wait for you once in each project, even ones they already work in.");
     buttons("w").find((b) => b.textContent === "Ask before working in each project")!.click();
     await vi.waitFor(() => expect(labels("w")).toContain("Work in projects without asking"));
     expect(call).toHaveBeenCalledWith("account_trust", { id: "w", allow: false });
-    expect(line("w")).toBe("Agents on this account stop and wait for you the first time they work in each project. Press this and they'll start work without asking.");
-    expect(el.querySelector(".notice")?.textContent).toBe("Agents on Work will stop and wait for you the first time they work in each project.");
+    expect(line("w")).toBe("Agents on this account stop and wait for you once in each project. Press this and they'll start work without asking.");
+    expect(el.querySelector(".notice")?.textContent).toBe("Agents on Work will stop and wait for you once in each project, even ones they already work in.");
     buttons("w").find((b) => b.textContent === "Work in projects without asking")!.click();
     await vi.waitFor(() => expect(labels("w")).toContain("Ask before working in each project"));
     expect(call).toHaveBeenCalledWith("account_trust", { id: "w", allow: true });

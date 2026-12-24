@@ -148,10 +148,10 @@ export const DONT_ASK = "Work in projects without asking";
  * not only new ones. */
 function trustRow(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void): HTMLElement | null {
   if (!showsTrust(a)) return null;
-  const stop = "stop and wait for you the first time they work in each project";
+  const stop = "stop and wait for you once in each project";
   if (a.trust_projects == null) return h("p", { class: "muted" }, `Agents on this account may ${stop}. Yoke hasn't saved your projects to it yet.`);
   const [button, line, done] = a.trust_projects
-    ? [ASK_FIRST, `Agents on this account start work in your projects without asking. Press this and they'll ${stop}.`, `Agents on ${a.label} will ${stop}.`]
+    ? [ASK_FIRST, `Agents on this account start work in your projects without asking. Press this and they'll ${stop}, even ones they already work in.`, `Agents on ${a.label} will ${stop}, even ones they already work in.`]
     : [DONT_ASK, `Agents on this account ${stop}. Press this and they'll start work without asking.`, `Agents on ${a.label} can now work in your projects without asking.`];
   return h("div", { class: "trust" }, btn(button, () => act("account_trust", { id: a.id, allow: !a.trust_projects }, done)), h("p", { class: "muted" }, line));
 }
@@ -476,7 +476,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Accounts"),
       h("p", { class: "help" }, "Each account signs in separately."),
-      settingsHelp(`Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time. Agents on a Claude account start work in your projects without asking, so each project's own Claude settings, hooks and MCP servers can run. To be asked first, press ${ASK_FIRST} on the account.`),
+      settingsHelp(`Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time. Where a Claude account's card offers ${ASK_FIRST}, its agents start work in your projects without asking, so each project's own Claude settings, hooks and MCP servers can run. Press it to be asked first.`),
       status ? h("p", { class: "notice" }, status) : null,
       // This Mac's own login on a saved account is that account's card, not a second one.
       h("ul", { class: "account-list" }, ...list.filter((a) => !shownAsSaved(a, list)).map((a) => card(a, act, nowSec, rename, tokens, (a.mac_login && list.find((x) => shownAsSaved(x, list))) || null))),
