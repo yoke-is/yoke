@@ -200,7 +200,7 @@ function activate(entry: PaletteEntry) {
   palette?.beforeActivate?.();
   const t = entry.target;
   // A dialog opened from here gives focus back, when it closes, to where the palette would have.
-  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite"));
+  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite" || t.action === "report"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
   else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }

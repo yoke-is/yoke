@@ -93,6 +93,16 @@ it("leaves Settings before opening a dialog, since Settings hides the dialog lay
     expect(app.setMode.mock.invocationCallOrder[0]).toBeLessThan(routes.openDialog.mock.invocationCallOrder[0]);
   }
 });
+it("has given focus back when Report a problem opens, so the dialog can return it there", () => {
+  const from = document.createElement("button");
+  document.body.append(from);
+  from.focus();
+  let at: Element | null = null;
+  routes.openReport.mockImplementationOnce(() => { at = document.activeElement; });
+  openCommandPalette(); search("report a problem"); key("Enter");
+  expect(routes.openReport).toHaveBeenCalledOnce();
+  expect(at).toBe(from);
+});
 it("shows loading and failure honestly, preserves a query, and ignores a closed session's late response", async () => {
   let resolve!: (rows: any[]) => void;
   app.call.mockImplementation((_cmd, { id }) => id === "local" ? new Promise(r => { resolve = r; }) : Promise.reject(new Error("private ssh detail")));
