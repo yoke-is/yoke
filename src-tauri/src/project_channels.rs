@@ -140,6 +140,10 @@ fn carry(
                     Some(still.collect::<Vec<_>>())
                 }
             };
+            // Reading the members took a while.
+            if !running() {
+                return Err("everything was stopped while channels were being added".into());
+            }
             let body = json!({ "id": id, "name": c.name, "agents": c.agents, "people": people });
             Ok(Some((id, server.ask("POST", "/channels", Some(body)))))
         };

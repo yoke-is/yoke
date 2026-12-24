@@ -1404,3 +1404,23 @@ fn stop_pressed_while_the_latest_channels_are_read_sends_nothing_more() {
         assert_eq!(server.asked.borrow().len(), asked, "{at}");
     }
 }
+
+#[test]
+fn stop_pressed_before_a_private_channel_is_added_for_its_change_adds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let people = some(&["user_web"]);
+    let (c, _) = channels::add(d, PROJECT, "Plans", None, people, "Hana").unwrap();
+    let server = StopAt {
+        log: &log,
+        dir: d,
+        at: "GET /members",
+        asked: Default::default(),
+    };
+    let why = remove(d, PROJECT, Some(&server), &c.id, "Hana").unwrap_err();
+    assert!(why.to_string().contains("Everything is stopped"), "{why}");
+    assert_eq!(*server.asked.borrow(), ["GET /members"]);
+    assert_eq!(here(d).len(), 1);
+}
