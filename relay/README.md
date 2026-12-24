@@ -647,7 +647,7 @@ Sent again by the same person it answers as it first did and does nothing; from 
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
 client that kept it drops it. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
-or null when they are no longer let in. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
+or null when they are no longer let in, with the name they had as they went (none when they deleted their account). `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
 project to it, or `{role: null, removed}` when they close it, `removed` counting the people it took out. `lease.taken`, `lease.takeover`, `lease.ended`, `lease.done`, `stop` and `stop.lifted`: `ref` is the task
 ([below](#leases-takeover-and-stop)). What the server does by itself has `by` `server`.
 
@@ -1247,7 +1247,9 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and
-   hasn't connected to since, isn't listed, so it keeps them; and deletion reaches only the relay
+   hasn't connected to since, isn't listed, so it keeps them; a project they had already left or
+   been taken out of isn't listed either, so its log keeps their name, and `GET /members` still gives
+   it as `former`; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
 4. Next, the person's directory is marked deleted, and the item and video links shared from every
    room it lists are revoked, the videos' chunks deleted with them. A room it doesn't list (made before quotas, or one whose
