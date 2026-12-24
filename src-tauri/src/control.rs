@@ -4300,13 +4300,30 @@ mod tests {
     /// The phone's roster entry for a project on `host` whose `kitchen status` fails with `said`,
     /// while this Mac's node lists `node` as its agents, if a node runs.
     fn roster_of(host: &str, said: &str, node: Option<serde_json::Value>) -> serde_json::Value {
+        roster_when(host, Err(said), node)
+    }
+
+    /// [`roster_of`], with what `kitchen status` prints when it works or fails. An agent of the
+    /// node's that names no project is in this one.
+    fn roster_when(
+        host: &str,
+        status: Result<&str, &str>,
+        node: Option<serde_json::Value>,
+    ) -> serde_json::Value {
         let rig = crate::bridge::tests::Rig::new();
+        let (Ok(said) | Err(said)) = status;
         std::fs::write(rig.dir.path().join("said"), said).unwrap();
-        rig.kitchen_cases("  status) cat \"$(dirname \"$0\")/said\" >&2; exit 1 ;;");
+        rig.kitchen_cases(if status.is_ok() {
+            "  status) cat \"$(dirname \"$0\")/said\" ;;"
+        } else {
+            "  status) cat \"$(dirname \"$0\")/said\" >&2; exit 1 ;;"
+        });
         let p = rig.project(host, "chef", "/work/chef");
         if let Some(mut agents) = node {
-            for a in agents.as_array_mut().unwrap() {
-                a["project"] = p.id.clone().into();
+            for a in agents.as_array_mut().into_iter().flatten() {
+                if a["project"].is_null() {
+                    a["project"] = p.id.clone().into();
+                }
             }
             answer_as_node(rig.dir.path(), agents);
         }
@@ -4381,17 +4398,75 @@ mod tests {
         }
     }
 
+    const RUNNING: &str =
+        r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
+
+    /// Each agent in a roster entry as "name state".
+    fn named(p: &serde_json::Value) -> Vec<String> {
+        let agents = p["agents"].as_array();
+        agents
+            .unwrap_or_else(|| panic!("no agents: {p}"))
+            .iter()
+            .map(|a| {
+                format!(
+                    "{} {}",
+                    a["name"].as_str().unwrap(),
+                    a["state"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_project_with_an_agent_on_the_node_is_never_said_to_have_none() {
-        for life in ["running", "unconfirmed"] {
-            let node = serde_json::json!([{"name": "sam", "life": life}]);
-            let p = roster_of("local", CLOSED, Some(node));
-            assert_eq!(p["agents"], serde_json::Value::Null, "{life}");
+    fn the_phone_lists_the_nodes_agents_that_may_still_run_beside_the_swarms() {
+        let node = serde_json::json!([
+            {"name": "sam", "life": "running", "runtime": "claude", "role": "worker"},
+            {"name": "kit", "life": "starting", "runtime": "claude"},
+            {"name": "lee", "life": "unconfirmed", "runtime": "claude"},
+            {"name": "old", "life": "exited", "runtime": "claude"},
+            {"name": "off", "life": "stopped", "runtime": "claude"},
+            {"name": "far", "life": "running", "runtime": "claude", "project": "another"},
+        ]);
+        let on_node = ["sam running", "kit starting", "lee unconfirmed"];
+        let p = roster_when("local", Ok(RUNNING), Some(node.clone()));
+        assert_eq!(named(&p), [&["sous idle"][..], &on_node].concat());
+        assert_eq!(p["agents"][1]["backend"], "claude");
+        assert_eq!(p["agents"][1]["role"], "worker");
+        assert_eq!(p["error"], serde_json::Value::Null);
+        // With no swarm running, the node's are all there is.
+        for said in [CLOSED, UNKNOWN] {
+            let p = roster_of("local", said, Some(node.clone()));
+            assert_eq!(named(&p), on_node, "{said}");
+            assert_eq!(p["error"], serde_json::Value::Null, "{said}");
         }
-        // A node that is there but doesn't answer with a list may be running one.
-        let rig = crate::bridge::tests::Rig::new();
-        let dir = crate::yoked::contract::dir(rig.dir.path());
-        std::fs::create_dir_all(dir.join(crate::yoked::contract::CALL_SOCKET)).unwrap();
-        assert!(crate::node_local::may_run_any(rig.dir.path(), "P"));
+        // No node, so only the swarm's.
+        assert_eq!(
+            named(&roster_when("local", Ok(RUNNING), None)),
+            ["sous idle"]
+        );
+    }
+
+    #[test]
+    fn a_node_that_cant_say_what_it_runs_shows_as_a_failed_read_on_the_phone() {
+        for status in [Ok(RUNNING), Err(CLOSED)] {
+            let p = roster_when("local", status, Some("not a list".into()));
+            assert_eq!(p["agents"], serde_json::Value::Null, "{status:?}");
+            assert!(p["error"].as_str().unwrap().contains("node"), "{p}");
+            // This Mac's node runs nothing for a project on another Mac.
+            let p = roster_when("box", status, Some("not a list".into()));
+            assert!(p["agents"].is_array(), "{status:?}: {p}");
+        }
+    }
+
+    #[test]
+    fn a_swarm_that_cant_be_read_shows_as_a_failed_read_whatever_the_node_runs() {
+        let node = serde_json::json!([{"name": "sam", "life": "running"}]);
+        let p = roster_of(
+            "local",
+            "ERR_KITCHEN supervisor unavailable: os error 35",
+            Some(node),
+        );
+        assert_eq!(p["agents"], serde_json::Value::Null);
+        assert!(p["error"].as_str().unwrap().contains("os error 35"), "{p}");
     }
 }
