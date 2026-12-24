@@ -125,10 +125,17 @@ describe("live view", () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, autonomy: { level: "senior", inherited: false } }] });
     lv.liveOverlay();
     expect([button.textContent, button.title]).toEqual(["Autonomy: Senior", "Set for app. Change its level"]);
-    // The Concierge has no level of its own.
+    // The Concierge has no level of its own: it shows the host's, and opens Settings to change it.
     app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, role: "sous" }] });
     lv.liveOverlay();
-    expect(button.hidden).toBe(true);
+    expect([button.textContent, button.hidden, button.title]).toEqual(["Autonomy: YOLO", false, "Concierge goes by your level in Settings. Change it there"]);
+    const opened: unknown[] = [];
+    const heard = (e: Event) => opened.push((e as CustomEvent).detail);
+    window.addEventListener("yoke:open-settings", heard);
+    vi.mocked(openAutonomy).mockClear();
+    button.click();
+    window.removeEventListener("yoke:open-settings", heard);
+    expect([opened, vi.mocked(openAutonomy).mock.calls]).toEqual([["Autonomy"], []]);
     app.state.status.delete("p");
     lv.closeLive();
   });
@@ -275,6 +282,56 @@ describe("live view", () => {
     await flush();
     expect(call).toHaveBeenCalledWith("agent_type", { id: "p", cook: "app", text: "run the tests" });
     lv.closeLive();
+  });
+
+  it("says beside the box that typing there doesn't resume a paused agents' thread, and where to write", async () => {
+    const { chat } = await import("../chat");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const paused = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" };
+    const { lv, el } = await open();
+    const said = () => (lv.liveOverlay(), el.querySelector<HTMLElement>(".live-paused")!);
+    try {
+      expect([said().hidden, said().textContent]).toEqual([true, ""]);
+      chat.threads.set("p", [paused] as never);
+      const words = "Agents' thread paused. Typing here goes to app's terminal and doesn't resume it. Write in the message box at the bottom of Chat.";
+      expect([said().hidden, said().textContent]).toEqual([false, words]);
+      expect(el.querySelector(".live-input")!.getAttribute("aria-describedby")).toBe(said().id);
+      expect(said().id).not.toBe("");
+      // Sending a line there doesn't take the words away.
+      const input = el.querySelector<HTMLInputElement>(".live-input")!;
+      input.value = "Testing";
+      input.form!.dispatchEvent(new Event("submit", { cancelable: true }));
+      await flush();
+      expect(said().textContent).toBe(words);
+      chat.threads.set("p", [paused, { type: "sent", id: "m1", at: 2, text: "Go on.", to: "p", label: "Concierge" }] as never);
+      expect([said().hidden, said().textContent]).toEqual([true, ""]);
+    } finally {
+      chat.threads.delete("p");
+      lv.closeLive();
+    }
+  });
+
+  it("names the other Mac's Chat beside the box when its agents' thread is paused", async () => {
+    const { chat } = await import("../chat");
+    (await import("../stopSignal")).observeStop(false);
+    const ph = { id: "ph", name: "Pool House iMac", folder: "/x/arcanist-pool-house-imac", kitchen: { host: "imac", name: "arcanist-pool-house-imac" }, chief: "AP", remote_agent: true };
+    app.state.projects = [p, ph];
+    app.state.status = new Map([["ph", { kitchen_id: "k2", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] }]]);
+    chat.threads.set("ph", [{ type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->" }] as never);
+    const lv = await import("./liveView");
+    try {
+      lv.openLive(ph as never, "sous");
+      expect(lv.liveOverlay()!.querySelector(".live-paused")!.textContent).toBe("Agents' thread paused. Typing here goes to AP's terminal and doesn't resume it. Write in the message box at the bottom of Pool House iMac's Chat.");
+      // Renamed while the view is open: a refresh replaces the project, and the line follows it.
+      app.state.projects = [p, { ...ph, name: "Garage iMac" }];
+      expect(lv.liveOverlay()!.querySelector(".live-paused")!.textContent).toContain("at the bottom of Garage iMac's Chat.");
+    } finally {
+      chat.threads.delete("ph");
+      app.state.projects = [];
+      app.state.status = new Map();
+      lv.closeLive();
+    }
   });
 
   it("saves a pasted image where the agent runs and puts its path in the line", async () => {
