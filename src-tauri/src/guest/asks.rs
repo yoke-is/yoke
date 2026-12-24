@@ -288,9 +288,12 @@ impl GuestRoom {
     /// Message `id` is over for the host's app: it was stopped, or whoever sent it can't any more.
     pub(super) fn on_halt(&mut self, id: &str) {
         if let Some(a) = self.j.asks.iter_mut().find(|a| a.ask.id == id) {
-            a.halt |= !a.step.ended();
-            // Said again even when it had ended: the host's app may have missed that.
-            a.told = false;
+            // One still going is reported once it has ended, not before: each word that it goes on
+            // brings another of these.
+            match a.step.ended() {
+                true => a.told = false,
+                false => a.halt = true,
+            }
             self.persist();
         }
     }

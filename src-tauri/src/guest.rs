@@ -1224,7 +1224,15 @@ impl GuestRoom {
         name: &str,
         mine: &[(String, String)],
     ) -> Result<Vec<OfferView>, String> {
-        if self.offer_at(name).is_ok() {
+        if let Ok(at) = self.offer_at(name) {
+            let here = (mine.iter()).find(|(n, _)| n.eq_ignore_ascii_case(name));
+            // Known until now only from the host's list: from this Add on it is theirs, from here.
+            if let Some((_, runtime)) = here.filter(|_| !self.j.offers[at].chosen) {
+                self.j.offers[at].chosen = true;
+                self.j.offers[at].runtime = runtime.clone();
+                self.log_offer("offer", name, runtime);
+                self.persist();
+            }
             return self.offer_again(name);
         }
         if !self.may_offer() {

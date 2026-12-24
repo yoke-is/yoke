@@ -317,7 +317,7 @@ impl HostRoom {
             } else if !may_send {
                 Some("whoever asked can't send messages here now.".to_string())
             } else if unheard && age > RELAY_KEEPS_MS {
-                Some(format!("{person}'s Yoke wasn't open for a day."))
+                Some(format!("{person}'s Yoke didn't take it within a day."))
             } else if age > WAIT_MS {
                 Some(format!("{person}'s Yoke hasn't said anything for 30 days."))
             } else {

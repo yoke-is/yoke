@@ -460,6 +460,9 @@ fn the_hosts_stop_ends_what_the_project_has_the_agent_doing_and_drops_the_rest()
     // One that can't be ended yet is tried again.
     node.stops.set(false);
     assert!(t.step(&node).troubled);
+    // The queued one is over and says so. The one that runs isn't said again until it ends: that
+    // would only bring the Stop once more.
+    assert_eq!(t.g.lock().unwrap().asks_out().len(), 1);
     node.stops.set(true);
     t.step(&node);
     let run = node.messages.borrow()[0].0.clone();
@@ -527,6 +530,12 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     // Another of Sam's Macs may have it: this one says nothing of it.
     t.trade();
     assert_eq!(t.thread().len(), 1);
+    // Once Sam adds the one on this Mac, it takes messages.
+    let mine = [("scout".to_string(), "claude".to_string())];
+    t.g.lock().unwrap().offer("scout", &mine).unwrap();
+    t.kim_asks("now run this", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["now run this"]);
 }
 
 #[test]
@@ -617,7 +626,7 @@ fn a_message_for_a_yoke_that_is_closed_goes_again_and_says_so_after_a_day() {
         t.last(),
         pair_of(
             "note",
-            "scout didn't answer: Sam's Yoke wasn't open for a day."
+            "scout didn't answer: Sam's Yoke didn't take it within a day."
         )
     );
 }
