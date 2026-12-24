@@ -288,9 +288,9 @@ it("switches, opens and reads the picture of a named product by its preview id",
   expect(app.call).toHaveBeenLastCalledWith("open_url", { url: named.url });
 });
 
-it("points to Deploy when nothing is shipped, and says so when the list can't be read", async () => {
+it("points to Ship when nothing is shipped, and says so when the list can't be read", async () => {
   const { main } = await shown(project(), []);
-  expect(main.textContent).toBe("Nothing shipped yet. Deploy puts it out.");
+  expect(main.textContent).toBe("Nothing shipped yet. Ship puts it out.");
   main.querySelector("button")!.click();
   expect(app.setView).toHaveBeenCalledWith("deploy");
   const failed = await shown(project(), new Error("x"));
