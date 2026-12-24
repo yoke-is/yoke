@@ -407,11 +407,14 @@ export const threadNamed = (project: string, root: string): string => known(proj
  *  For an invited person the host's app does it, while the name is still what it `was` here. */
 export async function renameThread(project: string, root: string, name: string, was: string): Promise<string> {
   if (isGuestIn(project)) {
-    const before = await call<string | null>("guest_thread_rename", { id: project, message: root, name, was });
-    // The new name came ahead of the answer: shown now rather than when the window next asks.
-    const v = await call<GuestView | null>("guest_view").catch(() => null);
-    if (v?.room === project && state.joined?.room === project) state.joined = v;
-    return before ?? "";
+    try {
+      return (await call<string | null>("guest_thread_rename", { id: project, message: root, name, was })) ?? "";
+    } finally {
+      // The name it has now came ahead of the answer, or of a refusal because someone else changed
+      // it: shown now rather than when the window next asks.
+      const v = await call<GuestView | null>("guest_view").catch(() => null);
+      if (v?.room === project && state.joined?.room === project) state.joined = v;
+    }
   }
   const r = await call<{ view: unknown; before?: string | null }>("thread_rename", { id: project, message: root, name });
   take(project, readChannels(r.view));

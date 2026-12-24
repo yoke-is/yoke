@@ -57,7 +57,8 @@ export function threadName(project: string, root: string): ThreadName {
       input.disabled = true;
       const why = await rename(name, was);
       input.disabled = false;
-      if (!why) return back(focus);
+      // Someone else's newer name shows in place of the box, which would hide it.
+      if (!why || threadNamed(project, root) !== was) return back(focus);
       // What was typed stays, to change and try again.
       open = true;
       if (focus) input.focus();

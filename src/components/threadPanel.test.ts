@@ -233,6 +233,7 @@ describe("the thread panel", () => {
         if (cmd !== "guest_thread_rename") return answers(cmd, a);
         asks.push(a);
         const { message, name, was } = a as { message: string; name: string; was: string };
+        if ((threads[message] ?? "") !== was) throw { message: "Someone else just renamed this thread." };
         if (name) threads[message] = name;
         else delete threads[message];
         return was || null;
@@ -252,6 +253,18 @@ describe("the thread panel", () => {
         await flush();
         expect(asks[1]).toEqual({ id: "p", message: "a", name: "The host's", was: "Sam's" });
         expect(heading()).toBe("The host's");
+        // Someone renames it while the box is open: their name shows, and the next edit starts from it.
+        pencil().click();
+        threads.a = "The host's newer";
+        input()!.value = "Sam's again";
+        press("Enter");
+        await flush();
+        expect([heading(), input(), note().textContent]).toEqual(["The host's newer", null, "Someone else just renamed this thread."]);
+        pencil().click();
+        input()!.value = "Sam's again";
+        press("Enter");
+        await flush();
+        expect([asks.at(-1), heading()]).toEqual([{ id: "p", message: "a", name: "Sam's again", was: "The host's newer" }, "Sam's again"]);
         const may = (view: object) => {
           Object.assign(app.state, { joined: view });
           draw();

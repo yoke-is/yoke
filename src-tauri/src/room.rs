@@ -999,6 +999,8 @@ pub trait Sous {
     }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
+    /// The room's thread as this Mac has it, collecting nothing: quick enough with the room held.
+    fn recorded(&self) -> Result<Vec<Event>, String>;
     /// Whether the project moved to its server, which then carries its chat
     /// (`project_chat`): the room shares none of its thread, so there is one copy of it.
     fn on_server(&self) -> bool {
@@ -3139,7 +3141,7 @@ impl HostRoom {
                 return refused(THREAD_UNSAVED);
             }
         };
-        let events = match sous.thread() {
+        let events = match sous.recorded() {
             Ok(events) => events,
             Err(e) => {
                 eprintln!("yoke: a thread's new name waits on the chat: {e}");
@@ -3159,23 +3161,25 @@ impl HostRoom {
         }
         let (dir, project, by) = (&self.store_dir, &self.room.project, self.name_of(member));
         use crate::bridge::BridgeError::{Invalid, Refused};
-        match crate::channels::name_thread_from(dir, project, message, name, &by, Some(was)) {
-            Ok((view, before)) => {
-                // Frozen, it goes with the next round once the room can seal again.
-                let frames = if self.frozen() {
-                    Vec::new()
-                } else {
-                    self.channel_keys(&view)
-                };
-                self.persist();
-                (frames, Ok(Answer::ThreadNamed { before }))
-            }
-            Err(Invalid(why) | Refused(why)) => refused(&why),
-            Err(e) => {
-                eprintln!("yoke: an invited person's thread name couldn't be saved: {e}");
-                refused(THREAD_UNSAVED)
-            }
-        }
+        let done =
+            match crate::channels::name_thread_from(dir, project, message, name, &by, Some(was)) {
+                Ok((_, before)) => Ok(Answer::ThreadNamed { before }),
+                // They are handed the name it has now, below.
+                Err(Invalid(why)) if why == crate::channels::THREAD_RENAMED => Err(why),
+                Err(Invalid(why) | Refused(why)) => return refused(&why),
+                Err(e) => {
+                    eprintln!("yoke: an invited person's thread name couldn't be saved: {e}");
+                    return refused(THREAD_UNSAVED);
+                }
+            };
+        // Frozen, the names go with the next round once the room can seal again; so do they when
+        // they can't be read now.
+        let frames = match crate::channels::view(dir, project) {
+            Ok(view) if !self.frozen() => self.channel_keys(&view),
+            _ => Vec::new(),
+        };
+        self.persist();
+        (frames, done)
     }
 
     /// Start an Owner's new agent; answered by `hired` once started, which can take a while on
@@ -6783,6 +6787,9 @@ impl Sous for AppSous<'_> {
             .map(|p| p.events)
             .map_err(|e| e.to_string())
     }
+    fn recorded(&self) -> Result<Vec<Event>, String> {
+        self.threads.load(&self.project).map_err(|e| e.to_string())
+    }
     fn on_server(&self) -> bool {
         // bd is read-only from the start of a move that can still fail, so the server's own word is
         // needed too, which the chat's first pass there gets.
@@ -7533,6 +7540,8 @@ pub(crate) mod tests {
         /// What `send_to` got: the agent, the text and who sent it.
         pub to_cook: RefCell<Vec<(String, String, Author)>>,
         pub events: RefCell<Vec<Event>>,
+        /// How many times replies were collected.
+        pub collected: std::cell::Cell<usize>,
         pub beads: RefCell<serde_json::Value>,
         /// Set: what the host does while `beads` is read.
         pub meanwhile: RefCell<Option<Box<dyn Fn()>>>,
@@ -7723,6 +7732,10 @@ pub(crate) mod tests {
             })
         }
         fn thread(&self) -> Result<Vec<Event>, String> {
+            self.collected.set(self.collected.get() + 1);
+            Ok(self.events.borrow().clone())
+        }
+        fn recorded(&self) -> Result<Vec<Event>, String> {
             Ok(self.events.borrow().clone())
         }
         fn beads(&self) -> Result<serde_json::Value, String> {

@@ -765,6 +765,18 @@ pub const HOST_TOO_OLD_FOR_AGENTS: &str =
 
 /// What the guest says when the host's Yoke predates Owners' asks and refuses one.
 pub const HOST_TOO_OLD: &str = "The host's Yoke needs an update before an Owner can do this.";
+/// The same for a thread's new name, which isn't only an Owner's to give.
+const HOST_TOO_OLD_FOR_THREADS: &str =
+    "The host's Yoke needs an update before you can rename a thread.";
+
+/// Why a thread kept its name, in words for whoever asked.
+fn thread_kept(why: String) -> String {
+    if why == HOST_TOO_OLD {
+        HOST_TOO_OLD_FOR_THREADS.into()
+    } else {
+        why
+    }
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -3591,7 +3603,8 @@ impl Guest {
             name: name.into(),
             was: was.into(),
         };
-        match self.ask_host(room, ask, ASK_WAIT)? {
+        let answer = (self.ask_host(room, ask, ASK_WAIT)).map_err(thread_kept)?;
+        match answer {
             Answer::ThreadNamed { before } => Ok(before),
             _ => Err(OTHER_ANSWER.into()),
         }
@@ -6205,6 +6218,9 @@ pub(crate) mod tests {
                 text: format!("pong: {text}"),
             });
             Ok(e)
+        }
+        fn recorded(&self) -> Result<Vec<Event>, String> {
+            self.thread()
         }
         fn thread(&self) -> Result<Vec<Event>, String> {
             Ok(self.0.lock().unwrap().clone())
@@ -11937,10 +11953,18 @@ pub(crate) mod tests {
         assert_eq!(kept["M2"], "Letting Kim go");
         assert_eq!(kept.len(), 5);
 
-        // The host's newer name stands.
         crate::channels::name_thread(&host_dir, "P", "M1", "The host's", "Dan").unwrap();
-        let (done, _) = rename(&mut h, &mut g, Owner, "M1", "Mine", "Two");
-        assert_eq!(done, Err(crate::channels::THREAD_RENAMED.into()));
+        // The host's newer name is in their window when the refusal comes, so they can look at it.
+        let done = rename(&mut h, &mut g, Owner, "M1", "Mine", "Two");
+        let newer = Err(crate::channels::THREAD_RENAMED.into());
+        assert_eq!(done, (newer, some("The host's")));
+        assert_eq!(
+            thread_kept("That thread is gone.".into()),
+            "That thread is gone."
+        );
+        assert_eq!(thread_kept(HOST_TOO_OLD.into()), HOST_TOO_OLD_FOR_THREADS);
+        // The room is held while the host's app answers, so it collects no replies meanwhile.
+        assert_eq!(sous.collected.get(), 0);
 
         // Let into the channel, they can rename its thread.
         let both = Some(vec!["m1".to_string(), "m2".to_string()]);

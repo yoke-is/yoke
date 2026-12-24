@@ -3474,6 +3474,9 @@ mod tests {
         ) -> Result<crate::chat::Event, String> {
             Err("not sent here".into())
         }
+        fn recorded(&self) -> Result<Vec<crate::chat::Event>, String> {
+            self.thread()
+        }
         fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
             Ok(Vec::new())
         }
@@ -3580,6 +3583,9 @@ mod tests {
         ) -> Result<crate::chat::Event, String> {
             Err("not sent here".into())
         }
+        fn recorded(&self) -> Result<Vec<crate::chat::Event>, String> {
+            self.thread()
+        }
         fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
             self.0.store(true, Ordering::Relaxed);
             Ok(vec![crate::chat::Event::Posted {
@@ -3655,6 +3661,9 @@ mod tests {
             _: Option<String>,
         ) -> Result<crate::chat::Event, String> {
             Err("not sent here".into())
+        }
+        fn recorded(&self) -> Result<Vec<crate::chat::Event>, String> {
+            self.thread()
         }
         fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
             Ok(self.said.lock().unwrap().clone())
