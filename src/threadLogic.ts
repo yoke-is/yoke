@@ -68,11 +68,9 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
 /** Whether what answers `t` goes in its thread: not the one reply a posted message is. */
 export const answersInThread = (t: Turn): boolean => !t.posted;
 
-/** Whether a message with this context goes on with Help: it is written in a thread that starts with a
- *  message to Help, and doesn't answer an agent someone asked there. */
+/** Whether a message with this context is written in a thread that starts with a message to Help. */
 export function inHelpThread(turns: readonly Turn[], context: string | undefined): boolean {
-  const ref = decodeReply(context);
-  if (!ref || (!ref.source.startsWith("message|") && turns.some((t) => t.id === ref.id && t.cook))) return false;
+  if (!decodeReply(context)) return false;
   const { groups, firstId } = groupTurns([...turns]);
   const root = threadsIn(groups, firstId).goesTo(context);
   return groups.some(([first]) => first.id === root && isHelpTurn(first));

@@ -395,14 +395,22 @@ export function agentGroupsFrom(f: (p: Project) => readonly string[]) {
 const routeIn = (p: Project, text: string) =>
   isGuestIn(p.id) ? route(text, p, [p], NO_BOTS, projectCooks(p)) : route(text, p, ownProjects(), chat.bots, projectCooks(p));
 
+/** Whether a message with this context answers an agent's words and would go to that agent. */
+function answersAgent(p: Project, context: string | undefined): boolean {
+  const reply = decodeReply(context);
+  if (!reply || reply.source.startsWith("message|")) return false;
+  const quoted = threadTurns(p.id).find((t) => t.id === reply.id);
+  return quoted?.to === p.id && projectCooks(p).some((c) => c.name === quoted.cook && !c.researcher);
+}
+
 /** Whether the host's message goes on with Help (sent as `continueHelp` words it) rather than to
  *  whoever it names: it leads with @help, or is written in Help's thread (`context`, what it
- *  answers) and @-mentions no one. */
+ *  answers), @-mentions no one and doesn't answer an agent asked there. */
 function goesToHelp(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[], inChannel: SaidIn): boolean {
   if (leadingMention(recipientText)?.[1].toLowerCase() === "help") return true;
   // Help is the Concierge's, whom a channel of chosen agents doesn't hold.
   if (limitedChannel(p.id, saidIn(p, inChannel))) return false;
-  if (continueHelp(text, inHelpThread(threadTurns(p.id), context)) === text) return false;
+  if (continueHelp(text, inHelpThread(threadTurns(p.id), context)) === text || answersAgent(p, context)) return false;
   const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
   return !authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k));
 }

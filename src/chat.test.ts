@@ -679,6 +679,24 @@ describe("sendMessage", () => {
         [fanHome.id, "dragon", "The blue one."],
         [fanHome.id, undefined, "@help Never mind."],
       ]);
+      // One that no longer takes messages, or a researcher, wouldn't get it: Help does.
+      for (const agents of [[], [{ name: "dragon", role: "researcher" }]]) {
+        Object.assign(app.state, { status: new Map([[fanHome.id, { agents }]]) });
+        chat.threads.set(fanHome.id, [help, asked, said]);
+        await sendMessage(fanHome as never, "The blue one.", quote("reply|d1|d1.md"));
+        expect([sent.at(-1)!.cook, sent.at(-1)!.text]).toEqual([undefined, "@help The blue one."]);
+      }
+      // An agent's question in the channel doesn't take what answers Help.
+      setupFanout();
+      chat.threads.set(fanHome.id, [help, { ...asked, context: undefined, at: Date.now() - 2, author: { name: "", role: "host" } }, { ...said, at: Date.now() - 1 }]);
+      await sendMessage(fanHome as never, "Where are my settings?", inThread.replace("message|fan-help", "bot|fan-help"));
+      expect([sent.at(-1)!.cook, sent.at(-1)!.text]).toEqual([undefined, "@help Where are my settings?"]);
+      // An invited person's plain reply never goes to an agent by what it quotes, so it stays with Help.
+      setupFanout();
+      app.state.role = "guest";
+      chat.threads.set(fanHome.id, [help, asked, said]);
+      await sendMessage(fanHome as never, "The blue one.", quote("reply|d1|d1.md"));
+      expect([sent.at(-1)!.cook, sent.at(-1)!.text]).toEqual([undefined, "@help The blue one."]);
     } finally { app.call.mockReset(); }
   });
 
