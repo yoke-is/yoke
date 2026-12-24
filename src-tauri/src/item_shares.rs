@@ -128,8 +128,8 @@ pub struct More {
     /// Hide sensitive data finds an id the item names even without a pill. Never sealed.
     #[serde(skip)]
     pub id_prefixes: Vec<String>,
-    /// `id_prefixes` came from a list that may be out of date, so Hide sensitive data masks any
-    /// word shaped like an id. Never sealed.
+    /// `id_prefixes` came from a list that may be out of date, or none could be read, so Hide
+    /// sensitive data masks any word shaped like an id. Never sealed.
     #[serde(skip)]
     pub ids_incomplete: bool,
 }

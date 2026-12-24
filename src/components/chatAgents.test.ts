@@ -12,7 +12,7 @@ afterEach(async () => {
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 it("renders agent references in sent and reply prose and rechecks the current project's roster on redraw", async () => {
  const { chat } = await import("../chat");
- const { chatView } = await import("./chatView");
+ const { chatView } = await import("./threadTestHelpers");
  app.state.projects = [project];
  app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "cx-g", role: "cook", backend: "codex", state: "idle", active: null }] });
  app.state.status.set("other", { kitchen_id: "other", agents: [{ name: "AP", role: "cook", backend: "claude", state: "idle", active: null }] });
@@ -33,7 +33,7 @@ it("renders agent references in sent and reply prose and rechecks the current pr
 
 it("refreshes pill status colors from the same task and live state as the agents panel", async () => {
  const { chat } = await import("../chat");
- const { chatView } = await import("./chatView");
+ const { chatView } = await import("./threadTestHelpers");
  const { markColor } = await import("./agentColor");
  const agent = { name: "cx-g", role: "cook" as const, backend: "codex", state: "busy" as const, active: null };
  app.state.projects = [project];

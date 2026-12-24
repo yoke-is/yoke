@@ -67,6 +67,11 @@ const MADE: &[&str] = &["created_at", "created_by"];
 /// The project server's API for one project.
 pub trait Server {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal>;
+
+    /// The id of the person it is asked as, when that is known.
+    fn person(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
@@ -75,6 +80,20 @@ pub trait Server {
 pub struct Refusal {
     pub code: Option<String>,
     pub why: String,
+}
+
+impl Refusal {
+    /// Whether the server answered a write with something Yoke couldn't read, so it has settled
+    /// the write one way or the other and nobody here knows which.
+    pub(crate) fn unread(&self) -> bool {
+        self.code.is_none() && self.why == UNREAD_WRITE
+    }
+
+    /// Whether the server answered and may have done what was asked all the same. A write that got
+    /// no answer at all may have been made too; that one still counts as not made here.
+    pub(crate) fn maybe_done(&self) -> bool {
+        self.unread()
+    }
 }
 
 impl From<Refusal> for String {
@@ -105,14 +124,17 @@ impl Project {
     }
 }
 
+/// Said when the server answered a write and its answer couldn't be read.
+pub(crate) const UNREAD_WRITE: &str =
+    "Yoke couldn't read the project server's answer, so it can't tell whether that change was made.";
+
 /// What the person is told when the server answered and its answer couldn't be read. A write may
-/// have been made, so these words don't say it failed; a caller that shows them may put its own
-/// words first (the Board's "Couldn't change …").
+/// have been made, so these words don't say it failed ([`Refusal::maybe_done`]).
 fn unreadable(method: &str) -> &'static str {
     if method == "GET" {
         "Yoke couldn't read the project server's answer. Try again in a moment."
     } else {
-        "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."
+        UNREAD_WRITE
     }
 }
 
@@ -122,6 +144,10 @@ fn retried(status: u16) -> bool {
 }
 
 impl Server for Project {
+    fn person(&self) -> Option<String> {
+        crate::auth::sub_claim(&(self.token)(&self.relay).ok()?)
+    }
+
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let unasked = |why: String| Refusal { code: None, why };
         let agent = ureq::AgentBuilder::new().timeout(SERVER_TIMEOUT).build();
