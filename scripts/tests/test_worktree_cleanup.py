@@ -414,6 +414,13 @@ class CleanupTest(unittest.TestCase):
         self.clock_mock.return_value = self.now
         self.assertEqual(self.actions(True)[0]["action"], "removed", "a later run finishes it")
 
+    def test_a_worktree_with_another_inside_it_is_kept_by_the_whole_checkout_mode_too(self):
+        inner = self.path / "busy"
+        inner.mkdir()
+        self.reader.data["worktrees"].append({**self.tree, "path": str(inner)})
+        self.assertEqual(self.actions(True)[0]["reason"], "another worktree is inside it")
+        self.assertTrue(self.artifact.exists())
+
     def test_a_marker_still_there_after_a_partial_removal_keeps_its_time(self):
         # npm trusts what is in node_modules when this file is newer than the packages.
         marker = self.artifact / ".package-lock.json"
@@ -1068,7 +1075,7 @@ class ProjectTest(unittest.TestCase):
         tree = {"path": str(path.with_name("a\x1bb")), "head": "1" * 40, "branch": None, "locked": False, "main": False}
         path.rename(tree["path"])
         reader = cleanup.Reader(self.repo, self.repo, "acme/app")
-        self.assertEqual(cleanup.reason(reader, {"paths": [], "tickets": set(), "issues": {}}, tree, 0, 0), "its path can't be matched to processes")
+        self.assertEqual(cleanup.reason(reader, {"worktrees": [], "paths": [], "tickets": set(), "issues": {}}, tree, 0, 0), "its path can't be matched to processes")
 
     def second_repo(self):
         first, self.repo = self.repo, self.home / "second"
@@ -1681,7 +1688,7 @@ class ProjectTest(unittest.TestCase):
         private.chmod(0o700)
         self.assertEqual(seen, "would-remove")
         (user / "assets").unlink()
-        for place in (Path("/System/Volumes/Data") / build.relative_to("/"), Path(f"/.vol/{build.stat().st_dev}/{build.stat().st_ino}")):
+        for place in (Path("/System/Volumes/Data") / build.relative_to("/"), Path("/SYSTEM/volumes/Data") / build.relative_to("/"), Path(f"/.vol/{build.stat().st_dev}/{build.stat().st_ino}")):
             (user / "target").symlink_to(place)
             self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(user)]))["done"], "another worktree uses it", place)
             (user / "target").unlink()
@@ -1712,6 +1719,28 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.reasons()["done"], "another worktree is inside it")
         shutil.rmtree(path / "busy")
         self.assertEqual(self.reasons()["done"], "would-remove")
+        self.git("worktree", "prune")
+        self.git("worktree", "add", "-q", f"/System/Volumes/Data{path}/busy", "busy")
+        self.assertIn(f"/System/Volumes/Data{path}/busy", self.git("worktree", "list"))
+        self.assertEqual(self.reasons()["done"], "another worktree is inside it")
+
+    def test_a_package_link_anywhere_into_a_worktree_keeps_it(self):
+        # The package it leads to loads its own packages from that worktree.
+        path, other = self.worktree("done", "app-a1b"), self.worktree("open", "app-open")
+        (path / "packages").mkdir()
+        (other / "node_modules" / "@us").mkdir(parents=True)
+        for link in ("foo", "@us/foo"):
+            (other / "node_modules" / link).symlink_to(path / "packages")
+            self.assertEqual(self.reasons()["done"], "another worktree uses it", link)
+            (other / "node_modules" / link).unlink()
+        # One that leads somewhere private says nothing of this worktree.
+        private = self.home / "private"
+        (private / "in").mkdir(parents=True)
+        (other / "node_modules" / "foo").symlink_to(private / "in")
+        private.chmod(0)
+        seen = self.reasons()["done"]
+        private.chmod(0o700)
+        self.assertEqual(seen, "would-remove")
 
     def test_a_repo_of_another_login_is_listed(self):
         real = subprocess.run
@@ -1758,7 +1787,7 @@ class ProjectTest(unittest.TestCase):
         path = self.worktree("d&ne", "app-a1b")
         for text, reason in ((r"see\nd&ne now", "names"), (r"see\\td&ne", "names"), ("wt%2Fd%2526ne", "names"), ("x/d&amp;ne", "names"), ("x%2Fd%26amp%3Bne", "names"),
                              (r"x/d\u0026ne", "names"), (r"\u003cd&ne\u003e", "names"), (r"x\x1bd&ne", "names"),
-                             ("\x1b[1md&ne\x1b[0m", "names"), (r"\u001b[1;31md&ne", "names"), ("see and one", "")):
+                             ("\x1b[1md&ne\x1b[0m", "names"), (r"\u001b[1;31md&ne", "names"), (r"\033[1md&ne", "names"), (r"\e[1md&ne", "names"), ("see and one", "")):
             self.waiting = [{"status": "queued", "text": text}]
             self.assertEqual(self.reasons()[path.name], "a waiting ticket or scheduled command names it" if reason else "would-remove", text)
 

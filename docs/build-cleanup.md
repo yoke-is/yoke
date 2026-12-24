@@ -58,9 +58,8 @@ only when all of this holds:
   or its tasks (when its name or its branch's has an accent or another letter beyond a-z in it, or no letter
   or digit, they have no waiting ticket or schedule at all: it can't be told which of them name it);
 - in every other worktree, of any repo that a project in Yoke or a swarm on that Mac has its folder in, or
-  that the agents of an open swarm work in: neither `src-tauri/target`, `node_modules` nor a link right
-  inside `node_modules`, as `npm link` leaves, leads to it, into it or to a folder around it, and no other
-  link at the top of that worktree or in a folder there leads into this one;
+  that the agents of an open swarm work in: no link leads into this one from the top of that worktree, a
+  folder there or right inside its `node_modules`, as `npm link` leaves;
 - no other worktree of those is inside this one, and no checkout or mounted disk inside the build folder;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 

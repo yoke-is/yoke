@@ -311,7 +311,7 @@ def words(text):
     forms = [text]
     for form in forms:
         undone = (unquote(form), html.unescape(form), re.sub(r"\\[abfnrtv]", " ", form),
-                  re.sub(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))", lambda code: chr(int(code[1] or code[2], 16)), form))
+                  re.sub(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|033|e)", lambda code: chr(int(code[1] or code[2] or "1b", 16)), form))
         forms += [one for one in dict.fromkeys(undone) if one not in forms]
     return " ".join(map(plain, forms))
 
@@ -508,41 +508,45 @@ def links_near(checkout, trees):
     return links
 
 
-def meant(link):
-    """Where a link leads, by its name alone: opening a private folder could fail, or ask the person."""
-    to = os.path.realpath(link)
-    if to.startswith("/.vol/"):
+def meant(path):
+    """Where a path leads, by its name alone: opening a private folder could fail, or ask the person."""
+    to = os.path.realpath(path)
+    if to.lower().startswith("/.vol/"):
         with contextlib.suppress(OSError):
             return one_name(to)
-    return to.removeprefix("/System/Volumes/Data")
+    return re.sub(r"^/system/volumes/data(?=/)", "", to, flags=re.IGNORECASE)
+
+
+def all_trees(snapshot):
+    """Every worktree there is to look in, once each: other repos' too, when a project's are known."""
+    return dict.fromkeys(snapshot.get("trees") or [tree["path"] for tree in snapshot["worktrees"]])
 
 
 def leads(snapshot):
-    """(worktree, where it leads, whether only a link into a worktree counts) for each worktree's build
-    folders, the links in its packages, which worktrees can share a copy of, and its other links. Read
-    once for each snapshot."""
+    """(worktree, where it leads) for each worktree's build folders, the links in its packages, which
+    worktrees can share a copy of, and the links near its top. Read once for each snapshot."""
     if "leads" not in snapshot:
         found, copies = [], {}
-        trees = dict.fromkeys(snapshot.get("trees") or [tree["path"] for tree in snapshot["worktrees"]])
+        trees = all_trees(snapshot)
         for folder in trees:
-            found += [(folder, meant(link), True) for link in links_near(folder, trees)]
+            found += [(folder, meant(link)) for link in links_near(folder, trees)]
         for folder in snapshot.get("sharing") or trees:
+            if there(folder) is None:
+                continue  # git still lists one deleted by hand
             for name in ARTIFACTS:
                 real = one_name(os.path.join(folder, name))
                 if name == "node_modules" and real not in copies:
-                    copies[real] = [one_name(link) for link in package_links(real)]
-                found += [(folder, to, False) for to in (real, *copies.get(real, []))]
+                    copies[real] = [meant(link) for link in package_links(real)]
+                found += [(folder, to) for to in (real, *copies.get(real, []))]
         snapshot["leads"] = found
     return snapshot["leads"]
 
 
 def used_elsewhere(snapshot, artifact):
-    """Whether another worktree's build folder, or a link in its packages, leads to this one, into it or
-    to a folder around it, or any other link near its top leads into this worktree."""
+    """Whether a link in another worktree, or its build folder, leads into this one."""
     artifact = str(artifact)
     own = [artifact.removesuffix("/" + name) for name in ARTIFACTS]
-    return any(folder not in own and (any(under(real, one) for one in own) if into else under(real, artifact) or under(artifact, real))
-               for folder, real, into in leads(snapshot))
+    return any(folder not in own and any(under(real, one) for one in own) for folder, real in leads(snapshot))
 
 
 def reason(reader, snapshot, tree, now, idle_seconds):
@@ -565,7 +569,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
     if not git or not stat.S_ISREG(git.st_mode):
         return "not a linked worktree"
     # Node finds packages in the folders around it, so that one can use this one's with no link to them.
-    if any(other != str(path) and under(other, str(path)) and there(other) for other in snapshot.get("trees", ())):
+    if any(under(inner := meant(other), str(path)) and spelled(inner) != spelled(str(path)) and there(other) for other in all_trees(snapshot)):
         return "another worktree is inside it"
     # lsof writes a control character as a caret and a letter, which a name can also hold as typed, and
     # some versions leave a backslash single: a process there might not be seen.
