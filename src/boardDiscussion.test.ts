@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { boardTask, boardView, landOn, leaveBoard, openBead, stopBoard, type ChatLinks } from "./board";
+import { boardTask, boardView, filterBoardLabel, landOn, leaveBoard, openBead, stopBoard, type ChatLinks } from "./board";
 import { room, beads } from "./boardTestFixtures";
 import { forgetCardDrafts } from "./cardDrafts";
 import type { DiscussionLine } from "./epicDiscussionLogic";
@@ -239,4 +239,59 @@ it("opens the card it was sent to, not the one left open", async () => {
   boardView({ ...room, folder: "/work" }, call as never);
   await vi.waitFor(() => expect(boardTask(room.id)).toBe("demo-ep.1"));
   expect(call.mock.calls).not.toContainEqual(["bead_show", { id: room.id, bead: "demo-2" }]);
+});
+
+it("still comes back to its card and label after a task was opened over the chat", async () => {
+  const { el, ready } = open({ discussion: () => [] }, "demo-2");
+  await ready;
+  filterBoardLabel("bug");
+  await openBead("demo-2");
+  expect(el.querySelector(".board-filter")?.textContent).toContain("bug");
+  leaveBoard();
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: filed, comments: [] } : []);
+  const project = { ...room, folder: "/work" };
+  boardView(project, call as never, false, undefined, undefined, undefined, undefined, undefined, { close: () => {}, showLabel: () => {} });
+  await openBead("demo-ep.1");
+  leaveBoard();
+  const back = boardView(project, call as never);
+  await vi.waitFor(() => expect(boardTask(room.id)).toBe("demo-2"));
+  expect(back.querySelector(".board-filter")?.textContent).toContain("bug");
+});
+
+it.each([[null, "", undefined], ["The chat is stopped.", "Going now", "The chat is stopped."]])("a post on its way when the person left can't be sent twice, and ends on the Board they came back to (%s)", async (answer, left, why) => {
+  let finish!: (failure: string | null) => void;
+  const discuss = vi.fn(() => new Promise<string | null>((done) => (finish = done)));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  const boxIn = (on: HTMLElement) => on.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
+  const send = (on: HTMLElement) => on.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  boxIn(el).value = "Going now";
+  boxIn(el).dispatchEvent(new Event("input"));
+  send(el);
+  leaveBoard();
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
+  const back = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, discussion: () => [], discuss });
+  await vi.waitFor(() => expect(boxIn(back)).not.toBeNull());
+  expect(back.querySelector<HTMLButtonElement>(".drawer .discussion-box .post")!.disabled).toBe(true);
+  send(back);
+  expect(discuss).toHaveBeenCalledTimes(1);
+  finish(answer);
+  await vi.waitFor(() => expect(back.querySelector<HTMLButtonElement>(".drawer .discussion-box .post")!.disabled).toBe(false));
+  expect(boxIn(back).value).toBe(left);
+  expect(back.querySelector(".discussion-error")?.textContent).toBe(why);
+});
+
+it("empties the box once a post sent from the keyboard has gone", async () => {
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  document.body.append(el);
+  await ready;
+  const box = () => el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
+  box().focus();
+  box().value = "Going now";
+  box().dispatchEvent(new Event("input"));
+  box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true }));
+  await vi.waitFor(() => expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBeNull());
+  await vi.waitFor(() => expect(el.querySelector<HTMLButtonElement>(".drawer .discussion-box .post")!.disabled).toBe(false));
+  expect(box().value).toBe("");
+  el.remove();
 });

@@ -355,9 +355,6 @@ class Board {
   private riskMeanings: Partial<Record<RiskLevel["code"], string>> | null = null;
   private riskMeaningsAsked = false;
   private drawnMedia: TaskMedia[] = [];
-  private discussing = false;
-  /** Why the last post to an epic's discussion didn't go, by epic. */
-  private discussionErrors = new Map<string, string>();
   /** The discussion the open panel last drew, so a new line in the chat redraws it. */
   private drawnDiscussion = "";
   private drawnFiles = "";
@@ -3110,21 +3107,22 @@ class Board {
     const discuss = this.links.discuss;
     if (!discuss || this.links.mayDiscuss?.() === false) return null;
     const about = `Message about this ${epic ? "epic" : "task"}`;
+    const at = `${this.project.id}\n${id}`;
     const text = h("textarea", { name: "discussion", rows: "3", placeholder: `${about}…`, "aria-label": about });
     text.value = cardDraft(this.project.id, id);
     text.addEventListener("input", () => {
       keepCardDraft(this.project.id, id, text.value);
       // The reason was about the words as they were; editing them takes it away.
-      if (this.discussionErrors.delete(id)) form.querySelector(".discussion-error")?.remove();
+      if (discussionErrors.delete(at)) form.querySelector(".discussion-error")?.remove();
     });
-    const send = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.discussing ? "Sending…" : "Send");
-    send.disabled = this.discussing;
-    const why = this.discussionErrors.get(id);
+    const send = h("button", { type: "submit", class: "post" }, icon(Send, 14), discussing.has(at) ? "Sending…" : "Send");
+    send.disabled = discussing.has(at);
+    const why = discussionErrors.get(at);
     const form = h("form", { class: "comment-box discussion-box" }, text, why ? h("p", { class: "discussion-error", role: "alert" }, why) : null, h("div", {}, h("span", { class: "muted" }, "Posts in the project chat. @ an agent to ask it."), send));
     const submit = async () => {
       const words = text.value;
-      if (this.discussing || !words.trim()) return;
-      this.discussing = true;
+      if (discussing.has(at) || !words.trim()) return;
+      discussing.add(at);
       this.render();
       let failure: string | null;
       try {
@@ -3132,15 +3130,19 @@ class Board {
       } catch {
         failure = "Not sent.";
       } finally {
-        this.discussing = false;
+        discussing.delete(at);
       }
-      if (failure) this.discussionErrors.set(id, failure);
+      if (failure) discussionErrors.set(at, failure);
       else {
-        this.discussionErrors.delete(id);
+        discussionErrors.delete(at);
         if (cardDraft(this.project.id, id) === words) keepCardDraft(this.project.id, id, "");
       }
-      this.render();
-      this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")?.focus();
+      if (current?.project.id !== this.project.id) return;
+      // A redraw keeps the words in a box being typed in: the ones just sent go first.
+      const box = current.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea");
+      if (!failure && box?.value === words && current.openTask === id) box.value = "";
+      current.render();
+      if (current === this && this.openTask === id) this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")?.focus();
     };
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -3236,6 +3238,10 @@ let landing: string | null = null;
 let landingInvite = false;
 /** The canvas an invite link named (`c=`): opened if the host lists it, else the card's first. */
 let landingCanvasId: string | null = null;
+/** The cards with a post on its way, and why the last one on a card didn't go. Kept apart from the
+ *  board that sent it, which can be gone by the time the post ends. */
+const discussing = new Set<string>();
+const discussionErrors = new Map<string, string>();
 /** The card and label each project's Board had when it left the screen, which it comes back to. */
 const leftOpen = new Map<string, { card: string | null; label: string | null }>();
 
@@ -3279,7 +3285,7 @@ export function boardView(
   if (!current) {
     current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster, informedAgents);
     const left = presentation ? undefined : leftOpen.get(project.id);
-    leftOpen.delete(project.id);
+    if (left) leftOpen.delete(project.id);
     // Sent here to one card, it opens that one.
     if (left) current.comeBack(landing === null ? left.card : null, left.label);
     current.start();
