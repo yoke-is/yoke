@@ -1,0 +1,21 @@
+name: Rust, at the version this repository is pinned to
+description: >
+  Install the one Rust version every workflow builds, tests and lints with, so a new release
+  changes nothing here until a pull request raises the version below.
+inputs:
+  components:
+    description: Extra components, comma-separated (clippy, rustfmt).
+    required: false
+  targets:
+    description: Extra targets to compile for, comma-separated.
+    required: false
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        # To upgrade, raise this in a pull request of its own and fix what the new clippy rejects
+        # there. It is an exact version: 1.101 alone would be followed to later patch releases.
+        toolchain: 1.101.0
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
