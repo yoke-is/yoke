@@ -108,14 +108,6 @@ pub fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Valu
     }
 }
 
-/// [`answer`] for a request made with a ticket's link, where a 404 is about that link.
-fn link_answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, String> {
-    match r {
-        Err(ureq::Error::Status(404, _)) => Err(LINK_DEAD.into()),
-        r => answer(r),
-    }
-}
-
 /// The ticket's subject: its first line, cut short.
 pub fn subject_of(message: &str) -> String {
     let first = message
@@ -232,6 +224,14 @@ fn find(dir: &Path, number: u64) -> Result<Kept, String> {
         .into_iter()
         .find(|k| k.number == number)
         .ok_or_else(|| NOT_HERE.to_string())
+}
+
+/// [`answer`] for a request made with a ticket's link, where a 404 is about that link.
+fn link_answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, String> {
+    match r {
+        Err(ureq::Error::Status(404, _)) => Err(LINK_DEAD.into()),
+        r => answer(r),
+    }
 }
 
 fn read_kept(base: &str, k: &Kept) -> Result<Ticket, String> {
