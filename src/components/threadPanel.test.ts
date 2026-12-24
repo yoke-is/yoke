@@ -519,6 +519,48 @@ describe("the thread panel", () => {
     }
   });
 
+  it("comes back unticked with an unticked reply that waited while the chat moved, whatever was picked since", async () => {
+    const usual = call.getMockImplementation()!;
+    const channels = [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1 }];
+    let arrive!: () => void;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "channels_list") return { channels, placed: {} };
+      if (cmd === "chat_send") await new Promise<void>((done) => { arrive = done; });
+      return usual(cmd, a);
+    });
+    try {
+      const { draw, to } = await start();
+      const { parkComposer, unparkComposer } = await import("./composer");
+      const { choose } = await import("./channelsPanel");
+      await flush();
+      await to("a");
+      const press = async (words: string) => {
+        write(words);
+        document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+        await flush();
+      };
+      await press("On its way.");
+      const by = {};
+      await parkComposer(by);
+      await unparkComposer(by, async () => {});
+      draw();
+      await flush();
+      await press("Just here.");
+      also().click();
+      choose("p", "bugs");
+      draw();
+      arrive();
+      await flush();
+      choose("p", "general");
+      await to("a");
+      await vi.waitFor(() => expect(box().value).toBe("Just here."));
+      expect(sends()).toHaveLength(1);
+      expect(also().checked).toBe(false);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it("holds its own words, apart from the channel's and another thread's", async () => {
     const { to } = await start();
     write("for the channel");

@@ -988,7 +988,7 @@ function build(): Built {
         }
         if (current?.id !== p.id || currentChannel(p.id) !== from || placeOf(p.id) !== fromPlace || waitingWords(p.id)) {
           wroteIn(p.id, from);
-          if (ticked) choosesAlso(p, true);
+          choosesAlso(p, ticked);
           const message = "The chat moved while your last message was being sent. Check where this one goes, then press Send.";
           if (at === handedOff) {
             handedBack();
