@@ -582,8 +582,12 @@ function choosesAlso(p: Project, on: boolean) {
 }
 
 function showAlso(b: Built, p: Project) {
-  b.also.hidden = !placeOf(p.id);
-  b.also.querySelector("input")!.checked = alsoChannel.has(p.id);
+  // A project on the server has no threads of its own: every reply there is in the channel.
+  b.also.hidden = !placeOf(p.id) || !!onServer(p.id);
+  const tick = b.also.querySelector("input")!;
+  tick.checked = alsoChannel.has(p.id);
+  // Until the box has moved, a tick would be for the place it is leaving.
+  tick.disabled = switching;
 }
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
@@ -614,6 +618,7 @@ function label(b: Built, p: Project) {
 async function switchTo(b: Built) {
   switching = true;
   b.vc.setDisabled(true);
+  if (current) showAlso(b, current);
   try {
     while (current && shown && (current.id !== shown.id || placeOf(current.id) !== shownPlace)) {
       const old = current;
@@ -636,6 +641,7 @@ async function switchTo(b: Built) {
     switching = false;
     b.note.hidden = true;
     b.vc.setDisabled(false);
+    if (current) showAlso(b, current);
     aimBox(b);
   }
 }

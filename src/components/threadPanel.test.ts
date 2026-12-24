@@ -368,6 +368,51 @@ describe("the thread panel", () => {
     call.mockImplementation(was);
   });
 
+  it("can't be picked while the box still belongs to the thread before", async () => {
+    const { to } = await start();
+    await to("a");
+    let settle!: () => void;
+    const was = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send") await new Promise<void>((done) => { settle = done; });
+      return was(cmd, a);
+    });
+    try {
+      write("On its way.");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      await to("z");
+      await vi.waitFor(() => expect(document.querySelector(".thread-panel .composer-wrap")!.textContent).toContain("Sending your last message…"));
+      expect(also().disabled).toBe(true);
+      settle();
+      await vi.waitFor(() => expect(also().disabled).toBe(false));
+    } finally {
+      call.mockImplementation(was);
+    }
+  });
+
+  it("isn't offered in a project on the server, where a reply is in the channel already", async () => {
+    Object.assign(app.state, { role: "guest", joined: { room: "p", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, outbox: [], problem: null, removed: false, omitted_beads: 0, server: { requests: {}, mine: false, people: [] } } });
+    try {
+      const { to } = await start();
+      await to("a");
+      expect(document.querySelector<HTMLElement>(".also-channel")!.hidden).toBe(true);
+    } finally {
+      Object.assign(app.state, { role: "host", joined: undefined });
+    }
+  });
+
+  it("keeps the first message, which says an answer is owed, where what asks is under a reply also sent to the channel", async () => {
+    const { draw } = await start();
+    const { replaceThread } = await import("../chat");
+    const mine = sent("b", 3, "Nice", { context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true }) });
+    const later = Array.from({ length: 60 }, (_, i) => ({ type: "posted", id: `k${i}`, at: 10 + i, file: `k${i}.md`, text: `Post ${i}` }));
+    replaceThread("p", [events[0], events[1], mine, answer("b", 4, "<!-- yoke:needs-answer -->\nWhich blue?"), ...later] as never);
+    draw();
+    expect(channelKeys().slice(0, 2)).toEqual(["a", "b"]);
+    expect(document.querySelector(".thread .thread-bar")!.textContent).toContain("Needs your answer");
+  });
+
   it("holds its own words, apart from the channel's and another thread's", async () => {
     const { to } = await start();
     write("for the channel");

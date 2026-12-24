@@ -387,8 +387,8 @@ export function chatView(p: Project): HTMLElement {
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
-  const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.shown(e.id));
-  for (const key of answerIds) wanted.push(threads.shown(key));
+  // One in a thread wants the thread's first message too, whose bar says an answer is owed.
+  const wanted = [...asks.filter((e) => e.type !== "agent_chat").map((e) => e.id), ...answerIds].flatMap((id) => [threads.top(id), threads.shown(id)]);
   // So is the first message of a thread where the viewer's own didn't go.
   if (isGuestIn(p.id)) for (const m of channelTurns(p.id, state.joined?.outbox ?? [])) {
     const root = notSent(m) ? threads.goesTo(m.context) : null;
