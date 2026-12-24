@@ -255,6 +255,7 @@ web_job=$(awk '
 app_checks=$(awk '
   /^      - / { step = 0 }
   /^      - name: Web app checks$/ { step = 1; next }
+  step && $0 == "        if: matrix.part == \047app\047" { next }
   step && /^        (if|continue-on-error):/ { print "exit 3" }
   step && /^          / { sub(/^          /, ""); print }
 ' <<<"$web_job")
@@ -280,11 +281,28 @@ app_checks_case() { # the check that fails, or none; then the status the step sh
 }
 app_checks_case none 0
 for name in webMacBanner webStart webPhoneTaps webArrival webShell webInvite; do app_checks_case "$name" 1; done
-# The slowest check needs the relay and stays in the merge queue, which keeps a PR's run short.
-if grep -A1 'name: Web project check' <<<"$web_job" | grep -qF "if: github.event_name != 'pull_request'"; then
-  echo "ok   web-project leaves the web project check to the merge queue"
+# One job for both parts came near its time limit in the queue, so each part has a leg. The slowest
+# check needs the relay and stays in the merge queue, which keeps a PR's run short.
+web_leg() { # what it does, then a line the job must have, then the line right after it, if that matters
+  if grep -xF -A1 -- "$2" <<<"$web_job" | grep -qxF -- "${3-$2}"; then
+    echo "ok   web-project $1"
+  else
+    echo "FAIL web-project $1: ci.yml must have [$2]${3:+ and then [$3]}"
+    fail=1
+  fi
+}
+web_leg "runs the app leg everywhere and the project leg outside PRs" \
+  "        part: \${{ fromJSON(github.event_name == 'pull_request' && '[\"app\"]' || '[\"app\", \"project\"]') }}"
+web_leg "lets one leg finish when the other fails" "      fail-fast: false"
+web_leg "runs the web app checks in the app leg" "      - name: Web app checks" "        if: matrix.part == 'app'"
+web_leg "runs the web project check in the project leg" "      - name: Web project check" "        if: matrix.part == 'project'"
+web_leg "names each leg's artifact for the leg, as two of one name fail the upload" \
+  "          name: queue-web-project-\${{ matrix.part }}-\${{ github.sha }}"
+# Any other condition could leave a step out of both legs, and the job would pass without it.
+if [ "$(grep -cE '^ +(- )?(if|continue-on-error):' <<<"$web_job")" = 4 ] && grep -qxF '        if: failure()' <<<"$web_job"; then
+  echo "ok   web-project has no other condition"
 else
-  echo "FAIL web-project must skip the web project check on a pull request"
+  echo "FAIL web-project may have only its own if, one for each part and failure() on the upload"
   fail=1
 fi
 
