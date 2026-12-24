@@ -14,12 +14,12 @@ const seed = () => {
   const good = c.toDataURL('image/png');
   const bytes = atob(good.split(',')[1]);
   const broken = `data:image/png;base64,${btoa(bytes.slice(0, bytes.indexOf('IDAT') - 4) + bytes.slice(bytes.indexOf('IEND') - 4))}`;
-  const reply = (id, at, text) => [{ type: 'sent', id, at, to: '01SEEDLOCAL', label: 'Concierge', text: `Question ${id}` },
-    { type: 'reply', id, at: at + 1, file: `${id}.md`, seq: null, is_final: true, text }];
-  const filler = Array.from({ length: 20 }, (_, i) => reply(`f${i}`, 2_000 + i * 10, `Answer ${i}.\n\n![Filler ${i}](${good})`)).flat();
+  // Posts, since an answer's pictures show only in its question's thread.
+  const post = (id, at, text) => ({ type: 'posted', id, at, file: `${id}.md`, text });
+  const filler = Array.from({ length: 20 }, (_, i) => post(`f${i}`, 2_000 + i * 10, `Post ${i}.\n\n![Filler ${i}](${good})`));
   localStorage.setItem('yoke-mock-thread-01SEEDLOCAL', JSON.stringify([
-    ...reply('far', 1_000, `![Far (actual)](${broken})`), ...filler,
-    ...reply('near', 3_000, `![Before (actual)](${good})\n\nThen:\n\n![After (actual)](${broken})`)]));
+    post('far', 1_000, `![Far (actual)](${broken})`), ...filler,
+    post('near', 3_000, `![Before (actual)](${good})\n\nThen:\n\n![After (actual)](${broken})`)]));
 };
 for (const engine of [chromium, webkit]) {
   const browser = await engine.launch();

@@ -431,4 +431,83 @@ mod tests {
         assert!(ok, "{said}");
         assert_eq!(said, "2 readable: Option A (concept); Option B (concept). Not sent yet: Yoke shows the reply once you rename it.\n");
     }
+
+    const DAMAGED: &str = "![New board (actual)](data:image/png;base64,abcde)\n\nIt shipped.";
+    const NOTED: &str = "_Picture not shown: “New board (actual)” arrived damaged. Ask for it again._\n\n\nIt shipped.";
+
+    #[test]
+    fn a_posts_broken_picture_is_named_in_the_channel_it_goes_to_and_sends_no_ticket() {
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project("box", "chef", "/work/chef");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&project.id);
+        std::fs::create_dir_all(&outbox).unwrap();
+        let data = rig.bridge.store().dir();
+        crate::channels::add(data, &project.id, "Product", None, None, "Ana").unwrap();
+        let threads = chat::Threads::new(data);
+        for (file, first_line, channel) in [
+            ("general.md", "", None),
+            (
+                "named.md",
+                "<!-- yoke:channel product -->\n",
+                Some("Product"),
+            ),
+        ] {
+            let post = format!("{first_line}{DAMAGED}");
+            std::fs::write(outbox.join(file), &post).unwrap();
+            let events = threads.outbox(&rig.bridge, &project.id).unwrap().events;
+            let posted = events.last().unwrap();
+            assert!(
+                matches!(posted, chat::Event::Posted { text, .. } if text == NOTED),
+                "{posted:?}"
+            );
+            let view = crate::channels::view(data, &project.id).unwrap();
+            let found = crate::channels::added_of(&view, posted).map(|c| c.name.as_str());
+            assert_eq!(found, channel);
+            let kept = std::fs::read_to_string(outbox.join("sent").join(file)).unwrap();
+            assert_eq!(kept, post);
+        }
+        assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
+    }
+
+    #[test]
+    fn an_answers_broken_picture_is_named_to_a_person_and_left_as_written_for_an_agent() {
+        let rig = crate::bridge::tests::Rig::new();
+        let asking = rig.project("box", "ad", "/");
+        let asked = rig.project("box", "ap", "/");
+        let asking = rig.bridge.store().set_chief(&asking.id, "AD").unwrap();
+        rig.bridge.store().set_chief(&asked.id, "AP").unwrap();
+        let threads = chat::Threads::new(rig.bridge.store().dir());
+        let replies = rig.dir.path().join(".yoke/replies");
+        std::fs::create_dir_all(&replies).unwrap();
+        let answered = |id: &str| {
+            std::fs::write(replies.join(format!("{id}.md")), DAMAGED).unwrap();
+            let events = threads.poll(&rig.bridge, &asking.id).unwrap().events;
+            events.last().unwrap().clone()
+        };
+
+        let sent = threads.send(&rig.bridge, &asking.id, &asking, "Show me the board.");
+        let chat::Event::Sent { id, .. } = sent.unwrap() else {
+            panic!("expected a sent message");
+        };
+        let answer = answered(&id);
+        assert!(
+            matches!(&answer, chat::Event::Reply { text, is_final: true, .. } if text == NOTED),
+            "{answer:?}"
+        );
+
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&asking.id);
+        std::fs::create_dir_all(&outbox).unwrap();
+        let request =
+            "<!-- yoke:agent-chat -->\n{\"from\":\"AD\",\"text\":\"@AP show me the board\"}";
+        std::fs::write(outbox.join("ask.md"), request).unwrap();
+        let events = threads.outbox(&rig.bridge, &asking.id).unwrap().events;
+        let Some(chat::Event::AgentChat { id, .. }) = events.last() else {
+            panic!("expected an agent's request: {events:?}");
+        };
+        let answer = answered(id);
+        assert!(
+            matches!(&answer, chat::Event::AgentChat { text, reply_to: Some(_), .. } if text == DAMAGED),
+            "{answer:?}"
+        );
+    }
 }

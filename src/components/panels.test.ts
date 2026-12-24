@@ -12,6 +12,7 @@ const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 const app = {
   call,
   render: vi.fn(),
+  swarmPreparing: () => false,
   showNotice: vi.fn(),
   refreshProject: vi.fn(async () => {}),
   select: vi.fn(),
@@ -932,7 +933,7 @@ describe("agents panel", () => {
     expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 1 \/ 3;/);
     expect(css).toMatch(/\.agent \.mark \.count \{[^}]*display: none/);
     // Kept current each second between renders; seconds in the last minute.
-    const { tickClocks } = await import("./chatView");
+    const { tickClocks } = await import("./threadTestHelpers");
     const n = row(el, "rev").querySelector<HTMLElement>(".mark [data-retires-at]")!;
     const time = row(el, "rev").querySelector<HTMLElement>(".agent-menu [data-retires-at]")!;
     document.body.append(el);
@@ -1103,6 +1104,16 @@ describe("remote agents", () => {
     expect(row.querySelectorAll(".remote-action")).toHaveLength(1);
     expect(row.textContent).toContain("Check that Pool House iMac is awake and online.");
     expect(agentsPanel(ph as never).querySelector(".remote-problem")?.textContent).toContain("Mac unreachable");
+  });
+
+  it("says a joined project's agents haven't come yet, not that its Mac has a problem", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    app.state.role = "guest";
+    app.state.status.set("ph", { kind: "not_ready", message: "This project hasn't sent its list of agents to this browser yet." });
+    const panel = agentsPanel(ph as never);
+    expect(panel.querySelector(".remote-problem")).toBeNull();
+    expect(panel.querySelector(".note")?.textContent).toBe("This project hasn't sent its list of agents to this browser yet.");
+    expect(panel.textContent).not.toMatch(/unavailable|Not seen yet|Check Yoke/);
   });
 
   it("names the chat to write in when another Mac's agents' thread is paused", async () => {
@@ -1713,7 +1724,7 @@ describe("sidebar", () => {
 describe("chat", () => {
   it("never shows the room-conversation marker in an answer", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     const { ROOM_MARKER } = await import("../thread");
     app.state.projects = [p];
     Object.assign(app.state, { beads: new Map(), rooms: new Map() });
