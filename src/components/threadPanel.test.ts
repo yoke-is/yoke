@@ -304,6 +304,18 @@ describe("the thread panel", () => {
     expect(document.querySelector('.thread [data-msg="f#0"]')!.classList).toContain("shown");
   });
 
+  it("takes a link to a reply also sent to the channel to it in its thread, where that is open over the channel", async () => {
+    const { chat, draw, to, openThread } = await start();
+    chat.threads.set("p", [...events, { type: "posted", id: "f", at: 6, file: "f.md", text: "It is live.", answers: "a", also_channel: true }] as never);
+    await to("a");
+    const { showInChat } = await import("./chatView");
+    showInChat("p", "f");
+    draw();
+    expect(openThread("p")).toMatchObject({ root: "a" });
+    await flush();
+    expect(document.querySelector('.thread-panel [data-msg="f#0"]')!.classList).toContain("shown");
+  });
+
   it("offers to also send to the channel only in a thread, for one reply at a time, each thread on its own", async () => {
     const { to } = await start();
     const offered = () => !document.querySelector<HTMLElement>(".also-channel")!.hidden;

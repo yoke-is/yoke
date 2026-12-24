@@ -399,6 +399,7 @@ YOKE_AGENT_JSON
   says why; when it sends none of one, sent/FILE.why says why.
   To post for people in a chat channel you're in, add \"channel\":\"NAME\", or
   \"answers\":\"msg-<id>\" for that message's thread, no @recipient.
+  With \"answers\", \"also_channel\":true is yoke:also-channel's mark.
 ";
 
 /// The preamble's lines on who asked for the work a message names. Facts only: whether two
@@ -1315,6 +1316,7 @@ mod tests {
         assert!(t.contains("It shows in this project's General channel"));
         assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", or"));
         assert!(t.contains("\"answers\":\"msg-<id>\" for that message's thread, no @recipient"));
+        assert!(t.contains("With \"answers\", \"also_channel\":true is yoke:also-channel's mark"));
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
         assert!(t.contains("Never link another local path or a file:// address"));

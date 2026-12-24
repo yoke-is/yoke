@@ -56,9 +56,15 @@ fn speaks_of_one(text: &str) -> bool {
     let start = &text[..lines.max(comments)];
     let letters: String = start.chars().filter(|c| c.is_alphanumeric()).collect();
     let letters = letters.to_lowercase();
-    ["yokechannel", "yokeanswer", "yokealso"]
-        .iter()
-        .any(|word| letters.contains(word))
+    // "Yoke also changes…" is ordinary words, so the last is matched as far as its "channel".
+    [
+        "yokechannel",
+        "yokeanswer",
+        "yokealsochann",
+        "yokealsochane",
+    ]
+    .iter()
+    .any(|word| letters.contains(word))
 }
 
 /// Where a post goes, and the post without the marker that says so. Only one marker, as written
@@ -205,4 +211,29 @@ pub(super) fn find<'a>(
         return Err(format!("{who} isn't in the channel \"{name}\""));
     }
     Ok(&channel.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_post_that_opens_with_ordinary_words_on_yoke_goes_to_general() {
+        for text in [
+            "<summary>Yoke also fixes the scroll</summary>\nDone.",
+            "<b>Yoke also changes its icon</b>",
+            "<!-- yoke:needs-answer --> Yoke also needs a name.",
+        ] {
+            assert_eq!(split(text), (Goes::General, text.to_string()));
+        }
+        for mark in [
+            "also channel",
+            "Also_Channel",
+            "also-chanel",
+            "alsochannels",
+        ] {
+            let text = format!("<!-- yoke:{mark} -->\nThe secret.");
+            assert_eq!(split(&text), (Goes::Unreadable, text.clone()), "{mark}");
+        }
+    }
 }

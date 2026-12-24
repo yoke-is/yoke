@@ -373,7 +373,9 @@ export function chatView(p: Project): HTMLElement {
     const id = jump.key.split("#")[0];
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
-    if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
+    // One in both is shown in its thread where that is already open, over the channel.
+    const overIt = threads.shown(id) !== root && openThread(p.id)?.root === root;
+    if (t && (overIt || (jump.key.includes("#") ? answersInThread(t) : false) || !groups.some((group) => group.includes(t)))) {
       setThread(p.id, root, jump.key.includes("#") ? jump.key : topKey(turns, id));
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
