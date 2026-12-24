@@ -111,7 +111,7 @@ export default defineConfig({
     maxWorkers: process.env.CI ? undefined : 4,
     // One machine-wide slot per run (scripts/slot.sh), so concurrent runs queue.
     globalSetup: ["scripts/vitest-slot.mjs"],
-    setupFiles: ["src/vitestSetup.ts"],
+    setupFiles: ["src/vitestNoNetwork.ts", "src/vitestSetup.ts"],
     // A loaded shared Mac makes tests that pass alone miss vitest's 5 s default; the run says so.
     testTimeout: loadTimeout,
     hookTimeout: loadTimeout && Math.max(10000, loadTimeout),

@@ -1,6 +1,7 @@
 // python3 scripts/check-ui.py -- node dev/videoShare.check.mjs OUT_DIR
 // Share on a saved screen video: project members only until changed, its upload, then its link;
-// Share this Project lists it afterwards, where it can be revoked. `videofull` says why it can't.
+// Share this Project lists it afterwards, where it can be revoked. `videofull` says why it can't, in
+// a narrow window in the dark theme.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { chromium } from "playwright-core";
@@ -11,13 +12,13 @@ const browser = await chromium.launch({ headless: true });
 const errors = [];
 
 /** The mock page with a video just saved, and its Share dialog open. */
-async function saved(query, viewport = { width: 1024, height: 900 }) {
+async function saved(query, viewport = { width: 1024, height: 900 }, colorScheme = "light") {
   const url = new URL(process.env.YOKE_MOCK_URL);
   url.searchParams.set("update", "none");
   url.searchParams.set("signedin", "");
   url.searchParams.set("relay", "up");
   if (query) url.searchParams.set(query, "");
-  const page = await browser.newPage({ viewport, deviceScaleFactor: 2 });
+  const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme });
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(url.href);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
@@ -70,7 +71,7 @@ try {
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
   await card.waitFor({ state: "detached" });
 
-  const narrow = await saved("videofull", { width: 480, height: 800 });
+  const narrow = await saved("videofull", { width: 480, height: 800 }, "dark");
   await narrow.bar.getByRole("button", { name: "Share", exact: true }).click();
   await narrow.dialog.getByRole("button", { name: "Share video", exact: true }).click();
   await narrow.dialog.getByRole("status").filter({ hasText: "5 GB, or 500 videos" }).waitFor();

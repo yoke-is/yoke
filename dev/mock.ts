@@ -102,10 +102,14 @@
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
 //   videofull           sharing a screen video is refused: the person's shared videos fill their space
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
+//   idsshown            a host message in the chat has a link for anyone, hidden before Hide hid task,
+//                       epic and PR numbers
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
+//   nodepaired=yes|unknown|stuck  this Mac's node keeps a pairing, Yoke can't tell, or keeps one
+//                       whose Unpair fails because the node isn't running: Sign out and Remove this Mac ask first
 //   members=N           the first room is open with N admitted people and one waiting; the app
 //                       bar's member circles, room reads and the Share dialog also need relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
@@ -231,6 +235,8 @@
 //   worker-low-disk     Worker setup: the worker is low on disk
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
+//   worker-known-key    With worker-new-mac: the key it offers is already trusted here as 100.101.7.12
+//   worker-revoked-key  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust
 //   worker-no-password=proxied|not_own_key  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
@@ -253,7 +259,7 @@ import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, 
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
-import { itemShareMock, madeBeforeMock } from "./mockItemShare";
+import { IDS_SHOWN_MESSAGE, itemShareMock, madeBeforeMock } from "./mockItemShare";
 import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
@@ -270,6 +276,8 @@ let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
+/** This Mac's node's pairing (`?nodepaired=`): true, false, or null when it can't be read. */
+let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null : ["yes", "stuck"].includes(params.get("nodepaired") ?? "");
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
@@ -1151,6 +1159,9 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
   said("01MSGDESIGN1", "Let's settle the icon before anyone else sees it.", "c-design", 12);
   said("01MSGHIRING1", "Bo, two candidates for the support role are in.", "c-hiring", 8);
 }
+if (params.has("idsshown") && !thread(seed[0].id).some((e) => e.id === IDS_SHOWN_MESSAGE))
+  // Not record(): that announces the line, and nothing answers an event until mockIPC below.
+  localStorage.setItem(threadKey(seed[0].id), JSON.stringify([...thread(seed[0].id), { type: "sent", id: IDS_SHOWN_MESSAGE, at: Date.now() - 10 * 60_000, text: "Ship task-mb2 once PR 41 is merged.", to: seed[0].id, label: "AD" }]));
 if (params.has("dms") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGDMPRIYA"))
   record("01SEEDLOCAL", { type: "sent", id: "01MSGDMPRIYA", at: Date.now() - 30 * 60_000, text: "I'll take the onboarding copy pass this afternoon.", to: "AP", label: "AP", author: { id: "m0", name: "Priya Nair", role: "guest" } } as ChatEvent);
 if (params.has("personpanel") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGPANEL1")) {
@@ -1628,7 +1639,7 @@ mockIPC(async (cmd, args) => {
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost");
-  if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null);
+  if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null, params.has("idsshown") ? load()[0].id : null);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
     // `?worker-slow`: sign-in answers take 3 s, so a code typed meanwhile can be watched surviving
@@ -1794,6 +1805,7 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 1000));
       return (person = MOCK_PERSON);
     case "auth_sign_out":
+      if (a.expectedUser && a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_remove_mac":
     case "auth_delete_account":
@@ -1801,6 +1813,14 @@ mockIPC(async (cmd, args) => {
       if (a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_cancel_sign_in":
+      return null;
+    case "node_paired":
+      return mockNodePaired;
+    case "node_unpair":
+      await new Promise((r) => setTimeout(r, 600));
+      if (params.get("nodepaired") === "stuck") throw { kind: "refused", message: "This Mac's Yoke node isn't running." };
+      if (!mockNodePaired) throw { kind: "invalid", message: "This Mac isn't paired." };
+      mockNodePaired = false;
       return null;
     // `?erases`: deleting the account takes projects on the server with it.
     case "auth_projects":
@@ -2151,7 +2171,7 @@ mockIPC(async (cmd, args) => {
       if (cmd === "worker_contact_undo") { workerContactUndo = workerContactUndo.filter((w) => w !== a.what); workerContact = a.what === "trust" ? "trust" : "login"; }
       const noPassword = workerContact === "login" ? params.get("worker-no-password") : null;
       if (noPassword) return { step: "own_key", no_password: noPassword, address: a.host, fingerprint: null, key_type: null, undo: workerContactUndo };
-      return { step: workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", undo: workerContactUndo };
+      return { step: params.has("worker-revoked-key") && workerContact === "trust" ? "revoked" : workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", known_key: params.has("worker-known-key"), known_as: params.has("worker-known-key") ? "100.101.7.12" : null, undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,
@@ -2383,6 +2403,8 @@ mockIPC(async (cmd, args) => {
       mockBadge = (args as { count: number | null } | undefined)?.count ?? 0;
       document.title = mockBadge ? `(${mockBadge}) ${mockTitle}` : mockTitle;
       return null;
+    case "set_theme":
+      return null;
     case "set_title":
       mockTitle = (args as { title: string }).title;
       document.title = mockBadge ? `(${mockBadge}) ${mockTitle}` : mockTitle;
@@ -2410,6 +2432,12 @@ mockIPC(async (cmd, args) => {
         });
         return version === null ? list : { version, beads: list };
       })();
+      // As the host's Mac answers: when each block began, known for task-7k2.7 alone.
+      if (!guestIn(a.id) && !Array.isArray(listed)) {
+        const held = ((await beads()) as { id: string; status: string; labels?: string[] }[])
+          .filter((b) => b.status === "blocked" || (b.status !== "closed" && b.labels?.some((l) => l === "needs-you" || l === "one-reading")));
+        return { ...listed, blocked_since: Object.fromEntries(held.map((b) => [b.id, b.id === "yoke-7k2.7" ? Date.now() - 3.5 * 3_600_000 : null])) };
+      }
       // A guest's list is the host's snapshot: each in-progress task carries its newest comment time.
       if (!guestIn(a.id)) return listed;
       if (Array.isArray(listed)) return withLastComments(listed as Record<string, unknown>[]);
@@ -2872,10 +2900,10 @@ mockIPC(async (cmd, args) => {
     // Your rooms: one for an open project, one opened elsewhere, one on the test server; ?quota=full refuses a new one.
     case "room_owned":
       if (params.get("sharedlist") === "down" || (params.get("sharedlist") === "once" && ownedReads++ > 0))
-        throw { kind: "failed", message: "Projects shared on Yoke's server aren't listed: Yoke can't reach the sharing service. Check your connection, then try again." };
-      return { rooms: ownedRooms, quota: 50, unlisted: [] };
+        return { rooms: [], quota: null, asked: ["https://yoke.is"], unlisted: [{ relay: "https://yoke.is", server: "Yoke's server", kind: "passing", message: "Yoke can't reach the sharing service. Check your connection, then try again." }] };
+      return { rooms: ownedRooms, quota: 50, asked: ["https://yoke.is", "https://relay-staging.yoke.is"], unlisted: [] };
     case "room_delete":
-      if (params.get("stopsharing") === "lost") throw { kind: "failed", message: "Yoke can't reach the sharing service. Check your connection, then try again." };
+      if (params.get("stopsharing") === "lost") throw { kind: "passing", message: "Yoke can't reach the sharing service. Check your connection, then try again." };
     {
       const old = ownedRooms.some((r) => r.room === a.room && "old_room" in r);
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);

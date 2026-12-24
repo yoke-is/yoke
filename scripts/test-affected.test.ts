@@ -242,6 +242,64 @@ describe("on a real checkout", () => {
     expect(stdout).toMatch(/UI test files: 2 of \d+: src\/colors\.test\.ts src\/shop\.test\.ts$/m);
   });
 
+  it("leaves out what merging main brought, on a branch stacked on another", () => {
+    // Two change each of these, at either end: this branch and main names.ts, its parent and main team.rs.
+    const ends = (file: string) => (top: string, end: string) => ({ [file]: `// ${top}\n\n\n\n\n// ${end}\n` });
+    const names = ends("src/names.ts"), team = ends("src-tauri/src/team.rs");
+    const dir = checkout({ ...names("top", "end"), ...team("top", "end") });
+    const commit = (message: string, files: Record<string, string>) => { write(dir, files); git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", message); };
+    git(dir, "switch", "-q", "-c", "parent");
+    commit("parent", { "src/pill.ts": 'import "./pill.css"; export const pill = 2;', "docs/guide.md": "# Parent's guide", "src/pill.css": ".pill { color: red }", ...team("parent's", "end") });
+    git(dir, "switch", "-q", "-C", "work");
+    // guide.md goes back to main's words, which is this branch's work and not main's.
+    commit("own", { "docs/guide.md": REPO["docs/guide.md"], "src/shop.ts": "export const shop = 2;", ...names("own", "end") });
+    git(dir, "switch", "-q", "main");
+    commit("main moves on", { "src/price.ts": "export const price = 2;", "src-tauri/src/store.rs": "pub fn read() { }", ...names("top", "main's"), "src/pill.css": ".pill { color: blue }", ...team("top", "main's") });
+    git(dir, "update-ref", "refs/remotes/origin/main", "main");
+    git(dir, "switch", "-q", "work");
+    const before = list(dir, "parent").stdout;
+    expect(before).toContain("3 files changed since parent");
+    expect(before).not.toContain("Left out");
+    const picks = (stdout: string) => {
+      // One more than before: this branch settled the clash between its parent's pill.css and main's.
+      expect(stdout).toContain("4 files changed since parent");
+      expect(stdout).toContain("Left out 3 files that only changed by merging main in since this branch left parent.");
+      expect(stdout).toMatch(/UI test files: 4 of \d+: src\/colors\.test\.ts src\/names\.test\.ts src\/pill\.test\.ts src\/shop\.test\.ts$/m);
+      expect(stdout).toMatch(/Rust modules: 1 of \d+: links$/m);
+    };
+    // Before the merge is committed, and after.
+    expect(() => git(dir, "merge", "-q", "--no-commit", "--no-ff", "main")).toThrow();
+    write(dir, { "src/pill.css": ".pill { color: purple }" });
+    git(dir, "add", "src/pill.css");
+    picks(list(dir, "parent").stdout);
+    git(dir, "commit", "-q", "--no-edit");
+    picks(list(dir, "parent").stdout);
+    // An older commit of main's own is no parent branch: all that main changed since counts.
+    git(dir, "switch", "-q", "--detach", "main");
+    expect(list(dir, "main~1").stdout).toContain("5 files changed since main~1");
+  });
+
+  it("counts a file its parent deleted and main changed, whichever way the branch settled it", () => {
+    for (const kept of [true, false]) {
+      const dir = checkout();
+      git(dir, "switch", "-q", "-c", "parent");
+      git(dir, "rm", "-q", "src/price.ts");
+      git(dir, "commit", "-q", "-m", "parent");
+      git(dir, "switch", "-q", "main");
+      write(dir, { "src/price.ts": "export const price = 2;", "src/pill.css": ".pill { color: blue }" });
+      git(dir, "commit", "-q", "-am", "main moves on");
+      git(dir, "update-ref", "refs/remotes/origin/main", "main");
+      git(dir, "switch", "-q", "-C", "work", "parent");
+      expect(() => git(dir, "merge", "-q", "main")).toThrow();
+      git(dir, ...(kept ? ["add"] : ["rm", "-q"]), "src/price.ts");
+      git(dir, "commit", "-q", "--no-edit");
+      const { stdout } = list(dir, "parent");
+      expect(stdout).toContain("1 file changed since parent");
+      expect(stdout).toContain("Left out 1 file that only changed by merging main in since this branch left parent.");
+      expect(stdout).toMatch(/UI test files: 3 of \d+: src\/cart\.test\.ts src\/colors\.test\.ts src\/price\.test\.ts$/m);
+    }
+  });
+
   it("runs what it picked, and fails by name when a part fails or can't run", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n' });
     const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
