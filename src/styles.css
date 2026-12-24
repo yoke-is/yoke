@@ -724,20 +724,41 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .md-quote > :last-child { margin-bottom: 0; }
 .msg a, .doc-body a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
 .msg.me { display: flex; justify-content: flex-end; }
-.msg.me .bubble, .msg.them .bubble { background: var(--wash); border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
-.bubble > :last-child, .bubble > :has(+ .copy) { margin-bottom: 0; }
-.msg.other { padding-left: 14px; }
-/* Other people speak loudest: a 34 px face, their name in bold and their words a size up. */
-:is(.thread, .thread-list) .msg.them > .who { align-items: center; gap: 10px; }
-:is(.thread, .thread-list) .msg.them > .who .member-avatar { width: 34px; height: 34px; font-size: 13px; }
-:is(.thread, .thread-list) .msg.them > .who .person-pill b { font-weight: 700; }
-:is(.thread, .thread-list) .msg.them .bubble { font-size: 15px; }
-:is(.thread, .thread-list) .msg.me { flex-wrap: wrap; }
-:is(.thread, .thread-list) .msg.me > .who.mine { flex-basis: 100%; justify-content: flex-end; }
-/* What agents do for an ask sits under it. */
-.thread .msg.under-ask, .thread .chat-fold { margin-left: 20px; }
-.thread .chat-fold .msg.under-ask { margin-left: 0; }
+.bubble { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble > :last-child { margin-bottom: 0; }
+/* A message in the chat, whoever wrote it: a picture at the left edge as tall as the two rows beside
+   it, the name over the time, then the words under the name, all on the page's own ground. */
+.msg.spoken { --face: 36px; --words: 46px; display: block; padding-left: var(--words); }
+.msg.spoken > .who { position: relative; box-sizing: border-box; height: var(--face); align-items: center; padding-bottom: 16px; }
+.msg.spoken > .who > b, .msg.spoken > .who > .person-pill b { font-weight: 700; }
+.msg.spoken > .who > :is(b, .person-pill) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .who-tools { flex: none; display: flex; align-items: center; gap: 8px; }
+/* After a long name More is near the right edge, so its menu opens leftwards. The reactions, wider
+   and nearer the name, open from the start of the row: they fit there whatever the name's length. */
+.msg.spoken .who-tools .items { left: auto; right: 0; }
+.msg.spoken .who-tools > .reaction-add { position: static; }
+/* A narrow chat has no room for a name and its actions in one row: there they sit in the gap above
+   it, clear of the name. */
+main.chat.narrow .msg.spoken .who-tools { position: absolute; top: -20px; right: 0; padding: 0 0 0 4px; border-radius: var(--radius-control); }
+main.chat.narrow .msg.spoken:hover > .who > .who-tools, main.chat.narrow .msg.spoken .who-tools:focus-within { background: var(--white); }
+main.chat.narrow .msg.spoken .who-tools > .msg-menu { position: static; }
+/* As wide as the narrowest chat, so it takes some of the margin. */
+main.chat.narrow .msg.spoken .who-tools .reaction-picker { left: auto; right: -8px; }
+/* Why a message can't be read aloud is a sentence beside its button: the row grows to hold it. */
+.msg.spoken > .who:has(.listen-notice) { height: auto; min-height: var(--face); flex-wrap: wrap; }
+.msg.spoken > .who > .who-tools:has(.listen-notice) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
+main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position: static; }
+/* Its padding is for hover: the name itself starts where the words do. */
+.msg.spoken > .who > .person-pill { margin-left: -2px; }
+.msg.spoken > .who > .who-at { position: absolute; left: 0; bottom: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; }
+.msg.spoken > .who > .msg-face { position: absolute; top: 0; left: calc(-1 * var(--words)); display: grid; place-items: center; width: var(--face); height: var(--face); border-radius: var(--radius-control); font-size: 13px; }
+.msg.spoken .msg-face > .face { border-radius: inherit; }
+.msg.spoken > .who > .msg-face.kind { background: var(--side); color: var(--ink-2); }
+.msg-face.kind > svg { width: 22px; height: 22px; }
+.msg-face.kind:empty::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
+/* What says how a message stands lines up with its words. */
+:is(.thread, .thread-list) .working:not(.msg *) { margin-left: 46px; }
+.chat-fold > .chat-fold-line { margin-left: 40px; }
 .msg .who .answer-role { padding: 0 5px; border: 1px solid var(--rule); border-radius: var(--radius-chip); color: var(--muted); font-size: 11px; line-height: 16px; }
 .chat-fold { margin-bottom: 16px; }
 .chat-fold-line { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; list-style: none; }
@@ -825,7 +846,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .msg .listen-button.on { color: var(--ink); }
 .msg .listen-button:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: var(--white); font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg .listen-notice { color: var(--muted); font-size: 11.5px; }
-.msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg.me:hover .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
+.msg:hover > .who .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
 .msg:hover .message-secret-link, .msg .message-secret-link:focus-visible, .msg .message-secret-link.copied { opacity: 1; }
 .msg .copy.copied { color: var(--ok-text); }
 /* The link is on the clipboard: a green check, for a few seconds, in place of the link icon. */
@@ -835,24 +856,13 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .msg .msg-menu > summary { list-style: none; display: inline-flex; padding: 3px; border-radius: 5px; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .msg-menu > summary::-webkit-details-marker { display: none; }
 .msg .msg-menu > summary:hover { color: var(--ink); background: var(--side); }
-.msg:hover > .who .msg-menu > summary, .msg.me:hover .msg-menu > summary, .msg .msg-menu > summary:focus-visible, .msg .msg-menu[open] > summary { opacity: 1; }
+.msg:hover > .who .msg-menu > summary, .msg .msg-menu > summary:focus-visible, .msg .msg-menu[open] > summary { opacity: 1; }
 .msg .msg-menu .items { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; width: max-content; min-width: 150px; display: grid; padding: 4px; background: var(--white); border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgb(var(--shade) / 0.14); }
 .msg .msg-menu .item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 0; border-radius: 5px; background: none; font: 13px/1.3 var(--text); color: var(--ink); text-align: left; cursor: pointer; white-space: nowrap; }
 .msg .msg-menu .item:hover, .msg .msg-menu .item:focus-visible { background: var(--side); }
 .msg .msg-menu .item[hidden] { display: none; }
 .msg .msg-menu .item .product-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; }
 .msg .msg-menu .item .product-icon > svg { width: 14px; height: 14px; }
-.msg.me .bubble > :is(.copy, .message-reply, .message-secret-link, .msg-menu) { position: absolute; top: -9px; }
-.msg.me .bubble > :is(.copy, .message-reply, .message-secret-link), .msg.me .bubble .msg-menu > summary { background: var(--white); box-shadow: 0 0 0 1px var(--rule); }
-/* Without a Secret link: More, Reply, then Copy on the outer corner. With one: Copy, Reply, Secret link, More. */
-.msg.me .bubble > .copy { right: -9px; }
-.msg.me .bubble > .message-reply { right: 18px; }
-.msg.me .bubble > .msg-menu { right: 45px; }
-.msg.me .bubble:has(> .message-secret-link) > .copy { right: 72px; }
-.msg.me .bubble:has(> .message-secret-link) > .message-reply { right: 45px; }
-.msg.me .bubble > .message-secret-link { right: 18px; }
-.msg.me .bubble:has(> .message-secret-link) > .msg-menu { right: -9px; }
-.msg.me .bubble .msg-menu .items { left: auto; right: 0; }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. Above the
    expanded sketch (60) and the drag popovers (61), so what those do still shows; below the
    scrims of modal views (80 and up). */
@@ -872,7 +882,6 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .speak-refusal button { color: inherit; text-decoration: underline; white-space: nowrap; }
 .msg .copy.failed { color: var(--danger); }
 .msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .msg .message-reply:hover::after, .msg .message-secret-link:hover::after, .msg .message-secret-link.copied::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: var(--white); font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
-.msg.me .bubble { position: relative; }
 /* Code and commands, Slack-style: monospace, dark red on light gray, rounded; a copy button after each. */
 .code-chip code, .code-block pre { font: 12.5px/1.5 ui-monospace, "SF Mono", monospace; color: var(--code-ink); background: var(--code-bg); border: 1px solid var(--code-line); }
 /* One box, so the icon never wraps away from its code; long code still wraps inside it. */
@@ -1078,7 +1087,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .thread-bar.unread b { font-weight: 700; }
 .thread-bar .thread-waiting { color: var(--bad, #a61b1b); font-weight: 600; }
 .msg:has(+ .thread-bar) { margin-bottom: 4px; }
-.msg.me + .thread-bar { display: flex; width: fit-content; margin-left: auto; }
+.msg.spoken + .thread-bar { margin-left: 38px; }
 .thread-faces { display: inline-flex; gap: 3px; }
 .thread-faces :is(.member-avatar, .thread-agent) { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin: 0; font-size: 9px; }
 .thread-faces .thread-agent { border-radius: var(--radius-control); background: var(--side); }
@@ -1164,8 +1173,6 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .msg.pending .bubble { opacity: 0.6; }
 /* Kept and on its way, not a failed send: drawn as any message of theirs. */
 .msg.pending.saved .bubble { opacity: 1; }
-.msg.pending.saved { flex-wrap: wrap; }
-.msg.pending.saved .working { flex: 0 0 100%; justify-content: flex-end; text-align: right; }
 .msg.pending .note { margin-top: 4px; }
 
 /* Host setup checklist */
@@ -1187,13 +1194,16 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .short-clip .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .short-clip .short-clip-length { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .short-clip .status.error { color: var(--danger); }
-/* A screen video recording: one bar at the bottom of the window, with its Stop. */
+/* A screen video recording: one bar with its Stop. Until the video ends it is over the
+   camera bubble and the app's scrims. */
 .screen-video-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; max-width: min(560px, calc(100vw - 32px)); padding: 10px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-control); box-shadow: 0 4px 16px rgb(var(--shade) / 0.18); }
+.screen-video-bar.live { z-index: 10002; }
+.screen-video-bar.at-top { bottom: auto; top: 16px; }
 .screen-video-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
 .screen-video-time { font-variant-numeric: tabular-nums; }
 .screen-video-note { flex-basis: 100%; margin: 0; font-size: 12px; }
+.screen-video-note:empty { display: none; }
 .short-clip .short-clip-share { flex-wrap: wrap; justify-content: flex-start; }
-.help-name { display: inline-flex; align-items: center; gap: 4px; }
 .help-offers p { margin: 4px 0; }
 .help-offers ul { margin: 0; padding-left: 20px; }
 .help-offers li { margin: 4px 0; }
@@ -1286,10 +1296,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .term-note { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 /* A message brought into view from a card's "Mentioned in chat" list. */
-:is(.thread, .thread-list) .msg, :is(.thread, .thread-list) .msg.me .bubble { transition: background-color 0.6s, box-shadow 0.6s; }
-:is(.thread, .thread-list) .msg.shown:not(.me) { background: rgba(255, 178, 0, 0.14); border-radius: 8px; }
-/* Your own message sits right-aligned in a full-width row: ring its bubble, not the row. */
-:is(.thread, .thread-list) .msg.me.shown .bubble { box-shadow: 0 0 0 3px rgba(255, 178, 0, 0.55); }
+:is(.thread, .thread-list) .msg { transition: background-color 0.6s; }
+:is(.thread, .thread-list) .msg.shown { background: rgba(255, 178, 0, 0.14); border-radius: 8px; }
 .agent-prompt { max-width: 560px; margin: 0 0 20px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); }
 .agent-prompt h3 { margin: 0 0 6px; font-size: 13px; }
 .agent-prompt .source { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
@@ -1815,8 +1823,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .card-chat-foot p { margin: 0; }
 /* Reactions: chips under a message, and the toolbar's picker (reactions.ts). */
 .msg .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.msg.me:has(> .reactions) { flex-wrap: wrap; }
-.msg.me > .reactions { flex-basis: 100%; justify-content: flex-end; }
 .msg .reaction-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--white); color: var(--ink); font: 12px/1.5 var(--text); cursor: pointer; }
 .msg .reaction-chip:hover:not(:disabled) { background: var(--side); }
 .msg .reaction-chip[aria-pressed="true"] { border-color: var(--ink); background: var(--side); }
@@ -1866,9 +1872,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .term-help-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); font-weight: 400; }
 .term-help-text[hidden] { display: none; }
 
-/* Camera bubble over a screen video's area. Its controls are recorded with it, so they show only
+/* Whether a screen video shows the camera: beside Video in the viewer, and in the recording bar. */
+.camera-toggle { display: flex; align-items: center; flex: none; gap: 5px; padding: 0 6px; color: var(--ink); font-size: 13px; cursor: pointer; }
+/* Camera bubble over a screen video's area, above the app's scrims and popovers. A native
+   modal dialog (showModal) still covers it. Its controls are recorded with it, so they show only
    while the pointer or focus is on the bubble. */
-.camera-bubble { position: absolute; z-index: 30; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(var(--shade) / 0.35), 0 0 0 3px var(--white); }
+.camera-bubble { position: absolute; z-index: 10001; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(var(--shade) / 0.35), 0 0 0 3px var(--white); }
 .camera-bubble-video { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; transform: scaleX(-1); display: block; }
 .camera-bubble-note { position: absolute; inset: 12%; margin: 0; display: none; align-items: center; justify-content: center; text-align: center; font-size: 11px; line-height: 1.3; color: var(--muted); }
 .camera-bubble.failed .camera-bubble-video { display: none; }

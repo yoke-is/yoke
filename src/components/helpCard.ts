@@ -15,8 +15,8 @@ type Preview = { diagnostics: string };
 type Card = { email: HTMLInputElement; include: boolean; preview: Preview | null | "failed"; sending: boolean; error: string };
 const cards = new Map<string, Card>();
 
-/** Help's name in the thread, with its own avatar. */
-export const helpName = () => h("b", { class: "help-name" }, icon(LifeBuoy, 14), HELP);
+/** Help's picture in the thread. */
+export const helpFace = () => h("span", { class: "kind", title: HELP, "aria-hidden": "true" }, icon(LifeBuoy, 22));
 
 /** Ask Help in the selected project's chat: from the sidebar. */
 export function openHelp() {
