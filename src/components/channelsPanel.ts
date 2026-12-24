@@ -7,6 +7,7 @@ import { button, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn } from "../role";
+import { heldIn } from "../room";
 import { Settings, Lock, Hash } from "lucide";
 import { icon } from "./icons";
 import { parked } from "../threadOpen";
@@ -523,13 +524,14 @@ function removedLine(project: string, was: Channel): HTMLElement | null {
   return !isGuestIn(project) ? h("p", { class: "channel-removed", role: "status" }, `Removed ${was.name}. `, button("Undo", () => void putBack(project, was), "link")) : null;
 }
 
-/** The end of a channel's settings: Remove while nothing was sent in it, else why it stays. */
+/** The end of a channel's settings: Remove while it has no message, delivered or waiting, else why it stays. */
 function removePart(project: string, channel: Channel): HTMLElement {
   if (Object.values(channelsOf(project).placed).includes(channel.id)) return h("p", { class: "channel-note channel-stays" }, `Messages were sent in ${channel.name}, so it stays.`);
+  if (heldIn(project, channel.id)) return h("p", { class: "channel-note channel-stays" }, `A message sent in ${channel.name} is waiting in your Inbox, so the channel stays for now.`);
   const going = goingOut.has(channel.id);
   const b = button(going ? "Removing…" : "Remove channel", () => void removeChannel(project, channel), "btn channel-remove");
   b.disabled = inUse(channel.id);
-  return h("div", { class: "channel-remove-part" }, b, h("p", { class: "channel-note" }, "Nothing was sent in it yet, so it can be removed."));
+  return h("div", { class: "channel-remove-part" }, b, h("p", { class: "channel-note" }, "No message has arrived in it yet, so it can be removed."));
 }
 
 /** The same choice: both every one, or the same ids in any order. */
@@ -620,7 +622,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     const titles = [whom ? (invited ? `Only ${whom.full} can read what's said here.` : `Meant for ${whom.full}. ${ONLY_THEM}`) : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
-    const undoable = added.get(p.id) === c.id && !used.has(c.id) && !inUse(c.id);
+    const undoable = added.get(p.id) === c.id && !used.has(c.id) && !heldIn(p.id, c.id) && !inUse(c.id);
     // Not during a settings save: Undo would mix its changes with the save's, which brings its own.
     const last = goingOut.has(c.id) || [...saving].some((s) => s.project === p.id) ? undefined : changed.get(p.id);
     const edit = (part: Part, label: string, some: boolean) => !invited && c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {

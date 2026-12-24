@@ -1322,3 +1322,54 @@ fn an_older_channel_whose_adding_wasnt_answered_isnt_taken_for_the_change_asked_
     let said = set_agents(d, PROJECT, Some(&server), &c.id, some(&["ada"]), "Hana");
     assert_eq!(said.unwrap_err().to_string(), "Yoke couldn't read the project server's answer, so it can't tell whether one of this project's channels was added there. Try again in a moment.");
 }
+
+#[test]
+fn reading_the_latest_channels_adds_none_to_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (plans, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    let (old, _) = channels::add(d, PROJECT, "Old", None, None, "Hana").unwrap();
+    channels::add(d, PROJECT, "Older", None, None, "Hana").unwrap();
+    for id in [&plans.id, &old.id] {
+        assert_eq!(
+            latest(d, PROJECT, Some(&log), id).unwrap().channels.len(),
+            4
+        );
+        assert_eq!(log.channels.borrow().len(), 1);
+    }
+    // Removing one that isn't there leaves the others out of it too.
+    remove(d, PROJECT, Some(&log), &old.id, "Hana").unwrap();
+    let names: BTreeSet<String> = here(d).into_iter().map(|c| c.name).collect();
+    assert_eq!(names, BTreeSet::from(["Older".into(), "Plans".into()]));
+    let there = log.channels.borrow();
+    assert!(!there.iter().any(|c| c["name"] == "Older"), "{there:?}");
+}
+
+#[test]
+fn stop_pressed_while_the_latest_channels_are_read_sends_nothing_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    // Asked for before, with no answer: these are asked for again, or the list would show them twice.
+    let mut last = String::new();
+    for name in ["One", "Two", "Three"] {
+        let (c, _) = channels::add(d, PROJECT, name, None, None, "Hana").unwrap();
+        channels::asked_as(d, PROJECT, &c.id, None).unwrap();
+        last = c.id;
+    }
+    let stop = || std::fs::write(d.join(crate::stop::FILE), "{}").unwrap();
+    let server = During {
+        log: &log,
+        then: std::cell::RefCell::new(Some(Box::new(stop))),
+    };
+    let why = latest(d, PROJECT, Some(&server), &last).unwrap_err();
+    assert!(why.to_string().contains("Everything is stopped"), "{why}");
+    assert_eq!(log.channels.borrow().len(), 1);
+    // Nor is the server read once everything is stopped.
+    let asked = log.events.borrow().len();
+    latest(d, PROJECT, Some(&log), &last).unwrap_err();
+    assert_eq!(log.events.borrow().len(), asked);
+}

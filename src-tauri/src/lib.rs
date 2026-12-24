@@ -3586,11 +3586,13 @@ async fn channel_agents(
 async fn channel_remove(
     app: tauri::AppHandle,
     b: State<'_, Bridge>,
+    r: RoomsState<'_>,
     id: String,
     channel: String,
 ) -> R<channels::View> {
-    change_channel(app, &b, id, move |dir, id, server, by| {
-        project_channels::remove(dir, id, server, &channel, by)
+    let rooms = Arc::clone(r.inner());
+    change_channel(app, &b, id, move |_, id, server, by| {
+        rooms.remove_channel(id, server, &channel, by)
     })
     .await
 }

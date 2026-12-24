@@ -1150,6 +1150,36 @@ impl Rooms {
         t
     }
 
+    /// `project_channels::remove`, refused while a guest's message waits in the channel for the
+    /// host's Admit or Approve: it would have nowhere to go.
+    pub fn remove_channel(
+        &self,
+        project: &str,
+        server: Option<&dyn crate::project_tasks::Server>,
+        id: &str,
+        by: &str,
+    ) -> crate::bridge::Result<crate::channels::View> {
+        let live = self.live(project).map(|(room, _, _)| room);
+        let room = (live.as_ref()).map(|r| r.lock().unwrap_or_else(|e| e.into_inner()));
+        let waits = match &room {
+            Some(h) => h.waits_in(id),
+            // Not connected yet, or never shared: what it has saved.
+            None => HostRoom::load(&self.dir, project)?.is_some_and(|h| h.waits_in(id)),
+        };
+        if waits {
+            let all = crate::channels::view(&self.dir, project)?.channels;
+            let name = all.into_iter().find(|c| c.id == id).map(|c| c.name);
+            return Err(crate::bridge::BridgeError::Invalid(format!(
+                "A message sent in {} is waiting in your Inbox, so the channel stays for now.",
+                name.as_deref().unwrap_or("this channel")
+            )));
+        }
+        // Held until the channel is gone, so none comes to wait in it meanwhile. Not over a
+        // server's answer: the room takes no messages for a project that moved to one.
+        let _room = room.filter(|_| server.is_none());
+        crate::project_channels::remove(&self.dir, project, server, id, by)
+    }
+
     /// A single-use invite link for the room (without the room key), opening on
     /// `bead`'s card when given, and naming the project `name` for the join page.
     pub fn invite(
@@ -2240,6 +2270,121 @@ mod tests {
         assert!(r.view("p").is_none());
         let names: Vec<_> = r.members("p").into_iter().map(|m| m.name).collect();
         assert_eq!(names, ["Sam"]);
+    }
+
+    /// A live room, never connected, whose admitted guest m1 needs the host's Approve, and the id
+    /// of the project's channel "ideas".
+    fn room_with_ideas(d: &Path) -> (Rooms, Arc<Mutex<HostRoom>>, String) {
+        let r = rooms(d);
+        r.halted.store(true, Ordering::SeqCst);
+        let mut h = room::tests::host_room(d);
+        h.room.auto_approve = false;
+        h.room.members = room::tests::sam().0;
+        r.start(h);
+        let (live, _, _) = r.live("P").unwrap();
+        let (ideas, _) = crate::channels::add(d, "P", "ideas", None, None, "Ada").unwrap();
+        (r, live, ideas.id)
+    }
+
+    /// Guest m1 sends message `id` in `channel`: what they are told.
+    fn guest_says(live: &Mutex<HostRoom>, seq: u64, id: &str, channel: &str) -> Vec<room::Ack> {
+        use room::tests::{acks, sam, send, FakeSous};
+        let mut h = live.lock().unwrap();
+        let said = serde_json::json!({"text": "my idea", "channel": channel});
+        let frame = send(&h, seq, "m1", id, said);
+        let out = h.on_frame(frame, &FakeSous::default(), &sam());
+        acks(&h, &out)
+    }
+
+    #[test]
+    fn a_channel_stays_while_a_guests_message_in_it_waits_for_approve() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, live, ideas) = room_with_ideas(d.path());
+        let sous = room::tests::FakeSous::default();
+        let held = room::Ack::Held { error: None };
+        let told = guest_says(&live, 1, "c1", &ideas);
+        assert_eq!(told, std::slice::from_ref(&held));
+        let why = r.remove_channel("P", None, &ideas, "Ada").unwrap_err();
+        assert!(why.to_string().contains("waiting in your Inbox"), "{why}");
+        // Denied, nothing waits in it any more.
+        live.lock().unwrap().discard("m1", "c1", &sous).1.unwrap();
+        r.remove_channel("P", None, &ideas, "Ada").unwrap();
+
+        // Approved, it is in the channel, which stays for good.
+        let (plans, _) = crate::channels::add(d.path(), "P", "plans", None, None, "Ada").unwrap();
+        assert_eq!(guest_says(&live, 2, "c2", &plans.id), [held]);
+        r.remove_channel("P", None, &plans.id, "Ada").unwrap_err();
+        live.lock().unwrap().approve("m1", "c2", &sous).1.unwrap();
+        let why = r.remove_channel("P", None, &plans.id, "Ada").unwrap_err();
+        assert!(why.to_string().contains("Messages were sent in"), "{why}");
+    }
+
+    #[test]
+    fn a_message_waiting_elsewhere_keeps_no_other_channel() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, live, ideas) = room_with_ideas(d.path());
+        guest_says(&live, 1, "c1", crate::channels::GENERAL);
+        r.remove_channel("P", None, &ideas, "Ada").unwrap();
+        assert_eq!(live.lock().unwrap().room.held.len(), 1);
+        // A project that isn't shared has nothing waiting.
+        let (own, _) = crate::channels::add(d.path(), "Q", "own", None, None, "Ada").unwrap();
+        r.remove_channel("Q", None, &own.id, "Ada").unwrap();
+    }
+
+    #[test]
+    fn a_channel_stays_for_a_waiting_message_while_its_room_isnt_running() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, live, ideas) = room_with_ideas(d.path());
+        guest_says(&live, 1, "c1", &ideas);
+        // As after a restart, before the saved rooms are connected.
+        let again = rooms(d.path());
+        assert!(again.view("P").is_none());
+        again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
+        // Nor is it removed when what waits can't be read.
+        std::fs::write(d.path().join("rooms").join("P.json"), "{").unwrap();
+        again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
+        assert!(crate::channels::has(d.path(), "P", &ideas).unwrap());
+    }
+
+    #[test]
+    fn a_message_that_comes_to_wait_as_its_channel_is_removed_keeps_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, live, ideas) = room_with_ideas(d.path());
+        std::thread::scope(|s| {
+            // The room is taking a message in when Remove is pressed.
+            let mut h = live.lock().unwrap();
+            let removal = s.spawn(|| r.remove_channel("P", None, &ideas, "Ada"));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let frame = room::tests::send(
+                &h,
+                1,
+                "m1",
+                "c1",
+                serde_json::json!({"text": "my idea", "channel": ideas}),
+            );
+            let out = h.on_frame(
+                frame,
+                &room::tests::FakeSous::default(),
+                &room::tests::sam(),
+            );
+            let told = room::tests::acks(&h, &out);
+            assert_eq!(told, [room::Ack::Held { error: None }]);
+            drop(h);
+            removal.join().unwrap().unwrap_err();
+        });
+    }
+
+    #[test]
+    fn a_message_that_arrives_after_its_channel_was_removed_is_refused_not_held() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, live, ideas) = room_with_ideas(d.path());
+        r.remove_channel("P", None, &ideas, "Ada").unwrap();
+        let error = room::CHANNEL_GONE.to_string();
+        assert_eq!(
+            guest_says(&live, 1, "c1", &ideas),
+            [room::Ack::Refused { error }]
+        );
+        assert!(live.lock().unwrap().room.held.is_empty());
     }
 
     #[test]

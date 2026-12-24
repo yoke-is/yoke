@@ -53,6 +53,8 @@ vi.mock("../dm", () => ({
   dmOpen: () => dm.open,
   openDm: (p: string, w: string) => dm.openDm(p, w),
 }));
+const room = vi.hoisted(() => ({ waits: "" }));
+vi.mock("../room", () => ({ heldIn: (_p: string, channel: string) => channel === room.waits }));
 const flush = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
 };
@@ -1575,6 +1577,41 @@ describe("removing a channel from its settings", () => {
     expect(ran("channel_remove")).toHaveLength(1);
     expect(shown()).not.toContain("brief");
     expect(document.querySelector(".channel-error")).toBeNull();
+  });
+
+  it("isn't offered while a guest's message in the channel waits for the host, and is again once it's denied", async () => {
+    await start();
+    expect(document.querySelector(".channel-remove-part .channel-note")?.textContent).toBe("No message has arrived in it yet, so it can be removed.");
+    room.waits = ideas.id;
+    try {
+      drawBoth();
+      expect(remove()).toBeNull();
+      expect(document.querySelector(".channel-stays")?.textContent).toBe("A message sent in ideas is waiting in your Inbox, so the channel stays for now.");
+    } finally {
+      room.waits = "";
+    }
+    drawBoth();
+    expect(remove()).not.toBeNull();
+  });
+
+  it("takes a new channel's Undo away while a guest's message waits in it", async () => {
+    await start();
+    find(".channel-add")!.click();
+    drawBoth();
+    const name = document.querySelector<HTMLInputElement>(".channel-input")!;
+    name.value = "pitch";
+    name.dispatchEvent(new Event("input"));
+    find(".channel-form .btn.primary")!.click();
+    await flush();
+    drawBoth();
+    expect(find(".channel-undo")).not.toBeNull();
+    room.waits = "c-pitch";
+    try {
+      drawBoth();
+      expect(find(".channel-undo")).toBeNull();
+    } finally {
+      room.waits = "";
+    }
   });
 
   it("doesn't start while a save is only beginning, even from a button drawn before it", async () => {

@@ -53,6 +53,8 @@ export interface Held {
   text: string;
   context?: string;
   cook?: string;
+  /** The channel it was sent in; absent for General. */
+  channel?: string;
   /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
   hire?: { name: string; backend: string };
   /** An Owner's own agent, on their Mac, offered to the project again after the host removed it, which they approve first. */
@@ -1170,6 +1172,9 @@ function heldSinceParts(x: Held): (HTMLElement | string)[] {
   const since = heldSince(x);
   return since === null ? [] : [h("span", { class: "room-held-since", "data-held-at": String(x.held_at) }, since), " · "];
 }
+
+/** Whether a message sent in `channel` of `project` waits for the host. */
+export const heldIn = (project: string, channel: string): boolean => !!rooms.get(project)?.held.some((x) => x.channel === channel);
 
 /** Every message waiting for the host's Approve in `projects`, the host's own. */
 export function heldRequests(projects: readonly Project[]): HeldRequest[] {

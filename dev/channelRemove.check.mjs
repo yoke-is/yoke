@@ -1,5 +1,5 @@
 // Headless check of removing an empty channel from its settings once its first Undo is gone: Undo adds it
-// back with who it was for, and a channel with messages says why it stays.
+// back with who it was for, and a channel with messages, or with one waiting for Approve, says why it stays.
 //   python3 scripts/check-ui.py -- node dev/channelRemove.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -44,6 +44,16 @@ try {
   assert.equal(await row('ideas').locator('.channel-people').textContent(), whom);
   assert.equal(await page.locator('.channel-removed').count(), 0);
   console.log('ideas: removed, and back', whom);
+
+  // A guest's message comes to wait in it while its settings are open: Remove goes away.
+  await row('ideas').click();
+  await page.locator('.channel-settings').click();
+  await side.locator('.channel-remove').waitFor();
+  await page.evaluate(() => window.__heldIn('ideas'));
+  await side.locator('.channel-stays').waitFor();
+  assert.equal(await side.locator('.channel-remove').count(), 0);
+  console.log(await side.locator('.channel-stays').textContent());
+  await page.screenshot({ path: `${out}/channel-waiting.png` });
 
   await page.locator('.channel-row[data-channel="c-design"]').click();
   await page.locator('.channel-settings').click();
