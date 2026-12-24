@@ -126,7 +126,7 @@ try {
     assert.ok(!(await calls()).includes(ids.sharedPdf), 'Scrolling a PDF someone else added into view does not draw it');
     await page.screenshot({ path: `${out}/library-preview-shared-${tag}.png` });
     await sharedPdf.getByRole('button', { name: `Preview ${titles.sharedPdf}` }).click();
-    assert.ok((await decoded(sharedPdf)).fits, 'The host can preview it');
+    assert.ok((await decoded(sharedPdf)).fits, 'The owner can preview it');
     await show(page, 'Compact');
     await show(page, 'Normal');
     await item(page, titles.pdf).scrollIntoViewIfNeeded();
@@ -155,7 +155,7 @@ try {
     await open(guest);
     await show(guest, 'Expanded');
     assert.ok((await decoded(item(guest, titles.image))).fits, 'Existing guest image preview still works');
-    assert.equal(await guest.evaluate(() => window.guestPreviewCalls), 0, 'Guest does not invoke the host-local raster preview command');
+    assert.equal(await guest.evaluate(() => window.guestPreviewCalls), 0, 'Guest does not invoke the owner-local raster preview command');
     await guest.close();
   }
   console.log(`Library previews ${tag}: OK`);
