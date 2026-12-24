@@ -17,7 +17,8 @@ import type { Project } from "../logic";
 import { openPopover, type Popover } from "./popover";
 import { setAskAbout } from "./askAbout";
 import { attachQuestionImage } from "./questionImage";
-import { selectionSender } from "./sendToAgent";
+import { chatChannel, selectionSender } from "./sendToAgent";
+import { GENERAL } from "../channelsLogic";
 import { installTextSelection } from "./textSelection";
 import { guestHere, isGuestIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, sentBlock, startsAsk, textUnder, type Point, type Rect } from "./selection";
@@ -41,6 +42,17 @@ export function collect(sel: Rect): YokeContext[] {
   return pick(candidates, sel);
 }
 
+/** Whether `el` is painted at all: not in a closed menu or fold. Where the browser can't say, it is. */
+const painted = (el: Element) => getComputedStyle(el).visibility !== "hidden" && (el.checkVisibility?.({ opacityProperty: true }) ?? true);
+
+/** Whether a dialog on top hides all of `el` (at `r`) that is in the box: what shows around it isn't. */
+function coverIn(sel: Rect): (el: Element, r: Rect) => boolean {
+  const front = [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
+  const over = front && visibleRect(front);
+  return (el, r) => !!over && !front.contains(el) && Math.max(r.left, sel.left) >= over.left && Math.min(r.right, sel.right) <= over.right &&
+    Math.max(r.top, sel.top) >= over.top && Math.min(r.bottom, sel.bottom) <= over.bottom;
+}
+
 /**
  * Visible text under the box, for a box that covers no described element. A text node
  * counts whole when any of its lines meets the box (the prompt is clipped to MAX_TEXT).
@@ -48,13 +60,14 @@ export function collect(sel: Rect): YokeContext[] {
 function visibleText(sel: Rect): string {
   const runs: { text: string; rects: Rect[] }[] = [];
   const walk = document.createTreeWalker(topLayer(), NodeFilter.SHOW_TEXT);
-  // Each parent's visible box, or null when it is hidden or nowhere near the selection.
+  const covered = coverIn(sel);
+  // Each parent's visible box, or null when it is hidden, covered or nowhere near the selection.
   const clips = new Map<Element, Rect | null>();
   const clipOf = (parent: Element): Rect | null => {
     if (clips.has(parent)) return clips.get(parent)!;
-    const hidden = parent.closest(".yk-pop, .yk-copy, .yk-box, .rail, [hidden]") || getComputedStyle(parent).visibility === "hidden";
+    const hidden = parent.closest(".yk-pop, .yk-copy, .yk-box, .rail, [hidden]") || !painted(parent);
     const r = hidden ? null : visibleRect(parent);
-    const c = r && intersects(r, sel) ? r : null;
+    const c = r && intersects(r, sel) && !covered(parent, r) ? r : null;
     clips.set(parent, c);
     return c;
   };
@@ -71,20 +84,45 @@ function visibleText(sel: Rect): string {
   return textUnder(runs, sel);
 }
 
-/** The messages the picture of `sel` shows, each as `showsMessage` marks it, or "here" for one on its
- *  way in the chat. Whatever a dialog on top covers is left out; what shows around it isn't. */
-function messagesUnder(sel: Rect, project: string): string[] {
-  const front = [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
-  const over = front && visibleRect(front);
-  const said = [...document.querySelectorAll<HTMLElement>("[data-said], [data-msg], .msg.pending, .dm-text")].flatMap((el) => {
-    const r = visibleRect(el);
-    if (r.right <= r.left || r.bottom <= r.top || !intersects(r, sel)) return [];
-    const inside = over && Math.max(r.left, sel.left) >= over.left && Math.min(r.right, sel.right) <= over.right && Math.max(r.top, sel.top) >= over.top && Math.min(r.bottom, sel.bottom) <= over.bottom;
-    if (inside && !front.contains(el)) return [];
+/** What draws only Yoke's own words, or a task's as everyone in the project reads it: no message, and no
+ *  channel's name. A card's `.why` can quote a comment, which only the host sees. */
+const PLAIN = "nav.side, .app-bar, .build-bar, .board .card > :not(.why), .inbox-section > h2";
+/** Same, of what a described element says of itself in the block sent. */
+const PLAIN_KINDS = new Set(["bead", "epic", "project", "project-facts", "view"]);
+/** What can show words that aren't in a text node. */
+const PICTURED = "img, canvas, video, iframe, object, embed, input, textarea, select, .canvas-host";
+
+/** What the picture of `sel` and its description say, each as `showsMessage` marks it: "#" and the
+ *  channel on screen for a message on its way there, "" for anything not known to be plain or to be one
+ *  message, so that a view nobody thought of is refused. Empty when it is all plain. */
+export function saidUnder(sel: Rect, project: string): string[] {
+  const covered = coverIn(sel);
+  const said = new Set<string>();
+  const add = (el: Element) => {
     const marked = el.closest<HTMLElement>("[data-said]");
-    return [marked ? marked.dataset.said! : el.dataset.msg ? `${project} ${el.dataset.msg}` : el.matches(".pending") ? "here" : ""];
-  });
-  return [...new Set(said)];
+    if (marked) return said.add(marked.dataset.said!);
+    const { msg, for: under, thread } = el.closest<HTMLElement>("[data-msg], .working[data-for], .thread-bar[data-thread]")?.dataset ?? {};
+    const key = msg ?? under ?? thread;
+    if (key) said.add(`${project} ${key}`);
+    else if (el.closest(".msg.pending")) said.add(`#${chatChannel(project) || GENERAL}`);
+    else if (!el.closest(PLAIN)) said.add("");
+  };
+  const shows = (r: Rect) => r.right > r.left && r.bottom > r.top && intersects(r, sel);
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const el = n instanceof Element ? n : n.parentElement!;
+    if (n === el) {
+      const kind = readContext(el)?.kind;
+      // It is described in the block even where a dialog covers it.
+      if (kind && !PLAIN_KINDS.has(kind) && shows(visibleRect(el))) add(el);
+      if (el.matches(PICTURED) && shows(visibleRect(el)) && !covered(el, visibleRect(el)) && painted(el)) add(el);
+    } else if (n.textContent?.trim()) {
+      range.selectNodeContents(n);
+      if ([...range.getClientRects()].some((r) => shows(r) && shows(clipped(r, el))) && !covered(el, visibleRect(el)) && painted(el)) add(el);
+    }
+  }
+  return [...said];
 }
 
 /** Show a capture error where the person drew the box, then clear it. */
@@ -100,9 +138,13 @@ function captureFailed(box: HTMLElement) {
 }
 
 function visibleRect(el: Element): Rect {
-  const b = el.getBoundingClientRect();
+  return clipped(el.getBoundingClientRect(), el.parentElement);
+}
+
+/** The part of `b` that `inside` and what holds it scroll into view. */
+function clipped(b: Rect, inside: Element | null): Rect {
   const r: Rect = { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
-  for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+  for (let a = inside; a && a !== document.body; a = a.parentElement) {
     const s = getComputedStyle(a);
     if (s.overflowX === "visible" && s.overflowY === "visible") continue;
     const c = a.getBoundingClientRect();
@@ -227,7 +269,8 @@ export function installDragToChat(): void {
     const location = where();
     const block = picked.length ? contextBlock(picked, location) : null;
     // Now: the chat can show another channel by the time the picture is taken.
-    const send = selectionSender(p, "Yoke selection.png", sentBlock(picked, location), messagesUnder(sel, p.id));
+    const here = chatChannel(p.id);
+    const said = saidUnder(sel, p.id);
     const { view, mode } = state;
     const guest = isGuestIn(p.id);
     const stillHere = () => state.selected === p.id && state.view === view && state.mode.kind === mode.kind && isGuestIn(p.id) === guest;
@@ -242,7 +285,10 @@ export function installDragToChat(): void {
     if (rect.right <= rect.left || rect.bottom <= rect.top) return;
     capture = rect;
     try {
-      const [picture, sendTo] = await Promise.all([call<string>("selection_capture", { rect }), send]);
+      const picture = await call<string>("selection_capture", { rect });
+      if (capture !== rect || !stillHere()) return;
+      // Read again: what came in while the picture was taken may be in it.
+      const send = await selectionSender(p, "Yoke selection.png", sentBlock(picked, location), [...said, ...saidUnder(sel, p.id)], here);
       if (capture !== rect || !stillHere()) return;
       const name = "Yoke selection.png";
       openViewer({ name: "Selection", picture }, opener, { ...pngViewerActions(name, (shown) => {
@@ -257,7 +303,7 @@ export function installDragToChat(): void {
           if (popover === pop) popover = null;
         }, attachment);
         popover = pop;
-      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))), send: sendTo });
+      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))), send });
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {

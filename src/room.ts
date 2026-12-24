@@ -7,7 +7,7 @@ import { tellAboutRequest } from "./attention";
 import { approveTip, denyTip, heldNews, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
-import { controlContext, withContext } from "./context";
+import { controlContext, showsMessage, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
 import { isRemote, refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
@@ -1040,7 +1040,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
       const recipient = x.cook || x.hire || x.offer ? heldTo(x) : null;
-      return h(
+      return showsMessage(h(
         "div",
         { class: "room-held" },
         h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire || x.offer ? "" : ": "}` : `${nameOf(x.member)}: `),
@@ -1053,7 +1053,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         " · ",
         tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
         x.capped ? h("p", { class: "room-held-capped muted" }, x.capped) : null,
-      );
+      ), p.id);
     }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
   );

@@ -37,7 +37,12 @@ beforeEach(() => {
   });
 });
 
-const sender = async (...said: string[]) => (await import("./sendToAgent")).selectionSender(project, "Yoke selection.png", "[block]", said);
+const sender = async (...said: string[]) => {
+  const { chatChannel, selectionSender } = await import("./sendToAgent");
+  const { chat } = await import("../chat");
+  chat.threads.set("p", ["d1", "g1", "gone"].map((id) => ({ type: "sent", id, at: 1, text: "Hi", to: "p", label: "otter" })));
+  return selectionSender(project, "Yoke selection.png", "[block]", said, chatChannel("p"));
+};
 
 describe("sending a selection to an agent", () => {
   it("offers each agent with what runs it, then the Concierge", async () => {
@@ -88,8 +93,8 @@ describe("sending a selection to an agent", () => {
   });
 
   it.each([
-    [["p d1", "p g1"], /more than one channel/], [["p d1", "here"], /more than one channel/],
-    [["p gone"], /can’t tell/], [["other g1"], /outside this project/], [[""], /outside this project/],
+    [["p d1", "p g1"], /more than one channel/], [["p d1", "#general"], /more than one channel/],
+    [["p gone"], /can’t match/], [["other g1"], /can’t match/], [["p agents-own"], /can’t match/], [[""], /can’t match/], [["p g1", ""], /can’t match/],
   ])("sends nothing, and says why, for a selection showing %j", async (said, why) => {
     Object.assign(app.state, { view: "chat" });
     const to = (await sender(...said))!;

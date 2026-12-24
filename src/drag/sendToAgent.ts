@@ -4,7 +4,7 @@
 import { state } from "../app";
 import { agentTone, conciergeName, displayName, kindOf } from "../agentLogic";
 import { agents } from "../agents";
-import { chat, sendToAgent } from "../chat";
+import { chat, sendToAgent, threadTurns } from "../chat";
 import { viewing } from "../components/attachments";
 import { channelOfMessage, currentChannel, limitedChannel } from "../components/channelsPanel";
 import type { SendChoice, SendTo } from "../components/sendPanel";
@@ -12,7 +12,6 @@ import type { AgentState, Project } from "../logic";
 import { newMessageId } from "../messageIdLogic";
 import { isGuestIn } from "../role";
 import { SEND_FAILED } from "../voice/backend";
-import { GENERAL } from "../channelsLogic";
 import { attachQuestionImage } from "./questionImage";
 
 /** What goes when the person adds no words of their own. */
@@ -38,23 +37,28 @@ export function sendChoices(p: Project, channel: string | false): SendChoice[] {
   return [...cooks, ...lead];
 }
 
-/** Where a selection showing the messages `said` goes: their own channel, or with none the chat's on
- *  screen, else General; or why it can go nowhere, since others could read it there. */
-async function channelUnder(p: Project, said: string[]): Promise<{ channel: string | false; refused?: string }> {
-  const here = state.view === "chat" && state.mode.kind === "view" ? currentChannel(p.id) : false;
+/** The channel the chat shows, or false when it isn't on screen. */
+export const chatChannel = (project: string): string | false =>
+  state.view === "chat" && state.mode.kind === "view" ? currentChannel(project) : false;
+
+/** Where a selection showing `said` (`saidUnder`) goes: the one channel its messages are in, or `here`
+ *  when it shows none; or why it can go nowhere, since others could read it there. */
+async function channelUnder(p: Project, said: string[], here: string | false): Promise<{ channel: string | false; refused?: string }> {
+  // A line that isn't one of the chat's own, such as one agent's to another, has no channel: it isn't General's.
+  const known = new Set(threadTurns(p.id).map((t) => t.id));
   const found = new Set(await Promise.all(said.map((s) => {
     const [project, key] = s.split(" ");
-    return s === "here" ? here || GENERAL : key && project === p.id ? channelOfMessage(p.id, key) : null;
+    return s.startsWith("#") ? s.slice(1) : project === p.id && known.has(key?.split("#")[0]) ? channelOfMessage(p.id, key) : null;
   })));
-  if (found.has(null)) return { channel: false, refused: "it shows a message from outside this project’s channels, or one whose channel Yoke can’t tell. Select a part without it." };
+  if (found.has(null)) return { channel: false, refused: "it shows something Yoke can’t match to one channel, so people outside that channel might read it. Select messages from one channel, or a part of Yoke with none." };
   if (found.size > 1) return { channel: false, refused: "it shows messages from more than one channel. Select messages from one channel." };
   return { channel: [...found][0] ?? here };
 }
 
 /** Sends from the viewer's panel, or undefined when the person can write to no agent here. `block`
- *  describes the selection and `said` names the messages it shows, whose channel it stays in. */
-export async function selectionSender(p: Project, name: string, block: string, said: string[]): Promise<SendTo | undefined> {
-  const { channel, refused } = await channelUnder(p, said);
+ *  describes the selection, `said` what it shows and `here` the channel it was drawn over. */
+export async function selectionSender(p: Project, name: string, block: string, said: string[], here: string | false): Promise<SendTo | undefined> {
+  const { channel, refused } = await channelUnder(p, said, here);
   const choices = () => sendChoices(p, channel);
   if (viewing(p.id) || !choices().length) return undefined;
   // Pressed again after a failure, the same message keeps its id, so it can't arrive twice.

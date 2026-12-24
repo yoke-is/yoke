@@ -9,7 +9,7 @@ vi.mock("../app", () => ({ selectedProject: () => project.id === app.state.selec
 const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"), close: async () => {} }));
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
 const sender = vi.fn((..._args: unknown[]) => "the agent picker");
-vi.mock("./sendToAgent", () => ({ selectionSender: (...args: unknown[]) => sender(...args) }));
+vi.mock("./sendToAgent", () => ({ chatChannel: () => "c-open", selectionSender: (...args: unknown[]) => sender(...args) }));
 const view = vi.fn((..._args: unknown[]) => document.createElement("div"));
 vi.mock("../components/attachmentViewer", () => ({ openViewer: (...args: unknown[]) => view(...args) }));
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
@@ -200,4 +200,22 @@ it("over an open dialog, draws the box and shows the viewer inside it, and asks 
   expect(ask.mock.calls[0]?.[2]).toContain("in the dialog");
   expect(ask.mock.calls[0]?.[2]).not.toContain("behind the dialog");
   dialog.close();
+});
+
+it.each([
+  ["a view nobody marked", "<section><p>We should hire Dana</p></section>", [""]],
+  ["a view marked as holding words from no known channel", '<main data-said=""><p>We should hire Dana</p></main>', [""]],
+  ["a picture nobody marked", "<section><img></section>", [""]],
+  ["why a task is blocked, which can quote a comment", '<main class="board"><article class="card"><p class="why">Dana said no</p></article></main>', [""]],
+  ["a chat message", '<div data-msg="m1"><p>Hello</p></div>', ["p m1"]],
+  ["a message beside a view nobody marked", '<div data-msg="m1">Hello</div><section>Dana</section>', ["p m1", ""]],
+  ["a message on its way", '<div class="msg pending">Hello</div>', ["#c-open"]],
+  ["the sidebar and a task's title", '<nav class="side">Inbox</nav><main class="board"><article class="card"><button>Ship it</button></article></main>', []],
+])("reads what a box shows: %s", async (_, html, said) => {
+  const { saidUnder } = await import("./gesture");
+  const all = { left: 0, top: 0, right: 100, bottom: 50, width: 100, height: 50 } as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(all);
+  vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([all] as unknown as DOMRectList);
+  document.body.innerHTML = html;
+  expect(saidUnder({ left: 10, top: 10, right: 60, bottom: 30 }, "p")).toEqual(said);
 });
