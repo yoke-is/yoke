@@ -5,7 +5,7 @@ import { call, render, setMode, state } from "../app";
 import { button, h } from "../dom";
 import { avatar } from "../photos";
 import { openProfile, ownPhoto } from "../profile";
-import { clearWelcome, openAccount, recheckSignIn, shownName, signedInPerson, signInUnchecked, signOut, startSignIn, welcomeLine, type Person } from "../signin";
+import { clearWelcome, openAccount, askSignOut, recheckSignIn, shownName, signedInPerson, signInUnchecked, startSignIn, welcomeLine, type Person } from "../signin";
 import { openHelp } from "./helpCard";
 import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
@@ -105,7 +105,7 @@ function menu(p: Person | null): HTMLElement {
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,
     item("Help", then(openHelp)),
-    p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : signOut()))) : null,
+    p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : askSignOut(p.user_id)))) : null,
     updates.length ? h("hr", { role: "separator" }) : null,
     ...updates,
   );

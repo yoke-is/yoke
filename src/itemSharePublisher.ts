@@ -7,6 +7,7 @@ import { openSecretShare, type SecretShareLink } from "./components/secretShare"
 import { shareMentionTable, type ShareMention } from "./itemShareMentionsLogic";
 import { peopleMentions } from "./people";
 import { roleIn } from "./role";
+import { threadLinked } from "./threadLogic";
 import { signedIn, signedInPerson, signInAgain } from "./signin";
 
 type SelectedItem = {
@@ -105,15 +106,14 @@ export const itemSharePublisher = {
           // The notice of links made before Hide sensitive data reads what the Mac holds after it.
           return call<T>(command, { ...item, ...extra }).finally(() => void rereadMadeBefore());
         };
-        // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
-        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
+        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text) } : {};
         // What the Mac seals the item from: a message's own words and sender, and the names the project
         // answers to, so Hide sensitive data shows the host and agents and hides the project's people.
         const words = () => {
           const { who, names } = mentionTable(project);
           return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
-        openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
+        openSecretShare({ title, ...copies, ...(kind === "message" && threadLinked(id) !== null ? { thread: true } : {}), link: link ?? undefined, membersApart }, {
           addressLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>
