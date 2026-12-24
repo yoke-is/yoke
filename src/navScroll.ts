@@ -66,7 +66,11 @@ function putBack() {
   const there = boxes();
   for (const [key, to] of returning) {
     const el = there.get(key);
-    if (!el) continue;
+    if (!el) {
+      // Its box comes at the top by itself.
+      if (!to.top && !to.left && !to.end) returning.delete(key);
+      continue;
+    }
     const top = to.end ? el.scrollHeight - el.clientHeight : to.top;
     // Read back: a box still too short takes less than it is given.
     if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;

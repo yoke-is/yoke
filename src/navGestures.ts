@@ -20,9 +20,10 @@ export function installNavGestures(): () => void {
   const wheel = (e: WheelEvent) => {
     // Shift makes a plain mouse wheel sideways, and ⌃ is a pinch.
     if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.timeStamp - swipe.at > REST_MS) swipe = { at: 0, dx: 0, dy: 0, done: e.defaultPrevented || (e.deltaX !== 0 && scrollsSideways(e.target, e.deltaX)) };
+    if (e.timeStamp - swipe.at > REST_MS) swipe = { at: 0, dx: 0, dy: 0, done: false };
     swipe.at = e.timeStamp;
-    if (e.defaultPrevented) swipe.done = true;
+    // Asked of each part of it: a swipe can start straight down, or a little the other way.
+    if (!swipe.done && (e.defaultPrevented || (e.deltaX !== 0 && scrollsSideways(e.target, e.deltaX)))) swipe.done = true;
     if (swipe.done) return;
     swipe.dx += e.deltaX;
     swipe.dy += Math.abs(e.deltaY);

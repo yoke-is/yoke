@@ -18,7 +18,7 @@ const long = 'A long paragraph of the message. '.repeat(14);
 const quote = (id) => `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id, source: `message|${id}`, from: 'You', text: 'x' })}\n[End quoted Yoke message]`;
 const ask = (id, n, text, more = {}) => ({ type: 'sent', id, at: now + n * 10_000, to: ID, label: 'Concierge', text, ...more });
 const events = [
-  ...Array.from({ length: 40 }, (_, i) => ask(`g${i}`, i, `Message ${i}. ${long}`)),
+  ...Array.from({ length: 60 }, (_, i) => ask(`g${i}`, i, `Message ${i}. ${long}`)),
   ...Array.from({ length: 20 }, (_, i) => ask(`r${i}`, 100 + i, i === 8 ? `This is ${TASK}. ${long}` : `Answer ${i}. ${long}`, { context: quote('g20') })),
 ];
 
@@ -62,7 +62,7 @@ async function run(engine) {
       await app.setView('chat');
       (await import('/@id/@tauri-apps/api/event')).emit?.('channels-changed', id);
     }, ID);
-    await page.locator('.thread [data-msg="g39"]').waitFor();
+    await page.locator('.thread [data-msg="g59"]').waitFor();
     const settle = () => page.waitForTimeout(700);
     const shot = (n) => (out ? page.screenshot({ path: `${out}/${n}-${name}.png` }) : null);
     /** Wait, under the app's 4 s poll, for the screen to be `want` again. */
@@ -168,6 +168,9 @@ async function run(engine) {
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
     await page.locator('main .settings').waitFor();
     await settle();
+    // Each part is noted by the screen it is on, before anyone scrolls it.
+    const parts = await page.evaluate(async () => [...(await import('/src/navScroll.ts')).spots().keys()].map((k) => JSON.parse(k)));
+    assert.deepEqual(parts.filter(([kind]) => kind === 'main').map(([, scope]) => scope), ['settings'], name);
     await page.evaluate(() => { document.querySelector('main').scrollTop = 900; });
     await settle();
     const settings = await look(page);
@@ -183,6 +186,16 @@ async function run(engine) {
     await shot('7-settings');
     await back.click();
     await same(channel, 'Back from Settings to the channel');
+
+    // Going to an answer in an old thread draws older messages; Back is at the end again.
+    await up('.thread', 0);
+    const end = await look(page);
+    assert.notEqual(end.chat.msg, channel.chat.msg);
+    await page.evaluate(async (id) => (await import('/src/components/chatView.ts')).showInChat(id, 'r8'), ID);
+    await page.locator('.thread-panel [data-msg="r8"]').waitFor();
+    await settle();
+    await back.click();
+    await same(end, 'Back from an old thread to the end of the channel');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

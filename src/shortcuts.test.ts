@@ -594,6 +594,10 @@ it("leaves scrolling alone: down, sideways in something that scrolls, or with a 
   const inside = box.appendChild(document.createElement("p"));
   swipe(5_000, -3 * SWIPE_PX, inside);
   expect(nav.goBack).not.toHaveBeenCalled();
+  // The same swipe, started straight down.
+  wheel(6_000, 0, 3, inside);
+  swipe(6_016, -3 * SWIPE_PX, inside);
+  expect(nav.goBack).not.toHaveBeenCalled();
   // At its left edge there is nothing left to scroll that way.
   box.scrollLeft = 0;
   swipe(7_000, 3 * SWIPE_PX, inside);

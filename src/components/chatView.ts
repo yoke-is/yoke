@@ -130,8 +130,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
  *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended.
  *  `places`: where the reader left each channel, by its id (see `changeChannel`). `asked`: where the
- *  next draw puts them instead (see `readAt`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; asked?: ReadingPlace; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  next draw puts them instead (see `readAt`). `before`: where they were as a draw that goes to
+ *  another message began, until that draw is done. */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; asked?: ReadingPlace; before?: ReadingPlace | null; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -344,6 +345,10 @@ export function chatView(p: Project): HTMLElement {
   const wasAt = s.el.scrollTop;
   const left = pendingRestore ?? placeNow(s);
   const known = knownMentions(p, "host");
+  if (jump?.project === p.id && s.seen) {
+    s.before = readingPlace(p.id, s.seen.channel);
+    queueMicrotask(() => { s.before = undefined; });
+  }
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
   const goingTo = s.seen && s.asked;
@@ -1058,6 +1063,7 @@ export function readingPlace(project: string, channel: string): ReadingPlace | n
     const was = s?.places.get(channel);
     return was ? { win: { ...was.win }, top: was.top, anchor: was.anchor } : null;
   }
+  if (s.before) return s.before;
   const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : s.restore?.anchor ?? s.anchor ?? (s.el.isConnected ? steadyAnchor(s) : null);
   return { win: { ...s.win }, top: s.top, anchor };
 }
