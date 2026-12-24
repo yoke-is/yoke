@@ -807,14 +807,16 @@ impl Streams {
             eprintln!("yoke: saving who can watch a live stream: {e}");
         }
         self.changes.fetch_add(1, Ordering::SeqCst);
-        let mut asked = streams[at].clone();
-        asked.visibility = visibility;
-        let ask = |undoes| {
+        let asked = streams[at].clone();
+        let ask = |visibility, undoes| {
             // It may have gone through, so it is logged now: nothing later is sure to say so.
             api.set_stream_visibility(id, visibility, undoes)
                 .inspect_err(|_| {
                     self.log(
-                        &asked,
+                        &Saved {
+                            visibility,
+                            ..asked.clone()
+                        },
                         "stream_visibility_unconfirmed",
                         "choose who can watch again, or stop the stream",
                     )
@@ -825,7 +827,7 @@ impl Streams {
             let number = streams[at].narrow_number;
             let known = match number {
                 Some(n) => Answer::Holds(n),
-                None => api.set_stream_visibility(id, Visibility::Members, None)?,
+                None => ask(Visibility::Members, None)?,
             };
             match known {
                 Answer::Holds(n) => {
@@ -842,12 +844,12 @@ impl Streams {
                     }
                     self.save(&streams)?;
                     may?;
-                    ask(Some(n))?
+                    ask(visibility, Some(n))?
                 }
                 other => other,
             }
         } else {
-            ask(None)?
+            ask(visibility, None)?
         };
         match answer {
             Answer::Holds(n) => streams[at].narrow_number = (!widening).then_some(n),
@@ -1015,7 +1017,7 @@ impl Streams {
         }
         let behind = self.unsaved().is_some();
         if differs || behind {
-            self.save(&streams)?;
+            self.save_or_keep(&streams)?;
         }
         let mut seen = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         for l in listed {
@@ -1984,7 +1986,7 @@ mod tests {
     #[test]
     fn a_pause_and_a_narrowing_that_land_after_a_newer_resume_and_widening_show_as_the_server_has_them(
     ) {
-        let (_dir, s) = streams();
+        let (dir, s) = streams();
         let api = Fake::default();
         let id = start(&s, &api, Visibility::Anyone).id;
         *api.hold.borrow_mut() = true;
@@ -2003,6 +2005,14 @@ mod tests {
         assert_eq!(shown(), (StreamState::Live, false, Visibility::Anyone));
         api.release();
         api.lists(&id);
+        // Also when this Mac can't save what the server said.
+        saves(&dir, false);
+        assert_eq!(
+            s.read_viewers("p", &id, &api, Instant::now()),
+            Err("Yoke couldn't save this live stream on this Mac.".into())
+        );
+        assert_eq!(shown(), (StreamState::Paused, true, Visibility::Members));
+        saves(&dir, true);
         s.read_viewers("p", &id, &api, Instant::now()).unwrap();
         assert_eq!(shown(), (StreamState::Paused, true, Visibility::Members));
         // Each can be undone from here.
@@ -2245,6 +2255,20 @@ mod tests {
             .set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
             .is_err());
         *api.lost.borrow_mut() = false;
+        // Both narrowings are logged: the one chosen, and the one that try made first.
+        let lines = log(&dir);
+        let last: Vec<_> = lines[lines.len() - 3..]
+            .iter()
+            .map(|l| (l["action"].as_str(), l["visibility"].as_str()))
+            .collect();
+        assert_eq!(
+            last,
+            [
+                (Some("stream_visibility"), Some("anyone")),
+                (Some("stream_visibility_unconfirmed"), Some("members")),
+                (Some("stream_visibility_unconfirmed"), Some("members")),
+            ]
+        );
         assert_eq!(
             s.set_visibility("p", &id, Visibility::Anyone, &api, &|| true),
             Err(WIDEN_STOPPED.into())
