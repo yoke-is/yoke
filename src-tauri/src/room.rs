@@ -6087,6 +6087,20 @@ impl HostRoom {
         self.room.shown
     }
 
+    /// Those of `events` broadcast already that go again now (`missed_now`), by place. What can't
+    /// be read is left to `broadcast`, which then shares nothing.
+    pub fn going_again(&mut self, events: &[Event]) -> BTreeSet<usize> {
+        if self.room.missed.is_empty() || events.len() < self.room.shown {
+            return BTreeSet::new();
+        }
+        let view = crate::channels::view(&self.store_dir, &self.room.project);
+        let written = crate::channels::written(&self.store_dir, &self.room.project);
+        match (view, written) {
+            (Ok(view), Ok(written)) => self.missed_now(events, &view, &written),
+            _ => BTreeSet::new(),
+        }
+    }
+
     /// Thread events not yet broadcast, as `event` frames, and a private channel's as `channel`
     /// frames sealed with that channel's key, after handing its people the keys they lack
     /// (`channel_keys`). An `event` says which channel it is in (`Placed`). Runs with the room
@@ -6656,7 +6670,6 @@ pub struct Gathered {
 
 impl Gathered {
     /// The thread events gathered to share with the room, if any.
-    #[cfg(test)]
     pub(crate) fn events(&self) -> Option<&[Event]> {
         self.events.as_deref()
     }
@@ -6664,9 +6677,10 @@ impl Gathered {
     /// Make the images in events from `from` on, and at `again`, smaller where one is too big for a frame
     /// (`chat::shrink_images`). Slow, so it runs without the room locked; once `give_up` says
     /// so it stops, and what is still too big gets `fit_event`'s notice.
-    pub fn shrink(&mut self, from: usize, give_up: &dyn Fn() -> bool) {
+    pub fn shrink(&mut self, from: usize, again: &BTreeSet<usize>, give_up: &dyn Fn() -> bool) {
         let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
-        for e in self.events.iter_mut().flatten().skip(from) {
+        let events = self.events.iter_mut().flatten().enumerate();
+        for (_, e) in events.filter(|(at, _)| *at >= from || again.contains(at)) {
             let excess = size(e).saturating_sub(MAX_PLAIN);
             if let Event::Sent { text, .. }
             | Event::Reply { text, .. }
@@ -13472,7 +13486,7 @@ pub(crate) mod tests {
             accountable: None,
             asks: BTreeMap::new(),
         };
-        g.shrink(0, give_up);
+        g.shrink(0, &BTreeSet::new(), give_up);
         g.events.unwrap()
     }
 

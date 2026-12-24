@@ -12258,6 +12258,68 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_line_from_when_a_channel_was_private_is_noted_as_heard_by_its_readers_alone() {
+        // Sent only once the channel is open, or sent before and again then.
+        for sent_before in [false, true] {
+            let mut t = Trio::new(&["m1"]);
+            t.placed("first");
+            t.arrives("first");
+            t.make_for(&[&["m2"]]);
+            if sent_before {
+                t.round();
+            }
+            t.make_for(&[&[]]);
+            t.round();
+            assert_eq!(t.readers("first"), ["m1", "m2"]);
+            let heard = t.h.facts().heard;
+            let to = (heard.iter())
+                .filter(|h| h.keys.iter().any(|k| k.contains("first")))
+                .map(|h| h.to.iter().map(String::as_str).collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            let both = vec!["m1", "m2"];
+            let want = if sent_before {
+                vec![vec!["m2"], both]
+            } else {
+                vec![both]
+            };
+            assert_eq!(to, want, "sent before: {sent_before}");
+        }
+    }
+
+    #[test]
+    fn a_line_sent_again_keeps_its_picture() {
+        use base64::Engine;
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        let shot = said("first", &format!("![Board](data:image/png;base64,{data})"));
+        crate::chat::Threads::new(&t.dir())
+            .add_from_server("P", &[shot])
+            .unwrap();
+        t.make_for(&[&["m2"]]);
+        t.round();
+        t.make_for(&[&[]]);
+        let sous = FakeSous::default();
+        *sous.events.borrow_mut() = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+        let mut found = crate::room::gather(&sous, false, &|_| Vec::new());
+        let again = t.h.going_again(found.events().unwrap());
+        assert_eq!(again.len(), 1);
+        found.shrink(t.h.shown(), &again, &|| false);
+        let out = t.h.apply(found);
+        t.give(out);
+        let sams = texts(&t.guests[0].1);
+        assert!(
+            sams.iter().any(|s| s.contains("](data:image/")),
+            "the picture"
+        );
+        assert!(!sams.iter().any(|s| s.contains("[Image not shown")));
+        // Nothing more goes again.
+        let all = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+        assert!(t.h.going_again(&all).is_empty());
+    }
+
+    #[test]
     fn someone_taken_out_is_handed_no_key_once_the_channel_is_private_again() {
         let mut t = Trio::new(&["m1"]);
         t.placed("first");

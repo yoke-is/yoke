@@ -1552,9 +1552,10 @@ fn look(room: &Mutex<HostRoom>, sous: &dyn Sous, snapshots: bool, stop: &AtomicB
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let mut found = crate::room::gather(sous, snapshots, &|beads| lock().due(beads));
     let deadline = Instant::now() + SHRINK_FOR;
-    // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
+    // Their own statements: a guard taken in `shrink`'s arguments would be held throughout.
     let from = lock().shown();
-    found.shrink(from, &|| {
+    let again = (found.events()).map_or_else(Default::default, |e| lock().going_again(e));
+    found.shrink(from, &again, &|| {
         stop.load(Ordering::Relaxed) || Instant::now() >= deadline
     });
     found

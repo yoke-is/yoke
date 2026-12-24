@@ -18,7 +18,8 @@
 //! (`HostRoom::broadcast` in `room.rs`): everyone else invited still receives them, and can't
 //! open them. What was written while it was private stays its people's once it is opened to
 //! everyone (`Private`), however late the room sends it: those it was for when that was written,
-//! and those added since.
+//! and those added since. Someone taken out before the room sent it gets it once they may read the
+//! channel again (`HostRoom::missed_now`), and no key while it is still private for others.
 //!
 //! Once the project has moved to its server, the channels are the server's (`project_channels.rs`):
 //! each change is made there first, then recorded here. A channel added before the move keeps its
