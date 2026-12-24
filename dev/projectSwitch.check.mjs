@@ -33,13 +33,14 @@ const browser = process.env.ENGINE === 'webkit'
   : await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 const errors = [];
 
-/** The app, launched in a profile of its own on `projects` (the mock's, unless given). */
-async function launch(projects) {
+/** The app, launched in a profile of its own on `projects` (the mock's, unless given). Without
+ *  `read`, the task lists it asks for never come. */
+async function launch(projects, read = true) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   page.setDefaultTimeout(60_000);
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.route('**/dev/beads.local.json*', (r) => r.fulfill({ json: tasks, headers: { etag: '"large"' } }));
+  await page.route('**/dev/beads.local.json*', (r) => read && r.fulfill({ json: tasks, headers: { etag: '"large"' } }));
   await page.addInitScript(([key, events, projects]) => {
     localStorage.setItem(key, JSON.stringify(events));
     if (projects) localStorage.setItem('yoke-mock-projects', JSON.stringify(projects));
@@ -129,19 +130,16 @@ try {
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${process.env.SHOT_TAG ?? 'after'}.png` });
   await page.context().close();
 
-  // The launch asks for every project's tasks while their swarms are being prepared, which refuses
-  // it; the status lights ask again a minute later. So a first switch within that minute shows the
-  // messages before their task pills, and a later one draws both.
+  // The launch reads every project's tasks once their swarms are ready. A first switch before that
+  // shows the messages before their task pills, and a later one draws both.
   for (const read of [false, true]) {
     const first = [];
     for (let i = 0; i < runs; i++) {
-      const page = await launch(SITE_FIRST);
+      const page = await launch(SITE_FIRST, read);
       // Every project's chat is read at launch, whichever one is on screen.
       await page.waitForFunction(([id, n]) => window.__chat.threads.get(id)?.length === n, [ID, events.length]);
-      if (read) {
-        await page.evaluate(async (id) => (await import('/src/chat.ts')).loadBeadIds(id), ID);
-        await tasksRead(page);
-      } else assert.ok(!(await page.evaluate((id) => window.__chat.beadIds.has(id), ID)), 'the large project was not shown before');
+      if (read) await tasksRead(page);
+      else assert.ok(!(await page.evaluate((id) => window.__chat.beadIds.has(id), ID)), 'the large project was not shown before');
       first.push(await timeSwitch(page, '2'));
       await page.context().close();
     }
