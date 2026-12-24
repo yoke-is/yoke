@@ -3,6 +3,7 @@
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
 import { plainSentence, plainWords } from "./logic";
 import { settingsHelp } from "./settingsDetails";
+import { keptEntry } from "./settingsDrafts";
 import type { Call } from "./settings";
 import { agentTypeIcon } from "./components/agentTypeIcon";
 import { signinPanel } from "./components/signinPanel";
@@ -347,6 +348,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
 export function accountsSection(call: Call, now = () => Date.now(), onRead?: (accounts: AccountView[], sequence: number) => void): HTMLElement {
   const el = h("section", { class: "accounts" });
   const name = h("input", { placeholder: "Name, e.g. Work Max", "aria-label": "Account name", autocomplete: "off" });
+  const nameKept = keptEntry("account-name", name);
   const provider = h("select", { "aria-label": "Provider" }, h("option", { value: "claude" }, "Claude"), h("option", { value: "codex" }, "Codex"));
   let list: AccountView[] = [];
   let status = "";
@@ -463,7 +465,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
   add.addEventListener("submit", (ev) => {
     ev.preventDefault();
     act("account_add", { provider: provider.value, label: name.value }, "Sign in in the Terminal window that opened, then come back here.").then(() => {
-      if (status.startsWith("Sign in")) name.value = "";
+      if (status.startsWith("Sign in")) nameKept.sent();
     });
   });
 

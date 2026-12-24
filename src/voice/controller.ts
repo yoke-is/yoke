@@ -532,6 +532,12 @@ export class VoiceController {
     this.changed();
   }
 
+  /** Puts words typed in an earlier box back into the draft, where they wait for Send. */
+  putBack(text: string): void {
+    this.s.draft = joinTranscript(text, this.s.draft);
+    this.waitForSend();
+  }
+
   /** "It was me": the latest held words go into the draft, where they wait for Send; a
    *  countdown already running for the draft stops. */
   claimHeld(): void {
@@ -542,6 +548,11 @@ export class VoiceController {
     this.showHeld();
     this.log("held-claimed");
     this.s.draft = joinTranscript(this.s.draft, text);
+    this.waitForSend();
+  }
+
+  /** The draft was changed for the person: show it, and let no pause send it. */
+  private waitForSend(): void {
     this.utteranceFrom = null;
     this.command = null;
     this.s.pauseWontSend = true;

@@ -33,15 +33,23 @@ const COMPOSER_ROOM = 84;
 /** How long the opening question waits, so Esc right after the drag still sends nothing. */
 export const OPENING_GRACE_MS = 1500;
 
+/** The words left unsent when a window closed, by project and what it was about. They come back when
+ *  it is opened on the same thing again, until Yoke quits. */
+const unsent = new Map<string, string>();
+
 export interface Popover {
   el: HTMLElement;
-  /** Cancel: drop what's unsent and give the mic back to the main composer. */
+  /** Cancel: send nothing more, keep the unsent words for the next time, and give the mic back to the main composer. */
   close(): Promise<void>;
 }
 
 /** `onClosed` runs once, however it closes. */
 export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>, subject: "selection" | "screenshot" = "selection"): Popover {
   const label = chiefLabel(p);
+  const about = JSON.stringify([p.id, block]);
+  const keep = (words: string) => {
+    if (words.trim()) unsent.set(about, [unsent.get(about), words].filter(Boolean).join(" "));
+  };
   // Opened over the chat, it asks in the channel on screen then, whose words the selection may hold.
   let channel: string | false = state.view === "chat" ? currentChannel(p.id) : false;
   const gone = () => (channel && channelGone(p.id, channel) ? channel : null);
@@ -180,8 +188,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       send: async (text) => {
         const to = channel;
         await openingQuestion();
-        // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
         if (!closed) return ask(text, to);
+        // Closing (Esc, ×) means send nothing: what it flushes is kept.
+        keep(text);
       },
     });
     // While this composer has the mic, the project's marked answers are counted here.
@@ -191,6 +200,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     };
     composerRoom = 0;
     slot.replaceChildren(vc.el);
+    const words = unsent.get(about);
+    unsent.delete(about);
+    if (words) vc.controller.putBack(words);
     vc.focus();
   })();
 
@@ -209,7 +221,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     await unparkComposer(token, async () => {
       if (!vc) return;
       try {
-        await vc.controller.release();
+        keep(await vc.controller.release());
       } finally {
         vc.destroy();
       }

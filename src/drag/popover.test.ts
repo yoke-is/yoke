@@ -10,6 +10,8 @@ vi.mock("../components/composer", () => ({
 const sent = vi.fn(async (..._args: unknown[]) => true);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), sendMessage: (...a: unknown[]) => sent(...a) }));
 const noted = vi.fn();
+let unsentAtClose = "";
+const putBack = vi.fn();
 let composerSend: ((text: string) => void | Promise<void>) | null = null;
 vi.mock("../voice/composer", () => ({
   createVoiceComposer: (opts: { send: (text: string) => void | Promise<void> }) => (composerSend = opts.send, {
@@ -17,14 +19,14 @@ vi.mock("../voice/composer", () => ({
     focus: () => {},
     refresh: () => {},
     destroy: () => {},
-    controller: { noteRoomConversation: noted, release: async () => {}, holdSend: () => {} },
+    controller: { noteRoomConversation: noted, release: async () => unsentAtClose, putBack, holdSend: () => {} },
   }),
 }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
 describe("selection popover", () => {
-  beforeEach(() => { composerSend = null; });
+  beforeEach(() => { composerSend = null; unsentAtClose = ""; putBack.mockClear(); });
   // A failed assertion mustn't leave fake timers for the next test.
   afterEach(() => { vi.useRealTimers(); });
 
@@ -291,6 +293,38 @@ describe("selection popover", () => {
     await pop.close();
     await composerSend!("half-dictated words");
     expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("keeps unsent words for the next time it is opened on the same thing in the same project, once", async () => {
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const open = async (block: string, project = p) => {
+      const pop = openPopover(project as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, block, () => {});
+      await new Promise((r) => setTimeout(r, 0));
+      return pop;
+    };
+    const first = await open("[Selected] keep");
+    unsentAtClose = "Is this the one that";
+    await first.close();
+    unsentAtClose = "";
+    await (await open("[Selected] other")).close();
+    await (await open("[Selected] keep", { ...p, id: "q" })).close();
+    expect(putBack).not.toHaveBeenCalled();
+    await (await open("[Selected] keep")).close();
+    expect(putBack.mock.calls).toEqual([["Is this the one that"]]);
+    // Sent or cleared since, they don't come back.
+    await (await open("[Selected] keep")).close();
+    expect(putBack).toHaveBeenCalledOnce();
+    // A send its closing cut short sent nothing, so its words are kept as well.
+    vi.useFakeTimers();
+    const cut = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] keep", () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    await cut.close();
+    await composerSend!("cut short");
+    const again = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] keep", () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(putBack).toHaveBeenLastCalledWith("cut short");
+    await again.close();
   });
 
   it("waits for a screenshot attachment and sends nothing if closed during preparation", async () => {
