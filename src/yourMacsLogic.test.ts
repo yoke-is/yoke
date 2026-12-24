@@ -41,7 +41,7 @@ it("offers Pair only once the list is read and this Mac isn't on it", () => {
 });
 
 it("shows the backend's fixed words for a refusal, or a plain fallback", () => {
-  expect(refusalText("Sign in to Yoke first, then try again.")).toBe("Sign in to Yoke first, then try again.");
+  expect(refusalText("Yoke couldn't pair this Mac. Try again.")).toBe("Yoke couldn't pair this Mac. Try again.");
   expect(refusalText({ message: "This Mac is already pairing." })).toBe("This Mac is already pairing.");
   expect(refusalText(undefined)).toBe("That didn't work. Try again.");
   expect(refusalText({})).toBe("That didn't work. Try again.");

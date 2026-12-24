@@ -2023,8 +2023,8 @@ mockIPC(async (cmd, args) => {
       return { available: flag !== "unavailable", machines: [...(mockMachines ?? new Map()).values()].filter((m) => m.state !== "unpaired") };
     }
     case "node_macs": {
-      if (!person) throw "Sign in to Yoke first, then try again.";
-      if (params.get("nodemacs") === "fail") throw "Couldn't read your Macs from Yoke's server. Try again.";
+      if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
+      if (params.get("nodemacs") === "fail") throw { kind: "refused", message: "Yoke couldn't read your list of Macs. Try again." };
       return [
         ...(mockNodePaired ? [{ id: "node-this", name: "Ana's MacBook Pro", online: !mockNodeRevoked, seen: Date.now(), this_mac: true, ...(mockNodeRevoked ? { revoked: { at: Date.now(), reason: "revoked" } } : {}) }] : []),
         { id: "node-studio", name: "Studio", online: true, seen: Date.now() - 4_000, this_mac: false },
@@ -2032,7 +2032,7 @@ mockIPC(async (cmd, args) => {
       ];
     }
     case "node_pair": {
-      if (!person) throw "Sign in to Yoke first, then try again.";
+      if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
       // The node's Touch ID prompt takes a moment.
       await new Promise((r) => setTimeout(r, 1500));
       mockNodePaired = true;

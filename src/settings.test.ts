@@ -95,6 +95,31 @@ describe("Settings section navigation", () => {
   });
 });
 
+describe("Settings paired Macs", () => {
+  it("stops reading them once Settings closes", async () => {
+    vi.useFakeTimers();
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list" || cmd === "node_macs") return [];
+      return null;
+    });
+    const reads = () => call.mock.calls.filter(([cmd]) => cmd === "node_macs").length;
+    const { closeSettings, settingsView } = await import("./settings");
+    try {
+      closeSettings();
+      settingsView(call as never);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reads()).toBe(2);
+      closeSettings();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(reads()).toBe(2);
+    } finally {
+      closeSettings();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("Settings guidelines", () => {
   it("shows the saved guidelines and saves an edit", async () => {
     let saved = "Lead with what needs me.";
