@@ -869,7 +869,7 @@ it("links each pull request it lists while its state isn't known, or when there 
   buttonNamed(await shown(), "yoke-is/yoke #913")!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/913" }));
 
-  await openWithPrs("approve merging #1, #2, #3, #4, #5 and #6.", () => null);
+  await openWithPrs("approve merging PR #1, #2, #3, #4, #5 and #6.", () => null);
   expect(linksIn(await shown())).toEqual(["#1", "#2", "#3", "#4", "#5", "#6"]);
   // None of them is known to be open, so none leads.
   expect(actions(await shown())[0]).toEqual(["Open on the Board", ""]);
