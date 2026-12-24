@@ -381,6 +381,9 @@ describe("lists", () => {
     ["- **|docs**", "- \n- **|docs**"],
     ["- a\n- **|**", "- a\n|"],
     ["~~|~~", "\n|"],
+    // In code an @word names no one, before and after.
+    ["`npm i |@types/node --save`", "`npm i`\n`|@types/node --save`"],
+    ["- `git log |@app main`", "- `git log`\n- `|@app main`"],
     ["**one|**", "**one**\n|"],
     ["**one|two**", "**one**\n**|two**"],
     ["**one\n|two**", "**one**\n\n**|two**"],

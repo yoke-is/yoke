@@ -2,6 +2,7 @@
 // Markdown text, and formatSpans (../markdown) says what of it the sent message will format, so a
 // button reads as on, and takes a format off, exactly where the message would show it.
 import { formatSpans, longestTicks, type FormatSpan } from "../markdown";
+import { authoredMentions } from "../thread";
 
 export type Format = "strong" | "em" | "del" | "ol" | "ul" | "code" | "fence";
 type InlineFormat = "strong" | "em" | "del" | "code";
@@ -23,8 +24,6 @@ const BLOCK_START = /^(?:(?:[-*+]|\d{1,9}[.)]|#{1,6})\s+)/;
 /** An @mention that starts the words. It names someone only after a space or a line's start, so a
  *  marker right before it would send the message to someone else. */
 const NAMED = /^@[\p{L}\p{N}_]\S*\s*/u;
-/** Every @mention in the draft, in order, as one string. */
-const allNamed = (text: string) => (text.match(/(?<!\S)@[\p{L}\p{N}_][\p{L}\p{M}\p{N}_.\u200C\u200D-]*(?<![.-])/gu) ?? []).join(" ");
 /** Whether the `_` at `at` runs on from an @mention, whose name would take it in. */
 function joinsName(text: string, at: number): boolean {
   if (text[at] !== "_") return false;
@@ -466,7 +465,7 @@ export function nextItem(text: string, start: number, end: number): DraftEdit | 
   const breaks = (part: string) => part.replace(/[^\n]/g, "");
   const above = close + (from < a ? breaks(text.slice(from, a)) : "") + next;
   const below = to > b ? breaks(text.slice(b, to)) : "";
-  if (held.length && allNamed(text.slice(0, from) + above + below + open + text.slice(to)) !== allNamed(text)) return null;
+  if (held.length && authoredMentions(text.slice(0, from) + above + below + open + text.slice(to)).join() !== authoredMentions(text).join()) return null;
   const caret = from + above.length + (below ? 0 : open.length);
   return { start: from, end: to, insert: above + below + open, from: caret, to: caret };
 }
