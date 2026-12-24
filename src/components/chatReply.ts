@@ -1,4 +1,4 @@
-import { deletedWords, type ChatEvent } from "../thread";
+import { goneWords, quotedName, type ChatEvent } from "../thread";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
 import type { IconNode } from "lucide";
@@ -52,7 +52,6 @@ export function quotedContext(context: string, thread: ReplyThread): HTMLElement
   if (!ref) return selectionTagLine(context);
   const anchor = sourceAnchor(thread.events(), ref);
   // The quote's words went with the message's; this window may still hold them until it reloads.
-  const of = ref.source.startsWith("message|") ? ref.source.slice("message|".length) : null;
-  if (!ref.text || (of !== null && deletedWords(thread.events()).has(of))) return replyQuote({ ...ref, text: "Message deleted" }, anchor ? () => thread.show(anchor) : null, undefined, null, thread.project);
+  if (!ref.text || goneWords(thread.events()).has(quotedName(ref.source))) return replyQuote({ ...ref, text: "Message deleted" }, anchor ? () => thread.show(anchor) : null, undefined, null, thread.project);
   return replyQuote(ref, anchor ? () => thread.show(anchor) : null, undefined, sourceImage(thread.events(), ref), thread.project);
 }

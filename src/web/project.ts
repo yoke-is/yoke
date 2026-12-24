@@ -58,6 +58,8 @@ const newId = (): string => crypto.randomUUID();
 const FILE = 'server:';
 /** The server's id for what a reply quotes: a message, or an agent's answer to one. */
 const quotedId = (ref: ReplyReference) => /^(?:message\||reply\|[^|]*\|server:)(.+)$/.exec(ref.source)?.[1];
+/** Which picture of the message a reply is about, ahead of its words: the server keeps no field for it. */
+const ABOUT = /^About image ([1-9]\d{0,2}):\n\n/;
 /** An id is its writer's alone: once the server forgets one, someone else's message can have it too. */
 const keyOf = (e: LogEvent) => `${e.by}/${e.data.id}`;
 
@@ -275,6 +277,7 @@ export class ServerProject {
     // A reply names what it answers and never holds its words, which its writer may delete.
     const ref = typeof context === 'string' ? decodeReply(context) : null;
     const re = ref ? quotedId(ref) : undefined;
+    if (ref?.image) text = `About image ${ref.image}:\n\n${text}`;
     this.sending.push({ id: newId(), text: !ref && typeof context === 'string' && context ? `${context}\n\n${text}` : text, ...(re && { re }), at: this.env.now(), channel, ...(cook && { cook }) });
     this.env.changed();
     await this.flush();
@@ -326,12 +329,27 @@ export class ServerProject {
     const { re } = e.data;
     return e.agent && re && said.get(re)?.some(({ data: { to } }) => to?.agent === e.agent && to.member === e.by) ? String(re) : undefined;
   }
-  /** The quote a reply to message `re` shows, read from that message as it is here now. */
-  private quote(said: Map<string, LogEvent[]>, re: string, under?: string): string {
+  /** The words of `e` as a quote of it shows them. */
+  private quoted(e: LogEvent) { return compactQuote(quoteText(leadingReply(e.data.text)?.text ?? e.data.text)); }
+  /** A reply's own words, and the quote it shows, read from the message it names as that is here now. */
+  private reply(said: Map<string, LogEvent[]>, text: string, re?: string): { text: string; context?: string } {
+    // One sent before replies named their message holds a copy of its words: only which message it is counts.
+    const old = re ? null : leadingReply(text);
+    if (old) {
+      const { ref } = old;
+      // An answer had no name of its own then, so it is found by its words.
+      const named = quotedId(ref) ?? [...said.values()].flat().find(e => ref.source === `reply|${this.asked(said, e)}|` && this.quoted(e) === ref.text)?.data.id;
+      return { text: old.text, context: this.quote(said, named ?? '', ref.image, ref.id) };
+    }
+    if (!re) return { text };
+    const image = ABOUT.exec(text);
+    return { text: image ? text.slice(image[0].length) : text, context: this.quote(said, re, image ? Number(image[1]) : undefined) };
+  }
+  private quote(said: Map<string, LogEvent[]>, re: string, image?: number, under = re): string {
     const of = said.get(re)?.[0];
-    if (!of) return encodeReply({ id: under ?? re, source: `message|${re}`, from: '', text: "This message was deleted, or isn't loaded here." });
+    if (!of) return encodeReply({ id: under, source: `message|${re}`, from: '', text: "This message was deleted, or isn't loaded here." });
     const asked = this.asked(said, of);
-    return encodeReply({ id: asked ?? re, source: asked ? `reply|${asked}|${FILE}${re}` : `message|${re}`, from: of.agent ?? this.name(of.by), text: compactQuote(quoteText(leadingReply(of.data.text)?.text ?? of.data.text)) });
+    return encodeReply({ id: asked ?? re, source: asked ? `reply|${asked}|${FILE}${re}` : `message|${re}`, from: of.agent ?? this.name(of.by), ...(image ? { image, text: `[Image ${image}]` } : { text: this.quoted(of) }) });
   }
 
   thread(): ChatEvent[] {
@@ -341,10 +359,8 @@ export class ServerProject {
       const asked = this.asked(said, e);
       if (asked) return { type: 'reply', id: asked, at: e.at, file: `${FILE}${id}`, seq: e.seq, is_final: true, text: e.data.text };
       const author = e.agent ? { id: `${e.by}/${e.agent}`, name: e.agent, role: 'guest' as const } : { id: e.by, name: this.name(e.by), role: 'guest' as const };
-      // A reply sent before replies named their message holds a copy of its words: only the message is read from it.
-      const old = e.agent ? null : leadingReply(e.data.text);
-      const context = old ? this.quote(said, quotedId(old.ref) ?? '', old.ref.id) : re && !e.agent ? this.quote(said, re) : undefined;
-      return { type: 'sent', id, at: e.at, text: old?.text ?? e.data.text, to: this.id, label: to?.agent ?? '', author, ...(context && { context }), ...(to && { cook: to.agent }) };
+      const { text, context } = e.agent ? { text: e.data.text, context: undefined } : this.reply(said, e.data.text, re);
+      return { type: 'sent', id, at: e.at, text, to: this.id, label: to?.agent ?? '', author, ...(context && { context }), ...(to && { cook: to.agent }) };
     });
   }
   /** The project's tasks and epics. An idea people are thinking over isn't work yet, so it isn't one. */
@@ -395,7 +411,7 @@ export class ServerProject {
   view(): GuestView {
     const { role, admitted } = this.listed;
     const said = this.byId();
-    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, text: s.text, at: s.at, ...(s.re && { context: this.quote(said, s.re) }), ...(s.channel !== GENERAL && { channel: s.channel }), ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
+    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, ...(s.re ? this.reply(said, s.text, s.re) : { text: s.text }), at: s.at, ...(s.channel !== GENERAL && { channel: s.channel }), ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
     const placed = Object.fromEntries([...[...this.said.values()].map(e => [e.data.id, e.ref]), ...this.sending.map(s => [s.id, s.channel])].filter(([, c]) => c !== GENERAL));
     return {
       room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,

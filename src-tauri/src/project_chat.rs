@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::channels;
-use crate::chat::deleted::{answer_line, edited_post, edited_reply};
+use crate::chat::deleted::{answer_line, edited_post, edited_reply, QUOTE_END, QUOTE_START};
 use crate::chat::{Author, Event, Role, Threads};
 use crate::project_tasks::{self, Refusal, Server};
 use crate::store::{read_json, write_json, Project};
@@ -943,6 +943,7 @@ fn read_new(
                     names,
                     &place.asked_of,
                     &with,
+                    &place.secret,
                     &events,
                     &new,
                 )
@@ -1071,6 +1072,7 @@ fn incoming(
     names: &Members,
     asked_of: &BTreeMap<String, String>,
     in_its_channel: &dyn Fn(&str) -> bool,
+    secret: &str,
     thread: &[Event],
     new: &[Event],
 ) -> Event {
@@ -1105,6 +1107,11 @@ fn incoming(
             };
         }
     }
+    // A person's reply names what it answers; the words quoted are this Mac's own copy of it.
+    let context = (data["re"].as_str().filter(|_| agent.is_none())).and_then(|re| {
+        let said: Vec<&Event> = thread.iter().chain(new).collect();
+        quoting(&said, re, secret, in_its_channel)
+    });
     let name = names
         .names
         .get(by)
@@ -1143,12 +1150,97 @@ fn incoming(
         to: project.to_string(),
         label,
         cook: to,
-        context: None,
+        context,
         author,
         ticket: None,
         group_id: None,
         unwatched: false,
     }
+}
+
+/// A quote of what the server knows as `re`, when `said` has it in the reply's own channel, as
+/// `encodeReply` in `src/replyLogic.ts` writes one: once its words are deleted here, the quote's go
+/// with them.
+fn quoting(
+    said: &[&Event],
+    re: &str,
+    secret: &str,
+    in_its_channel: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let asked = |message: &str| {
+        said.iter().find_map(|e| match e {
+            Event::Sent {
+                id, cook, label, ..
+            } if id == message => Some(cook.as_ref().unwrap_or(label).as_str()),
+            _ => None,
+        })
+    };
+    let (id, source, from, text) = said.iter().find_map(|e| match e {
+        Event::Sent {
+            id, author, text, ..
+        }
+        | Event::Steered {
+            id, author, text, ..
+        } if id == re || id.strip_prefix(FROM_SERVER) == Some(re) => {
+            let from = match author.name.trim() {
+                "" => "Owner",
+                name => name,
+            };
+            Some((id, format!("message|{id}"), from, text))
+        }
+        Event::Posted { id, text, .. } if id == re => {
+            Some((id, format!("posted|{id}"), "Concierge", text))
+        }
+        Event::Reply {
+            id,
+            file,
+            seq,
+            text,
+            ..
+        } if file.strip_prefix(FILE).map_or_else(
+            || reply_id(secret, id, file, *seq) == re,
+            |there| there == re,
+        ) =>
+        {
+            let from = asked(id).filter(|who| !who.is_empty());
+            Some((
+                id,
+                format!("reply|{id}|{file}"),
+                from.unwrap_or("Concierge"),
+                text,
+            ))
+        }
+        _ => None,
+    })?;
+    if !in_its_channel(id) {
+        return None;
+    }
+    let quote = json!({"id": id, "source": source, "from": from, "text": quoted_words(text)});
+    Some(format!("{QUOTE_START}{quote}{QUOTE_END}"))
+}
+
+/// `text` as a quote holds it: no picture's data, and at most the 8,000 UTF-16 units that
+/// `decodeReply` reads.
+fn quoted_words(text: &str) -> String {
+    let lines: Vec<String> = (text.split('\n'))
+        .map(|line| match crate::chat::image_line(line) {
+            Some((alt, _)) => format!("[Image: {}]", &line[alt]),
+            None => line.to_string(),
+        })
+        .collect();
+    let words = lines.join("\n");
+    if words.encode_utf16().count() <= 8000 {
+        return words;
+    }
+    let mut left = 8000 - 18;
+    let short: String = (words.chars())
+        .take_while(|c| {
+            let fits = c.len_utf16() <= left;
+            left = left.saturating_sub(c.len_utf16());
+            fits
+        })
+        .collect();
+    format!("{short}\n[Quote shortened]")
 }
 
 /// The project's people as its server names them.

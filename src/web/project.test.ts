@@ -149,6 +149,32 @@ it('shows a reply sent with a copy of the words it quotes without them once they
   expect(JSON.stringify(f.p.thread())).not.toContain('the secret');
 });
 
+it('finds the answer an old reply copied, by its words, and drops the copy once it is deleted', async () => {
+  const f = fixture(); await f.start();
+  const quote = encodeReply({ id: 'm6', source: 'reply|m6|', from: 'ada', text: 'second' });
+  f.say({ type: 'event', ...message(6, 'general', 'ask', { to: { member: 'user_hana', agent: 'ada' } }) });
+  f.say({ type: 'event', ...message(7, 'general', 'first', { re: 'm6' }, 'ada') });
+  f.say({ type: 'event', ...message(8, 'general', 'second', { re: 'm6' }, 'ada') });
+  f.say({ type: 'event', ...message(9, 'general', `${quote}\n\nSure?`, {}, undefined, ME) });
+  await vi.waitFor(() => expect(decodeReply((f.p.thread().at(-1) as any).context)).toEqual({ id: 'm6', source: 'reply|m6|server:m8', from: 'ada', text: 'second' }));
+  f.say(gone(10, 'm8', 'user_hana'));
+  await vi.waitFor(() => expect(contexts(f).at(-1)).toBe("This message was deleted, or isn't loaded here."));
+  expect(JSON.stringify(f.p.thread())).not.toContain('second');
+});
+
+it('keeps which picture of a message a thumbs up is about', async () => {
+  const f = fixture(); await f.start();
+  await f.p.send('👍', encodeReply({ id: 'm1', source: 'message|m1', from: 'Hana', text: '[Image 2: the secret plan]', image: 2 }));
+  const { id, text, re } = f.writes[0].body;
+  expect({ text, re }).toEqual({ text: 'About image 2:\n\n👍', re: 'm1' });
+  const ref = { id: 'm1', source: 'message|m1', from: 'Hana', text: '[Image 2]', image: 2 };
+  const [waiting] = f.p.view().outbox;
+  expect([waiting.text, decodeReply(waiting.context)]).toEqual(['👍', ref]);
+  f.say({ type: 'event', seq: 7, at: 7, by: ME, kind: 'message', ref: 'general', data: { id, text, re } });
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hi', 'hush', '👍']));
+  expect(decodeReply((f.p.thread().at(-1) as any).context)).toEqual(ref);
+});
+
 it("keeps a message when someone else deletes their own with the same id", async () => {
   const f = fixture(); await f.start();
   await f.p.send('mine');

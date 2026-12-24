@@ -825,7 +825,7 @@ const EXPIRED = /^Unreviewed: its reviewer is unavailable\.(?:\n\nReply check fo
 const onlyExpired = (e: object, text: string) => readOnce(e, text, "onlyExpired", (s) => EXPIRED.test(stripMarkers(s).trimEnd()));
 
 /** The posted message `text` corrects, and the words before the line that names it. */
-export const postedEdit = (e: object, text: string) => readOnce(e, text, "postedEdit", (s) => {
+const postedEdit = (e: object, text: string) => readOnce(e, text, "postedEdit", (s) => {
   const m = POSTED_EDIT.exec(s);
   return m && { words: m[1], of: m[2] };
 });
@@ -948,13 +948,31 @@ const deletedIds = (events: readonly ChatEvent[]) => new Set(events.flatMap((e) 
 
 // An answer deleted on the project's server is named by its message and file, as `project_chat.rs`
 // does. A reviewer's edit of it goes too.
-export const deletedAnswer = (e: ChatEvent, deleted: ReadonlySet<string>) =>
+const deletedAnswer = (e: ChatEvent, deleted: ReadonlySet<string>) =>
   e.type === "reply" && deleted.size > 0 && (deleted.has(`${e.id}/${e.file}`) || deleted.has(`${e.id}/${reviewed(e, e.text)?.file}`));
 
 /** The deleted messages whose words are gone (`deleted_whole` in src-tauri/src/chat.rs). One to
  *  several agents only once every send of it is deleted: one whose delete stopped partway still
  *  shows, with its other sends open. */
 export const deletedWords = (events: readonly ChatEvent[]): ReadonlySet<string> => kept(events as ChatEvent[], "deletedWords", () => findDeletedWords(events));
+
+/** What was deleted: messages and posts by id, answers as `message/file`, with every reviewer's edit
+ *  of one (`gone` in src-tauri/src/chat/deleted.rs). */
+export const goneWords = (events: readonly ChatEvent[]): ReadonlySet<string> => kept(events as ChatEvent[], "goneWords", () => {
+  const gone = new Set(deletedWords(events));
+  if (gone.size) for (const e of events) {
+    if (e.type === "reply" && deletedAnswer(e, gone)) gone.add(`${e.id}/${e.file}`);
+    else if (e.type === "posted" && gone.has(postedEdit(e, e.text)?.of ?? "")) gone.add(e.id);
+  }
+  return gone;
+});
+
+/** What a quote's `source` names, as `goneWords` does; nothing for a kind that can't be deleted. */
+export function quotedName(source: string): string {
+  const [kind, id, ...file] = source.split("|");
+  if (kind === "reply") return `${id}/${file.join("|")}`;
+  return kind === "message" || kind === "posted" ? id : "";
+}
 
 /** The deleted messages the chat no longer shows. One an agent had answered when it was deleted
  *  isn't among them: it keeps its place and its answers (`answered_when_deleted` in chat.rs). */
