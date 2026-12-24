@@ -1084,6 +1084,17 @@ pub trait Sous {
     fn delete(&self, _message: &str, _member: &str) -> Result<(), String> {
         Err("The project owner's Yoke can't delete messages".into())
     }
+    /// Change the words of `message` to `text` if room member `member` sent it, as the host's own
+    /// edit does. `may` says, by the agent it went to, whether their words may go there.
+    fn edit(
+        &self,
+        _message: &str,
+        _text: &str,
+        _member: &str,
+        _may: &dyn Fn(Option<&str>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        Err("The project owner's Yoke can't edit messages".into())
+    }
     /// A new `backend` agent called `name`, started in the project's folder on the host's Mac
     /// under the host's own agent login, as the host's Add agents starts one. Whether the asker
     /// may is the room's check, made before this.
@@ -1278,6 +1289,12 @@ pub enum OwnerAsk {
     Delete {
         message: String,
     },
+    /// Change what `message`, which the asker sent and an agent has, says to `text`. An Owner's or a
+    /// Collaborator's; the same words again change nothing.
+    Edit {
+        message: String,
+        text: String,
+    },
     /// Make `name` Accountable for `bead` (empty: back to the default). An Owner's or a
     /// Collaborator's, unlike the rest; setting the same name twice changes nothing.
     Accountable {
@@ -1431,6 +1448,8 @@ pub enum Answer {
     Steered(Box<Event>),
     /// The message is cancelled; the thread's `cancelled` line reaches the room as usual.
     Cancelled,
+    /// The message says its new words; the thread's `edited` line reaches the room as usual.
+    Edited,
     /// The host's Accountable picks after a change: what a host from before `AccountableChange`
     /// answers, and what a host answers a guest from before it.
     Accountable(BTreeMap<String, String>),
@@ -1548,6 +1567,14 @@ pub const NOT_A_TASK: &str = "That task isn't in the host's task list";
 /// Why the host turns down an Accountable change while it holds no task list (none read yet,
 /// or the last read failed).
 pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right now; try again";
+/// Why an edit is refused in a project whose chat is on the server, which has no edit.
+pub const EDIT_MOVED: &str =
+    "Messages can't be edited in this project, since its chat is on Yoke's server";
+/// Why an invited person's edit of a message the host hasn't let through yet is refused.
+pub const EDIT_WAITING: &str =
+    "The host hasn't approved that message yet. Cancel it and send it again";
+/// Why an invited person's edit is refused where their messages wait for the host's Approve.
+pub const EDIT_HELD: &str = "New words need the host's Approve here, so this message can't be changed. Send what changed as a new message";
 /// Why the host turns down a cancel from anyone but an admitted Owner or Collaborator.
 pub const CANCEL_ROLE: &str =
     "Only an Owner or Collaborator who has been let in can cancel a message";
@@ -2775,7 +2802,10 @@ impl HostRoom {
             return vec![self.finish(member, id, Ack::Refused { error })];
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
-        let cancel = matches!(a.ask, OwnerAsk::Cancel { .. } | OwnerAsk::Delete { .. });
+        let cancel = matches!(
+            a.ask,
+            OwnerAsk::Cancel { .. } | OwnerAsk::Delete { .. } | OwnerAsk::Edit { .. }
+        );
         let people = matches!(
             a.ask,
             OwnerAsk::Invite { .. }
@@ -2976,6 +3006,9 @@ impl HostRoom {
                 OwnerAsk::Cancel { message } => self.cancel_send(member, message, sous),
                 OwnerAsk::Delete { message } => {
                     self.take_back(member, message, &|id| sous.delete(id, member))
+                }
+                OwnerAsk::Edit { message, text } => {
+                    (Vec::new(), self.edit_send(member, message, text, sous))
                 }
                 // The host's own record of who is in the room says who may be Accountable, and
                 // the change is made and logged under the asker's name, never a name they sent.
@@ -5762,6 +5795,72 @@ impl HostRoom {
         self.take_back(member, message, &|id| sous.cancel(id, member))
     }
 
+    /// Change the words of `member`'s own `message` to `text`. Its agent goes by the new words, so
+    /// they need what a new message would: a channel this person still reads, and an agent that
+    /// takes their messages without the host's Approve. The host approved only the first words.
+    fn edit_send(
+        &self,
+        member: &str,
+        message: &str,
+        text: &str,
+        sous: &dyn Sous,
+    ) -> Result<Answer, String> {
+        if sous.on_server() {
+            return Err(EDIT_MOVED.into());
+        }
+        if (self.room.held.iter()).any(|h| h.member == member && h.id == message) {
+            return Err(EDIT_WAITING.into());
+        }
+        let done = (self.room.done.iter()).find(|d| d.member == member && d.id == message);
+        let id = match done.map(|d| &d.ack) {
+            Some(Ack::Sent { message }) => message.as_str(),
+            Some(Ack::Refused { error }) => return Err(error.clone()),
+            _ => message,
+        };
+        let channel = crate::channels::view(&self.store_dir, &self.room.project)
+            .map_err(|_| CHANNELS_UNREAD.to_string())?
+            .placed
+            .get(id)
+            .cloned();
+        let spent = std::cell::RefCell::new(Vec::new());
+        let may = |cook: Option<&str>| {
+            let asked = Held {
+                member: member.into(),
+                id: id.into(),
+                text: text.into(),
+                context: None,
+                canvas: None,
+                cook: cook.map(str::to_string),
+                channel: channel.clone(),
+                logged: false,
+                hire: None,
+                offer: None,
+                held_at: None,
+                capped: None,
+                approved: None,
+            };
+            if let Some(why) = self.channel_refusal(member, &asked) {
+                return Err(why);
+            }
+            let held = || EDIT_HELD.to_string();
+            let approval = self.passes(member, cook, sous).ok_or_else(held)?;
+            // The Concierge hears of every edit and passes it on, so it must be open to them too.
+            self.passes(member, Some("sous"), sous).ok_or_else(held)?;
+            // New words are new work, so they count against the agent's day as a request does.
+            spent.borrow_mut().push(self.cap(&asked, sous)?);
+            let mut f = self.gate_fact(&asked, &approval);
+            f.action.push_str(" (an edit)");
+            self.log_gate(&[f]).map_err(|()| NOT_LOGGED.to_string())
+        };
+        let done = sous.edit(id, text, member, &may);
+        if done.is_err() {
+            for s in spent.take() {
+                self.refund(s);
+            }
+        }
+        done.map(|()| Answer::Edited)
+    }
+
     /// Cancel or delete `message` for `member`, who asked to: theirs still waiting for Approve is
     /// dropped unsent; any other is the thread's, which says who sent it, and `sent` does it there.
     fn take_back(
@@ -6657,6 +6756,7 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
     | Event::Reply { text, .. }
     | Event::Posted { text, .. }
     | Event::AgentChat { text, .. }
+    | Event::Edited { text, .. }
     | Event::Bot { text, .. }) = &mut e
     else {
         // A cancel has no text and always fits.
@@ -6672,6 +6772,7 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
         | Event::Reply { text, .. }
         | Event::Posted { text, .. }
         | Event::AgentChat { text, .. }
+        | Event::Edited { text, .. }
         | Event::Bot { text, .. } = e
         {
             *text = format!("{body}{notes}");
@@ -6996,6 +7097,26 @@ impl Sous for AppSous<'_> {
                 other => {
                     eprintln!("yoke: a member's cancel failed: {other}");
                     "The project owner's Yoke couldn't cancel it right now; try again".into()
+                }
+            })
+    }
+    fn edit(
+        &self,
+        message: &str,
+        text: &str,
+        member: &str,
+        may: &dyn Fn(Option<&str>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let p = self.project()?;
+        use crate::bridge::BridgeError::Invalid;
+        self.threads
+            .edit(self.bridge, &p.id, message, text, Some(member), may)
+            .map_err(|e| match e {
+                // edit's Invalid texts say only what is wrong with the message or the edit.
+                Invalid(d) => d,
+                other => {
+                    eprintln!("yoke: a member's edit failed: {other}");
+                    "The project owner's Yoke couldn't change it right now; try again".into()
                 }
             })
     }

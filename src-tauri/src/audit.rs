@@ -573,6 +573,18 @@ pub fn from_event(e: &Event) -> Fact {
             f.link = Some(format!("message:{id}"));
             f
         }
+        Event::Edited { id, at, text } => {
+            // As for a cancel; `Threads::audit` puts in who wrote the message.
+            let who = Actor {
+                name: String::new(),
+                kind: "person".into(),
+                id: None,
+            };
+            let mut f = Fact::new(*at, "edit", "A message was edited".into(), who);
+            f.input = Some(hash(text));
+            f.link = Some(format!("message:{id}"));
+            f
+        }
         Event::Reaction {
             id,
             at,

@@ -614,6 +614,7 @@ const GUEST_SAFE: &[&str] = &[
     "beads_list",
     // An Owner's or Collaborator's own message: the host's app checks both.
     "chat_cancel",
+    "chat_edit",
     "chat_history",
     "chat_outbox",
     "chat_poll",
@@ -3733,6 +3734,34 @@ async fn chat_cancel(
         } else {
             t.cancel(b, &id, &message)?
         })
+    })
+    .await
+}
+
+/// Change what `message`, which this person sent in project `id`, says to `text`, and tell the
+/// agents that have it; returns the whole thread. In a joined project the host's app does it, if
+/// this person sent it.
+#[tauri::command]
+async fn chat_edit(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
+    message: String,
+    text: String,
+) -> R<Vec<Event>> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(g.edit(&id, &message, &text))?;
+            from_room(g.with(&id, |r| r.thread()))
+        })
+        .await;
+    }
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        t.edit(b, &id, &message, &text, None, &|_| Ok(()))?;
+        Ok(t.history(&id)?)
     })
     .await
 }
@@ -10143,6 +10172,7 @@ pub fn run() {
             chat_outbox,
             chat_record,
             chat_cancel,
+            chat_edit,
             chat_ask_again,
             chat_react,
             chat_agent_action,

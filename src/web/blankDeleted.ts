@@ -8,7 +8,7 @@ export function blankDeleted(events: Record<string, unknown> | undefined) {
   const gone = deletedWords(said);
   if (!gone.size) return;
   for (const e of said) {
-    if ((e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && gone.has(e.id)) {
+    if ((e.type === "sent" || e.type === "edited" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && gone.has(e.id)) {
       e.text = "";
       if (e.type !== "sent" || !e.context) continue;
       const place = placeOnly(e.context);

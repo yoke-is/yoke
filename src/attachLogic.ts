@@ -43,6 +43,8 @@ export interface SentFile {
 }
 
 const PICTURE = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.\d+(?:\.\d+\.\d+)?)\)$/;
+/** Whether `line` is only a picture a message kept. */
+export const isPicture = (line: string): boolean => PICTURE.test(line.trim());
 const PICTURED = /\.(png|jpe?g|gif|heic|webp|tiff?|bmp|pdf)$/i;
 /** The name another Mac's copy of an attachment is saved under (capture.rs `attach`). */
 const REMOTE_COPY = /^yoke-attach-[0-9A-HJKMNP-TV-Z]{26}-/;

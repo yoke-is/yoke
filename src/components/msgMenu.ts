@@ -1,5 +1,5 @@
-// A message's "More" menu contains Library, Delete and desktop draft actions.
-import { Ellipsis, Library, Trash2 } from "lucide";
+// A message's "More" menu contains Library, Edit, Delete and desktop draft actions.
+import { Ellipsis, Library, Pencil, Trash2 } from "lucide";
 import { call } from "../app";
 import { button, h } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
@@ -21,14 +21,14 @@ export interface MessageMenuReference {
   show: (key: string) => void;
 }
 
-/** Delete in the menu: offered each time it opens while `allowed` says so. */
-export interface MessageMenuDelete {
+/** Edit or Delete in the menu: offered each time it opens while `allowed` says so. */
+export interface MessageMenuAct {
   allowed: () => boolean;
-  /** `from`: where focus goes back to once the question it asks is answered. */
+  /** `from`: where focus goes back to once the dialog it opens is closed. */
   run: (from: HTMLElement) => void;
 }
 
-export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null): HTMLElement {
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuAct | null, edit?: MessageMenuAct | null): HTMLElement {
   const item = (app: DesktopApp) => {
     const b = button(MENU_NAME[app], () => (close(), void openIn(app, text())), "item");
     b.dataset.app = app;
@@ -60,6 +60,12 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
         del.title = "Deletes this message for everyone in the project. Asks first.";
         items.prepend(del);
       }
+      if (edit) {
+        const change = button([icon(Pencil, 14), "Edit"], () => { close(); if (edit.allowed()) edit.run(summary); }, "item edit-message-item");
+        change.setAttribute("role", "menuitem");
+        change.title = "Changes what this message says, for everyone in the project and the agent it went to.";
+        items.prepend(change);
+      }
       if (addToLibrary) {
         const library = button([icon(Library, 14), "Add to Library"], () => { close(); addToLibrary(); }, "item");
         library.setAttribute("role", "menuitem");
@@ -68,6 +74,8 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     }
     const del = items.querySelector<HTMLButtonElement>("button.delete-message");
     if (del && remove) del.hidden = !remove.allowed();
+    const change = items.querySelector<HTMLButtonElement>("button.edit-message-item");
+    if (change && edit) change.hidden = !edit.allowed();
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
   });
   const close = () => (menu.open = false);

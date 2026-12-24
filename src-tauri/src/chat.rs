@@ -29,8 +29,10 @@ pub(crate) mod agent_limits {
 }
 mod agent_control;
 mod channel_post;
+mod edit;
 mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
+pub(crate) use edit::fold_edits;
 mod pickup;
 pub(crate) use pickup::phone_text;
 mod memory;
@@ -294,6 +296,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         deleted: bool,
     },
+    /// Whoever wrote message `id` changed its words to `text`; the files and pictures it carries
+    /// stay. The latest line holds, and the `Sent` line keeps what was first said (`fold_edits`).
+    Edited { id: String, at: u64, text: String },
     /// `author` put `emoji` on message `target`, a reply source as the window names it
     /// (`message|id`, `reply|id|file` or `posted|id`); `on` false takes it back. The latest line
     /// for an author, target and emoji holds. Nothing is sent and no one waits on it.
@@ -336,6 +341,7 @@ impl Event {
             | Event::Steered { at, .. }
             | Event::Interrupted { at, .. }
             | Event::Cancelled { at, .. }
+            | Event::Edited { at, .. }
             | Event::Reaction { at, .. }
             | Event::AskedAgain { at, .. } => *at,
         }
@@ -473,6 +479,7 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => vec![text],
         Event::Cancelled { .. }
+        | Event::Edited { .. }
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. } => Vec::new(),
@@ -573,6 +580,7 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => vec![text],
         Event::Cancelled { .. }
+        | Event::Edited { .. }
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. } => Vec::new(),
@@ -959,9 +967,11 @@ impl Threads {
             Ok(s) => {
                 #[cfg(test)]
                 self.count_read(s.len());
-                Ok(s.lines()
+                let mut events: Vec<Event> = (s.lines())
                     .filter_map(|l| serde_json::from_str(l).ok())
-                    .collect())
+                    .collect();
+                fold_edits(&mut events);
+                Ok(events)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e),
@@ -1029,20 +1039,22 @@ impl Threads {
     /// The whole thread as the window gets it: images by reference (`Polled::refer_images`).
     pub fn history(&self, thread: &str) -> io::Result<Vec<Event>> {
         let (lines, _, _) = self.read_lines(thread, None)?;
-        Ok(lines
-            .into_iter()
+        let mut events: Vec<Event> = (lines.into_iter())
             .map(|(at, mut e)| {
                 refer_images(&mut e, thread, at);
                 e
             })
-            .collect())
+            .collect();
+        fold_edits(&mut events);
+        Ok(events)
     }
 
     /// `history`, or only what was recorded after cursor `since`, with the cursor the next read
     /// picks up from, so that one needn't read the whole thread again.
     pub fn history_from(&self, thread: &str, since: Option<u64>) -> io::Result<Polled> {
         let (lines, cursor, full) = self.read_lines(thread, since)?;
-        let (lines, events) = lines.into_iter().unzip();
+        let (lines, mut events): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
+        fold_edits(&mut events);
         Ok(Polled {
             events,
             errors: Vec::new(),
@@ -1110,7 +1122,8 @@ impl Threads {
         errors: Vec<(String, String)>,
     ) -> io::Result<Polled> {
         let (read, cursor, full) = self.read_lines(thread, since)?;
-        let (lines, events) = read.into_iter().unzip();
+        let (lines, mut events): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+        fold_edits(&mut events);
         Ok(Polled {
             events,
             errors,
@@ -1244,15 +1257,20 @@ impl Threads {
             return;
         };
         let mut facts: Vec<_> = events.iter().map(crate::audit::from_event).collect();
-        if events.iter().any(is_delete) {
-            // Only whoever wrote a message deletes it, so the message says who did.
+        let did = |e: &Event| match e {
+            Event::Edited { .. } => Some("edited"),
+            e => is_delete(e).then_some("deleted"),
+        };
+        if events.iter().any(|e| did(e).is_some()) {
+            // Only whoever wrote a message edits or deletes it, so the message says who did.
             let said = self.load(thread).unwrap_or_default();
-            for (e, f) in events.iter().zip(&mut facts).filter(|(e, _)| is_delete(e)) {
+            for (e, f) in events.iter().zip(&mut facts) {
+                let Some(did) = did(e) else { continue };
                 let by = said
                     .iter()
                     .find_map(|s| writer(s, crate::channels::message_of(e)?));
                 if let Some(by) = by {
-                    f.action = format!("{} deleted a message", by.name);
+                    f.action = format!("{} {did} a message", by.name);
                     f.actor = crate::audit::Actor::person(by);
                 }
             }
@@ -2831,7 +2849,9 @@ pub(crate) fn blank_words(events: &mut [Event]) -> Vec<usize> {
                 let had = std::mem::replace(context, place);
                 (had != *context) | !std::mem::take(text).is_empty()
             }
-            Event::Steered { id, text, .. } if gone(id) => !std::mem::take(text).is_empty(),
+            Event::Steered { id, text, .. } | Event::Edited { id, text, .. } if gone(id) => {
+                !std::mem::take(text).is_empty()
+            }
             Event::Bot { id, text, role, .. } if role == "me" && gone(id) => {
                 !std::mem::take(text).is_empty()
             }

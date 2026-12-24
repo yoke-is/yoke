@@ -748,6 +748,18 @@ export async function deleteMessage(p: Project, group: readonly Turn[]) {
   render();
 }
 
+/** Change the words of the human's message `id`: its agents are told, and it shows as edited. Null
+ *  once it is done, or why it wasn't. */
+export async function editMessage(p: Project, id: string, words: string): Promise<string | null> {
+  try {
+    replaceThread(p.id, await call<ChatEvent[]>("chat_edit", { id: p.id, message: id, text: words }));
+  } catch (e) {
+    return `Couldn't save it: ${(e as UiError).message}`;
+  }
+  render();
+  return null;
+}
+
 interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);

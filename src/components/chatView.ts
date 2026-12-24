@@ -19,7 +19,7 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, editMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
@@ -32,7 +32,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, deleteWarning, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, canEdit, deleteWarning, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -69,6 +69,8 @@ import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
+import { wordsOf } from "../editLogic";
+import { editMessageDialog } from "./editMessage";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
@@ -1413,10 +1415,20 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       return threadTurns(p.id).filter((x) => ids.has(x.id));
     };
     const deletable = () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id)); };
+    const editable = () => { const now = sends(); return now.length === group.length && !onServer(p.id) && canEdit(now, viewerIn(p.id)); };
+    const mayChange = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest);
     const sentTools = t.wordsGone ? [] : [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepMessageAction(p.id, t.id, sentText, "Message"),
-      remove: mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest) ? {
+      edit: mayChange ? {
+        allowed: editable,
+        run: (from) => {
+          const said = sends()[0].text;
+          const words = wordsOf(said);
+          editMessageDialog({ words, carries: words.length < said.trimEnd().length, from, save: (now) => editMessage(p, t.id, now) });
+        },
+      } : null,
+      remove: mayChange ? {
         allowed: deletable,
         run: (from) => {
           confirmDialog({
@@ -1426,10 +1438,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         },
       } : null,
     })];
+    const edited = () => (t.edited && !t.wordsGone ? h("span", { class: "message-edited", title: `Edited ${new Date(t.edited).toLocaleString()}` }, "edited") : null);
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
+      mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at)), edited()) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), edited(), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
       t.context && !t.wordsGone && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",

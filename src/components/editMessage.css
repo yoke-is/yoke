@@ -1,0 +1,13 @@
+.edit-message { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px #15140f30; }
+.edit-message::backdrop { background: #15140f45; }
+.edit-message-card { position: relative; padding: 22px 26px 24px; }
+.edit-message h2 { font-size: 18px; margin: 0 28px 12px 0; }
+.edit-message textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; line-height: 1.5; color: var(--ink); background: var(--white); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+.edit-message p { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.edit-message .edit-message-error { color: var(--danger); }
+.edit-message .edit-message-error:empty { display: none; }
+.edit-message-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; }
+.edit-message-actions button { font: inherit; border-radius: 6px; padding: 8px 16px; }
+.edit-message-actions .edit-message-save { background: var(--ink); color: var(--white); font-weight: 600; }
+.edit-message-actions .edit-message-save:disabled { opacity: .45; }
+.msg .message-edited { color: var(--faint); }

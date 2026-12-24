@@ -2,6 +2,8 @@
 // each person their own list and the keys of their private channels in a sealed `dm` frame, and a
 // private channel's messages come as `channel` frames sealed with that channel's key.
 import { GENERAL, ONLY_GENERAL, type Channel, type ChannelsView } from '../channelsLogic';
+import { foldEdits } from '../editLogic';
+import type { ChatEvent } from '../thread';
 import { encode, open, parseKey, seal, validId } from './seal';
 import type { RoomRecord } from './store';
 
@@ -91,7 +93,7 @@ export function channelsView(record: RoomRecord): (ChannelsView & { names: Recor
 export function readableEvents(record: RoomRecord | undefined): Record<string, any>[] {
   const at = record ? placed(record) : {};
   const readable = record?.shared && new Set(record.shared.channels.map(c => c.id));
-  return Object.entries(record?.events ?? {})
+  const events = Object.entries(record?.events ?? {})
     .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
     .map(([, event]) => event as Said)
     .filter(event => {
@@ -99,6 +101,7 @@ export function readableEvents(record: RoomRecord | undefined): Record<string, a
       return !readable || !channel || readable.has(channel);
     })
     .map(({ channel: _channel, ...event }) => event);
+  return foldEdits(events as unknown as ChatEvent[]);
 }
 
 /** Why a message to `cook` can't go in `channel`, or undefined when it can. The host's app checks again. */

@@ -1,3 +1,4 @@
+import { editableText, foldEdits } from "./editLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { holdsPage, publishedPages, withPublishedPages } from "./pagePublicationLogic";
 import { readOnce } from "./readOnce";
@@ -91,6 +92,8 @@ export type ChatEvent =
   /** The human cancelled message `id` before it was answered; `deleted` when its writer deleted it,
    *  answered or not, and its words are gone. */
   | { type: "cancelled"; id: string; at: number; deleted?: boolean }
+  /** Whoever wrote message `id` changed its words to `text`; its files stay (`foldEdits`). */
+  | { type: "edited"; id: string; at: number; text: string }
   /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
@@ -152,6 +155,8 @@ export interface Turn {
   yokes?: boolean;
   /** Its words are gone and only "Message deleted" stands above the answers it had. */
   wordsGone?: boolean;
+  /** When its writer last changed its words. */
+  edited?: number;
   /** Typed into the cook's live session mid-task: "entered", or "typed" when Enter didn't go through. */
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
@@ -273,6 +278,11 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       const c = byId.get(e.id);
       if (c) c.cancelled = true;
       if (c && e.deleted) c.deleted = true;
+      continue;
+    }
+    if (e.type === "edited") {
+      const t = byId.get(e.id);
+      if (t) t.edited = e.at;
       continue;
     }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
@@ -765,6 +775,7 @@ function keyOf(e: ChatEvent): string {
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
   if (e.type === "posted") return `posted|${e.id}`;
   if (e.type === "cancelled") return `cancelled|${e.id}`;
+  if (e.type === "edited") return `edited|${e.id}|${e.at}`;
   if (e.type === "reaction") return `reaction|${e.id}`;
   if (e.type === "asked_again") return `asked_again|${e.id}|${e.at}`;
   return `sent|${e.id}`;
@@ -1438,7 +1449,7 @@ export function takePolled(held: Held | undefined, sent: Held | undefined, p: Po
   }
   if (!sent || held !== sent || typeof p.cursor !== "number") return { copy: null, held };
   if (!p.events.length) return { copy: null, held: p.cursor === sent.cursor ? sent : { cursor: p.cursor, events: sent.events } };
-  const copy = [...sent.events, ...p.events];
+  const copy = foldEdits([...sent.events, ...p.events]);
   return { copy, held: { cursor: p.cursor, events: copy } };
 }
 
@@ -1538,6 +1549,13 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
 export function canDelete(group: readonly Turn[], viewer: Author): boolean {
   // Sends an earlier delete already took are done: the rest may still be deleted.
   return group.some((t) => !t.deleted) && group.every((t) => isMine(t, viewer) && !t.yokes && !t.interrupted && t.bot !== "help");
+}
+
+/** Whether `viewer` may change the words of the message drawn for `group`: their own message to the
+ *  project's agents (`Threads::edit` in src-tauri/src/chat/edit.rs). What was typed into a live
+ *  session or went to a Plow chat was read there already, and can't be changed. */
+export function canEdit(group: readonly Turn[], viewer: Author): boolean {
+  return group.length > 0 && group.every((t) => isMine(t, viewer) && !t.yokes && !t.interrupted && !t.steered && !t.bot && !t.posted && !t.deleted && !t.cancelled && editableText(t.text));
 }
 
 /** What the person is told before the message drawn for `group` is deleted: what goes and what stays. */

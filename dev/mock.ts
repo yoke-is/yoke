@@ -59,6 +59,7 @@
 //   donestages          three more done tasks whose pull requests are open, merged and in production
 //   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
 //   dup                 a second sign-in to the work account's login, flagged as a duplicate
+//   edit=refused        the host's app refuses each edit of a sent message
 //   epics               more epics to rank, short and long titles
 //   filed               a task filed from a chat message names that message
 //   firstsignin         the person is DROdio in a 'Yoke project' organization
@@ -258,6 +259,7 @@ import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from 
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
+import { foldEdits } from "../src/editLogic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
@@ -1102,7 +1104,7 @@ if (params.has("bigthread")) {
   }
   heldThreads.set(seed[0].id, events);
 }
-const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
+const thread = (id: string): ChatEvent[] => foldEdits(heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]"));
 const record = (id: string, e: ChatEvent) => {
   const held = heldThreads.get(id);
   if (held) held.push(e);
@@ -2303,6 +2305,16 @@ mockIPC(async (cmd, args) => {
       const group = remove && sent?.type === "sent" && sent.group_id ? sent.group_id : undefined;
       const ids = group ? thread(a.id).flatMap((e) => (e.type === "sent" && e.group_id === group ? [e.id] : [])) : [message];
       for (const id of ids) record(a.id, { type: "cancelled", id, at: Date.now(), ...(remove ? { deleted: true } : {}) });
+      return referImages(a.id, thread(a.id));
+    }
+    case "chat_edit": {
+      // As Threads::edit: every send of it says the new words, and its files stay.
+      const { message, text } = args as { message: string; text: string };
+      if (cutOff && guestIn(a.id)) throw CUT_OFF;
+      const sent = thread(a.id).find((e) => e.type === "sent" && e.id === message);
+      if (sent?.type !== "sent" || (guestIn(a.id) && sent.author?.id !== "user_sam")) throw { kind: "invalid", message: "you can edit only your own messages" };
+      if (params.get("edit") === "refused") throw { kind: "invalid", message: "New words need the host's Approve here, so this message can't be changed. Send what changed as a new message" };
+      for (const e of thread(a.id).filter((e) => e.type === "sent" && (e.id === message || (!!sent.group_id && e.group_id === sent.group_id)))) record(a.id, { type: "edited", id: (e as { id: string }).id, at: Date.now(), text });
       return referImages(a.id, thread(a.id));
     }
     case "chat_record":

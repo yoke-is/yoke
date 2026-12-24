@@ -1,0 +1,13 @@
+[
+  { "name": "words alone", "text": "Ship it\n\nthen rest", "words": "Ship it\n\nthen rest" },
+  { "name": "a trailing blank line is words", "text": "Ship it\n", "words": "Ship it\n" },
+  { "name": "files", "text": "Look\n\nAttached:\n- /tmp/a.txt\n- /tmp/b c.txt", "words": "Look" },
+  { "name": "files and their pictures", "text": "Look\nhere\n\nAttached:\n- /tmp/a.png\n\n![a.png](data:image/png;base64,aGk=)", "words": "Look\nhere" },
+  { "name": "pictures alone", "text": "Look\n\n![one](data:image/png;base64,aGk=)\n\n![two](yoke-image:T.12.0.40.9.9)", "words": "Look" },
+  { "name": "only a picture", "text": "![one](data:image/png;base64,aGk=)", "words": "" },
+  { "name": "only files", "text": "Attached:\n- /tmp/a.txt", "words": "" },
+  { "name": "a list that isn't Yoke's", "text": "Paths:\n- /tmp/a.txt", "words": "Paths:\n- /tmp/a.txt" },
+  { "name": "an Attached line with words before it and no blank line", "text": "Look\nAttached:\n- /tmp/a.txt", "words": "Look\nAttached:\n- /tmp/a.txt" },
+  { "name": "a picture in the middle", "text": "One\n![one](data:image/png;base64,aGk=)\nTwo", "words": "One\n![one](data:image/png;base64,aGk=)\nTwo" },
+  { "name": "letters outside ASCII", "text": "Olá 👋\n\nAttached:\n- /tmp/é.txt", "words": "Olá 👋" }
+]

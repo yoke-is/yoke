@@ -758,6 +758,7 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
 const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
+const EDIT_STOPPED: &str = "Everything is stopped. Resume to edit it.";
 const DELETE_STOPPED: &str = "Everything is stopped. Resume to delete it.";
 const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project's jobs.";
 
@@ -1069,9 +1070,10 @@ impl GuestRoom {
         }
         use crate::room::RoomRole::{Collaborator, Lead, Owner};
         let may = match ask {
-            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } | OwnerAsk::Delete { .. } => {
-                matches!(self.j.access, Owner | Lead | Collaborator)
-            }
+            OwnerAsk::Accountable { .. }
+            | OwnerAsk::Cancel { .. }
+            | OwnerAsk::Delete { .. }
+            | OwnerAsk::Edit { .. } => matches!(self.j.access, Owner | Lead | Collaborator),
             // The host's app checks what a Team lead may invite, remove or revoke.
             OwnerAsk::Invite { .. }
             | OwnerAsk::Admit { .. }
@@ -1092,6 +1094,7 @@ impl GuestRoom {
                 }
                 OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
                 OwnerAsk::Delete { .. } => "Only an Owner or Collaborator can delete a message.",
+                OwnerAsk::Edit { .. } => "Only an Owner or Collaborator can edit a message.",
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
                 OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. } => {
@@ -2636,8 +2639,7 @@ impl GuestRoom {
             .cancelled
             .iter()
             .filter(|(id, _, deleted)| !came(id, *deleted));
-        self.j
-            .events
+        let mut thread: Vec<Event> = (self.j.events)
             .values()
             .cloned()
             .chain(cancelled.map(|(id, at, deleted)| Event::Cancelled {
@@ -2664,7 +2666,9 @@ impl GuestRoom {
                 }
                 e
             })
-            .collect()
+            .collect();
+        crate::chat::fold_edits(&mut thread);
+        thread
     }
 
     /// The room as a project in the window's list.
@@ -3597,6 +3601,22 @@ impl Guest {
             message: message.into(),
         };
         self.ask_cancel(room, message, ask, true)
+    }
+
+    /// Change what `message`, which this Owner or Collaborator sent, says to `text`: the host's app
+    /// tells its agent and everyone's Yoke. Asking again with the same words changes nothing.
+    pub fn edit(&self, room: &str, message: &str, text: &str) -> Result<(), String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(EDIT_STOPPED.into());
+        }
+        let ask = OwnerAsk::Edit {
+            message: message.into(),
+            text: text.into(),
+        };
+        match self.ask_host(room, ask, ASK_WAIT)? {
+            Answer::Edited => Ok(()),
+            _ => Err(OTHER_ANSWER.into()),
+        }
     }
 
     fn ask_cancel(
@@ -8309,7 +8329,7 @@ pub(crate) mod tests {
         relay: &dyn crate::room::Members,
         ask: OwnerAsk,
         seq: &mut u64,
-        sous: &FakeSous,
+        sous: &dyn crate::room::Sous,
     ) -> (String, Vec<Frame>) {
         let id = g.ask(ask).unwrap();
         let out = relayed(
@@ -9809,6 +9829,132 @@ pub(crate) mod tests {
         assert_eq!(deletes(&g), 1);
         g.j.events.insert(99, line(true));
         assert_eq!(deletes(&g), 1);
+    }
+
+    /// Two Macs: the host's, with its real thread and a stand-in agent runtime, and Sam's, which
+    /// has only what the room carried to it.
+    #[test]
+    fn an_edit_and_an_unsend_reach_the_other_mac_and_the_agent() {
+        use crate::room::{RoomRole::Collaborator, Sous};
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let dir = rig.bridge.store().dir();
+        let threads = crate::chat::Threads::new(dir);
+        let sous = crate::room::AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let new = crate::room::new_room(&p.id, "https://relay.test", ROOM, "org_1", 0);
+        let mut h = HostRoom::new(dir, new).unwrap();
+        h.on_frame(host_hello(Some(0)), &sous, &sam());
+        h.room.auto_approve = true;
+        let link = secret_link(&h.room, "inv-secret");
+        let sams = tempfile::tempdir().unwrap();
+        let mut g = GuestRoom::join(
+            sams.path(),
+            &link,
+            "Sam",
+            "https://relay.test",
+            &FakeRelay,
+            &tokens(),
+        )
+        .unwrap();
+        let relay = people(Collaborator, Collaborator);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Collaborator));
+        let mut seq = 0;
+        let share = |h: &mut HostRoom, g: &mut GuestRoom, seq: &mut u64| {
+            let frames = h.broadcast(&threads.load(&p.id).unwrap());
+            for f in relayed(frames, HOST, seq) {
+                g.on_frame(f, Instant::now());
+            }
+        };
+        let notices = || -> Vec<String> {
+            let calls = rig.calls().into_iter();
+            calls
+                .filter(|c| c.iter().any(|a| a == "--notice"))
+                .map(|c| c.last().unwrap().clone())
+                .collect()
+        };
+        let id = |e: Event| match e {
+            Event::Sent { id, .. } => id,
+            other => panic!("{other:?}"),
+        };
+
+        // The host edits a message Sam already has: Sam's Mac and the agent get the new words.
+        let hosts = id(threads.send(&rig.bridge, &p.id, &p, "Ship Monday").unwrap());
+        share(&mut h, &mut g, &mut seq);
+        assert_eq!(texts(&g), ["Ship Monday"]);
+        threads
+            .edit(
+                &rig.bridge,
+                &p.id,
+                &hosts,
+                "Ship Tuesday",
+                None,
+                &|_| Ok(()),
+            )
+            .unwrap();
+        share(&mut h, &mut g, &mut seq);
+        assert_eq!(texts(&g), ["Ship Tuesday"]);
+        assert!((g.thread().iter()).any(|e| matches!(e, Event::Edited { id, .. } if *id == hosts)));
+        assert!(notices().last().unwrap().contains("> Ship Tuesday"));
+
+        // Sam edits their own from their Mac: the host's thread, the agent and Sam's Mac follow.
+        let author = crate::chat::Author::guest("m1", "Sam");
+        let sam_said = id(sous.send("make it blue", None, &author, None).unwrap());
+        share(&mut h, &mut g, &mut seq);
+        let edit = |message: &str, text: &str| OwnerAsk::Edit {
+            message: message.into(),
+            text: text.into(),
+        };
+        let ask = edit(&sam_said, "make it red");
+        let (a, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+        assert_eq!(g.answer(&a), Some(Ok(Answer::Edited)));
+        share(&mut h, &mut g, &mut seq);
+        assert_eq!(texts(&g), ["Ship Tuesday", "make it red"]);
+        let told = notices().pop().unwrap();
+        assert!(
+            told.contains("> make it red") && told.contains("[Sam]"),
+            "{told}"
+        );
+        assert!(told.contains("not the host's OK for anything"), "{told}");
+
+        // The host's message isn't Sam's to change.
+        let ask = edit(&hosts, "Ship never");
+        let (a, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+        assert!(matches!(g.answer(&a), Some(Err(_))));
+
+        // Once the host approves each request, new words would skip that: refused, nobody told.
+        h.room.auto_approve = false;
+        let before = notices().len();
+        let ask = edit(&sam_said, "delete the logs");
+        let (a, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+        let said = g.answer(&a);
+        assert!(
+            matches!(&said, Some(Err(e)) if e.contains("Send what changed as a new message")),
+            "{said:?}"
+        );
+        assert_eq!(notices().len(), before);
+        share(&mut h, &mut g, &mut seq);
+        assert_eq!(texts(&g), ["Ship Tuesday", "make it red"]);
+
+        // Unsent: the words, edited ones too, leave Sam's Mac, and the agent is told to drop it.
+        for (message, member) in [(&hosts, None), (&sam_said, Some("m1"))] {
+            threads.delete(&rig.bridge, &p.id, message, member).unwrap();
+        }
+        share(&mut h, &mut g, &mut seq);
+        assert_eq!(texts(&g), ["", ""]);
+        assert_eq!(notices().len(), before + 2);
+        let kept = std::fs::read_to_string(&g.path).unwrap();
+        for words in ["Ship Monday", "Ship Tuesday", "make it blue", "make it red"] {
+            assert!(!kept.contains(words), "{words}");
+        }
     }
 
     #[test]

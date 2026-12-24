@@ -1,4 +1,4 @@
-// Headless check of Delete in a message's ⋯ menu: offered below Add to Library, it asks once and says
+// Headless check of Delete in a message's ⋯ menu: offered below Add to Library and Edit, it asks once and says
 // what stays. A message no agent answered goes; an answered one leaves "Message deleted" above its answers.
 //   python3 scripts/check-ui.py -- node dev/deleteMessage.check.mjs OUT_DIR
 // Run by hand, like the other dev/*.check.mjs; it is not part of npm test.
@@ -31,7 +31,7 @@ try {
   // The menu fills in just after it opens, all at once: its label says it has.
   await items.locator('.draft-label').waitFor();
   const labels = await items.locator('button.item:visible').allTextContents();
-  assert.deepEqual(labels.slice(0, 2), ['Add to Library', 'Delete'], labels.join(' | '));
+  assert.deepEqual(labels.slice(0, 3), ['Add to Library', 'Edit', 'Delete'], labels.join(' | '));
   const b = await items.boundingBox();
   await page.screenshot({ path: `${out}/delete-menu.png`, clip: { x: Math.max(0, b.x - 260), y: Math.max(0, b.y - 80), width: Math.min(720, 1280 - Math.max(0, b.x - 260)), height: b.height + 120 } });
   await items.locator('button.delete-message').click();

@@ -913,6 +913,7 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Steered { id, .. }
         | Event::Interrupted { id, .. }
         | Event::Cancelled { id, .. }
+        | Event::Edited { id, .. }
         | Event::Reaction { id, .. }
         | Event::AskedAgain { id, .. }
         | Event::AgentChat { id, .. }
