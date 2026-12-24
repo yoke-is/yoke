@@ -401,6 +401,10 @@ pub struct Joined {
     /// A guest token: only a room joined before Clerk sign-in has one, and it can't reconnect.
     #[serde(default, rename = "token", skip_serializing)]
     legacy_token: Option<serde_json::Value>,
+    /// The folder on this Mac where this person's own agents work for the project, once they
+    /// started one there. It stays on this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
     /// This Mac's own agents offered to the host's project, and how each stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     offers: Vec<Offer>,
@@ -466,6 +470,8 @@ pub struct GuestView {
     pub hires: Vec<HeldHire>,
     /// This Mac's own agents offered to the project, and how each stands.
     pub offers: Vec<OfferView>,
+    /// The folder on this Mac where this person's own agents last worked for the project.
+    pub folder: Option<String>,
 }
 
 /// A joined project's channels as the window draws them.
@@ -838,6 +844,7 @@ impl GuestRoom {
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
+            folder: None,
             offers: Vec::new(),
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
@@ -1207,6 +1214,26 @@ impl GuestRoom {
         self.log_offer("offer", name, runtime);
         self.persist();
         Ok(self.offers())
+    }
+
+    /// The folder an own agent of this person starts in for the project: the one they `picked`, or
+    /// a new one under `home`'s `~/Projects`, named after the project, when they picked none. It is
+    /// kept for their next agent. A folder just made stays if the agent doesn't start, and is
+    /// offered again.
+    fn work_in(&mut self, home: &Path, picked: &str) -> Result<String, String> {
+        if !self.may_offer() {
+            return Err("Only an Owner who has been let in can bring their own agents.".into());
+        }
+        let picked = picked.trim();
+        if !picked.is_empty() && !(Path::new(picked).is_absolute() && Path::new(picked).is_dir()) {
+            return Err("That folder isn't on this Mac. Choose another.".into());
+        }
+        let name = self.project().name;
+        let (folder, _) = crate::setup::folder_for_new(home, crate::store::LOCAL, picked, &name)
+            .map_err(|e| e.to_string())?;
+        self.j.folder = Some(folder.clone());
+        self.persist();
+        Ok(folder)
     }
 
     /// The person's Withdraw of their agent `name`: it leaves the project (a waiting offer is
@@ -2585,6 +2612,7 @@ impl GuestRoom {
                 })
                 .collect(),
             offers: self.offers(),
+            folder: self.j.folder.clone(),
         }
     }
 
@@ -3592,6 +3620,15 @@ impl Guest {
             false => crate::node_local::own_agents(&crate::store::home()),
         };
         self.with(room, |r| r.offer(name, &mine))?
+    }
+
+    /// The folder an agent of this person's own starts in for joined project `room`
+    /// (`GuestRoom::work_in`).
+    pub fn work_in(&self, room: &str, home: &Path, picked: &str) -> Result<String, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(OFFERS_STOPPED.into());
+        }
+        self.with(room, |r| r.work_in(home, picked))?
     }
 
     /// While the host approves invited people's requests first, it waits for their Approve.
@@ -8894,6 +8931,47 @@ pub(crate) mod tests {
                 g.on_frame(back, Instant::now());
             }
         }
+    }
+
+    #[test]
+    fn an_owners_agents_work_in_a_folder_of_the_shared_project() {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        g.j.project = "Launch Plan/../x".into();
+        let home = d.path().join("home");
+        let made = home.join("Projects/Launch-Plan..x");
+        // Not before they are let in, nor in another role: no folder is made.
+        assert!(g.work_in(&home, "").is_err());
+        h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
+        g.j.admitted = true;
+        for role in [Collaborator, Viewer] {
+            g.hello(true, None, Some(role));
+            assert!(g.work_in(&home, "").is_err(), "{role:?}");
+        }
+        assert!(!home.exists());
+        g.hello(true, None, Some(Owner));
+        assert_eq!(g.view(Instant::now()).folder, None);
+        let folder = g.work_in(&home, "").unwrap();
+        assert_eq!(Path::new(&folder), made);
+        assert!(made.is_dir());
+        // Kept for the next agent, and never written over by a second new one.
+        assert_eq!(g.view(Instant::now()).folder, Some(folder.clone()));
+        let saved: Joined = serde_json::from_slice(&std::fs::read(&g.path).unwrap()).unwrap();
+        assert_eq!(saved.folder, Some(folder.clone()));
+        assert_eq!(g.work_in(&home, &folder).unwrap(), folder);
+        assert!(g.work_in(&home, "").unwrap().ends_with("Launch-Plan..x-2"));
+        // One they picked is used as it is; one that isn't there, or isn't whole, changes nothing.
+        let picked = d.path().join("clone");
+        std::fs::create_dir(&picked).unwrap();
+        let picked = picked.to_str().unwrap();
+        assert_eq!(g.work_in(&home, picked).unwrap(), picked);
+        for bad in ["/nowhere/at/all", "clone", "."] {
+            assert!(g.work_in(&home, bad).is_err(), "{bad}");
+        }
+        assert_eq!(g.view(Instant::now()).folder.as_deref(), Some(picked));
+        g.j.removed = true;
+        assert!(g.work_in(&home, picked).is_err());
     }
 
     #[test]

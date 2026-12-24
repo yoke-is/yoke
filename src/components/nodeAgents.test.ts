@@ -3,12 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const listed = vi.hoisted(() => ({ agents: [] as { id: string; name: string; life: string; at: number }[] }));
 const app = vi.hoisted(() => ({
-  call: vi.fn(async (cmd: string) => (cmd === "node_agents" ? structuredClone(listed.agents) : null)),
+  state: { joined: null as { access: string } | null },
+  call: vi.fn(async (cmd: string) => (cmd === "node_agents" || cmd === "guest_own_agents" ? structuredClone(listed.agents) : null)),
   render: vi.fn(),
   showNotice: vi.fn(),
 }));
 vi.mock("../app", () => app);
-vi.mock("../role", () => ({ isGuestIn: () => false }));
+vi.mock("../role", () => ({ isGuestIn: () => !!app.state.joined, onServer: () => undefined }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } } as never;
 const reads = () => app.call.mock.calls.filter((c) => c[0] === "node_agents").length;
@@ -20,6 +21,7 @@ beforeEach(() => {
   app.call.mockClear();
   app.render.mockClear();
   listed.agents = [];
+  app.state.joined = null;
   document.body.replaceChildren();
 });
 afterEach(() => vi.useRealTimers());
@@ -103,4 +105,21 @@ it("leaves its next read alone once the page is gone, as after a test file's env
     vi.unstubAllGlobals();
   }
   expect(reads()).toBe(1);
+});
+
+it("lists and stops an Owner's own agents in a project they joined, and nobody else's there", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  const joined = { ...(p as object), kitchen: { host: "the host's Mac", name: "kitchen" } } as never;
+  for (const access of ["collaborator", "viewer"]) {
+    app.state.joined = { access };
+    expect(nodeAgents(joined), access).toBeNull();
+  }
+  expect(app.call).not.toHaveBeenCalled();
+  app.state.joined = { access: "owner" };
+  listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
+  nodeAgents(joined);
+  await settle();
+  expect(app.call.mock.calls).toEqual([["guest_own_agents", { id: "p" }]]);
+  nodeAgents(joined)!.querySelector<HTMLButtonElement>(".node-agent-row-stop")!.click();
+  expect(app.call).toHaveBeenLastCalledWith("guest_own_agent_stop", { id: "p", agent: "a1" });
 });

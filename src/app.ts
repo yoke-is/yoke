@@ -84,6 +84,8 @@ export interface GuestView {
   hires?: import("./addAgent").HeldHire[];
   /** This Mac's own agents offered to the project, and how each stands; none from an older Yoke. */
   offers?: import("./ownerAgentsLogic").OwnerOffer[];
+  /** The folder on this Mac where this person's own agents last worked for the project. */
+  folder?: string | null;
 }
 
 export const state = {

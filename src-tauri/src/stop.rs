@@ -1172,6 +1172,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_links", "manage sharing"),
     ("guest_members", "manage sharing"),
     ("guest_offer_agent", "offer an agent"),
+    ("guest_own_agent_start", "start an agent"),
     ("guest_withdraw_agent", "withdraw an agent"),
     ("item_share_create", "share an item"),
     ("item_share_visibility", "change link visibility"),
@@ -1305,7 +1306,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_note_read",
     "nearby_macs",
     "node_agent_stop",
+    // Ends an agent, as `node_agent_stop` does.
+    "guest_own_agent_stop",
     // Reads the node's list of its agents; it starts nothing, not even the node.
+    "guest_own_agents",
     "node_agents",
     "own_agents_here",
     // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.

@@ -974,7 +974,8 @@ const guestHires: { id: string; name: string; state: "waiting" }[] = [];
 const guestOffers: { name: string; runtime: string; state: string; error?: string }[] = params.has("myagents")
   ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }]
   : [];
-const guestView = () => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
+let ownFolder: string | null = null;
+const guestView = () => ({ folder: ownFolder, hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -3558,6 +3559,14 @@ mockIPC(async (cmd, args) => {
       mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: "claude", at: Date.now() });
       return `mock-${a.name}`;
     }
+    // As guest.rs work_in: the folder picked, or a new one named after the project, kept for the next.
+    case "guest_own_agent_start": {
+      await new Promise((r) => setTimeout(r, 400));
+      ownFolder = a.folder || "/Users/sam/Projects/Launch";
+      mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: "claude", at: Date.now() });
+      return { agent: `mock-${a.name}`, folder: ownFolder };
+    }
+    case "guest_own_agent_stop":
     case "node_agent_stop": {
       const agent = mockNodeAgents.find((n) => n.id === a.agent);
       // As the node: one that may not have started is ended by its tag, here as if something carried it.
@@ -3568,8 +3577,9 @@ mockIPC(async (cmd, args) => {
     }
     case "own_agents_here":
       return mockNodeAgents.filter((n) => n.life === "running").map((n) => [n.name, n.runtime]);
+    case "guest_own_agents":
     case "node_agents":
-      return mockNodeAgents.filter((n) => n.project === a.id);
+      return mockNodeAgents.filter((n) => n.project === a.id).map((n) => ({ ...n }));
     // A project moved to its server: its bd copy, as the app's last pass left it.
     case "bd_mirror_now":
       return mockCopy && a.id === "01SEEDLOCAL" ? { ...mockCopy } : null;

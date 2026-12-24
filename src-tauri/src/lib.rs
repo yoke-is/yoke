@@ -228,7 +228,6 @@ const HOST_ONLY: &[&str] = &[
     "node_unpair",
     "orphan_previews",
     "orphan_take_down",
-    "own_agents_here",
     "page_preview_share",
     "presence_configure",
     "presence_destinations",
@@ -505,6 +504,11 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // An Owner's own agents, on this Mac's node and their own login: `work_in` checks their role.
+    "guest_own_agent_start",
+    "guest_own_agent_stop",
+    "guest_own_agents",
+    "own_agents_here",
     // Whether this Mac's own node keeps a pairing, read from its file, for Sign out to say so.
     "node_paired",
     // A picture, screenshot or sketch from this Mac's own files and screen: a guest's travels
@@ -8314,6 +8318,53 @@ async fn agent_hire(
     .await
 }
 
+/// Start `name` through this Mac's node for project `id`, in `folder`, with the default
+/// instructions, and log it: the agent's id.
+fn start_on_node(
+    b: &KitchenBridge,
+    id: &str,
+    name: &str,
+    folder: &str,
+    (model, effort): (Option<&str>, Option<&str>),
+    unstopped: &dyn Fn() -> bool,
+) -> R<String> {
+    let prompt = instructions::default_text(b.store())?;
+    // What the agent may do without asking follows its level here, never its runtime's
+    // own settings; risk levels that can't be read start nothing.
+    let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
+    let level = agent_autonomy::node_level(b.store().dir(), &defs, id, name)?;
+    let started = node_local::start_agent(
+        &store::home(),
+        id,
+        name,
+        folder,
+        &prompt,
+        model,
+        effort,
+        level,
+        unstopped,
+    )
+    .map_err(BridgeError::Failed)?;
+    let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
+    let mut fact = audit::Fact::new(
+        yoked::log::now_secs(),
+        "start",
+        format!("Started {name} on this Mac's node; Stop it ends it"),
+        audit::Actor {
+            name: host,
+            kind: "person".into(),
+            id: None,
+        },
+    );
+    fact.agent = Some(name.to_string());
+    fact.workspace = Some(folder.to_string());
+    fact.link = Some(format!("node-agent:{started}"));
+    if let Err(e) = audit::record(b.store().dir(), id, &[fact]) {
+        applog::write(&format!("audit log for {id} not written: {e}"));
+    }
+    Ok(started)
+}
+
 /// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
 /// the node, without kitchen, with the default instructions. The agent's id.
 #[tauri::command]
@@ -8340,41 +8391,14 @@ async fn node_agent_start(
         ) {
             return invalid("Choose the project's folder or a folder inside it.");
         }
-        let prompt = instructions::default_text(b.store())?;
-        // What the agent may do without asking follows its level here, never its runtime's
-        // own settings; risk levels that can't be read start nothing.
-        let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
-        let level = agent_autonomy::node_level(b.store().dir(), &defs, &id, &name)?;
-        let started = node_local::start_agent(
-            &store::home(),
+        start_on_node(
+            b,
             &id,
             &name,
             folder,
-            &prompt,
-            model.as_deref(),
-            effort.as_deref(),
-            level,
+            (model.as_deref(), effort.as_deref()),
             &unstopped,
         )
-        .map_err(BridgeError::Failed)?;
-        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
-        let mut fact = audit::Fact::new(
-            yoked::log::now_secs(),
-            "start",
-            format!("Started {name} on this Mac's node; Stop it ends it"),
-            audit::Actor {
-                name: host,
-                kind: "person".into(),
-                id: None,
-            },
-        );
-        fact.agent = Some(name.clone());
-        fact.workspace = Some(folder.to_string());
-        fact.link = Some(format!("node-agent:{started}"));
-        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
-            applog::write(&format!("audit log for {id} not written: {e}"));
-        }
-        Ok(started)
     })
     .await
 }
@@ -8536,31 +8560,100 @@ async fn bd_mirror_seen(b: State<'_, Bridge>, id: String, ids: Vec<String>) -> R
     .await
 }
 
+/// Where [`guest_own_agent_start`] started an agent.
+#[derive(Serialize)]
+struct OwnStarted {
+    agent: String,
+    folder: String,
+}
+
+/// An Owner's own agent for joined project `id`: started through this Mac's node, on this person's
+/// own Claude login, in the `folder` they picked or a new one named after the project. The project
+/// hears of it only once they offer it.
+#[tauri::command]
+async fn guest_own_agent_start(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    name: String,
+    folder: String,
+) -> R<OwnStarted> {
+    let unstopped = s.unstopped_since();
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let folder = from_room(g.work_in(&id, &store::home(), &folder))?;
+        let agent = start_on_node(b, &id, &name, &folder, (None, None), &unstopped)?;
+        Ok(OwnStarted { agent, folder })
+    })
+    .await
+}
+
+/// This person's own agents on this Mac's node for joined project `id`, as [`node_agents`] lists a
+/// project's.
+#[tauri::command]
+async fn guest_own_agents(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Vec<serde_json::Value>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(g.with(&id, |_| ()))?;
+        node_local::list_agents(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+
+/// Undo of [`guest_own_agent_start`]: end `agent`, one [`guest_own_agents`] lists, as
+/// [`node_agent_stop`] does.
+#[tauri::command]
+async fn guest_own_agent_stop(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    agent: String,
+) -> R<String> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        from_room(g.with(&id, |_| ()))?;
+        let mine = node_local::list_agents(&store::home(), &id).map_err(BridgeError::Failed)?;
+        if !mine.iter().any(|a| a["id"] == agent.as_str()) {
+            return Err(
+                BridgeError::Invalid("That agent isn't yours in this project.".into()).into(),
+            );
+        }
+        stop_on_node(b, &id, &agent)
+    })
+    .await
+}
+
 /// Undo of [`node_agent_start`]: end that agent's whole process tree on this Mac's node. The
 /// node's outcome: cancelled, already_finished, not_found or unconfirmed.
 #[tauri::command]
 async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<String> {
-    blocking(&b, move |b| {
-        let outcome =
-            node_local::stop_agent(&store::home(), &agent).map_err(BridgeError::Failed)?;
-        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
-        let mut fact = audit::Fact::new(
-            yoked::log::now_secs(),
-            "stop",
-            format!("Stopped an agent on this Mac's node ({outcome})"),
-            audit::Actor {
-                name: host,
-                kind: "person".into(),
-                id: None,
-            },
-        );
-        fact.link = Some(format!("node-agent:{agent}"));
-        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
-            applog::write(&format!("audit log for {id} not written: {e}"));
-        }
-        Ok(outcome)
-    })
-    .await
+    blocking(&b, move |b| stop_on_node(b, &id, &agent)).await
+}
+
+/// End `agent`'s whole process tree on this Mac's node, and log it in project `id`: the outcome.
+fn stop_on_node(b: &KitchenBridge, id: &str, agent: &str) -> R<String> {
+    let outcome = node_local::stop_agent(&store::home(), agent).map_err(BridgeError::Failed)?;
+    let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
+    let mut fact = audit::Fact::new(
+        yoked::log::now_secs(),
+        "stop",
+        format!("Stopped an agent on this Mac's node ({outcome})"),
+        audit::Actor {
+            name: host,
+            kind: "person".into(),
+            id: None,
+        },
+    );
+    fact.link = Some(format!("node-agent:{agent}"));
+    if let Err(e) = audit::record(b.store().dir(), id, &[fact]) {
+        applog::write(&format!("audit log for {id} not written: {e}"));
+    }
+    Ok(outcome)
 }
 
 /// The models and efforts Add agent offers for `backend`, and the project's last choice.
@@ -10421,6 +10514,9 @@ pub fn run() {
             guest_members,
             guest_hire,
             guest_offer_agent,
+            guest_own_agent_start,
+            guest_own_agent_stop,
+            guest_own_agents,
             guest_withdraw_agent,
             own_agents_here,
             guest_link,
