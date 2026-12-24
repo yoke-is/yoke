@@ -166,9 +166,12 @@ export async function watchJoinLinks() {
 }
 
 const WEB_MAC = "Join or create a project here. To run agents, or keep a project on your Mac, use Yoke for Mac.";
+let macBanner: HTMLElement | null = null;
+/** One element for every draw: while a new one took its place, WebKit could lay the window below it
+ *  out as tall as without it. */
 export function browserMacBanner() {
   if (isClosed("web-mac", WEB_MAC)) return null;
-  return h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
+  return macBanner ??= h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
     WEB_MAC,
     downloadMac(),
     closeControl("web-mac", WEB_MAC, "Close Yoke for Mac banner"));
