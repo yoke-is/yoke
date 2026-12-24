@@ -7147,8 +7147,8 @@ async fn room_move(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
 }
 
 /// Why `project` can't move for another project here that uses its bd, if one does. A project that
-/// keeps neither its tasks nor its memories in bd doesn't use one.
-fn shared_bd(b: &KitchenBridge, project: &Project) -> Option<String> {
+/// keeps neither its tasks nor its memories in bd doesn't use one. `room` is the one it moves to.
+fn shared_bd(b: &KitchenBridge, project: &Project, room: &str) -> Option<String> {
     let checked = || -> bridge::Result<Option<String>> {
         let path = b.local_search_path()?;
         let mut others = b.store().load_projects()?.unwrap_or_default();
@@ -7158,10 +7158,14 @@ fn shared_bd(b: &KitchenBridge, project: &Project) -> Option<String> {
                 plan.tasks == storage::Tasks::Beads || plan.memories == storage::Memories::Beads
             })
         });
-        Ok(server_move::shared_bd(project, &others, &|p| {
-            let (folder, room) = (p.folder.clone().into(), String::new());
-            let path = path.clone();
-            project_tasks::Bd { folder, path, room }.home()
+        let bd = |p: &Project| project_tasks::Bd {
+            folder: p.folder.clone().into(),
+            path: path.clone(),
+            room: room.into(),
+        };
+        let shut = || bd(project).shut_here().unwrap_or(false);
+        Ok(server_move::shared_bd(project, &others, &shut, &|p| {
+            bd(p).home()
         }))
     };
     checked().unwrap_or_else(|e| {
@@ -7186,13 +7190,14 @@ async fn server_move_state(
         let project = b.store().get_project(&id).map_err(BridgeError::from)?;
         let plan = b.store().storage(&id).map_err(BridgeError::from)?;
         let in_bd = plan.tasks == storage::Tasks::Beads;
+        let room = r.as_server(&id);
         let look = server_move::look(
             b.store().dir(),
             &project,
             in_bd,
-            r.as_server(&id).as_ref(),
+            room.as_ref(),
             &|room| Box::new(r.server(room)),
-            &|| shared_bd(b, &project),
+            &|| shared_bd(b, &project, room.as_ref().map_or("", |r| &r.room)),
         );
         Ok(look.map_err(BridgeError::Refused)?)
     })
@@ -7244,7 +7249,7 @@ async fn server_move(
             by: audit::Actor::person(&b.host_author()),
             running: &|| !s.is_stopped(),
             now: &chat::now_ms,
-            refused: &|| shared_bd(b, &project),
+            refused: &|| shared_bd(b, &project, &room.room),
             said: &|| {
                 let said = t.load(&id).map(|e| e.len());
                 said.map_err(|e| project_tasks::why_not("a project's chat", &e).to_string())

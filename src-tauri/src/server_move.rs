@@ -176,12 +176,17 @@ pub enum State {
 
 /// Why `project` can't move for the bd it uses, if so. bd becomes read-only where it is, for good, so
 /// one that another of `others` uses too stays: that one has no server to write to. `home` says where
-/// a project's bd is, or none when it has none; one it can't say counts as shared.
+/// a project's bd is, or none when it has none; one it can't say counts as shared. `shut` is whether bd
+/// was shut for this project already, by a move that is to be settled.
 pub fn shared_bd(
     project: &Project,
     others: &[Project],
+    shut: &dyn Fn() -> bool,
     home: &dyn Fn(&Project) -> Result<Option<PathBuf>, String>,
 ) -> Option<String> {
+    if shut() {
+        return None;
+    }
     let mine = match home(project) {
         Ok(Some(mine)) => mine,
         Ok(None) => return Some("Yoke can't find this project's bd.".into()),
@@ -379,9 +384,18 @@ impl Move<'_> {
         if before.as_ref().is_some_and(|b| b.nothing_there) {
             return Err(self.reopen());
         }
-        if before.is_none() {
+        let mut earlier = before.is_some();
+        if !earlier {
             if let Some(why) = (self.refused)() {
-                return Err(why);
+                if !(self.running)() {
+                    return Err(STOPPED.into());
+                }
+                // One that finished is settled though its record here is gone.
+                let there = self.server.ask("GET", IMPORT, None);
+                if !there.is_err_and(|r| r.code.as_deref() == Some("tasks_on_server")) {
+                    return Err(why);
+                }
+                earlier = true;
             }
         }
         self.log("Asked to move the project's tasks and memories to its project server")
@@ -414,7 +428,7 @@ impl Move<'_> {
                 write(self.dir, id, &binding)
             },
         };
-        let end = project_tasks::import(self.bd, &server, before.is_some());
+        let end = project_tasks::import(self.bd, &server, earlier);
         let binding = binding.borrow().clone();
         match end {
             Ok(m) => self.done(

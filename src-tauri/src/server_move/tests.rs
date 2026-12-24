@@ -880,6 +880,14 @@ fn a_move_whose_sharing_was_stopped_elsewhere_opens_bd_again() {
         rig.unmoved(&config);
     }
 
+    // Or the account that made it was deleted, which the relay says to whoever asks.
+    write(rig.dir(), ID, &started()).unwrap();
+    rig.bd.lock().unwrap();
+    let erased = Says(Err(refusal(Some("project_erased"), "refused")));
+    let why = rig.run(&erased).unwrap_err();
+    assert_eq!(why, "The account this project was being moved with was deleted, and what its project server held with it, so nothing was moved. The only copy is the one on this Mac.");
+    rig.unmoved(&config);
+
     // Said once is enough, though the server can't be reached after.
     let fake = Fake::default();
     let stopped = Cell::new(false);
@@ -990,7 +998,7 @@ fn a_project_whose_bd_another_one_uses_isnt_moved() {
         let room = String::new();
         Bd { folder, path, room }.home()
     };
-    let shared = |others: &[Project]| shared_bd(&rig.project, others, &home);
+    let shared = |others: &[Project]| shared_bd(&rig.project, others, &|| false, &home);
 
     // Itself, one with no bd, and one on another Mac.
     let none = project("p2", "Green", "local", elsewhere.path());
@@ -998,8 +1006,15 @@ fn a_project_whose_bd_another_one_uses_isnt_moved() {
     assert_eq!(shared(&[rig.project.clone(), none.clone(), far]), None);
     // A git worktree of the same repository uses its bd.
     let blue = project("p4", "Blue", "local", &tree);
-    let why = shared(&[none, blue]).unwrap();
+    let others = [none, blue];
+    let why = shared(&others).unwrap();
     assert_eq!(why, "Blue uses the same bd as this project, so moving this one would make bd read-only for Blue too, for good. Remove Blue from Yoke or give it a bd of its own, then try again.");
+    // A move that shut bd already is to be settled, whatever became of its record.
+    let shut = || rig.bd.shut_here().unwrap();
+    assert!(shared_bd(&rig.project, &others, &shut, &home).is_some());
+    rig.bd.lock().unwrap();
+    assert_eq!(shared_bd(&rig.project, &others, &shut, &home), None);
+    rig.bd.unlock().unwrap();
     // One whose folder is away can't be told apart from that.
     let away = project("p5", "Away", "local", &elsewhere.path().join("away"));
     let unknown = shared(&[away]).unwrap();
@@ -1025,11 +1040,29 @@ fn a_project_whose_bd_another_one_uses_isnt_moved() {
     let fake = Fake::default();
     let server = Seen::new(&fake, |_, _| None);
     assert_eq!(rig.run(&server).unwrap_err(), why);
-    assert!(server.asked.borrow().is_empty());
+    assert_eq!(*server.asked.borrow(), ["GET /import?after=0"]);
     assert!(rig.log().is_empty());
     assert_eq!(rig.config(), config);
     assert_eq!(read(rig.dir(), ID).unwrap(), None);
     // One already started is settled all the same.
     write(rig.dir(), ID, &started()).unwrap();
     rig.run(&Fake::default()).unwrap();
+    // So is one that finished, though its record is gone.
+    std::fs::remove_file(path(rig.dir(), ID)).unwrap();
+    rig.bd.unlock().unwrap();
+    // Not known to have failed when its server can't be asked again.
+    let fake = Fake::default();
+    let asked = Cell::new(false);
+    let once = Seen::new(&fake, |_, _| {
+        Some(Err(match asked.replace(true) {
+            false => refusal(Some("tasks_on_server"), "there"),
+            true => refusal(None, "offline"),
+        }))
+    });
+    assert_eq!(rig.run(&once).unwrap_err(), format!("{UNSURE} offline"));
+    assert!(read(rig.dir(), ID).unwrap().is_some());
+    std::fs::remove_file(path(rig.dir(), ID)).unwrap();
+    let there = Says(Err(refusal(Some("tasks_on_server"), "there")));
+    rig.run(&there).unwrap();
+    assert!(read(rig.dir(), ID).unwrap().unwrap().moved.is_some());
 }

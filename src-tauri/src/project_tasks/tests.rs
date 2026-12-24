@@ -1441,3 +1441,94 @@ fn bds_settings_keep_their_mode_and_stay_a_link_where_they_were_one() {
     let mode = real.metadata().unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+#[test]
+fn a_bd_that_doesnt_refuse_writes_isnt_taken_for_one_that_does() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("read-only-api");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("config.yaml"), "a: b\n").unwrap();
+    let at = folder.display();
+    let script = format!(
+        r#"#!/bin/sh
+case $1 in
+where) echo '{{"path":"{at}"}}' ;;
+export) echo '{{"title":"Words of a task"}}'; echo 'Error: locked' >&2; exit 1 ;;
+*) echo 'Error: no task in {at}' >&2; exit 1 ;;
+esac
+"#
+    );
+    std::fs::write(dir.path().join("bd"), script).unwrap();
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(dir.path().join("bd"), mode).unwrap();
+    let bd = Bd {
+        folder: folder.clone(),
+        path: format!("{}:/usr/bin:/bin", dir.path().display()),
+        room: "r1".into(),
+    };
+    assert_eq!(
+        bd.lock().unwrap_err(),
+        "This bd can't be made read-only. Update bd, then try again."
+    );
+    // The log has why bd failed, never the tasks it gave, and once while it stays the same.
+    let out = bd.ask(&["export"], None).unwrap();
+    assert!(out.stdout.contains("Words of a task"));
+    assert_eq!(
+        bd.failed("export", &out).unwrap(),
+        format!("bd export in {at}: exit Some(1): Error: locked")
+    );
+    assert_eq!(bd.failed("export", &out), None);
+}
+
+#[test]
+fn a_bd_that_fails_is_told_in_plain_words() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let stand_in = |name: &str, script: &str| {
+        let bin = dir.path().join(name);
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("bd"), format!("#!/bin/sh\n{script}\nexit 3\n")).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(bin.join("bd"), mode).unwrap();
+        bin
+    };
+    let fails = stand_in("fails", "echo 'Error: panic' >&2");
+    let other = stand_in("other", r#"echo '{"error":"other"}'"#);
+    let bd = Bd {
+        folder: dir.path().into(),
+        path: fails.to_str().unwrap().into(),
+        room: String::new(),
+    };
+    assert_eq!(
+        bd.export().err().unwrap(),
+        format!(
+            "bd couldn't do what Yoke asked in {}. Yoke's log says why.",
+            dir.path().display()
+        )
+    );
+    // One that fails, one that answers something else, and none at all.
+    for path in [&fails, &other, &dir.path().join("none")] {
+        let bd = Bd {
+            folder: dir.path().into(),
+            path: path.to_str().unwrap().into(),
+            room: String::new(),
+        };
+        let whys = [
+            bd.home().unwrap_err(),
+            bd.shut_here().unwrap_err(),
+            bd.lock().unwrap_err(),
+            bd.unlock().unwrap_err(),
+        ];
+        let [why, ..] = &whys;
+        assert!(whys.iter().all(|other| other == why), "{whys:?}");
+        assert!(
+            why.starts_with("Yoke couldn't ask bd where it keeps its files for "),
+            "{why}"
+        );
+        assert!(
+            why.ends_with(". Check that bd works there, then try again."),
+            "{why}"
+        );
+    }
+}

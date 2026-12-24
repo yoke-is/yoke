@@ -8,6 +8,7 @@ use crate::exec::{self, Spec};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub mod board;
@@ -100,9 +101,14 @@ impl Refusal {
         self.code.is_none() && self.why == UNREAD_WRITE
     }
 
-    /// Whether the project's room is gone from the server, with everything it held.
-    fn no_room(&self) -> bool {
-        self.code.as_deref() == Some("no_room")
+    /// What to say when the server holds nothing of the project any more: its room was deleted, or
+    /// the account that made it was.
+    fn gone(&self) -> Option<&'static str> {
+        match self.code.as_deref()? {
+            "no_room" => Some(ROOM_GONE),
+            "project_erased" => Some(ERASED),
+            _ => None,
+        }
     }
 
     /// Whether the server answered and may have done what was asked all the same. A write that got
@@ -279,10 +285,34 @@ impl Bd {
         if out.success() {
             return Ok(out.stdout);
         }
-        let said = [&out.stderr, &out.stdout]
-            .into_iter()
-            .find_map(|s| s.lines().find(|l| !l.trim().is_empty()));
-        Err(format!("bd: {}", said.unwrap_or("it failed")))
+        // Never all it was given: a task's words may be in it.
+        let what = args.iter().find(|a| !a.starts_with('-') && **a != "yoke");
+        self.failed(what.unwrap_or(&""), &out);
+        let folder = self.folder.display();
+        Err(if read_only(&out) {
+            format!("bd is read-only in {folder}.")
+        } else {
+            format!("bd couldn't do what Yoke asked in {folder}. Yoke's log says why.")
+        })
+    }
+
+    /// Puts in Yoke's log why bd failed, once while it stays the same: the copy is brought up to date
+    /// every 30 seconds. Gives back the line it wrote. Never bd's output, which may hold tasks.
+    fn failed(&self, what: &str, out: &exec::Output) -> Option<String> {
+        static LAST: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+        let why = out.stderr.lines().find(|l| !l.trim().is_empty());
+        let line = format!(
+            "bd {what} in {}: exit {:?}: {}",
+            self.folder.display(),
+            out.code,
+            why.unwrap_or("it gave no reason")
+        );
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.insert(self.folder.clone(), line.clone()).as_ref() == Some(&line) {
+            return None;
+        }
+        crate::applog::write(&line);
+        Some(line)
     }
 
     /// Yoke's own write to the copy. It stays on this Mac: every Mac's copy comes from the server.
@@ -300,7 +330,7 @@ impl Bd {
             if !line.trim_start().starts_with('{') {
                 continue;
             }
-            let row: Row = serde_json::from_str(line).map_err(|e| format!("bd export: {e}"))?;
+            let row: Row = serde_json::from_str(line).map_err(|e| unread("bd export", &e))?;
             if row.get("_type").is_some_and(|t| t == "memory") {
                 let (Some(key), Some(text)) = (row["key"].as_str(), row["value"].as_str()) else {
                     return Err("bd gave a memory Yoke can't read.".into());
@@ -321,7 +351,7 @@ impl Bd {
     /// Every status bd takes: its own and any the project configured.
     fn statuses(&self) -> Result<BTreeSet<String>, String> {
         let said = self.run(&["statuses", "--json"], None)?;
-        let all: Value = serde_json::from_str(&said).map_err(|e| format!("bd statuses: {e}"))?;
+        let all: Value = serde_json::from_str(&said).map_err(|e| unread("bd statuses", &e))?;
         Ok(["built_in_statuses", "custom_statuses"]
             .into_iter()
             .flat_map(|k| all[k].as_array().cloned().unwrap_or_default())
@@ -329,30 +359,39 @@ impl Bd {
             .collect())
     }
 
-    /// The folder bd keeps its files in here, whichever name leads to it: two projects whose
-    /// answers are the same share one bd. None where there is no bd.
-    pub(crate) fn home(&self) -> Result<Option<PathBuf>, String> {
+    /// Where bd says it keeps its files here. None where there is no bd.
+    fn at(&self) -> Result<Option<PathBuf>, String> {
         let out = self.ask(&["where", "--json"], None)?;
-        let said: Value =
-            serde_json::from_str(&out.stdout).map_err(|e| format!("bd where: {e}"))?;
+        let said: Value = serde_json::from_str(&out.stdout).unwrap_or_default();
         if said["error"] == "no_beads_directory" {
             return Ok(None);
         }
-        let at = said["path"]
-            .as_str()
-            .ok_or("bd doesn't say where it keeps its files")?;
-        let real = Path::new(at).canonicalize();
-        real.map(Some)
-            .map_err(|e| format!("Yoke couldn't find bd's folder {at}: {}.", why_not(at, &e)))
+        if let Some(at) = said["path"].as_str() {
+            return Ok(Some(at.into()));
+        }
+        self.failed("where", &out);
+        let folder = self.folder.display();
+        Err(format!("Yoke couldn't ask bd where it keeps its files for {folder}. Check that bd works there, then try again."))
+    }
+
+    /// `at`, whichever name leads to it: two projects whose answers are the same share one bd.
+    pub(crate) fn home(&self) -> Result<Option<PathBuf>, String> {
+        let Some(at) = self.at()? else {
+            return Ok(None);
+        };
+        let real = at.canonicalize().map(Some);
+        real.map_err(|e| {
+            let at = at.display().to_string();
+            format!("Yoke couldn't find bd's folder {at}: {}.", why_not(&at, &e))
+        })
     }
 
     fn config(&self) -> Result<PathBuf, String> {
-        let said = self.run(&["where", "--json"], None)?;
-        let at: Value = serde_json::from_str(&said).map_err(|e| format!("bd where: {e}"))?;
-        let at = at["path"]
-            .as_str()
-            .ok_or("bd doesn't say where it keeps its files")?;
-        Ok(Path::new(at).join("config.yaml"))
+        let at = self.at()?.ok_or_else(|| {
+            let folder = self.folder.display();
+            format!("bd has no files for {folder}.")
+        })?;
+        Ok(at.join("config.yaml"))
     }
 
     /// bd's settings file and what it says: nothing when bd does without it. One that can't be read
@@ -406,10 +445,11 @@ impl Bd {
             Self::set_settings(&config, &locked)?;
         }
         // No task has this id, so a bd that doesn't refuse still changes nothing.
-        match self.run(&["update", "yoke-no-such-task", "--title", "x"], None) {
-            Err(e) if e.contains("read-only") => Ok(()),
-            _ => Err("This bd can't be made read-only. Update bd, then try again.".into()),
+        let out = self.ask(&["update", "yoke-no-such-task", "--title", "x"], None)?;
+        if !read_only(&out) {
+            return Err("This bd can't be made read-only. Update bd, then try again.".into());
         }
+        Ok(())
     }
 
     /// Lets bd take writes again, if it was shut for this project.
@@ -424,6 +464,18 @@ impl Bd {
         }
         Ok(())
     }
+}
+
+/// bd refused a write because it is shut, in its own words: another error may name a folder called
+/// read-only.
+fn read_only(out: &exec::Output) -> bool {
+    !out.success() && out.stderr.contains("not allowed in read-only mode")
+}
+
+/// bd answered something that isn't what it was asked for. What was wrong with it goes to Yoke's log.
+fn unread(what: &str, e: &serde_json::Error) -> String {
+    crate::applog::write(&format!("{what}: {e}"));
+    "bd gave an answer Yoke can't read. Yoke's log says more.".into()
 }
 
 /// Why a file couldn't be read or written, for the person. The system's own words go to Yoke's log,
@@ -744,8 +796,10 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
         Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
             return Err(keep_shut(bd, Failed::OnServer))
         }
-        Err(r) if r.no_room() => return Err(room_gone(bd)),
-        Err(r) => r.why,
+        Err(r) => match r.gone() {
+            Some(why) => return Err(gone(bd, why)),
+            None => r.why,
+        },
     };
     let unsure = earlier || finishing;
     let mut left = false;
@@ -757,9 +811,11 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
             Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
                 return Err(keep_shut(bd, Failed::OnServer))
             }
-            Err(r) if r.no_room() => return Err(room_gone(bd)),
-            Err(r) if unsure => return Err(keep_shut(bd, Failed::Unknown(r.why))),
-            Err(_) => left = true,
+            Err(r) => match r.gone() {
+                Some(why) => return Err(gone(bd, why)),
+                None if unsure => return Err(keep_shut(bd, Failed::Unknown(r.why))),
+                None => left = true,
+            },
         }
     }
     // Said of one write; by here it is known that none of it counts.
@@ -782,10 +838,12 @@ fn unmoved(bd: &Bd, why: String, left: bool) -> Failed {
 
 const ROOM_GONE: &str = "Sharing for this project was stopped, so its project server holds nothing of it, and nothing was moved. To move the project, share it again first.";
 
-/// The project's room was deleted, with all it held: no import can finish there any more, whatever
-/// became of an earlier one, so bd here has the only copy.
-fn room_gone(bd: &Bd) -> Failed {
-    unmoved(bd, ROOM_GONE.into(), false)
+const ERASED: &str = "The account this project was being moved with was deleted, and what its project server held with it, so nothing was moved. The only copy is the one on this Mac.";
+
+/// The server holds nothing of the project for good, for this reason: no import can finish there any
+/// more, whatever became of an earlier one, so bd here has the only copy.
+fn gone(bd: &Bd, why: &str) -> Failed {
+    unmoved(bd, why.into(), false)
 }
 
 const UNREAD_MOVE: &str =

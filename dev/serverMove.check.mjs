@@ -56,7 +56,6 @@ try {
   const unsure = await open('&servermove=unfinished');
   await unsure.page.locator('button.server-move', { hasText: 'Finish the move' }).waitFor();
 
-  // Opened while everything is stopped, it is asked for again on Resume, with the details still open.
   const shared = await open('&servermove=shared');
   await shared.page.locator('button.server-move').click();
   const no = shared.page.locator('dialog.confirm-dialog');
@@ -74,6 +73,7 @@ try {
   assert.equal(await unreadable.page.locator('button.server-move').count(), 0, 'nothing to press');
   await unreadable.page.locator('.project-facts').screenshot({ path: `${out}/move-unreadable.png` });
 
+  // Opened while everything is stopped, it is asked for again on Resume, with the details still open.
   const stopped = await open('&servermove&stopped');
   await stopped.page.waitForTimeout(500);
   assert.equal(await stopped.row.count(), 0, 'nothing is offered before the server has said who made the project');
