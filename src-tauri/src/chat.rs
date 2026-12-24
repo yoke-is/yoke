@@ -2418,6 +2418,32 @@ impl Threads {
                     }
                     continue;
                 }
+                if post.text.starts_with(crate::prompt_route::MARKER) {
+                    // It presses a key on an agent's screen, so it waits for Resume.
+                    if !deliver() {
+                        continue;
+                    }
+                    match crate::prompt_route::settle(bridge, project, &post, deliver) {
+                        Ok(why) => {
+                            if let Some(why) = why {
+                                let note = OutboxNote::Refused;
+                                if let Err(e) = bridge.note_outbox(project, &post.file, note, &why)
+                                {
+                                    crate::applog::write(&format!(
+                                        "A prompt's answer: {why} ({e})"
+                                    ));
+                                }
+                            }
+                            files.push(post.file);
+                        }
+                        // Stop came while it was being carried out: it waits for Resume too.
+                        Err(_) if !deliver() => {}
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
                 if post.text.starts_with(reaction::MARKER) {
                     // Checking its sender can read the roster on another Mac, so it waits for
                     // Resume, unnoted: it only shows on its message once read.
