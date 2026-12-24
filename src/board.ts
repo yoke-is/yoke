@@ -471,8 +471,6 @@ class Board {
     this.ageTimer = window.setInterval(() => {
       if (!document.hidden) this.tickAges();
     }, AGE_TICK_MS);
-    // The element goes back in the window after this: its message box hears again then.
-    queueMicrotask(() => this.composer?.shown());
   }
 
   /** Stop polling while the element is out of the window, keeping its drafts and open canvas; `start`
@@ -3299,6 +3297,7 @@ class Board {
       this.inSight = now;
       if (this.composer) this.composer.el.hidden = !now;
       voiceMoved();
+      if (now) this.composer?.shown();
     });
     this.sight.observe(this.el);
   }
@@ -3313,7 +3312,7 @@ class Board {
     const composer = this.composer ??= this.makeComposer(id, slot.dataset.epic === "true");
     if (fresh) composer.el.hidden = !this.inSight;
     if (composer.el.parentElement !== slot) slot.append(composer.el);
-    if (fresh) queueMicrotask(() => this.composer === composer && composer.shown());
+    if (fresh) queueMicrotask(() => this.composer === composer && this.inSight && composer.shown());
     // Behind a canvas the box can't be seen, so it stops hearing until the canvas closes.
     if (drawer!.hidden !== this.composerHidden) {
       this.composerHidden = drawer!.hidden;

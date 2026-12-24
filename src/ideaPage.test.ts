@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cardBox, cardSend, typeInCard } from "./boardTestFixtures";
 import { closeIdeaSketch, dropIdeaPages, ideaPage, pauseIdeaPages } from "./board";
+import { hearsVoice, takeVoice } from "./voice/holder";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 vi.mock("./app", () => ({ state: { relayUp: true } }));
@@ -118,6 +119,44 @@ it("posts about the idea that is open, and redraws its page in place", async () 
   await vi.waitFor(() => expect(el.querySelector(".desc")?.textContent).toBe("New words"));
   expect(box(el)).toBe(kept);
   expect(el.querySelector(".task-panel-resize")).toBeNull();
+});
+
+it("leaves the voice with the box in use when the idea is read after its page has gone", async () => {
+  localStorage.setItem("yoke.voice.mode", "ptt");
+  const resized: { el: Element; tell: () => void }[] = [];
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly tell: () => void) {}
+    observe(el: Element) { resized.push({ el, tell: this.tell }); }
+    disconnect() {}
+  });
+  const answer = call.getMockImplementation()!;
+  let land = () => {};
+  const read = new Promise<void>((r) => { land = r; });
+  call.mockImplementation(async (cmd: string, args: { bead: string }) => {
+    if (cmd === "bead_show") await read;
+    return answer(cmd, args);
+  });
+  const el = page("p", "y-1");
+  let height = 0;
+  Object.defineProperty(el, "clientHeight", { get: () => height });
+  const sized = (to: number) => { height = to; resized.filter((r) => r.el === el).forEach((r) => r.tell()); };
+  sized(600);
+  pauseIdeaPages();
+  const card = document.createElement("div");
+  document.body.replaceChildren(card);
+  sized(0);
+  takeVoice(card);
+  land();
+  await vi.waitFor(() => expect(box(el)).not.toBeNull());
+  await new Promise((r) => setTimeout(r, 0));
+  expect(hearsVoice(card, true)).toBe(true);
+
+  // Back on the page, its box hears.
+  expect(page("p", "y-1")).toBe(el);
+  sized(600);
+  expect(hearsVoice(el.querySelector<HTMLElement>(".card-composer")!, true)).toBe(true);
+  vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 it("opens a sketch with no Share or Send to agents, and keeps one not added yet", async () => {
