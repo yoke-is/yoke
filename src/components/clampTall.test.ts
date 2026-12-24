@@ -72,6 +72,8 @@ it("shows the message a jump went to whole, until the next jump", async () => {
   let view = chatView(p);
   expect(more(view, "a#0")).toBeUndefined();
   expect(more(view, "b#0")).toBeDefined();
+  // One whose thread is open already, where the jump opens nothing.
+  more(view, "b#0")!.click();
   showInChat(p.id, "b#0");
   view = chatView(p);
   expect(more(view, "a#0")).toBeDefined();

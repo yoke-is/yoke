@@ -143,6 +143,13 @@ async function run(engine) {
     await told.waitFor();
     assert.equal(await told.getByRole('button', { name: 'Read more' }).count(), 0, `${name}: one that mentions the viewer shows whole`);
     assert.ok(await told.evaluate((el) => el.offsetHeight > 300), `${name}: all its lines`);
+    await page.evaluate(async ([id, text]) => {
+      const { call } = await import('/src/app.ts');
+      await call('chat_record', { id, event: { type: 'posted', id: 'post-names-me', at: Date.now(), file: 'n.md', text } });
+    }, [ID, `${lines(14, 'Status')}\n\n@Ana please look at this one.`]);
+    const post = page.locator('.thread [data-msg="post-names-me#0"]');
+    await post.waitFor();
+    assert.equal(await post.getByRole('button', { name: 'Read more' }).count(), 0, `${name}: nor is an agent's post that does`);
     console.log(`${name}: ok`);
   } finally {
     await browser.close();

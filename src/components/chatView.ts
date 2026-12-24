@@ -369,9 +369,10 @@ export function chatView(p: Project): HTMLElement {
       setThread(p.id, root, jump.key);
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
-    else if (t && openThread(p.id)?.root !== root) dropThread();
-    // One that opened its thread is whole there.
-    if (t && !openThread(p.id)) arrived = { project: p.id, key: jump.key };
+    else if (t) {
+      if (openThread(p.id)?.root !== root) dropThread();
+      arrived = { project: p.id, key: jump.key };
+    }
   }
   const reading = openThread(p.id);
   if (reading && chat.threads.has(p.id) && !groups.some(([first]) => first.id === reading.root)) dropThread();
@@ -1484,8 +1485,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     const words = paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey));
-    // A question still waiting for its answer shows whole, as does a reading still to be agreed.
-    const waiting = (r.isFinal && needsAnswer(r.text) && settledBy === undefined) || (!!reading && !reading.closed);
+    // A question still waiting for its answer shows whole, as does a reading still to be agreed,
+    // and one that @-mentions the viewer: on screen, it counts as seen.
+    const whole = (r.text.includes("@") && mentionsAny(r.text, ownHandles(p))) || (r.isFinal && needsAnswer(r.text) && settledBy === undefined) || (!!reading && !reading.closed);
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
@@ -1502,7 +1504,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
         })),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
-      h("div", { class: "reply-body" }, ...(waiting ? words : cut(replyKey, words))),
+      h("div", { class: "reply-body" }, ...(whole ? words : cut(replyKey, words))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
