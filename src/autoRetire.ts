@@ -5,7 +5,7 @@
 // The host app has the last look: an agent with a job still running, a task in progress or an open
 // pull request is kept, and looked at again every so often. So is one with a person's follow-up that
 // Yoke still has to send again, for up to a day, and a build agent while there is a task it
-// could take.
+// could take and its Mac isn't short on memory.
 // Only agents of projects that opted in are retired.
 // A kept (pinned) agent and the Concierge are never retired, nor, while its project has Keep
 // improving on, the agent named improver: it sits idle between lessons by design, and kitchen

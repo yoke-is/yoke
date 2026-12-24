@@ -289,7 +289,9 @@ fn tell_lead(b: &KitchenBridge, threads: &Threads, project: &Project, text: &str
 
 /// Retire `cook`, idle for `idle` ms, if it is finished, and tell its lead. `open_prs` reads the
 /// open pull requests of the project's repositories. Nothing is retired once `stopped`, however
-/// long the reads before it took, nor one kept (pinned) meanwhile.
+/// long the reads before it took, nor one kept (pinned) meanwhile. `short_of_memory` reads whether
+/// the agents' Mac is.
+#[allow(clippy::too_many_arguments)]
 pub fn look(
     b: &KitchenBridge,
     threads: &Threads,
@@ -298,6 +300,7 @@ pub fn look(
     idle: u64,
     stopped: &dyn Fn() -> bool,
     open_prs: &dyn Fn(&KitchenBridge, &Project) -> Result<Vec<OpenPr>>,
+    short_of_memory: &dyn Fn(&KitchenBridge, &Project) -> bool,
 ) -> Result<Look> {
     let history = threads.load(&project.id)?;
     // While the agents' reports can't be read, a running job wouldn't show.
@@ -328,7 +331,11 @@ pub fn look(
     if left.iter().any(|t| t.status == "in_progress") {
         return Ok(Look::Waiting);
     }
-    if (status.agents.iter()).any(|a| a.name == cook && has_work_to_take(b, project, a)) {
+    // A Mac short on memory is given no work, and its idle agents hold some of that memory: kept
+    // there, they could stop any work from ever starting.
+    if (status.agents.iter()).any(|a| a.name == cook && has_work_to_take(b, project, a))
+        && !short_of_memory(b, project)
+    {
         return Ok(Look::Waiting);
     }
     let open = match open_prs(b, project) {
@@ -371,7 +378,7 @@ mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::store::LOCAL;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::io::Write;
 
     const JOBS: &str = "Checks are running.\n\nSTATUS: DONE\n\nBackground work remains: [{\"command\":\"npm test\",\"id\":\"b1\",\"status\":\"running\",\"type\":\"shell\"}]. The turn has finished; these tasks are not awaited.";
@@ -391,6 +398,7 @@ mod tests {
         project: Project,
         /// What GitHub answers: its open pull requests, or that they can't be read.
         prs: RefCell<Option<Vec<OpenPr>>>,
+        short_of_memory: Cell<bool>,
     }
 
     impl Swarm {
@@ -416,6 +424,7 @@ mod tests {
                 threads,
                 project,
                 prs,
+                short_of_memory: Cell::new(false),
             };
             s.board(board);
             s
@@ -441,7 +450,8 @@ mod tests {
                 read.ok_or_else(|| BridgeError::Failed("gh".into()))
             };
             let (b, t, p) = (&self.rig.bridge, &self.threads, &self.project);
-            look(b, t, p, "ph-74", idle, stopped, &prs)
+            let short = |_: &KitchenBridge, _: &Project| self.short_of_memory.get();
+            look(b, t, p, "ph-74", idle, stopped, &prs, &short)
         }
 
         fn look(&self, idle: u64) -> Look {
@@ -602,6 +612,18 @@ mod tests {
     }
 
     #[test]
+    fn work_doesnt_keep_an_agent_on_a_mac_short_on_memory() {
+        let s = Swarm::new(EMPTY);
+        s.ready(NEXT);
+        s.short_of_memory.set(true);
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+        // Work of its own still does.
+        let s = Swarm::new(&format!("[{}]", task("my-run", "in_progress", "ph-74")));
+        s.short_of_memory.set(true);
+        s.kept();
+    }
+
+    #[test]
     fn work_no_agent_can_take_doesnt_keep_one() {
         for label in ["one-reading", "needs-you", "needs-access", "risk:very-high"] {
             let s = Swarm::new(EMPTY);
@@ -637,7 +659,16 @@ mod tests {
         );
         s.ready(NEXT);
         let (b, t, p) = (&s.rig.bridge, &s.threads, &s.project);
-        let look = look(b, t, p, "improver", WAITS[0], &|| false, &|_, _| Ok(vec![]));
+        let look = look(
+            b,
+            t,
+            p,
+            "improver",
+            WAITS[0],
+            &|| false,
+            &|_, _| Ok(vec![]),
+            &|_, _| false,
+        );
         assert_eq!(look.unwrap(), Look::Retired);
     }
 

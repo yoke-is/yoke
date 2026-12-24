@@ -199,6 +199,24 @@ fn room_for_one(text: &str, running: usize) -> Option<bool> {
     Some(running < budget(v[0], v[1])? && room(v) > HIRE_IDLE_CPU)
 }
 
+/// Whether `level`, what `kern.memorystatus_level` printed, is under the room rule's floor. One
+/// that can't be read isn't.
+fn under_memory_floor(level: &str) -> bool {
+    (level.trim().parse::<f64>()).is_ok_and(|free| free < crate::preamble::ROOM_MIN_MEMORY)
+}
+
+/// Measured now: whether `host` is too short on memory for its agents to be given work.
+pub(crate) fn short_of_memory(b: &KitchenBridge, host: &str) -> bool {
+    let read = "sysctl -n kern.memorystatus_level";
+    b.run(
+        host,
+        None,
+        &["/bin/sh".into(), "-c".into(), read.into()],
+        Duration::from_secs(10),
+    )
+    .is_ok_and(|out| out.success() && under_memory_floor(&out.stdout))
+}
+
 /// Measured now: whether `host` has room for one more agent, counting every agent in its
 /// running swarms as automatic staffing does. Err is for a person to read.
 pub(crate) fn room_for_another(b: &KitchenBridge, host: &str) -> std::result::Result<(), String> {
@@ -3536,6 +3554,14 @@ mod tests {
             "other-mac"
         );
     }
+    #[test]
+    fn a_mac_is_short_on_memory_under_the_room_rules_floor() {
+        assert!(under_memory_floor("24\n"));
+        assert!(!under_memory_floor("25\n"));
+        assert!(!under_memory_floor("sysctl: unknown oid"));
+        assert!(!under_memory_floor(""));
+    }
+
     #[test]
     fn retires_only_own_continuously_idle_agent_after_ten_minutes() {
         let mut s = State::default();
