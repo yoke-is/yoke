@@ -3647,6 +3647,63 @@ mod tests {
     }
 
     #[test]
+    fn no_role_counts_before_the_relay_says_hello_or_after_the_connection_drops() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        h.refresh(&sam()).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        // As Share does when it opens: reads the member list whatever the connection.
+        let role_once_read = || {
+            let mut h = room.lock().unwrap();
+            h.refresh(&sam()).unwrap();
+            crate::autonomy_policy::Roster::role_now(&*h, "P", "m1")
+        };
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // Connected, with no hello yet.
+                let (tcp, _) = l.accept().unwrap();
+                let before = role_once_read();
+                drop(tcp);
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 0});
+                ws.send(Message::text(hello.to_string())).unwrap();
+                let up = Instant::now();
+                while role_once_read().is_none() && up.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let during = role_once_read();
+                stop.store(true, Ordering::Relaxed);
+                drop(ws);
+                assert_eq!(before, None);
+                assert!(during.is_some());
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+        });
+        assert_eq!(role_once_read(), None);
+    }
+
+    #[test]
     fn a_waiting_guest_let_in_by_the_hosts_link_hears_their_message_went() {
         use crate::room::tests::FakeLinks;
         let d = tempfile::tempdir().unwrap();
