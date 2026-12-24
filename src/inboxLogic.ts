@@ -50,9 +50,9 @@ export interface InboxProject {
 export interface Cursor {
   k: string;
   n: number;
-  /** The latest time of all they saw, agents' routine records aside: clocks differ, so it need not
-   *  be the last event's. A cursor saved before this was kept has none. */
-  t?: number;
+  /** The keys of the events just before it, the newest last: where to start from when its own is
+   *  gone. A cursor saved before these were kept has none. */
+  before?: string[];
 }
 
 /** Project id → its cursor. */
@@ -98,24 +98,24 @@ export function lastKey(events: readonly ChatEvent[]): string {
   return events.length ? eventKey(events[events.length - 1]) : "";
 }
 
+/** How many events before its own a cursor remembers. */
+const BEFORE = 50;
+
 /** The cursor that marks all of `events` seen. */
 export function seenAll(events: readonly ChatEvent[]): Cursor {
-  const latest = talkIn(events as ChatEvent[]).talk.reduce((t, e) => Math.max(t, e.at), 0);
-  return { k: lastKey(events), n: Math.max(0, events.length - 1), ...(events.length ? { t: latest } : {}) };
+  const before = events.slice(-BEFORE - 1, -1).map(eventKey);
+  return { k: lastKey(events), n: Math.max(0, events.length - 1), ...(before.length ? { before } : {}) };
 }
 
-/** Where new events start: just after the cursor's event. When that event is gone from the thread,
- *  new ones start where it was: one may show again, but none is hidden. Events before it can be gone
- *  too (a joined project's channel closed to them), so its place counts no further than the first
- *  event later than all they saw. */
+/** Where new events start: just after the cursor's event. When that event is gone from the thread
+ *  (a joined project's channel closed to them, or an older copy), after the newest one before it
+ *  that is still there. With none of those, where it was: one may show again. */
 export function firstNew(events: readonly ChatEvent[], cursor: Cursor): number {
   if (cursor.k === "") return 0;
   for (let i = events.length - 1; i >= 0; i--) if (eventKey(events[i]) === cursor.k) return i + 1;
-  const place = Math.min(Math.max(0, cursor.n), events.length);
-  if (cursor.t === undefined) return place;
-  const { talk, at } = talkIn(events as ChatEvent[]);
-  const later = talk.findIndex((e) => e.at > cursor.t!);
-  return later < 0 ? place : Math.min(place, at[later]);
+  const before = new Set(cursor.before);
+  if (before.size) for (let i = events.length - 1; i >= 0; i--) if (before.has(eventKey(events[i]))) return i + 1;
+  return Math.min(Math.max(0, cursor.n), events.length);
 }
 
 /** Whether `next` marks more of `events` seen than `saved`: an older copy of the thread, drawn

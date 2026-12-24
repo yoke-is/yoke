@@ -207,7 +207,7 @@ it("an older copy of a thread never moves a cursor back, though an event in it h
 });
 
 it("startCursors starts a project with a loaded thread after its last event, and leaves the rest", () => {
-  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6, t: 50 }, r: { k: "", n: 0 } });
+  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6, before: ["sent|s0", "sent|s1", "reply|s1|f", "sent|s2", "sent|s3", "posted|p1"] }, r: { k: "", n: 0 } });
   expect(startCursors([{ id: "q" }], new Map(), { q: { k: "x", n: 1 } })).toBeNull();
 });
 
@@ -359,7 +359,8 @@ describe("inboxOf in a project the viewer joined", () => {
   });
 
   it("keeps what is new when a closed channel takes the last message they read, and others before it, out of the thread", () => {
-    const events = [sent("c1", 1, "One", lena), sent("c2", 2, "Two", lena), sent("g1", 3, "Seen", lena), sent("c3", 4, "Three", lena)];
+    // The first was stamped by a clock that runs ahead: only the order of the messages counts.
+    const events = [sent("c1", 90, "One", lena), sent("c2", 2, "Two", lena), sent("g1", 80, "Seen", lena), sent("c3", 4, "Three", lena)];
     const read = { r: seenAll(events) };
     const left = [events[2], sent("g2", 5, "@Ana still open", lena), sent("g3", 6, "Later", lena)];
     const found = inboxOf([{ ...project("r"), joined: { viewer: me, handles: ["ana"] } }], new Map([["r", left]]), HOST, [], read);

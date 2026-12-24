@@ -153,7 +153,7 @@ it("looking at a project's chat marks it read up to its newest message; another 
   expect(readCursors(HOST).p).toEqual({ k: "sent|s1", n: 1 });
   app.state.mode = { kind: "view" };
   noteInboxSeen();
-  expect(readCursors(HOST).p).toEqual({ k: "posted|q1", n: 2, t: 30 });
+  expect(readCursors(HOST).p).toEqual({ k: "posted|q1", n: 2, before: ["sent|s1", "reply|s1|f"] });
 });
 
 it("Mark all read never moves a cursor back over an older copy of a thread", async () => {
@@ -167,7 +167,7 @@ it("Mark all read never moves a cursor back over an older copy of a thread", asy
   const mark = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
   expect(mark.disabled).toBe(false);
   mark.click();
-  expect(readCursors(HOST)).toEqual({ p: { k: "posted|q1", n: 2 }, q: { k: "reply|s1|f", n: 1, t: 20 } });
+  expect(readCursors(HOST)).toEqual({ p: { k: "posted|q1", n: 2 }, q: { k: "reply|s1|f", n: 1, before: ["sent|s1"] } });
   app.state.projects = app.state.projects.slice(0, 1);
 });
 
@@ -928,7 +928,7 @@ it("a joined project's items clear once its chat is read, or with Mark all read,
   expect(listed()).toBe(2);
   [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
   expect(listed()).toBe(0);
-  expect(JSON.parse(localStorage.getItem("yoke.inbox.read")!)["guest:m-ana"].r).toEqual({ k: "sent|l1", n: 2, t: now - 7_000 });
+  expect(JSON.parse(localStorage.getItem("yoke.inbox.read")!)["guest:m-ana"].r).toEqual({ k: "sent|l1", n: 2, before: ["sent|a1", "reply|a1|f"] });
 
   // Read in the chat instead.
   readFrom({ "guest:m-ana": { r: { k: "sent|a1", n: 0 } } });
