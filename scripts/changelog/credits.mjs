@@ -75,7 +75,7 @@ async function ask(fields, token, fetcher) {
 
 const usersOf = (commits) => commits.flatMap((c) => c.authors.nodes.map((a) => a?.user)).filter(Boolean);
 // Whether a commit of the PR names a co-author that the commit on main doesn't.
-const coauthors = (c) => [...(c?.message ?? "").matchAll(/^co-authored-by:.*<([^>]*)>/gim)].map((m) => m[1].toLowerCase());
+const coauthors = (c) => [...(c?.message ?? "").matchAll(/^co-authored-by:[^<\n]*<([^<>\n]*)>/gim)].map((m) => m[1].toLowerCase());
 const dropped = (pull, main) => pull.commits.nodes.some((n) => coauthors(n?.commit).some((who) => !coauthors(main).includes(who)));
 // The PR a squash commit's subject names, as "(#12)" at its end. It can also be an issue's number, or no
 // number GitHub takes: past 9 digits it could fail the whole request.
@@ -99,15 +99,16 @@ export async function lookup(asked, token, fetcher = fetch, { shared, agents } =
   // A commit pushed without a PR can end in an issue's number, which is no PR's.
   const landed = entries.map(({ pr }, i) => Boolean(pr && first(`p${i}`)));
   const written = entries.map((_, i) => (landed[i] ? writtenIn(first(`p${i}`)) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
-  // Where that, or the commit on main, names anyone but the shared accounts and agents, the PR's commits are read
-  // closely: the commit on main names co-authors and people who only merged or were carried in, all alike. When
-  // one person wrote every commit and neither those nor the commit on main name anybody else, the first look
-  // stands, to stay inside GitHub's limit. It misses only commits carried from a PR that landed earlier.
+  // The PR's commits are read closely where that, or the commit on main, names anyone but the shared accounts and
+  // agents, since the commit on main names co-authors and people who only merged or were carried in, all alike; and
+  // where the commit on main dropped a co-author. When one person wrote every commit and no commit names anybody
+  // else, the first look stands, to stay inside GitHub's limit. It misses only commits carried from a PR that
+  // landed earlier.
   const close = entries.flatMap((_, i) => {
     if (!landed[i]) return [];
     const named = new Set(usersOf([first(`c${i}`), ...written[i]].filter(Boolean)).map((u) => u.databaseId).filter((id) => ![shared, agents].some((l) => l.has(id))));
-    const alone = named.size === 1 && !dropped(first(`p${i}`), first(`c${i}`)) && written[i].every((c) => named.has(c.authors.nodes[0]?.user?.databaseId));
-    return named.size && !alone ? [i] : [];
+    const alone = named.size === 1 && written[i].every((c) => named.has(c.authors.nodes[0]?.user?.databaseId));
+    return dropped(first(`p${i}`), first(`c${i}`)) || (named.size && !alone) ? [i] : [];
   });
   for (let at = 0; at < close.length; at += 5) {
     const part = close.slice(at, at + 5);

@@ -96,6 +96,9 @@ describe("lookup", () => {
     expect(await looks([commit(person), commit(person, [other])], null), "main's commit is gone").toEqual([2, ["gh-11", "gh-12"]]);
     expect(await looks([commit(person), commit(person, [other])], commit(person)), "main's commit dropped the co-author").toEqual([2, ["gh-11", "gh-12"]]);
     expect(await looks([commit(person), commit(person, [agent, other])], commit(person, [agent])), "and kept only the agent").toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(agent, [other])], commit(agent)), "dropped from an agent's PR").toEqual([2, ["gh-12"]]);
+    const loud = { ...commit(person, [agent]), message: "Change it\n\nCO-AUTHORED-BY: claude <CLAUDE@example.com>" };
+    expect(await looks([loud], commit(person, [agent])), "the same address in capitals").toEqual([1, ["gh-11"]]);
     expect(await looks([commit(person), commit(person)], null), "main's commit is gone, and nobody else is named").toEqual([1, ["gh-11"]]);
   });
   // Each PR in the next two tests also has a commit by the shared account, so it is read closely.
@@ -153,6 +156,9 @@ describe("lookup", () => {
     expect(body).toContain("number: 7");
     expect(body).toContain(sha("b"));
     expect(body).not.toMatch(/email|name\s*}/);
+    // Whom the Co-authored-by lines name, on main's commit and the PR's.
+    expect(body).toMatch(/on Commit { message /);
+    expect(body).toMatch(/commit { message /);
   });
   it("one number that is no PR's doesn't stop the others", async () => {
     const found = await lookup([byPr, direct], "t", answering({ c0: commit(shared), p0: null, c1: commit(person) }, { errors: [{ type: "NOT_FOUND", message: "no such PR" }] }));
