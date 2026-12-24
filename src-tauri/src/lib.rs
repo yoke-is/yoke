@@ -362,6 +362,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_ask_again",
     "chat_interrupt",
     "claude_pointer_offer",
+    "codex_accounts",
     "dismiss_project_action",
     "ensure_project_swarms",
     "front_desks",
@@ -8391,6 +8392,15 @@ async fn agent_hire(
     .await
 }
 
+/// Which saved Codex accounts Add agent can offer in a project.
+#[tauri::command]
+async fn codex_accounts(b: State<'_, Bridge>, id: String) -> R<agents::CodexAccounts> {
+    blocking(&b, move |b| {
+        Ok(agents::codex_accounts(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
 /// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
 /// the node, without kitchen, with the default instructions. The agent's id.
 #[tauri::command]
@@ -10435,6 +10445,7 @@ pub fn run() {
             agent_retire,
             agent_retire_finished,
             agent_hire,
+            codex_accounts,
             node_agent_start,
             node_macs,
             node_pair,
