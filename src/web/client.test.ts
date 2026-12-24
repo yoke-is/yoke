@@ -288,8 +288,33 @@ it('goes on when another tab used the invite first, and says when the relay is o
   const gone = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
   await expect.poll(() => sockets.length).toBe(4);
   sockets[3].onclose!({ code: 4005, reason: '' } as CloseEvent);
-  await expect.poll(async () => (await gone.invoke<{ problem: string | null }>('guest_view')).problem).toBe("This project can't be opened any more. Ask the host for a new link.");
-  gone.dispose(); store.db.close();
+  await expect.poll(async () => (await store.rooms('A')).length).toBe(0);
+  await gone.invoke('guest_view');
+  const whys: unknown[] = [];
+  await gone.listen('guest-forgotten', ({ payload }) => whys.push(payload));
+  expect(whys).toEqual([{ room, why: "This project can't be opened any more. Ask the host for a new link." }]);
+  gone.dispose();
+
+  // Someone the relay knows but won't let in now may be let in later, so the join is kept.
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'waiting' });
+  const out = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(5);
+  sockets[4].onclose!({ code: 4004, reason: 'not a member' } as CloseEvent);
+  await expect.poll(async () => (await out.invoke<{ problem: string | null }>('guest_view')).problem).toBe("Your Yoke account can't open this project now. Ask the host.");
+  expect(await store.rooms('A')).toHaveLength(1);
+  out.dispose();
+
+  // Another tab was refused first, and has already let the join go.
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'waiting' });
+  used = async () => { await store.removePending('A', (await store.rooms('A'))[0]); };
+  const second = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(6);
+  sockets[5].onclose!({ code: 4003, reason: 'not a member' } as CloseEvent);
+  await expect.poll(async () => (await store.rooms('A')).length).toBe(0);
+  const told: unknown[] = [];
+  await second.listen('guest-forgotten', ({ payload }) => told.push(payload));
+  await expect.poll(async () => { await second.invoke('guest_view'); return told; }).toEqual([{ room, why: "This invite was already used, or isn't valid. Ask the host for a new link." }]);
+  second.dispose(); store.db.close();
 }, 20_000);
 
 for (const recovery of ['hello', 'not-member']) it(`recovers a pending join after reloading the whole client (${recovery})`, async () => {

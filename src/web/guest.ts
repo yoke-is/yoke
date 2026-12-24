@@ -115,6 +115,12 @@ export class GuestRoom {
       return true;
     } catch (e) { if (badFrame) throw e; this.stoppedWriting(e); return false; }
   }
+  /** Ends a waiting join for good, unless it has moved on by now. */
+  private async refuse(pending: RoomRecord, why: string) {
+    // Whoever finds the join gone says why, so the reason comes first.
+    this.refused = why;
+    if (!await this.store.removePending(this.sub, pending).catch(() => false)) this.refused = null;
+  }
   async redeem() {
     const token = await this.env.token();
     // Redeeming means the relay holds no membership from the saved invite, so a newer one goes instead.
@@ -126,12 +132,7 @@ export class GuestRoom {
     if (!r.ok) {
       const code = await r.json().then(v => v?.error).catch(() => '');
       const message = code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : "Yoke couldn't join this project just now. Try again.";
-      const refused = r.status === 403 || r.status === 410;
-      if (refused) {
-        // Whoever finds the join gone says why, so the reason comes first.
-        this.refused = message;
-        if (!await this.store.removePending(this.sub, pending).catch(() => false)) this.refused = null;
-      }
+      if (r.status === 403 || r.status === 410) await this.refuse(pending, message);
       throw new Error(message);
     }
     const reply = await r.json();
@@ -190,6 +191,12 @@ export class GuestRoom {
         this.joinFailed = true; this.env.changed();
         if (!this.refused) this.retry();
       }
+      return;
+    }
+    if (this.record.secret && code === 4005) {
+      await this.refuse(this.record, "This project can't be opened any more. Ask the host for a new link.");
+      this.env.changed();
+      if (!this.refused) this.retry();
       return;
     }
     if (code === 4005 || code === 4004 || code === 4003 || (code === 4001 && reason === 'unauthorized')) {
@@ -596,7 +603,7 @@ export class GuestRoom {
   }
   private joinTrouble() {
     if (!this.record.secret || this.refused) return this.refused;
-    if (this.removed) return "This project can't be opened any more. Ask the host for a new link.";
+    if (this.left_org) return "Your Yoke account can't open this project now. Ask the host.";
     return this.joinFailed ? "Yoke couldn't join this project yet. Trying again…" : null;
   }
   view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem ?? this.joinTrouble(), outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
