@@ -77,22 +77,21 @@ function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Inde
   return out;
 }
 
-/** Which of one project's messages a filter keeps. */
-export type MessageFilter = (project: string, events: ChatEvent[], messages: readonly MessageHit[]) => (m: MessageHit) => boolean;
+/** Which messages a filter keeps, of every project searched. */
+export type MessageFilter = (all: readonly { project: string; events: ChatEvent[]; messages: readonly MessageHit[] }[]) => (m: MessageHit) => boolean;
 
 /** Messages in `threads` holding every word of `query`, newest first, at most `limit`. A `filter`
  *  narrows them, and lists what it keeps when there are no words. */
 export function messageMatches(projects: Pick<Project, "id" | "chief">[], threads: Map<string, ChatEvent[]>, query: string, limit = MESSAGE_LIMIT, filter?: MessageFilter): MessageHit[] {
   const words = normalized(query.trim()).split(/\s+/).filter(Boolean);
   if (!filter && words.join(" ").length < 2) return [];
-  const hits: Indexed[] = [];
-  for (const p of projects) {
+  const all = projects.flatMap((p) => {
     const events = threads.get(p.id);
-    if (!events) continue;
-    const messages = messagesOf(p, events);
-    const keep = filter?.(p.id, events, messages);
-    for (const m of messages) if (words.every((w) => m.norm.includes(w)) && (!keep || keep(m))) hits.push(m);
-  }
+    return events ? [{ project: p.id, events, messages: messagesOf(p, events) }] : [];
+  });
+  const keep = filter?.(all);
+  const hits: Indexed[] = [];
+  for (const { messages } of all) for (const m of messages) if (words.every((w) => m.norm.includes(w)) && (!keep || keep(m))) hits.push(m);
   return hits.sort((a, b) => b.at - a.at).slice(0, limit).map(({ norm: _, ...m }) => m);
 }
 export const MESSAGE_LIMIT = 50;

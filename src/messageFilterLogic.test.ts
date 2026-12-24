@@ -16,7 +16,7 @@ const find = (events: ChatEvent[], f: { on?: Toggle[]; with?: string[] }, words 
   const filters: Filters = { on: new Set(f.on ?? []), with: f.with ?? [] };
   const names = (a: Author) => (a.role === "host" ? ["Dan"] : a.id === "u2" ? ["Kim", "Kim-Lee"] : ["Kima", "Kima-Obi"]);
   const full: Viewpoint = { viewer: dan, handles: ["Dan", "all"], names, view, inbox: [], ...v };
-  return messageMatches([{ id: "p", chief: "AD" }], new Map([["p", events]]), words, 50, (_p, e, m) => keeps(filters, e, m, full)).map((m) => m.key).sort();
+  return messageMatches([{ id: "p", chief: "AD" }], new Map([["p", events]]), words, 50, (all) => keeps(filters, all.map((s) => ({ ...s, v: full })))).map((m) => m.key).sort();
 };
 const talk = () => [
   sent("ask", dan, "Is the build green?"), reply("ask", "Green: https://ci.example.com/9"),
@@ -53,6 +53,10 @@ it("keeps the threads a person or agent wrote in, whole names before beginnings 
   const both = [...talk(), sent("k", kima, "Lunch"), sent("l", dan, "Yes", { context: quote("k") })];
   expect(find(both, { with: ["kim"] })).toEqual(["kims", "under"]);
   expect(find(both, { with: ["kima", "me"] })).toEqual(["k", "l"]);
+});
+it("takes with:@me as the viewer, not someone named Me", () => {
+  const events = [sent("a", { id: "u4", name: "Me", role: "guest" }, "Lunch?"), sent("b", kim, "Sure", { context: quote("a") })];
+  expect(find(events, { with: ["me"] })).toEqual([]);
 });
 it("combines filters with each other and with the words", () => {
   expect(find(talk(), { on: ["link", "thread"] })).toEqual(["ask#0"]);

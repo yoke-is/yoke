@@ -265,14 +265,15 @@ function messageResults(query: string, filters?: Filters): PaletteEntry[] {
 function messageFilter(filters: Filters): MessageFilter {
   const inbox = filters.on.has("inbox") && state.role !== "guest" ? currentInbox() : null;
   const listed = inbox ? [...inbox.answer, ...inbox.mentions, ...inbox.replies] : [];
-  return (project, events, messages) => {
+  return (all) => keeps(filters, all.map((searched) => {
+    const { project } = searched;
     const p = state.projects.find((x) => x.id === project)!;
     const viewer = viewerIn(project);
     const people = filters.with.length ? knownMentions(p).filter(isPersonMention) : [];
     const own = filters.with.length ? selfHandles(p) : [];
     const names = (a: Author) => isMine({ author: a } as Turn, viewer) ? own : people.filter((m) => !m.person.self && !!a.id && m.person.id === a.id).map((m) => m.handle);
-    return keeps(filters, events, messages, { viewer, handles: filters.on.has("me") ? ownHandles(p) : [], names, view: channelsOf(project), inbox: listed.filter((i) => i.project === project) });
-  };
+    return { ...searched, v: { viewer, handles: filters.on.has("me") ? ownHandles(p) : [], names, view: channelsOf(project), inbox: listed.filter((i) => i.project === project) } };
+  }));
 }
 function highlight(current: Palette) {
   const rows = current.list.querySelectorAll<HTMLElement>(".command-option");

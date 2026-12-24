@@ -110,8 +110,34 @@ function listedKeys(items: Viewpoint["inbox"], events: ChatEvent[], byId: Readon
   return keys;
 }
 
-/** Which of one project's `messages` pass every filter in `f`. */
-export function keeps(f: Filters, events: ChatEvent[], messages: readonly MessageHit[], v: Viewpoint): (m: MessageHit) => boolean {
+/** One project's messages, as the person searching sees them. */
+export interface Searched { project: string; events: ChatEvent[]; messages: readonly MessageHit[]; v: Viewpoint }
+
+/** Which messages of `all`, the projects searched together, pass every filter in `f`. */
+export function keeps(f: Filters, all: readonly Searched[]): (m: MessageHit) => boolean {
+  const read = all.map((s) => ({ project: s.project, ...testsIn(f, s) }));
+  // A whole name means that person alone; a name still being typed, everyone it could become. One
+  // project's whole name settles it for all of them, since their results are one list.
+  const whole = new Set(f.with.filter((who) => read.some((r) => r.said.some((s) => s.names.includes(who)))));
+  const byProject = new Map(read.map(({ project, tests, said, rootOf, mine }) => {
+    for (const who of f.with) {
+      // "me" is the viewer, whoever else has that name.
+      const wrote = (s: Said) => (who === "me" ? mine(s.m) : s.names.some((n) => (whole.has(who) ? n === who : n.startsWith(who))));
+      const roots = new Set(said.filter(wrote).map((s) => rootOf(s.m)));
+      roots.delete(null);
+      tests.push((m) => roots.has(rootOf(m)));
+    }
+    return [project, tests] as const;
+  }));
+  return (m) => !!byProject.get(m.project)?.every((test) => test(m));
+}
+
+/** A message and the names whoever wrote it answers to. */
+interface Said { m: MessageHit; names: string[] }
+
+/** The tests one project's messages take, all but `with:`'s, and who wrote each message when a
+ *  `with:` needs it. */
+function testsIn(f: Filters, { events, messages, v }: Searched) {
   const byId = placesIn(events, v.view);
   const rootOf = (m: MessageHit) => byId.get(turnOf(m.key))?.root ?? null;
   // Sent under the host's name, but not in their words.
@@ -134,22 +160,13 @@ export function keeps(f: Filters, events: ChatEvent[], messages: readonly Messag
     roots.delete(null);
     tests.push((m) => roots.has(rootOf(m)) || (named.has(m.key) && !mine(m)));
   }
-  if (f.with.length) {
-    const namesOf = (m: MessageHit): string[] => {
-      const { author, bot, cook, replies } = byId.get(turnOf(m.key))!.turn;
-      // An agent answers to its @-handle as well as to the name shown.
-      if (isReply(m.key)) return [m.who, ...(replies[Number(m.key.split("#")[1])]?.from ? [] : [cook ?? ""]), bot ?? ""].map(nameKey).filter(Boolean);
-      if (yokes.has(m.key)) return [];
-      return [authorName(author), ...v.names(author), ...(mine(m) ? ["me"] : [])].map(nameKey);
-    };
-    const said = messages.map((m) => ({ root: rootOf(m), names: namesOf(m) }));
-    for (const who of f.with) {
-      // A whole name means that person alone; a name still being typed, everyone it could become.
-      const whole = who === "me" || said.some((s) => s.names.includes(who));
-      const roots = new Set(said.filter((s) => s.names.some((n) => (whole ? n === who : n.startsWith(who)))).map((s) => s.root));
-      roots.delete(null);
-      tests.push((m) => roots.has(rootOf(m)));
-    }
-  }
-  return (m) => tests.every((test) => test(m));
+  const namesOf = (m: MessageHit): string[] => {
+    const { author, bot, cook, replies } = byId.get(turnOf(m.key))!.turn;
+    // An agent answers to its @-handle as well as to the name shown.
+    if (isReply(m.key)) return [m.who, ...(replies[Number(m.key.split("#")[1])]?.from ? [] : [cook ?? ""]), bot ?? ""].map(nameKey).filter(Boolean);
+    if (yokes.has(m.key)) return [];
+    return [authorName(author), ...v.names(author)].map(nameKey);
+  };
+  const said: Said[] = f.with.length ? messages.map((m) => ({ m, names: namesOf(m) })) : [];
+  return { tests, said, rootOf, mine };
 }

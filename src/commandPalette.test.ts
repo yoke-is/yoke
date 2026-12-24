@@ -423,6 +423,17 @@ it("turns off Threads only however it was turned on, and lists every message a f
   search("with:@dan"); pill("Has a link").click();
   expect(shownKeys()).toEqual(["Launch looks good", "Launch plan https://plow.co/plan"]);
 });
+it("takes a whole name in one project as that person alone in every project", () => {
+  const thread = (project: string, name: string) => [
+    { type: "sent", id: `${project}-a`, at: 1, text: `${name} asks`, to: project, label: "AD", author: { id: name, name, role: "guest" } },
+    { type: "reply", id: `${project}-a`, at: 2, file: "r.md", seq: null, is_final: true, text: `${name} answered` },
+  ];
+  chat.threads = new Map([["local", thread("local", "Kim")], ["remote", thread("remote", "Kimberly")]]);
+  openCommandPalette(); search("with:@ki");
+  expect(shownKeys().sort()).toEqual(["Kim answered", "Kim asks", "Kimberly answered", "Kimberly asks"]);
+  search("with:@kim");
+  expect(shownKeys().sort()).toEqual(["Kim answered", "Kim asks"]);
+});
 it("reaches every toggle and Clear with Tab, and the arrows go back to the results", () => {
   chat.threads = talkOf();
   openCommandPalette(); pill("From me").click(); input().focus();
