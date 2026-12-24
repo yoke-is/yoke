@@ -15,7 +15,7 @@ export interface RoomRecord {
   /** The channels the host's app says this person can read, the keys of their private ones (oldest
    * first), private messages no key has opened yet, and when this browser last said it reads them. */
   shared?: import('./channels').SharedChannels; channel_keys?: Record<string, string[]>; sealed?: string[]; reads_said?: number;
-  /** The host's latest heartbeat said their app takes withdrawals. */
+  /** Whether the host's latest heartbeat said their app takes withdrawals; none until one is heard. */
   host_withdraws?: boolean;
 }
 export type Invite = Pick<RoomRecord, 'secret' | 'key' | 'key_token' | 'key_ask'>;

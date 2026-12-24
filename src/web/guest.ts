@@ -270,7 +270,7 @@ export class GuestRoom {
           const beat = decode(opened.plain) as { libraryUnicast?: unknown; withdrawals?: unknown } | null;
           this.library.heartbeat(beat?.libraryUnicast === true);
           const withdraws = beat?.withdrawals === true;
-          if (withdraws !== !!this.record.host_withdraws) await this.save(record => { record.host_withdraws = withdraws; });
+          if (withdraws !== this.record.host_withdraws) await this.save(record => { record.host_withdraws = withdraws; });
         }
       }
       this.hearHost(); this.env.changed(); return;
@@ -574,7 +574,8 @@ export class GuestRoom {
       if (!p || !['waiting', 'held'].includes(p.ack?.status ?? 'waiting')) refusal = 'That message has already gone to the host. Cancel it in Yoke for Mac.';
       else if (!['owner', 'lead', 'collaborator'].includes(record.access ?? '')) refusal = 'Only an Owner or Collaborator can cancel a message.';
       else if (record.key_ask || !record.admitted) refusal = 'Wait for the host to let you in first.';
-      else if (!record.host_withdraws) refusal = HOST_CANT_WITHDRAW;
+      // Not heard yet, it may well take one: the cancel waits for its answer either way.
+      else if (record.host_withdraws === false) refusal = HOST_CANT_WITHDRAW;
       else if (!p.withdraw) { p.withdraw = crypto.randomUUID().replace(/-/g, ''); delete p.not_withdrawn; }
     })) throw new RoomChangedError();
     if (refusal) throw new Error(refusal);

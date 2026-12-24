@@ -108,7 +108,7 @@ it.each([{ status: 'sent' }, { status: 'failed', error: "app isn't an agent in t
 });
 describe('cancelling a message that waits', () => {
   const said = (id: string, ack: object) => seal(key, 'host', 'ack', room, id, new TextEncoder().encode(JSON.stringify({ id, ack })));
-  async function waiting(beat: object = { withdrawals: true }) {
+  async function waiting(beat: object | null = { withdrawals: true }) {
     const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
     const wire: { id: string; body: unknown }[] = [];
     const open_ = async (record: any) => {
@@ -121,7 +121,7 @@ describe('cancelling a message that waits', () => {
     const record = { room, relay, key: encode(key), name: 'A', member: 'm' };
     await store.write('A', record);
     const g = await open_(record);
-    await g.onFrame({ type: 'presence', from: 'h', body: seal(key, 'host', 'presence', room, 'host', new TextEncoder().encode(JSON.stringify(beat))) });
+    if (beat) await g.onFrame({ type: 'presence', from: 'h', body: seal(key, 'host', 'presence', room, 'host', new TextEncoder().encode(JSON.stringify(beat))) });
     const id = await g.send('take it down');
     return { store, wire, g, id, reload: async () => { g.stop(); wire.length = 0; return open_((await store.rooms('A'))[0]); } };
   }
@@ -151,6 +151,17 @@ describe('cancelling a message that waits', () => {
     expect(t.g.view().outbox[0].withdraw).toBeUndefined();
     await t.g.dismiss(t.id);
     expect(t.g.view().outbox).toEqual([]);
+    t.g.stop();
+  });
+
+  it('queues a cancel before the host was ever heard, and says so if they turn out too old', async () => {
+    const t = await waiting(null);
+    await t.g.cancel(t.id);
+    const w = t.g.view().outbox[0].withdraw!;
+    expect(t.wire).toEqual([{ id: t.id, body: { text: 'take it down' } }, { id: w, body: { withdraw: t.id } }]);
+    await t.g.onFrame({ type: 'ack', from: 'h', seq: 1, body: said(t.id, { status: 'sent', message: 'T1' }) });
+    await t.g.onFrame({ type: 'ack', from: 'h', seq: 2, body: said(w, { status: 'refused', error: 'not a message: unknown field `withdraw`' }) });
+    expect(t.g.view().outbox[0]).toMatchObject({ not_withdrawn: "The project owner's Yoke is too old to cancel a message sent from a browser. Ask them to update it.", ack: { status: 'sent' } });
     t.g.stop();
   });
 

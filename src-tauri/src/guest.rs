@@ -405,9 +405,10 @@ pub struct Joined {
     /// When this app last told the host's that it can read private channels.
     #[serde(default)]
     reads_said: u64,
-    /// The host's latest heartbeat said their app takes withdrawals (`crate::room::Withdrawal`).
+    /// Whether the host's latest heartbeat said their app takes withdrawals
+    /// (`crate::room::Withdrawal`); none until one is heard.
     #[serde(default)]
-    host_withdraws: bool,
+    host_withdraws: Option<bool>,
     /// A guest token: only a room joined before Clerk sign-in has one, and it can't reconnect.
     #[serde(default, rename = "token", skip_serializing)]
     legacy_token: Option<serde_json::Value>,
@@ -851,7 +852,7 @@ impl GuestRoom {
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
-            host_withdraws: false,
+            host_withdraws: None,
             offers: Vec::new(),
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
@@ -1562,7 +1563,8 @@ impl GuestRoom {
             return Err("Only an Owner or Collaborator can cancel a message.".into());
         }
         self.let_in()?;
-        if !self.j.host_withdraws {
+        // Not heard yet, it may well take one: the cancel waits for its answer either way.
+        if self.j.host_withdraws == Some(false) {
             return Err(HOST_CANT_WITHDRAW.into());
         }
         if self.j.outbox[at].withdraw.is_some() {
@@ -2094,7 +2096,7 @@ impl GuestRoom {
                         self.on_cursor(v);
                     } else if id == HOST {
                         self.library_unicast = Some(v["libraryUnicast"].as_bool() == Some(true));
-                        let withdraws = v["withdrawals"].as_bool() == Some(true);
+                        let withdraws = Some(v["withdrawals"].as_bool() == Some(true));
                         if self.j.host_withdraws != withdraws {
                             self.j.host_withdraws = withdraws;
                             self.persist();
@@ -10129,6 +10131,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_message_is_cancelled_before_the_host_was_ever_heard() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        // Let in, but the host went away before any heartbeat came.
+        let (mut h, mut g) = pair(d.path());
+        h.refresh(&sam_in()).unwrap();
+        h.admit("m1", &sous, &sam_in()).1.unwrap();
+        g.hello(true, None, Some(crate::room::RoomRole::Collaborator));
+        g.queue("take the site down", None).unwrap();
+        let id = g.j.outbox[0].id.clone();
+        let mut seq = 0;
+        let mut kept = relayed(sends(&g), "m1", &mut seq);
+        assert_eq!(g.queue_withdrawal(&id), Ok(true));
+        assert!(g.j.outbox[0].withdraw.is_some(), "pending, not gone");
+        kept.extend(relayed(sends(&g), "m1", &mut seq));
+        for f in relayed(host_back(&mut h, &kept, &sous), HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(sous.sent.borrow().is_empty() && g.j.outbox.is_empty());
+    }
+
+    #[test]
     fn a_host_too_old_for_withdrawals_is_said_so_before_and_after() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -10158,7 +10182,7 @@ pub(crate) mod tests {
         // The host went back to an older version, which reads the withdrawal as no message.
         let mut seq = 0;
         let mut refused = |g: &mut GuestRoom| {
-            g.j.host_withdraws = true;
+            g.j.host_withdraws = None;
             g.queue_withdrawal(&id).unwrap();
             let w = g.j.outbox[0].withdraw.clone().unwrap();
             let error = "not a message: unknown field `withdraw`".to_string();

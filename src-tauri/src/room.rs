@@ -1222,7 +1222,7 @@ struct GuestSend {
 /// A sender's word, as a `send` body, that their message `withdraw` (its id in their outbox) isn't
 /// to go. Unlike an ask it waits on the relay for a host who is away, and `HostRoom::on_replay`
 /// honours it before the message it follows. An older host refuses it as `NOT_A_MESSAGE`, so a
-/// guest sends one only to a host whose heartbeat says it knows them.
+/// guest sends none to a host whose heartbeat doesn't say it knows them.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Withdrawal {

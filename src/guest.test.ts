@@ -1096,9 +1096,9 @@ describe("cancelling a message that waits while the host is away", () => {
   });
 
   it("says what a cancel waits for, and why one failed", () => {
-    expect(row({ withdraw: "w1" })).toEqual({ note: "Cancelled: the host's Yoke drops it when they're back", buttons: [] });
+    expect(row({ withdraw: "w1" })).toEqual({ note: "Cancellation queued until the host is back", buttons: [] });
     expect(row({ withdraw: "w1", ack: { status: "sent", message: "T1" } }, { host_online: true })).toEqual({ note: "Cancelling…", buttons: [] });
-    expect(row({ withdraw: "w1" }, { connected: false })).toEqual({ note: "Cancelling: the host hears of it once the project is reachable", buttons: [] });
+    expect(row({ withdraw: "w1" }, { connected: false })).toEqual({ note: "Cancellation queued: the host hears of it once the project is reachable", buttons: [] });
     expect(row({ not_withdrawn: "an agent answered it", ack: { status: "sent", message: "T1" } })).toEqual({ note: "Couldn't cancel: an agent answered it · Dismiss", buttons: ["Dismiss"] });
     expect(row({ not_withdrawn: "try again", ack: { status: "held" } }).buttons).toEqual(["Cancel this message"]);
   });

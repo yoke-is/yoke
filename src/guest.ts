@@ -918,8 +918,8 @@ const canWithdraw = (m: Pending, v: GuestView) => !m.withdraw && (m.ack?.status 
 
 function ackLine(p: Pending, v: GuestView): string {
   if (p.withdraw) {
-    if (!v.connected) return "Cancelling: the host hears of it once the project is reachable";
-    return v.host_online ? "Cancelling…" : "Cancelled: the host's Yoke drops it when they're back";
+    if (!v.connected) return "Cancellation queued: the host hears of it once the project is reachable";
+    return v.host_online ? "Cancelling…" : "Cancellation queued until the host is back";
   }
   if (p.not_withdrawn) return `Couldn't cancel: ${p.not_withdrawn}`;
   switch (p.ack?.status) {
