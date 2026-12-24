@@ -38,3 +38,48 @@ it("re-keying an element without a fallback drops the old one", () => {
   focusKeyed(b, "a");
   expect(b.dataset.focusFallback).toBeUndefined();
 });
+
+/** Focus `a`, then redraw it disabled, as a button's own press does. */
+const press = () => {
+  document.body.replaceChildren(btn("a"), btn("b"));
+  document.querySelector<HTMLElement>("button")!.focus();
+  expect(redraw(btn("a", undefined, true), btn("b"))).toBe("body");
+};
+
+it("gives focus back to a control its own press disabled, in the first redraw that finds it enabled", () => {
+  press();
+  expect(redraw(btn("a", undefined, true), btn("b"))).toBe("body");
+  expect(redraw(btn("a"), btn("b"))).toBe("a");
+  // Once only: focus the person then leaves is not pulled back.
+  (document.activeElement as HTMLElement).blur();
+  expect(redraw(btn("a"), btn("b"))).toBe("body");
+});
+
+it("stops waiting for a disabled control once a redraw comes without it", () => {
+  press();
+  expect(redraw(btn("b"))).toBe("body");
+  expect(redraw(btn("a"), btn("b"))).toBe("body");
+});
+
+it("stops waiting for a disabled control once something else took focus, even if that lost it again", () => {
+  press();
+  document.querySelectorAll<HTMLElement>("button")[1].focus();
+  expect(redraw(btn("a"), btn("b"))).toBe("b");
+  press();
+  const other = document.querySelectorAll<HTMLElement>("button")[1];
+  other.focus();
+  other.blur();
+  expect(redraw(btn("a"), btn("b"))).toBe("body");
+});
+
+it("stops waiting for a disabled control when the window goes to show something else with the same key", () => {
+  const move = (...next: HTMLElement[]) => {
+    keepingFocus(() => document.body.replaceChildren(...next), true);
+    return document.activeElement === document.body ? "body" : document.activeElement?.textContent;
+  };
+  press();
+  expect(move(btn("a"))).toBe("body");
+  document.querySelector<HTMLElement>("button")!.focus();
+  expect(move(btn("a", undefined, true))).toBe("body");
+  expect(redraw(btn("a"))).toBe("body");
+});

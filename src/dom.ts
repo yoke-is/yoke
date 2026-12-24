@@ -38,18 +38,45 @@ export function mount(parent: Element, nodes: Child[]) {
  * and nothing else took focus meanwhile. An element `f` replaced with a new one hands
  * focus to the one that carries the same `data-focus-key` (unique on the page: the first
  * match takes it), or, when that one is gone or can't take focus (disabled), to the one
- * keyed by its `data-focus-fallback`.
+ * keyed by its `data-focus-fallback`. When neither takes it because the keyed one is disabled,
+ * as a button is while its own press runs, that one gets focus in the first redraw that finds
+ * it enabled, unless something else took focus meanwhile, a redraw came without it, or the window
+ * went to show something else: `moved` says this redraw does that.
  */
-export function keepingFocus(f: () => void) {
+export function keepingFocus(f: () => void, moved = false) {
   const el = document.activeElement;
   const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
   // Checkboxes and the like have no caret, and setting one throws.
   const caret = field && field.selectionStart !== null ? [field.selectionStart, field.selectionEnd] : null;
+  if (moved) awaited = null;
   f();
   // Focus that `f` moved on purpose stays where it went; only focus that was lost comes back.
   const now = document.activeElement;
-  if (!(el instanceof HTMLElement) || el === document.body || (now && now !== document.body)) return;
-  if (focusAgain(el) === el && field && caret) field.setSelectionRange(caret[0], caret[1]);
+  if (now && now !== document.body) return;
+  if (!(el instanceof HTMLElement) || el === document.body) return focusAwaited();
+  const back = focusAgain(el);
+  if (back === el && field && caret) field.setSelectionRange(caret[0], caret[1]);
+  if (!back && !moved) awaitEnabled(el.dataset.focusKey);
+}
+
+/** The key of the disabled control that gets focus once a redraw finds it enabled. */
+let awaited: string | null = null;
+const focusTaken = () => {
+  awaited = null;
+};
+
+function awaitEnabled(key: string | undefined) {
+  if (!key || !keyed(key)?.matches(":disabled")) return;
+  awaited = key;
+  document.addEventListener("focusin", focusTaken, { once: true });
+}
+
+function focusAwaited() {
+  if (!awaited) return;
+  const to = keyed(awaited);
+  if (to?.matches(":disabled")) return;
+  awaited = null;
+  to?.focus({ preventScroll: true });
 }
 
 /** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).

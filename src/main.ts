@@ -204,7 +204,7 @@ function renderWindow(came?: ReadonlySet<string>) {
   // each time), which blurs it, so focus is read before anything is built.
   // What is on screen is seen before the sidebar counts it, so the row being read shows no count.
   noteInboxSeen();
-  keepingFocus(() => draw(top, came));
+  keepingFocus(() => draw(top, came), drawn?.showing !== showing());
   noteSeen(chat.threads.keys());
   composerShown();
 }
