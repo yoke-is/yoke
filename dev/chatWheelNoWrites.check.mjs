@@ -87,6 +87,7 @@ async function run(engine) {
     await page.evaluate(() => {
       const t = document.querySelector('.thread');
       const mid = t.getBoundingClientRect().top + t.clientHeight / 2;
+      // Or the next one down, when the middle falls in the gap between two.
       const m = [...t.querySelectorAll('[data-msg]')].find((e) => e.getBoundingClientRect().bottom > mid);
       const key = m.dataset.msg;
       const seen = (window.__seen = []);

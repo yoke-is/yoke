@@ -59,6 +59,24 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.deepEqual(await pressed(), ['Bulleted list']);
       await shot('typed');
 
+      // Selected, a list's - stays out of sight: without its dot, its place is one flat colour.
+      const bare = await page.addStyleTag({ content: '.vc-is-bullet::before { content: none !important; }' });
+      await page.keyboard.press(`${mod}+a`);
+      const png = (await box.locator('.vc-is-bullet').first().screenshot()).toString('base64');
+      const colours = await page.evaluate(async (data) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${data}`;
+        await img.decode();
+        const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d');
+        c.drawImage(img, 0, 0);
+        // Its edges can take in the highlight on the words beside it.
+        const { data: px } = c.getImageData(1, 4, img.width - 3, img.height - 8);
+        return new Set(Array.from({ length: px.length / 4 }, (_, n) => px.slice(n * 4, n * 4 + 3).join())).size;
+      }, png);
+      assert.equal(colours, 1, "a selected list's - is out of sight");
+      await bare.evaluate((e) => e.remove());
+      await page.keyboard.press('ArrowRight');
+
       // The layer that shows words being said keeps to the draft's own wrapping and height.
       const layers = await page.locator('.composer-wrap .vc-field').first().evaluate((f) => {
         const end = (root) => {
