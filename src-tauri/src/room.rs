@@ -299,9 +299,10 @@ pub struct Held {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
     /// That channel was private when the host's app took this in: so it stays its people's,
-    /// though the channel is opened before this goes.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub in_private: bool,
+    /// though the channel is opened before this goes. None when a Yoke that didn't keep it held
+    /// this, and the channel's people changed: no one can tell, so it is the host's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_private: Option<bool>,
     /// Which time it was private (`channels::Spell`); none when that isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell: Option<usize>,
@@ -1797,11 +1798,16 @@ impl HostRoom {
         let key = room
             .sealing_key()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
-        // Held by a Yoke that didn't keep which time its channel was private: known while there was
-        // only one.
-        for h in room.held.iter_mut().filter(|h| h.in_private) {
-            let only = |c: &String| crate::channels::only_spell(app_dir, &room.project, c);
-            h.spell = h.spell.or_else(|| h.channel.as_ref().and_then(only));
+        // Held by a Yoke that didn't keep whether its channel was private, or which time: known
+        // while its people never changed, or while there was only one.
+        for h in &mut room.held {
+            let Some(c) = &h.channel else { continue };
+            let always = || crate::channels::always_private(app_dir, &room.project, c);
+            h.in_private = h.in_private.or_else(always);
+            if h.in_private == Some(true) {
+                let only = || crate::channels::only_spell(app_dir, &room.project, c);
+                h.spell = h.spell.or_else(only);
+            }
         }
         Ok(HostRoom {
             path: path(app_dir, &room.project),
@@ -2358,7 +2364,7 @@ impl HostRoom {
                 canvas: None,
                 cook: None,
                 channel: None,
-                in_private: false,
+                in_private: Some(false),
                 spell: None,
                 logged: false,
                 hire: None,
@@ -2583,7 +2589,7 @@ impl HostRoom {
             canvas: msg.canvas,
             cook: msg.cook,
             channel: msg.channel,
-            in_private: false,
+            in_private: Some(false),
             spell: None,
             logged: false,
             hire: None,
@@ -2592,7 +2598,7 @@ impl HostRoom {
             capped: None,
             approved: None,
         };
-        held.in_private = self.in_private(&held);
+        held.in_private = Some(self.in_private(&held));
         held.spell = self.spell(&held);
         let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
         if self.member(member).is_none() || unchecked {
@@ -2905,7 +2911,7 @@ impl HostRoom {
                         canvas: None,
                         cook: Some(cook.clone()),
                         channel: channel.clone(),
-                        in_private: false,
+                        in_private: Some(false),
                         spell: None,
                         logged: false,
                         hire: None,
@@ -3193,7 +3199,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
-            in_private: false,
+            in_private: Some(false),
             spell: None,
             channel: None,
             logged: true,
@@ -3287,7 +3293,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
-            in_private: false,
+            in_private: Some(false),
             spell: None,
             channel: None,
             logged: true,
@@ -10645,12 +10651,20 @@ pub(crate) mod tests {
             })
         };
         // Each channel holds one message, under the channel's own id.
-        let ids = ["opened", "always-open", "always-sams", "unlogged"];
+        let ids = [
+            "opened",
+            "always-open",
+            "always-sams",
+            "unlogged",
+            "now-sams",
+        ];
         let cache = serde_json::json!({"turn_ids": [], "moments": ids.map(find)});
         let file = dir.path().join("memory").join(format!("{project}.json"));
         std::fs::write(file, cache.to_string()).unwrap();
         let channel = |id: &str| match id {
-            "always-sams" => serde_json::json!({"id": id, "name": id, "at": 1, "people": ["m1"]}),
+            "always-sams" | "now-sams" => {
+                serde_json::json!({"id": id, "name": id, "at": 1, "people": ["m1"]})
+            }
             _ => serde_json::json!({"id": id, "name": id, "at": 1}),
         };
         let placed: BTreeMap<_, _> = ids.iter().map(|id| (id, id)).collect();
@@ -10660,6 +10674,9 @@ pub(crate) mod tests {
             r#"{"at":1,"action":"channel_add","channel":"always-open","people":null}"#,
             r#"{"at":1,"action":"channel_add","channel":"always-sams","people":["m1"]}"#,
             r#"{"at":2,"action":"channel_people","channel":"opened","people":null,"before":["m1"]}"#,
+            r#"{"at":1,"action":"channel_add","channel":"now-sams","people":["m2"]}"#,
+            r#"{"at":2,"action":"channel_people","channel":"now-sams","people":null,"before":["m2"]}"#,
+            r#"{"at":3,"action":"channel_people","channel":"now-sams","people":["m1"],"before":null}"#,
         ];
         let channels = dir.path().join("channels");
         std::fs::create_dir_all(&channels).unwrap();

@@ -12054,6 +12054,18 @@ pub(crate) mod tests {
         kinds
     }
 
+    fn progress(id: &str) -> Event {
+        Event::Reply {
+            id: id.into(),
+            at: 3,
+            file: "1.md".into(),
+            seq: Some(1),
+            is_final: false,
+            text: "a progress note".into(),
+            from: None,
+        }
+    }
+
     fn replied(id: &str, text: &str) -> Event {
         Event::Reply {
             id: id.into(),
@@ -12146,15 +12158,6 @@ pub(crate) mod tests {
     #[test]
     fn what_comes_for_a_private_message_after_its_channel_is_opened_stays_its_peoples() {
         const SEALED: &str = crate::room::CHANNEL;
-        let progress = |id: &str| Event::Reply {
-            id: id.into(),
-            at: 3,
-            file: "1.md".into(),
-            seq: Some(1),
-            is_final: false,
-            text: "a progress note".into(),
-            from: None,
-        };
         let cancel = |id: &str| Event::Cancelled {
             id: id.into(),
             at: 3,
@@ -12441,9 +12444,13 @@ pub(crate) mod tests {
             let mut h = left_by_0_1_34(&host_dir, h, &plans);
 
             // Nothing left says which of the two was private.
-            let new = [replied("s1", "late"), replied("s2", "late too")];
+            let new = [
+                progress("s1"),
+                replied("s1", "late"),
+                replied("s2", "late too"),
+            ];
             let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
-            assert_eq!(kinds, [SEALED, SEALED]);
+            assert_eq!(kinds, [SEALED, SEALED, SEALED]);
             assert_eq!(lines(&g), reads, "Sam, for a channel once {people}'s");
             let host_only = crate::channels::view(&host_dir, "P").unwrap().host_only;
             assert_eq!(host_only.keys().collect::<Vec<_>>(), ["s1", "s2"]);
@@ -12481,9 +12488,13 @@ pub(crate) mod tests {
             round(&host_dir, &mut h, &mut g, &mut seq, &new);
             let mut h = left_by_0_1_34(&host_dir, h, &plans);
 
-            let new = [replied("s1", "late"), replied("s2", "late too")];
+            let new = [
+                progress("s1"),
+                replied("s1", "late"),
+                replied("s2", "late too"),
+            ];
             let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
-            assert_eq!(kinds, [SEALED, SEALED]);
+            assert_eq!(kinds, [SEALED, SEALED, SEALED]);
             // What is said from now on is for who it is for now.
             crate::channels::place(&host_dir, "P", "s3", &plans).unwrap();
             let new = [said("s3", "a new plan"), replied("s3", "its answer")];
@@ -12541,7 +12552,7 @@ pub(crate) mod tests {
             let sous = FakeSous::default();
             h.room.auto_approve = false;
             h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
-            assert!(h.room.held[0].in_private);
+            assert_eq!(h.room.held[0].in_private, Some(true));
             h.room.held[0].spell = None;
             if read_before {
                 h = HostRoom::new(&host_dir, h.room.clone()).unwrap();
@@ -12561,6 +12572,64 @@ pub(crate) mod tests {
             let line = said(view.placed.keys().next().unwrap(), "wait");
             let spell = crate::channels::private_at(&view, &written, 0, &line).unwrap();
             assert_eq!(spell.people, reads);
+        }
+    }
+
+    #[test]
+    fn a_message_0_1_34_held_is_the_hosts_alone_unless_its_channels_people_never_changed() {
+        const SEALED: &str = crate::room::CHANNEL;
+        type People = Option<&'static str>;
+        type Case<'a> = (&'a [People], &'a [People], &'a str, Vec<&'a str>, bool);
+        let whole = vec!["wait", "its answer"];
+        // Who the channel was for on 0.1.34, first to last, and after the update; how the message
+        // then goes, what Sam reads of it, and whether it is the host's alone.
+        #[rustfmt::skip]
+        let cases: [Case; 5] = [
+            (&[Some("m1"), None], &[], SEALED, vec![], true),
+            (&[Some("m1"), None, Some("m2"), None], &[], SEALED, vec![], true),
+            (&[Some("m1")], &[], SEALED, whole.clone(), false),
+            (&[Some("m1")], &[None], SEALED, whole.clone(), false),
+            (&[None], &[Some("m2"), None], "event", whole.clone(), false),
+        ];
+        for (on_0_1_34, after, kind, reads, host_only) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+            let host_dir = d.path().join("host");
+            let people = |p: &People| p.map(|m| vec![m.to_string()]);
+            let first = people(&on_0_1_34[0]);
+            let (c, _) = crate::channels::add(&host_dir, "P", "Held", None, first, "Dan").unwrap();
+            let set = |to: &[People]| {
+                for p in to {
+                    crate::channels::set_people(&host_dir, "P", &c.id, people(p), "Dan").unwrap();
+                }
+            };
+            let (mut seq, mut sent) = (0, 0);
+            round(&host_dir, &mut h, &mut g, &mut seq, &[]);
+            g.queue_for("wait", None, None, None, Some(&c.id)).unwrap();
+            let (id, f) = g.unacked().remove(0);
+            let sous = FakeSous::default();
+            h.room.auto_approve = false;
+            h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+            set(&on_0_1_34[1..]);
+
+            // Its record says nothing of whether it was written in private.
+            let mut room = serde_json::to_value(&h.room).unwrap();
+            let held = room["held"][0].as_object_mut().unwrap();
+            held.remove("in_private");
+            held.remove("spell");
+            h.room = serde_json::from_value(room).unwrap();
+            let mut h = left_by_0_1_34(&host_dir, h, &c.id);
+            set(after);
+            h.approve("m1", &id, &sous).1.unwrap();
+
+            let view = crate::channels::view(&host_dir, "P").unwrap();
+            let message = view.placed.keys().next().unwrap().clone();
+            let new = [said(&message, "wait"), replied(&message, "its answer")];
+            let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
+            let what = format!("{on_0_1_34:?}, then {after:?}");
+            assert_eq!(kinds, [kind, kind], "{what}");
+            assert_eq!(lines(&g), reads, "{what}");
+            assert_eq!(view.host_only.contains_key(&message), host_only, "{what}");
         }
     }
 

@@ -1252,23 +1252,37 @@ pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Opt
 
 /// `place_new`, for a message that waited since it was written; `private` when `channel` was
 /// private then, the `nth` time, so it stays its people's though the channel is open, or for
-/// others, by now. When that isn't known, and there was more than one, it is nobody's.
+/// others, by now. When that isn't known, and there was more than one, it is nobody's; so it is
+/// when `private` is none, as no one can tell.
 pub fn place_held(
     dir: &Path,
     project: &str,
     channel: Option<&str>,
-    private: bool,
+    private: Option<bool>,
     nth: Option<usize>,
 ) -> Result<Option<String>> {
     let message = place_new(dir, project, channel)?;
-    if let (Some(message), Some(channel), true) = (&message, channel, private) {
+    if let (Some(message), Some(channel), true) = (&message, channel, private != Some(false)) {
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let mut saved = load(dir, project)?;
         let p = saved.private.entry(channel.into()).or_default();
-        p.note(nth.or(p.only()).unwrap_or(UNKNOWN), message.clone());
+        let nth = private.and_then(|_| nth.or(p.only()));
+        p.note(nth.unwrap_or(UNKNOWN), message.clone());
         save(dir, project, &saved)?;
     }
     Ok(message)
+}
+
+/// Whether `channel` is private, and was ever since it was added; none when its people changed, or
+/// nothing shows that they didn't.
+pub fn always_private(dir: &Path, project: &str, channel: &str) -> Option<bool> {
+    let saved = load(dir, project).ok()?;
+    let c = saved.channels.iter().find(|c| c.id == channel)?;
+    let log = std::fs::read_to_string(file(dir, project).ok()?.with_extension("jsonl")).ok()?;
+    let private = c.people.is_some();
+    // A change whose line couldn't be logged shows here.
+    let kept = (saved.private.get(channel)).is_none_or(|p| private && p.ended.is_empty());
+    (kept && never_changed(&log, c)).then_some(private)
 }
 
 /// The one time `channel` was private, if there was only one and that can be read.
@@ -1412,6 +1426,21 @@ mod tests {
         assert!(!of(&[&private], None));
         assert!(!of(&[&open], Some("m1")));
         assert!(!of(&[&open, torn], None));
+    }
+
+    #[test]
+    fn a_channel_isnt_always_private_once_opened_though_its_log_lacks_that() {
+        let d = tempfile::tempdir().unwrap();
+        let ana = || Some(vec!["m1".to_string()]);
+        let (c, _) = add(d.path(), "P", "Plans", None, ana(), "Dan").unwrap();
+        let log = file(d.path(), "P").unwrap().with_extension("jsonl");
+        let added = std::fs::read(&log).unwrap();
+        assert_eq!(always_private(d.path(), "P", &c.id), Some(true));
+        for people in [None, ana()] {
+            set_people(d.path(), "P", &c.id, people, "Dan").unwrap();
+        }
+        std::fs::write(&log, added).unwrap();
+        assert_eq!(always_private(d.path(), "P", &c.id), None);
     }
 
     #[test]
