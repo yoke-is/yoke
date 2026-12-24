@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { messageMatches } from '../commandPaletteLogic';
+import { decodeReply, encodeReply } from '../replyLogic';
 import { ProjectApi, ServerProject, relayHost, type Listed } from './project';
 
 const RELAY = 'https://yoke.is', ME = 'user_me';
@@ -100,6 +102,65 @@ it('drops a message its writer deleted, also one sent from here whose own event 
   expect(f.p.view().outbox).toMatchObject([{ text: 'oops', ack: { status: 'sent' } }]);
   f.say({ type: 'event', seq: 7, at: 7, by: ME, kind: 'message_deleted', ref: 'general', data: { id: f.writes[0].body.id } });
   f.say({ type: 'event', seq: 8, at: 8, by: 'user_hana', kind: 'message_deleted', ref: 'general', data: { id: 'm1' } });
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hush']));
+  expect(f.p.view().outbox).toEqual([]);
+});
+
+const gone = (seq: number, id: string, by: string) => ({ type: 'event', seq, at: seq, by, kind: 'message_deleted', ref: 'general', data: { id } });
+const contexts = (f: ReturnType<typeof fixture>) => f.p.thread().map(e => decodeReply((e as any).context)?.text);
+const found = (f: ReturnType<typeof fixture>, words: string) => messageMatches([{ id: 'p', chief: 'AP' } as any], new Map([['p', f.p.thread()]]), words).length;
+
+it("quotes a message by naming it, so its words go from the reply when its writer deletes it", async () => {
+  const f = fixture(); await f.start();
+  f.say({ type: 'event', ...message(6, 'general', 'the secret') });
+  await vi.waitFor(() => expect(found(f, 'the secret')).toBe(1));
+  f.net.down = true;
+  await f.p.send('Why?', encodeReply({ id: 'm6', source: 'message|m6', from: 'Hana', text: 'the secret' }));
+  // What goes to the server, and what this tab keeps to send again, hold none of the quoted words.
+  expect(f.writes[0].body).toEqual({ id: expect.any(String), text: 'Why?', channel: 'general', re: 'm6' });
+  expect(decodeReply(f.p.view().outbox[0].context)).toEqual({ id: 'm6', source: 'message|m6', from: 'Hana', text: 'the secret' });
+  const { id } = f.writes[0].body;
+  f.say({ type: 'event', seq: 7, at: 7, by: ME, kind: 'message', ref: 'general', data: { id, text: 'Why?', re: 'm6' } });
+  await vi.waitFor(() => expect(contexts(f).at(-1)).toBe('the secret'));
+  f.say(gone(8, 'm6', 'user_hana'));
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hi', 'hush', 'Why?']));
+  expect(JSON.stringify(f.p.thread())).not.toContain('the secret');
+  expect(found(f, 'the secret')).toBe(0);
+});
+
+it("quotes an agent's answer, one of several to a message, by naming it", async () => {
+  const f = fixture(); await f.start();
+  f.say({ type: 'event', ...message(6, 'general', 'ask', { to: { member: 'user_hana', agent: 'ada' } }) });
+  f.say({ type: 'event', ...message(7, 'general', 'first', { re: 'm6' }, 'ada') });
+  f.say({ type: 'event', ...message(8, 'general', 'second', { re: 'm6' }, 'ada') });
+  await vi.waitFor(() => expect(f.p.thread().filter(e => e.type === 'reply').map(e => (e as any).file)).toEqual(['server:m7', 'server:m8']));
+  await f.p.send('Sure?', encodeReply({ id: 'm6', source: 'reply|m6|server:m8', from: 'ada', text: 'second' }));
+  expect(f.writes[0].body).toMatchObject({ text: 'Sure?', re: 'm8' });
+  expect(decodeReply(f.p.view().outbox[0].context)).toEqual({ id: 'm6', source: 'reply|m6|server:m8', from: 'ada', text: 'second' });
+});
+
+it('shows a reply sent with a copy of the words it quotes without them once they are deleted', async () => {
+  const f = fixture(); await f.start();
+  const quote = (id: string, text: string) => encodeReply({ id, source: `message|${id}`, from: 'Hana', text });
+  f.say({ type: 'event', ...message(6, 'general', `${quote('m1', 'hi')}\n\nHello`, {}, undefined, ME) });
+  f.say({ type: 'event', ...message(7, 'general', `${quote('m0', 'the secret')}\n\nWhy?`, {}, undefined, ME) });
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hi', 'hush', 'Hello', 'Why?']));
+  expect(contexts(f)).toEqual([undefined, undefined, 'hi', "This message was deleted, or isn't loaded here."]);
+  expect(JSON.stringify(f.p.thread())).not.toContain('the secret');
+});
+
+it("keeps a message when someone else deletes their own with the same id", async () => {
+  const f = fixture(); await f.start();
+  await f.p.send('mine');
+  const { id } = f.writes[0].body;
+  const theirs = (seq: number, at: string) => ({ type: 'event', ...message(seq, 'general', 'theirs', { id: at }, undefined, 'user_rio') });
+  f.say(theirs(6, 'm1')); f.say(theirs(7, id));
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hi', 'hush', 'theirs', 'theirs']));
+  expect(f.p.view().outbox).toMatchObject([{ id, text: 'mine' }]);
+  f.say(gone(8, 'm1', 'user_rio')); f.say(gone(9, id, 'user_rio'));
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hi', 'hush']));
+  expect(f.p.view().outbox).toMatchObject([{ id, text: 'mine' }]);
+  f.say(gone(10, 'm1', 'user_hana')); f.say(gone(11, id, ME));
   await vi.waitFor(() => expect(f.texts()).toEqual(['hush']));
   expect(f.p.view().outbox).toEqual([]);
 });

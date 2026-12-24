@@ -2,6 +2,10 @@
 //! sends and asks the Mac to act; it never runs agents itself.
 
 pub mod auth;
+/// Taking the words of deleted messages out of a thread: the Mac's own code, so the two can't drift.
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/chat/deleted.rs"]
+mod deleted;
 mod link;
 mod mirror;
 mod pairing;

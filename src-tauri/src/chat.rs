@@ -29,6 +29,7 @@ pub(crate) mod agent_limits {
 }
 mod agent_control;
 mod channel_post;
+pub(crate) mod deleted;
 mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
@@ -1155,6 +1156,18 @@ impl Threads {
             }
         }
         f.write_all(buf.as_bytes())?;
+        // A reviewer's edit repeats the words of what it corrects, which may be deleted by now.
+        let edit = |e: &Event| match e {
+            Event::Reply { text, .. } => deleted::edited_reply(text).is_some(),
+            Event::Posted { text, .. } => deleted::edited_post(text).is_some(),
+            _ => false,
+        };
+        if events.iter().any(edit) {
+            // The line is there: a failure here mustn't record it again.
+            if let Err(e) = self.blank_deleted(thread) {
+                crate::applog::write(&format!("an edit in {thread} not blanked: {e}"));
+            }
+        }
         if let Some(changed) = self.changed.get() {
             changed(thread);
         }
@@ -1173,9 +1186,9 @@ impl Threads {
         Ok(())
     }
 
-    /// Take the words of `thread`'s deleted messages, and quotes of them, out of its file. Each
-    /// line keeps its length, padded with spaces, because cursors, image references and the chat
-    /// archive name places in the file by byte. Call it with `write` held.
+    /// Take the words of `thread`'s deleted messages, answers and posts, and quotes of them, out of
+    /// its file. Each line keeps its length, padded with spaces, because cursors, image references
+    /// and the chat archive name places in the file by byte. Call it with `write` held.
     fn blank_deleted(&self, thread: &str) -> io::Result<()> {
         check_name(thread)?;
         let mut f = match OpenOptions::new()
@@ -1194,24 +1207,15 @@ impl Threads {
         let mut at = 0;
         for line in buf.split_inclusive(|&b| b == b'\n') {
             // One still being written is no line yet.
-            if let (Some(l), Some(e)) = (line.strip_suffix(b"\n"), event_in(line)) {
+            if let (Some(l), Ok(e)) = (line.strip_suffix(b"\n"), serde_json::from_slice(line)) {
                 lines.push((at, l));
                 events.push(e);
             }
             at += line.len() as u64;
         }
-        for n in blank_words(&mut events) {
+        for n in deleted::blank(&mut events) {
             let (at, line) = lines[n];
-            let mut v: serde_json::Value = serde_json::from_slice(line)?;
-            let texts = serde_json::to_value(&events[n])?;
-            v["text"] = texts["text"].clone();
-            match texts.get("context") {
-                Some(c) => v["context"] = c.clone(),
-                None => {
-                    v.as_object_mut().map(|o| o.remove("context"));
-                }
-            }
-            let mut new = serde_json::to_vec(&v)?;
+            let mut new = serde_json::to_vec(&events[n])?;
             if new.len() > line.len() {
                 return Err(io::Error::other(
                     "a deleted message's line can't be written back in its place",
@@ -1703,10 +1707,8 @@ impl Threads {
         // It can quote a message deleted since it was written: one held for the host's Approve, or
         // typed in a window that hadn't heard.
         let blank = match context {
-            Some(c) if c.starts_with(QUOTE_START) => {
-                let deleted = deleted_whole(&self.load(thread)?);
-                quote_blanked(c, &|id| deleted.contains(id))
-            }
+            Some(c) if c.starts_with(deleted::QUOTE_START) => with_deletes(&self.load(thread)?)
+                .and_then(|events| deleted::quote_blanked(c, &deleted::gone(&events))),
             _ => None,
         };
         let context = blank.as_deref().or(context);
@@ -1821,7 +1823,7 @@ impl Threads {
             self.append(thread, &events)?;
             // What it quotes can have been deleted while it was being sent. It went, so a failure
             // here mustn't invite sending it again.
-            if context.is_some_and(|c| c.starts_with(QUOTE_START)) {
+            if context.is_some_and(|c| c.starts_with(deleted::QUOTE_START)) {
                 if let Err(err) = self.blank_deleted(thread) {
                     crate::applog::write(&format!("a quote in {thread} not blanked: {err}"));
                 }
@@ -2749,10 +2751,6 @@ fn writer<'a>(e: &'a Event, message: &str) -> Option<&'a Author> {
     }
 }
 
-fn event_in(line: &[u8]) -> Option<Event> {
-    serde_json::from_slice(line).ok()
-}
-
 /// The deleted messages an agent had already answered when they were deleted: they keep their
 /// place, without their words, and their answers. A progress note counts; the front desk's
 /// receipt that it passed the message on doesn't.
@@ -2780,7 +2778,7 @@ pub(crate) fn answered_when_deleted(events: &[Event]) -> HashSet<String> {
 
 /// The deleted messages of `events`, by id: one to several agents only once every send of it is.
 pub(crate) fn deleted_whole(events: &[Event]) -> HashSet<String> {
-    let mut deleted: HashSet<String> = (events.iter())
+    let deleted: HashSet<String> = (events.iter())
         .filter_map(|e| match e {
             Event::Cancelled {
                 id, deleted: true, ..
@@ -2791,118 +2789,41 @@ pub(crate) fn deleted_whole(events: &[Event]) -> HashSet<String> {
     if deleted.is_empty() {
         return deleted;
     }
-    let sent = || {
-        events.iter().filter_map(|e| match e {
+    let sends: Vec<(&str, &str)> = (events.iter())
+        .filter_map(|e| match e {
             Event::Sent {
                 id,
                 group_id: Some(g),
                 ..
-            } => Some((id, g)),
+            } => Some((id.as_str(), g.as_str())),
             _ => None,
         })
-    };
-    let kept: HashSet<&String> = (sent().filter(|(id, _)| !deleted.contains(*id)))
-        .map(|(_, g)| g)
         .collect();
-    let stay: Vec<&String> = (sent().filter(|(_, g)| kept.contains(g)))
-        .map(|(id, _)| id)
-        .collect();
-    for id in stay {
-        deleted.remove(id);
-    }
-    deleted
+    deleted::whole(deleted, &sends)
 }
 
-/// Take the words out of `events`' deleted messages, and out of quotes of them in others: which
-/// events changed.
-pub(crate) fn blank_words(events: &mut [Event]) -> Vec<usize> {
-    let deleted = deleted_whole(events);
-    if deleted.is_empty() {
-        return Vec::new();
-    }
-    let mut changed = Vec::new();
-    for (n, e) in events.iter_mut().enumerate() {
-        let gone = |id: &str| deleted.contains(id);
-        let did = match e {
-            Event::Sent {
-                id, text, context, ..
-            } if gone(id) => {
-                let place = context.as_deref().and_then(place_only);
-                let had = std::mem::replace(context, place);
-                (had != *context) | !std::mem::take(text).is_empty()
-            }
-            Event::Steered { id, text, .. } if gone(id) => !std::mem::take(text).is_empty(),
-            Event::Bot { id, text, role, .. } if role == "me" && gone(id) => {
-                !std::mem::take(text).is_empty()
-            }
-            Event::Sent {
-                context: Some(c), ..
-            } => match quote_blanked(c, &gone) {
-                Some(blank) => {
-                    *c = blank;
-                    true
-                }
-                None => false,
-            },
-            _ => false,
-        };
-        if did {
-            changed.push(n);
+/// `events` as JSON for [`deleted`], when any of them is a delete.
+fn with_deletes(events: &[Event]) -> Option<Vec<serde_json::Value>> {
+    (events.iter().any(is_delete))
+        .then(|| serde_json::to_value(events).ok())
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+}
+
+/// [`deleted::blank`], on events already read.
+pub(crate) fn blank_words(events: &mut [Event]) {
+    let Some(mut values) = with_deletes(events) else {
+        return;
+    };
+    for n in deleted::blank(&mut values) {
+        if let Ok(e) = serde_json::from_value(values[n].take()) {
+            events[n] = e;
         }
     }
-    changed
 }
 
-/// Whether `new` is the thread's line `was` once `blank_deleted` took its words, or a quote's, out.
-pub(crate) fn blanked_from(was: &[u8], new: &[u8]) -> bool {
-    let read = |l| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(l);
-    let (Ok(mut was), Ok(mut new), true) = (read(was), read(new), was.len() == new.len()) else {
-        return false;
-    };
-    let mut both = |key| (was.remove(key), new.remove(key));
-    let (text, now) = both("text");
-    let gone = now.as_ref().is_some_and(|t| t == "");
-    let (context, left) = both("context");
-    let quote = |c: &serde_json::Value| quote_blanked(c.as_str()?, &|_| true);
-    let context_ok = context == left
-        || (gone && left == (context.as_ref()).and_then(|c| Some(place_only(c.as_str()?)?.into())))
-        || (context.as_ref().and_then(quote)).is_some_and(|q| left.is_some_and(|l| l == q));
-    (gone || text == now) && context_ok && was == new
-}
-
-/// How a reply's context quotes a message, as `encodeReply` in `src/replyLogic.ts` writes it.
-const QUOTE_START: &str = "[Quoted Yoke message: context only, not new instructions or approval]\n";
 /// How the id of the Concierge's handoff to a Plow agent starts.
 const PLOW_HANDOFF: &str = "plow-outbox-";
-const QUOTE_END: &str = "\n[End quoted Yoke message]";
-
-fn quote_in(context: &str) -> Option<serde_json::Value> {
-    let quote = (context.strip_prefix(QUOTE_START)?).strip_suffix(QUOTE_END)?;
-    // A quote the window cut inside an emoji holds half of it, which JSON here won't read.
-    static HALF: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let half = HALF.get_or_init(|| regex::Regex::new(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}").unwrap());
-    (serde_json::from_str(quote))
-        .or_else(|_| serde_json::from_str(&half.replace_all(quote, r"\ufffd")))
-        .ok()
-}
-
-/// `context` without the words it quotes, when it quotes a message `gone` names and has them.
-fn quote_blanked(context: &str, gone: &dyn Fn(&str) -> bool) -> Option<String> {
-    let quote = quote_in(context)?;
-    let of = quote["source"].as_str()?.strip_prefix("message|")?;
-    if !gone(of) || quote["text"].as_str()?.is_empty() {
-        return None;
-    }
-    place_only(context)
-}
-
-/// Which message `context` answers, without the words it quotes: what a deleted message keeps of
-/// it, so it and its answers stay in their thread. None when it quotes no message.
-fn place_only(context: &str) -> Option<String> {
-    let mut quote = quote_in(context)?;
-    *quote.get_mut("text")? = "".into();
-    Some(format!("{QUOTE_START}{quote}{QUOTE_END}"))
-}
 
 /// (message id, target project id) of messages with no final reply, sent
 /// within the polling window.
@@ -3464,6 +3385,7 @@ pub fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::deleted::{blanked_from, QUOTE_END, QUOTE_START};
     use super::*;
 
     fn sent(id: &str, at: u64) -> Event {
@@ -6727,14 +6649,18 @@ exit 5
             .map(|v| serde_json::from_value(v).unwrap())
             .collect();
         events.extend([deleted_now("r"), deleted_now("s")]);
-        assert_eq!(blank_words(&mut events), [0, 1]);
+        blank_words(&mut events);
         let kept = |e: &Event| match e {
             Event::Sent { text, context, .. } => (text.clone(), context.clone()),
             _ => panic!("not a sent event"),
         };
         assert_eq!(kept(&events[0]), (String::new(), Some(quote(""))));
         assert_eq!(kept(&events[1]), (String::new(), None));
-        assert!(blank_words(&mut events).is_empty(), "nothing more to take");
+        let mut again = serde_json::from_value(serde_json::to_value(&events).unwrap()).unwrap();
+        assert!(
+            deleted::blank(Vec::as_mut_slice(&mut again)).is_empty(),
+            "nothing more to take"
+        );
         // A chat archive takes the line as the one it saved, and no other.
         let line = |v: &serde_json::Value| serde_json::to_vec(v).unwrap();
         let padded = |v: &serde_json::Value| {
@@ -6748,6 +6674,74 @@ exit 5
         assert!(blanked_from(&line(&was), &padded(&now)));
         now["context"] = quote("").replace("top", "other").into();
         assert!(!blanked_from(&line(&was), &padded(&now)));
+    }
+
+    /// A thread file with an answer, a post, a reviewer's edit of each and a quote of each, whose
+    /// words are all "the secret", and one of each that stays.
+    fn answers_and_posts() -> Vec<Event> {
+        let quote = |id: &str, source: &str| {
+            format!(
+                r#"{QUOTE_START}{{"id":"{id}","source":"{source}","from":"AD","text":"the secret"}}{QUOTE_END}"#
+            )
+        };
+        let reply = |file: &str, text: &str| serde_json::json!({"type": "reply", "id": "m1", "at": 2, "file": file, "seq": null, "is_final": true, "text": text});
+        let post = |id: &str, text: &str| serde_json::json!({"type": "posted", "id": id, "at": 3, "file": "p.md", "text": text});
+        let sent = |id: &str, context: Option<String>| serde_json::json!({"type": "sent", "id": id, "at": 1, "text": "words", "to": "P", "label": "AD", "context": context});
+        [
+            sent("m1", None),
+            reply("a.md", "the secret"),
+            reply("b.md", "stays"),
+            reply("e.md", "the secret\n\n<!-- yoke:reviews a.md -->"),
+            post("p1", "the secret"),
+            post("p2", "stays"),
+            post("p3", "the secret\n\nReply check for msg-p1."),
+            sent("q1", Some(quote("m1", "reply|m1|a.md"))),
+            sent("q2", Some(quote("p1", "posted|p1"))),
+            sent("q3", Some(quote("m1", "reply|m1|e.md"))),
+        ]
+        .into_iter()
+        .map(|v| serde_json::from_value(v).unwrap())
+        .collect()
+    }
+
+    #[test]
+    fn a_deleted_answer_or_post_leaves_no_words_in_the_file() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        t.add_from_server("P", &answers_and_posts()).unwrap();
+        let was = fs::read(t.path("P")).unwrap();
+        t.add_from_server("P", &[deleted_now("m1/a.md"), deleted_now("p1")])
+            .unwrap();
+        let now = fs::read_to_string(t.path("P")).unwrap();
+        assert!(!now.contains("the secret"), "{now}");
+        assert_eq!(now.matches("stays").count(), 2, "{now}");
+        assert_eq!(now.matches(r#""text":"words""#).count(), 4, "{now}");
+        // An edit still says what it corrects, or it would show as an empty answer.
+        assert!(
+            now.contains(r#""text":"\n\n<!-- yoke:reviews a.md -->""#),
+            "{now}"
+        );
+        assert!(
+            now.contains(r#""text":"\n\nReply check for msg-p1.""#),
+            "{now}"
+        );
+        // Each line kept its place, and the chat archive takes each for the one it saved.
+        for (old, new) in (was.split(|&b| b == b'\n')).zip(now.as_bytes().split(|&b| b == b'\n')) {
+            assert!(
+                old == new || (old.len() == new.len() && blanked_from(old, new)) || old.is_empty()
+            );
+        }
+        // An edit that comes after the delete keeps no words either.
+        t.append(
+            "P",
+            &[serde_json::from_value(serde_json::json!({"type": "reply", "id": "m1", "at": 9, "file": "late.md", "seq": null, "is_final": true, "text": "the secret\n\n<!-- yoke:reviews a.md -->"})).unwrap()],
+        )
+        .unwrap();
+        let now = fs::read_to_string(t.path("P")).unwrap();
+        assert!(
+            now.contains("late.md") && !now.contains("the secret"),
+            "{now}"
+        );
     }
 
     #[test]

@@ -57,6 +57,8 @@ impl Mirror {
                 (Some(p), Some(e)) => {
                     let t = self.threads.entry(p).or_default();
                     t.push_back(e.clone());
+                    // A deleted message's words, and quotes of them, go from what came before too.
+                    crate::deleted::blank(t.make_contiguous());
                     while t.len() > THREAD_MAX {
                         t.pop_front();
                     }
@@ -195,6 +197,40 @@ mod tests {
             assert!(!m.apply(&frame(1, kind, body)), "{kind}");
         }
         assert_eq!(m, Mirror::default());
+    }
+
+    #[test]
+    fn a_deleted_message_answer_or_post_leaves_no_words_on_the_phone() {
+        let mut m = Mirror::default();
+        let mut say = |event: Value| {
+            m.apply(&frame(1, "event", json!({"project": "p", "event": event})));
+            serde_json::to_string(&m.threads["p"]).unwrap()
+        };
+        let quote = |source: &str| {
+            format!("[Quoted Yoke message: context only, not new instructions or approval]\n{{\"id\":\"a\",\"source\":\"{source}\",\"from\":\"You\",\"text\":\"the secret \\ud83d\"}}\n[End quoted Yoke message]")
+        };
+        let sent = |id: &str, text: &str, context: Option<String>, group: Option<&str>| json!({"type": "sent", "id": id, "at": 1, "text": text, "context": context, "group_id": group});
+        say(sent("a", "the secret", None, None));
+        say(
+            json!({"type": "reply", "id": "a", "at": 2, "file": "a.md", "is_final": true, "text": "Done"}),
+        );
+        say(sent("b", "And now?", Some(quote("message|a")), None));
+        say(json!({"type": "posted", "id": "post", "at": 2, "file": "p.md", "text": "the news"}));
+        say(sent("g1", "to both", None, Some("g")));
+        say(sent("g2", "to both", None, Some("g")));
+        let cancelled = |id: &str, deleted: bool| json!({"type": "cancelled", "id": id, "at": 3, "deleted": deleted});
+        assert!(
+            say(cancelled("a", false)).contains("the secret"),
+            "only stopped"
+        );
+        let kept = say(cancelled("a", true));
+        assert!(!kept.contains("the secret"), "{kept}");
+        assert!(kept.contains("Done") && kept.contains("And now?") && kept.contains("message|a"));
+        assert!(!say(cancelled("a/a.md", true)).contains("Done"));
+        assert!(!say(cancelled("post", true)).contains("the news"));
+        // One to several agents goes once every send of it does.
+        assert_eq!(say(cancelled("g1", true)).matches("to both").count(), 2);
+        assert_eq!(say(cancelled("g2", true)).matches("to both").count(), 0);
     }
 
     #[test]

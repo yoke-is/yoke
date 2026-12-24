@@ -61,4 +61,5 @@ it("says a quoted message was deleted, in place of its words", () => {
   // This window may still hold the quote's words when the delete comes, or read it without them.
   expect(words([sent, answer, { type: "cancelled", id: "gone", at: 3, deleted: true }])).toBe("Message deleted");
   expect(words([], encodeReply({ id: "gone", source: "message|gone", from: "You", text: "" }))).toBe("Message deleted");
+  expect(words([sent], encodeReply({ id: "gone", source: "reply|gone|gone.md", from: "AD", text: "" }))).toBe("Message deleted");
 });

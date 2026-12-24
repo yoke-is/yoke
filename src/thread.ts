@@ -812,6 +812,9 @@ const EDIT = /^_Reviewer edit: ([^\n]*)_\n\n([\s\S]*)$/;
 /** The edit of a posted message comes as its own post, naming the one it checked last. */
 const POSTED_EDIT = /^([\s\S]*)\n\nReply check for msg-(\S+)\.$/;
 /** A follow-up names the reply file it checked last: a message can have several replies waiting. */
+/** What stays of a deleted answer's or post's words: for a reviewer's edit, the line that names what
+ *  it corrects (`edit_mark` in src-tauri/src/chat/deleted.rs). */
+export const editMark = (text: string): string => REVIEWS.exec(text)?.[0] ?? /\n\nReply check for msg-\S+\.$/.exec(text)?.[0] ?? "";
 const REVIEWS = /\n\n<!-- yoke:reviews (\S+) -->$/;
 /** An edit made before the reply was shown arrives in one text with the original after it. */
 const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*\*\n\n([\s\S]*?)(\n\n_Your checklist couldn't be updated\._)?$/;
@@ -822,7 +825,7 @@ const EXPIRED = /^Unreviewed: its reviewer is unavailable\.(?:\n\nReply check fo
 const onlyExpired = (e: object, text: string) => readOnce(e, text, "onlyExpired", (s) => EXPIRED.test(stripMarkers(s).trimEnd()));
 
 /** The posted message `text` corrects, and the words before the line that names it. */
-const postedEdit = (e: object, text: string) => readOnce(e, text, "postedEdit", (s) => {
+export const postedEdit = (e: object, text: string) => readOnce(e, text, "postedEdit", (s) => {
   const m = POSTED_EDIT.exec(s);
   return m && { words: m[1], of: m[2] };
 });
@@ -945,7 +948,7 @@ const deletedIds = (events: readonly ChatEvent[]) => new Set(events.flatMap((e) 
 
 // An answer deleted on the project's server is named by its message and file, as `project_chat.rs`
 // does. A reviewer's edit of it goes too.
-const deletedAnswer = (e: ChatEvent, deleted: ReadonlySet<string>) =>
+export const deletedAnswer = (e: ChatEvent, deleted: ReadonlySet<string>) =>
   e.type === "reply" && deleted.size > 0 && (deleted.has(`${e.id}/${e.file}`) || deleted.has(`${e.id}/${reviewed(e, e.text)?.file}`));
 
 /** The deleted messages whose words are gone (`deleted_whole` in src-tauri/src/chat.rs). One to

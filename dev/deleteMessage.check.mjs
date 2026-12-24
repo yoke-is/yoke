@@ -30,6 +30,7 @@ try {
   const items = msg.locator('.msg-menu[open] .items');
   // The menu fills in just after it opens, all at once: its label says it has.
   await items.locator('.draft-label').waitFor();
+  await items.locator('button.delete-message').waitFor();
   const labels = await items.locator('button.item:visible').allTextContents();
   assert.deepEqual(labels.slice(0, 2), ['Add to Library', 'Delete'], labels.join(' | '));
   const b = await items.boundingBox();

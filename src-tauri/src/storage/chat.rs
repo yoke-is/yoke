@@ -45,7 +45,8 @@ fn acknowledged(batch: &[u8], saved: &[u8]) -> Result<u64> {
         };
         let (was, now) = (lines(saved), lines(now));
         was.len() == now.len()
-            && (was.iter().zip(&now)).all(|(w, n)| w == n || crate::chat::blanked_from(w, n))
+            && (was.iter().zip(&now))
+                .all(|(w, n)| w == n || crate::chat::deleted::blanked_from(w, n))
     };
     if !saved.ends_with(b"\n") || !batch.get(..saved.len()).is_some_and(same) {
         return Err(refused(CONFLICT));

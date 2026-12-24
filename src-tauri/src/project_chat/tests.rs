@@ -1818,6 +1818,7 @@ fn a_message_deleted_on_the_server_goes_from_the_thread_here() {
     let ask = format!("s-{ask}");
     assert!(deleted_answer(&ask, &format!("server:{answer}"), &deleted));
     assert!(!deleted_answer(&ask, "server:another", &deleted));
+    assert_eq!(texts(&threads), ["", ""]);
     assert!(
         log.deletes.borrow().is_empty(),
         "only the host's own are deleted there"
@@ -2149,6 +2150,8 @@ fn what_this_mac_posted_for_an_agent_goes_when_the_host_deletes_it_on_the_server
     assert_eq!(gone, [named.as_str()]);
     let gone = deleted_by(dir.path(), &threads, &log, "user_host", "01POST");
     assert_eq!(gone, [named.as_str(), "01POST"]);
+    let kept = texts(&threads).join(" ");
+    assert!(!kept.contains("secret") && !kept.contains("news"), "{kept}");
     let (turns, _) = crate::sparkle::turns(&threads.load(PROJECT).unwrap(), "Hana");
     let remembered: Vec<&str> = turns.iter().map(|t| t.text.as_str()).collect();
     assert_eq!(remembered, ["ask"]);

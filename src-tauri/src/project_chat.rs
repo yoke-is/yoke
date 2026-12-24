@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::channels;
+use crate::chat::deleted::{answer_line, edited_post, edited_reply};
 use crate::chat::{Author, Event, Role, Threads};
 use crate::project_tasks::{self, Refusal, Server};
 use crate::store::{read_json, write_json, Project};
@@ -1038,12 +1039,6 @@ fn deleted_here(
         .collect()
 }
 
-/// What a deleted answer's line names it by: it has no id of its own, so the message it answers and
-/// its file, which `deletedAnswer` in `src/thread.ts` reads too.
-fn answer_line(message: &str, file: &str) -> String {
-    format!("{message}/{file}")
-}
-
 /// Whether the reply to `message` in `file` was deleted on the server: `deleted` holds the ids the
 /// thread's delete lines name.
 pub(crate) fn deleted_answer(message: &str, file: &str, deleted: &HashSet<&str>) -> bool {
@@ -1053,19 +1048,13 @@ pub(crate) fn deleted_answer(message: &str, file: &str, deleted: &HashSet<&str>)
 /// Whether the chat no longer shows the reply to `message` in `file`, which says `text`: it was
 /// deleted, or is a reviewer's edit of one that was.
 pub(crate) fn reply_gone(message: &str, file: &str, text: &str, deleted: &HashSet<&str>) -> bool {
-    let of = (text.strip_suffix(" -->"))
-        .and_then(|t| t.rsplit_once("\n\n<!-- yoke:reviews "))
-        .map(|(_, of)| of);
     deleted_answer(message, file, deleted)
-        || of.is_some_and(|of| deleted_answer(message, of, deleted))
+        || edited_reply(text).is_some_and(|of| deleted_answer(message, of, deleted))
 }
 
 /// Whether the chat no longer shows posted message `id`, which says `text`, as [`reply_gone`].
 pub(crate) fn post_gone(id: &str, text: &str, deleted: &HashSet<&str>) -> bool {
-    let of = (text.strip_suffix('.'))
-        .and_then(|t| t.rsplit_once("\n\nReply check for msg-"))
-        .map(|(_, of)| of);
-    deleted.contains(id) || of.is_some_and(|of| deleted.contains(of))
+    deleted.contains(id) || edited_post(text).is_some_and(|of| deleted.contains(of))
 }
 
 /// A message read from the server as the thread shows it. An agent's answer to the message it was
