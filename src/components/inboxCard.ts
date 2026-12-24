@@ -447,8 +447,10 @@ function leadOf(source: CardSource, card: InboxCard | null): Lead {
   const step = stepPlace(card.needs, inThread(id));
   if (step?.kind === "message") return { kind: "chat", key: step.id };
   if (step?.kind !== "pr" || !reachable(step)) return { kind: "place" };
-  // The card may be reading its state. The checks start with those the step names, so the first of its number is it.
-  const check = Array.isArray(merge) ? merge.find((c) => c.number === step.number) : undefined;
+  // The card may be reading its state. Its check is the one the words name the same way: GitHub's answer
+  // gives the full repository, and another one's pull request can have the same number.
+  const named = mergePrs(card)?.findIndex((pr) => pr.number === step.number && pr.repo?.toLowerCase() === step.repo?.toLowerCase()) ?? -1;
+  const check = Array.isArray(merge) ? merge[named] : undefined;
   if (check?.status === "checking") return { kind: "wait" };
   return check?.status === "confirmed" && check.state !== "open" ? { kind: "place" } : step;
 }

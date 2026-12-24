@@ -741,6 +741,18 @@ it("holds the lead's place while the state of the pull request to review is read
   await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual(["Open PR #12", ""]));
 });
 
+it("tells two pull requests with one number apart by their repository", async () => {
+  app.call.mockImplementation(async (cmd: string, a: { repo?: string | null }) => {
+    if (cmd === "bead_show") return { ...detail, comments: [{ author: "vale", text: "Unblock: Say whether to merge #12 or yoke-is/yoke-site#12.\n", created_at: "2026-12-17T10:00:00Z" }] };
+    if (cmd === "pull_request") return a.repo ? { repo: "yoke-is/yoke-site", state: "open", url: "" } : { repo: "yoke-is/yoke", state: "merged", url: "" };
+    return null;
+  });
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Which one" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toMatch(/yoke-is\/yoke #12 · merged.*yoke-is\/yoke-site #12 · open/s));
+  expect(actions(await shown())[0]).toEqual(["Open PR #12", ""]);
+});
+
 it("a blocked task that names no place leads with the Board", async () => {
   // The pull request only explains the wait; it isn't where the step is done.
   await openTaskAsking("\nThe blocker: PR #12 needs a key from the portal.\nProposed fix: Make one there.\nWhat you can do: Sign in to the portal.");
