@@ -58,32 +58,6 @@ describe("what's new", () => {
     expect(call).toHaveBeenCalledWith("whats_new_seen", { version: "0.2.0" });
   });
 
-  it("lets what waited for it ask once it has closed", async () => {
-    backend.whats_new = () => notes;
-    const { whatsNewModal } = await launch();
-    const open: boolean[] = [];
-    const heard = () => open.push(whatsNewModal() !== null);
-    window.addEventListener("yoke:ask-name", heard);
-    const x = whatsNewModal()!.querySelector<HTMLElement>("[aria-label=Close]")!;
-    expect(open).toEqual([]);
-    x.click();
-    window.removeEventListener("yoke:ask-name", heard);
-    expect(open).toEqual([false]);
-  });
-
-  it("waits while the ask for a missing name is open, and Escape there leaves it unseen", async () => {
-    backend.whats_new = () => notes;
-    const { whatsNewModal, escapeWhatsNew } = await launch();
-    const { askJoinName } = await import("./joinName");
-    const asked = askJoinName(async () => null);
-    expect(whatsNewModal()).toBeNull();
-    expect(escapeWhatsNew()).toBe(false);
-    document.querySelector<HTMLElement>("dialog.join-name .join-name-cancel")!.click();
-    await asked;
-    expect(whatsNewModal()).not.toBeNull();
-    expect(call).not.toHaveBeenCalledWith("whats_new_seen", expect.anything());
-  });
-
   it("keeps the reader's place in the notes when the window renders again", async () => {
     backend.whats_new = () => notes;
     const { whatsNewModal } = await launch();
@@ -111,6 +85,32 @@ describe("what's new", () => {
     pick(updateMenuItems(() => {}), "What's new in 0.2.0");
     await vi.waitFor(() => expect(whatsNewModal()).not.toBeNull());
     expect(whatsNewModal()).not.toBe(first);
+  });
+
+  it("lets what waited for it ask once it has closed", async () => {
+    backend.whats_new = () => notes;
+    const { whatsNewModal } = await launch();
+    const open: boolean[] = [];
+    const heard = () => open.push(whatsNewModal() !== null);
+    window.addEventListener("yoke:ask-name", heard);
+    const x = whatsNewModal()!.querySelector<HTMLElement>("[aria-label=Close]")!;
+    expect(open).toEqual([]);
+    x.click();
+    window.removeEventListener("yoke:ask-name", heard);
+    expect(open).toEqual([false]);
+  });
+
+  it("waits while the ask for a missing name is open, and Escape there leaves it unseen", async () => {
+    backend.whats_new = () => notes;
+    const { whatsNewModal, escapeWhatsNew } = await launch();
+    const { askJoinName } = await import("./joinName");
+    const asked = askJoinName(async () => null);
+    expect(whatsNewModal()).toBeNull();
+    expect(escapeWhatsNew()).toBe(false);
+    document.querySelector<HTMLElement>("dialog.join-name .join-name-cancel")!.click();
+    await asked;
+    expect(whatsNewModal()).not.toBeNull();
+    expect(call).not.toHaveBeenCalledWith("whats_new_seen", expect.anything());
   });
 
   it("Escape closes an enlarged demo first, then the dialog", async () => {
