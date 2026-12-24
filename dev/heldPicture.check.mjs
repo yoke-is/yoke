@@ -38,7 +38,8 @@ async function check(name, engine, place, width) {
     await page.locator(place === 'share' ? '.room-held' : '.inbox-request', { hasText: 'launch checklist' }).getByRole('button', { name: 'Deny' }).dispatchEvent('click');
     const row = page.locator(place === 'share' ? '.room-held' : '.inbox-request', { hasText: 'The totals overlap' });
     await row.waitFor();
-    await row.scrollIntoViewIfNeeded();
+    // In one step: a redraw may replace the row between two.
+    await row.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
     await page.evaluate(() => Promise.all([...document.querySelectorAll('.message-image img')].map((i) => i.decode())));
     await page.screenshot({ path: `${out}/held-picture-${place}-${width}-${name}-${tag}.png` });
     const read = () => row.evaluate((el) => {
