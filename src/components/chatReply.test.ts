@@ -71,3 +71,11 @@ it("draws a saved quote's > lines as a quote once its message is gone, and leave
   expect([...words.childNodes].map((n) => [n.nodeName, n.textContent])).toEqual([["#text", "Above"], ["BLOCKQUOTE", "A. The agentdeeper"], ["#text", "Below __init__"]]);
   expect(words.querySelector("blockquote blockquote")?.textContent).toBe("deeper");
 });
+it("names a long inline screenshot in a quote instead of showing its encoded data", () => {
+  const text = `**Before**\n\n![Look](data:image/png;base64,${"A".repeat(9000)})\n\nAfter`;
+  const from: ChatEvent[] = [{ type: "sent", id: "shot", at: 1, text, to: "p", label: "AD" }];
+  const thread = { project: "p", events: () => from, choose: vi.fn(), show: vi.fn() };
+  replyActions("shot", () => text, thread)[0].click();
+  const words = quotedContext(encodeReply(thread.choose.mock.calls[0][0]), thread).querySelector(".reply-quote-text")!;
+  expect(words.textContent).toBe("Before\n\n[Image: Look]\n\nAfter");
+});
