@@ -10567,14 +10567,20 @@ mod tests {
     }
 
     #[test]
+    fn support_names_a_server_the_sign_in_is_not_for_and_has_no_one_when_signed_out() {
+        use super::{auth::AuthError, support_answer};
+        let refused = AuthError::NotCovered("https://yoke.is".into());
+        assert_eq!(
+            support_answer(Err(refused.clone())),
+            Err(refused.to_string())
+        );
+        assert_eq!(support_answer(Err(AuthError::SignedOut)), Ok(None));
+    }
+
+    #[test]
     fn a_node_action_refused_for_its_server_names_it() {
         use super::{auth::AuthError, covered, BridgeError};
         let fallback = || BridgeError::Invalid("Sign in first.".into());
-        let support = |e| super::support_answer(Err(e));
-        assert!(support(AuthError::NotCovered("https://my.server".into()))
-            .unwrap_err()
-            .contains("https://my.server"));
-        assert_eq!(support(AuthError::SignedOut), Ok(None));
         let named = covered(AuthError::NotCovered("https://my.server".into()), fallback);
         assert!(
             matches!(&named, BridgeError::Invalid(m) if m.contains("https://my.server")),

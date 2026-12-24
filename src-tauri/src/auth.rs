@@ -80,11 +80,19 @@ impl std::fmt::Display for AuthError {
             AuthError::Cancelled => write!(f, "sign-in cancelled"),
             AuthError::Failed(why) => write!(f, "sign-in failed: {why}"),
             AuthError::Account(why) => f.write_str(why),
-            AuthError::NotCovered(server) => write!(
-                f,
-                "{NOT_COVERED}{}, so Yoke doesn't send it there. Give Yoke that server's own sign-in settings, or use yoke.is.",
-                origin(server).as_deref().unwrap_or("that address")
-            ),
+            AuthError::NotCovered(server) => {
+                let server = origin(server);
+                let server = server.as_deref().unwrap_or("that address");
+                let instead = if crate::relay::KNOWN_RELAYS.contains(&server) {
+                    "This needs Yoke's own sign-in."
+                } else {
+                    "Give Yoke that server's own sign-in settings, or use yoke.is."
+                };
+                write!(
+                    f,
+                    "{NOT_COVERED}{server}, so Yoke doesn't send it there. {instead}"
+                )
+            }
         }
     }
 }
@@ -2431,6 +2439,11 @@ pub(crate) mod tests {
             said.starts_with("This Mac's sign-in isn't for that address, "),
             "{said}"
         );
+        assert!(said.ends_with(", or use yoke.is."), "{said}");
+        assert_eq!(
+            AuthError::NotCovered("https://yoke.is".into()).to_string(),
+            "This Mac's sign-in isn't for https://yoke.is, so Yoke doesn't send it there. This needs Yoke's own sign-in."
+        );
     }
 
     #[test]
@@ -2575,7 +2588,7 @@ pub(crate) mod tests {
     fn a_sign_out_for_one_person_leaves_another_signed_in() {
         let (cfg, _) = clerk_ok();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         auth.person().unwrap();
         assert_eq!(
