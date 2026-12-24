@@ -120,17 +120,18 @@ export const SCENES = {
     },
   },
   reply: {
-    alt: 'Replying to one message: its thread opens beside the chat',
+    alt: 'A message and its reply in a thread, open beside the chat',
     steps: [
-      { text: 'The message opens here with its replies, and a message box for yours.', at: '.thread-panel .thread-list .msg' },
+      { text: 'The message opens here with its replies.', at: '.thread-panel .thread-list .msg' },
+      { text: 'Write here to answer in the thread.', at: '.thread-panel .vc-text' },
       { text: 'Close it, or press Escape, to go back to the channel.', at: '.thread-panel .side-panel-head button' },
     ],
     run: async ({ page }) => {
+      // The picture's own shape, so the thread's message box is in it.
+      await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'chat');
-      const message = page.locator('main.chat .msg:not(.them):not(:has(.message-media)):has(.msg-menu)').last();
-      await message.hover();
-      await message.locator('.msg-menu .more').click();
-      await message.locator('.message-reply').click();
+      await page.locator('main.chat .thread-bar').last().click();
+      await page.locator('.thread-panel .thread-list .msg').nth(1).waitFor();
       await page.locator('.thread-panel .vc-send').waitFor();
       return { selector: '.window', pad: 0 };
     },
@@ -210,7 +211,7 @@ export const SCENES = {
       { text: 'Copy the setup command and run it in the session’s working folder.', at: '.session-setup button[aria-label="Copy code"]' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Session' }).click();
@@ -233,6 +234,48 @@ export const SCENES = {
       const form = page.getByRole('form', { name: 'Add a product' });
       await form.getByRole('textbox', { name: 'Name' }).fill('Customer portal');
       return { selector: '.deploy-product-form', pad: 30 };
+    },
+  },
+  'help-ticket': {
+    alt: 'A support ticket open beside the chat, with its number and an answer from support',
+    query: 'signedin=1',
+    steps: [
+      { text: 'Your ticket’s number. Click it to open the ticket’s page.', at: 'aside.ticket-panel .ticket-number' },
+      { text: 'Support’s answers show here, under what you wrote.', at: 'aside.ticket-panel .ticket-line:not(.mine)' },
+      { text: 'Write here to answer.', at: 'aside.ticket-panel textarea.ticket-box' },
+    ],
+    run: async ({ page }) => {
+      // The picture's own shape, so the panel's message box is in it.
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => (await import('/src/chat.ts')).startHelp((await import('/src/app.ts')).selectedProject()));
+      await page.locator('.help-offers').last().getByRole('button', { name: 'Create ticket' }).click();
+      const panel = page.locator('aside.ticket-panel');
+      await panel.locator('textarea.ticket-box').fill('I need support for inviting a teammate to my project');
+      await panel.getByRole('button', { name: 'Create ticket' }).click();
+      await panel.locator('.ticket-number').waitFor();
+      await page.evaluate(async () => (await import('/src/supportTicket.ts')).refreshTicket());
+      await panel.locator('.ticket-line:not(.mine)').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'yoke-team-messages': {
+    alt: 'A conversation with DROdio, the founder of Yoke, beside the chat',
+    query: 'signedin=1&supportdm',
+    steps: [
+      { text: 'yoke.is keeps this conversation, and your agents don’t see it.', at: '.support-dm-panel .support-dm-notice' },
+      { text: 'Answers show here, and in your Inbox.', at: '.support-dm-panel .support-dm-line:nth-last-child(1 of .support-dm-line)' },
+      { text: 'Write your message here.', at: '.support-dm-panel textarea.support-dm-box' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => (await import('/src/chat.ts')).startHelp((await import('/src/app.ts')).selectedProject()));
+      await page.locator('.help-offers').last().getByRole('button', { name: 'Send DM' }).click();
+      const panel = page.locator('.support-dm-panel');
+      await panel.locator('.support-dm-line').nth(1).waitFor();
+      await panel.locator('textarea.support-dm-box').waitFor();
+      return { selector: '.window', pad: 0 };
     },
   },
   'direct-messages': {
@@ -355,16 +398,16 @@ export const SCENES = {
     },
   },
   'build-deploy-shipped': {
-    alt: 'The Build, Deploy and Shipped tabs in the top bar, with Chat and Board under Build',
+    alt: 'The Discuss, Build, Ship and Use tabs in the top bar, with Chat and Sketch under Discuss',
     steps: [
-      { text: 'Chat and Board sit under Build. Click either one to switch.', at: '.build-bar .build-views' },
-      { text: 'Deploy shows how this project ships.', at: ".app-bar .view-toggle > button[aria-label='Deploy']" },
-      { text: 'Shipped lists what your projects have deployed.', at: ".app-bar .view-toggle > button[aria-label='Shipped']" },
+      { text: 'Chat and Sketch sit under Discuss. Click either one to switch.', at: '.build-bar .discuss-views' },
+      { text: 'Ship shows how this project ships.', at: ".app-bar .view-toggle > button[aria-label='Ship']" },
+      { text: 'Use lists what your projects have deployed.', at: ".app-bar .view-toggle > button[aria-label='Use']" },
     ],
     run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'chat');
-      // Wide enough to take in Chat | Board in Build's bar below the tabs.
-      return { selector: '.app-bar .view-toggle', pad: 80 };
+      return { selector: '.window', pad: 0 };
     },
   },
   'memory-sidebar': {
@@ -551,7 +594,7 @@ export const SCENES = {
       { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agents to Yoke"] select[aria-label="Effort"]' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
@@ -736,16 +779,16 @@ export const SCENES = {
     },
   },
   'sidebar-unread': {
-    alt: 'The Agents panel, counting what’s new between a project’s agents',
+    alt: 'The Agents panel, with Add agents and the count of agents by its heading',
     query: 'agentactivity',
     steps: [
-      { text: 'The button by Agents opens what the project’s agents said to each other.', at: 'aside.panel > .panel-head .agent-log-button' },
-      { text: 'Its count is what’s new between them since you last looked.', at: 'aside.panel > .panel-head .agent-log-button .unread-badge' },
+      { text: 'The button by Agents adds agents to the project.', at: 'aside.panel > .panel-head .panel-add-agent' },
+      { text: 'Beside it, the count of the project’s agents, working and idle.', at: 'aside.panel > .panel-head > .agent-counts' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       await unread(page);
-      await page.locator('aside.panel > .panel-head .agent-log-button .unread-badge').waitFor();
+      await page.locator('aside.panel > .panel-head > .agent-counts').waitFor();
       return { selector: '.window', pad: 0 };
     },
   },
@@ -1040,7 +1083,8 @@ export const SCENES = {
     run: async ({ page }) => {
       const group = page.locator('aside.panel .remote-cooks');
       await group.locator('.remote-cook').first().waitFor();
-      await bring(group);
+      // The panel is drawn again as each Mac's agents and tasks are read.
+      await settled(page, 'aside.panel .remote-cooks');
       await group.locator('.remote-cook.agent-child.busy button.agent-pill').first().click();
       await group.locator('.remote-cook span.agent-pill').first().waitFor();
       return { selector: 'aside.panel .remote-cooks', pad: 16 };
@@ -1073,7 +1117,7 @@ export const SCENES = {
       { text: 'Press this to write a CLAUDE.md that points at it. Undo is in the project’s chat.', at: '.claude-pointer button' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
@@ -1636,7 +1680,7 @@ export const SCENES = {
       { text: 'Each running one has its own Stop.', at: '.node-agents .node-agent-row-stop' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();

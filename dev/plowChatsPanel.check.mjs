@@ -17,7 +17,7 @@ try {
   console.log('before:', JSON.stringify(await names()));
   assert.deepEqual(await names(), ['@grok']);
 
-  await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+  await page.locator('.panel-add-agent').click();
   const dialog = page.getByRole('dialog').first();
   await dialog.getByRole('button', { name: /On this Mac/ }).click();
   await dialog.locator('.type-tile.type-plow').click();

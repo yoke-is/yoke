@@ -1,20 +1,48 @@
 // A reply thread, laid over the right of the chat where a task's details go: the message it hangs
 // from, what answers it, and the message box, which writes in the thread while it is open.
 import { render, state } from "../app";
+import { onReaderScroll, READER_MS, whenStill } from "../scrollStill";
 import { h, mount } from "../dom";
 import type { Project } from "../logic";
 import { repliesLabel } from "../threadLogic";
 import { dropThread, markThreadRead, openThread } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./chatReply";
-import { SHOWN_MS, threadMessages, watchMentions } from "./chatView";
+import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { sidePanel } from "./sidePanel";
 
-interface Drawn { key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; count: number; beside: string }
+interface Drawn { key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; count: number; beside: string }
 let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
+
+/** Keep a list at its end there as the message box under it grows and takes its room. */
+function followBox(list: HTMLElement) {
+  if (typeof ResizeObserver === "undefined") return;
+  let inputAt = -Infinity;
+  onReaderScroll(list, () => { inputAt = performance.now(); });
+  const reading = () => performance.now() - inputAt < READER_MS;
+  let was = 0;
+  let waiting = false;
+  const follow = () => {
+    const now = list.clientHeight;
+    const lost = was - now;
+    // By a distance, as the chat moves (chatView.ts `holdAnchor`). Off the page, it has no height.
+    if (now && lost > 0 && list.scrollHeight - list.scrollTop - was <= NEAR_END_PX) list.scrollBy({ top: lost, behavior: "instant" });
+    was = now;
+  };
+  new ResizeObserver(() => {
+    if (waiting) return;
+    if (!reading()) return follow();
+    // A write now would stop the reader's scroll.
+    waiting = true;
+    whenStill(list, reading, () => {
+      waiting = false;
+      follow();
+    });
+  }).observe(list);
+}
 
 function close() {
   const root = drawn?.key;
@@ -27,6 +55,7 @@ function close() {
 function make(key: string, beside: string): Drawn {
   const line = h("div", { class: "thread-count" });
   const list = h("div", { class: "thread-list", role: "log", "aria-label": "Thread messages", tabindex: "0" });
+  followBox(list);
   const box = h("div", { class: "thread-box-slot" });
   const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close }, list, box);
   panel.classList.add("thread-panel");
@@ -36,7 +65,7 @@ function make(key: string, beside: string): Drawn {
     e.preventDefault();
     close();
   });
-  return { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, count: -1, beside };
+  return { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, count: -1, beside };
 }
 
 /** The open thread of `p`, over its chat. `beside`: the side panel on screen, if any; another one
@@ -68,6 +97,13 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   d.kicker.textContent = channelName(p.id, currentChannel(p.id));
   d.line.textContent = sum?.count ? repliesLabel(sum.count) : "";
   d.line.hidden = !sum?.count;
+  // Kept while it is there, so its "Link copied" and focus outlast a redraw.
+  const link = threadSecretLink(p, open.root);
+  if (!link || !d.link) {
+    d.link?.remove();
+    if (link) d.panel.querySelector(".side-panel-close")!.before(link);
+    d.link = link;
+  }
   mount(d.list, [...top, d.line, ...rest]);
   mount(d.box, [composer(p, open.root)]);
   // Once the panel is on the page.
