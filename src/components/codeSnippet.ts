@@ -34,9 +34,9 @@ const INLINE = /`([^`\n]+)`/g;
 /** Plain text with its code drawn as chat draws it: a ```fenced``` block as a code block,
  *  `inline` code as a chip, each with its copy button; the rest stays text. A task or epic that
  *  `decorate` draws as a pill gets it alone in backticks too. */
-export function codeRuns(raw: string, decorate: (text: string) => (HTMLElement | string)[] = (text) => [text]): (HTMLElement | string)[] {
+export function codeRuns(raw: string, decorate: (text: string) => (HTMLElement | Text | string)[] = (text) => [text]): (HTMLElement | Text | string)[] {
   const text = raw.replace(/\r\n?/g, "\n");
-  const out: (HTMLElement | string)[] = [];
+  const out: (HTMLElement | Text | string)[] = [];
   let at = 0;
   for (const m of text.matchAll(FENCE)) {
     out.push(...inlineRuns(text.slice(at, m.index), decorate), codeBlock(m[1]));
@@ -46,8 +46,8 @@ export function codeRuns(raw: string, decorate: (text: string) => (HTMLElement |
   return out.filter((x) => x !== "");
 }
 
-function inlineRuns(text: string, decorate: (text: string) => (HTMLElement | string)[]): (HTMLElement | string)[] {
-  const out: (HTMLElement | string)[] = [];
+function inlineRuns(text: string, decorate: (text: string) => (HTMLElement | Text | string)[]): (HTMLElement | Text | string)[] {
+  const out: (HTMLElement | Text | string)[] = [];
   let at = 0;
   for (const m of text.matchAll(INLINE)) {
     out.push(...decorate(text.slice(at, m.index)), taskAlone(m[1], decorate) ?? codeChip(m[1]));

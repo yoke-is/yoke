@@ -18,7 +18,7 @@ const lines: DiscussionLine[] = [
 function open(links: Partial<ChatLinks>, id = "demo-ep", comments: { author: string; text: string; created_at: string | null }[] = []) {
   const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: list.find((b) => b.id === id), comments } : []));
   const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, ...links });
-  return { el, ready: (async () => {
+  return { el, call, ready: (async () => {
     await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
     await openBead(id);
   })() };
@@ -189,6 +189,50 @@ it("draws a task alone in backticks as its pill in the Discussion and in comment
   const said = el.querySelector(".drawer .discussion-line .text")!;
   expect([...said.querySelectorAll(".pill-id")].map((p) => p.textContent)).toEqual(["task-2", "task-2"]);
   expect([...said.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["bd show demo-2", "demo-404"]);
+});
+
+it.each(["demo-ep", "demo-ep.1"])("draws tasks an agent's reply has just filed as pills once the list has them, in %s", async (card) => {
+  const text = "Filed two:\n\n- task-ep.24: sections start open\n- **task-ep.25**, then task-ep.24.";
+  const line: DiscussionLine = { key: `${MSG}#0`, turn: MSG, who: "Otter", at: Date.parse("2026-12-17T10:00:00Z"), text, reply: true };
+  const started = list.length;
+  const { el, ready } = open({ discussion: () => [line], discuss: async () => null }, card);
+  await ready;
+  const said = () => el.querySelector(".drawer .discussion-line.reply .text")!;
+  const pills = () => [...said().querySelectorAll(".task-id-pill")].map((p) => [p.querySelector(".pill-id")?.textContent, p.querySelector(".pill-size")?.textContent, p.textContent?.includes("P1")]);
+  expect(pills()).toEqual([]);
+  try {
+    list.push(...[24, 25].map((n) => ({ ...beads[0], id: `demo-ep.${n}`, title: `Child ${n}`, parent: "demo-ep", priority: 1, labels: ["size:S"] })) as never[]);
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(pills()).toEqual([["task-ep.24", "S", true], ["task-ep.25", "S", true], ["task-ep.24", "S", true]]));
+  } finally {
+    list.length = started;
+  }
+});
+
+it("draws the pull requests an agent's reply names as chat does", async () => {
+  const text = "yoke-site #268 is up, and #999 isn't one.\n\n- PR **#41** and #42\n\n| PR | State |\n| --- | --- |\n| PR #43 | open |";
+  const at = Date.parse("2026-12-17T10:00:00Z");
+  const prs = (root: Element) => [...root.querySelectorAll(".pr-pill .pr-label")].map((p) => p.textContent);
+  const reply: DiscussionLine = { key: `${MSG}#0`, turn: MSG, who: "Otter", at, text, reply: true };
+  const own: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at, text: "Is it #268?\n\nPR **#41** and #42", reply: false };
+  const { el, call, ready } = open({ discussion: () => [own, reply], discuss: async () => null });
+  call.mockImplementation((async (cmd: string, args: { repo?: string | null; number?: number }) => {
+    if (cmd === "beads_list") return list;
+    if (cmd === "bead_show") return { bead: epic, comments: [] };
+    if (cmd !== "pull_request") return [];
+    if (args.number === 999) throw { kind: "failed", message: "no such pull request" };
+    const repo = args.repo ? "yoke-is/yoke-site" : "yoke-is/yoke";
+    return { url: `https://github.com/${repo}/pull/${args.number}`, repo, state: "open" };
+  }) as never);
+  await ready;
+  const [mine, said] = [...el.querySelectorAll(".drawer .discussion-line .text")];
+  // A bare number becomes a pill once GitHub has it, in the repository named before it.
+  await vi.waitFor(() => expect(prs(said)).toEqual(["#268", "#41", "#42", "PR #43"]));
+  expect(call).toHaveBeenCalledWith("pull_request", { id: room.id, repo: "yoke-site", number: 268 });
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("pull_request", { id: room.id, repo: null, number: 999 }));
+  expect(said.textContent).toContain("and #999 isn't one.");
+  // A person's bare number stays text, unless the paragraph says it is a pull request.
+  expect(prs(mine)).toEqual(["#41", "#42"]);
 });
 
 it("drops a card's unsent post when the card closes, and keeps it while the card stays open", async () => {
