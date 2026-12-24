@@ -23,8 +23,10 @@ try {
   await page.waitForTimeout(300);
   const rows = await page.locator('.mentions li').allTextContents();
   console.log('rows for @p:', JSON.stringify(rows));
+  // A person's row shows their name, among the other kinds the @ list offers.
+  const people = await page.locator('.mentions li[data-kind="people"] b').allTextContents();
   await page.screenshot({ path: `${out}/${tag}-1-at-list.png` });
-  if (tag === 'after') assert.ok(rows.some((r) => r.startsWith('@Priya')), 'Priya is offered');
+  if (tag === 'after') assert.deepEqual(people, ['Priya Nair'], 'Priya is offered as a person');
   await page.keyboard.press('Enter');
   await text.pressSequentially('can you and @Sam-Ortiz check the launch copy?');
   await page.screenshot({ path: `${out}/${tag}-2-draft.png` });

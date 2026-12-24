@@ -3928,9 +3928,11 @@ printf '%s\n' "$!" > "$1/helper""#,
                 .count(),
             1
         );
+        crate::project_forget::tests::seed(&bridge, &made[0].id, false);
         let mut closed = Vec::new();
         let close = |id| closed.push(id);
         act_closing(Arc::clone(&bridge), stop, target, Action::Disconnect, close).unwrap();
+        crate::project_forget::tests::assert_forgotten(&bridge, &made[0].id);
         assert_eq!(
             closed,
             [made[0].id.clone()],

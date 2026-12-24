@@ -77,6 +77,20 @@ pub struct Refusal {
     pub why: String,
 }
 
+impl Refusal {
+    /// Whether the server answered a write with something Yoke couldn't read, so it has settled
+    /// the write one way or the other and nobody here knows which.
+    pub(crate) fn unread(&self) -> bool {
+        self.code.is_none() && self.why == UNREAD_WRITE
+    }
+
+    /// Whether the server answered and may have done what was asked all the same. A write that got
+    /// no answer at all may have been made too; that one still counts as not made here.
+    pub(crate) fn maybe_done(&self) -> bool {
+        self.unread()
+    }
+}
+
 impl From<Refusal> for String {
     fn from(r: Refusal) -> String {
         r.why
@@ -99,6 +113,20 @@ impl Project {
             url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
             token,
         }
+    }
+}
+
+/// Said when the server answered a write and its answer couldn't be read.
+pub(crate) const UNREAD_WRITE: &str =
+    "Yoke couldn't read the project server's answer, so it can't tell whether that change was made.";
+
+/// What the person is told when the server answered and its answer couldn't be read. A write may
+/// have been made, so these words don't say it failed ([`Refusal::maybe_done`]).
+fn unreadable(method: &str) -> &'static str {
+    if method == "GET" {
+        "Yoke couldn't read the project server's answer. Try again in a moment."
+    } else {
+        UNREAD_WRITE
     }
 }
 
@@ -131,7 +159,14 @@ impl Server for Project {
                 None => request.call(),
             };
             let failed = match answer {
-                Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
+                Ok(r) => {
+                    return r.into_json().map_err(|e| {
+                        crate::applog::write(&format!(
+                            "the project server's answer to {method} {path} couldn't be read: {e}"
+                        ));
+                        unasked(unreadable(method).into())
+                    })
+                }
                 // The sign-in wasn't taken: like being signed out, the server wasn't asked.
                 Err(ureq::Error::Status(401, _)) => {
                     return Err(unasked(SIGN_IN_AGAIN.into()));

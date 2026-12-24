@@ -171,6 +171,16 @@ export function guestHireText(r: GuestHire): string {
     : `Asked the host to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
 }
 
+/** What Add agents says of the person's own agent, for the joined project `project`. */
+export function ownAgentHelp(project: string): string {
+  return `Your own agent runs on this Mac, on your own Claude login, in a project of yours. It joins ${project} under your name, with nobody to ask. People there can see its name, but can't send it messages from ${project} yet.`;
+}
+
+/** What Add agents says once `name` has started in the person's own project `at`. */
+export function ownAgentStarted(name: string, at: string, project: string): string {
+  return `Started ${name} on this Mac, in ${at}. It shows in ${project} under your name once the Yoke that runs ${project} takes it in. `;
+}
+
 /** The Host setup steps Add agent can run in place of a command. */
 export type SetupFix = "claude" | "sign_in";
 

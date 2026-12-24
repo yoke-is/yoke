@@ -104,12 +104,13 @@ try {
   await open(1);
   assert.equal(await dialog.getByRole('textbox', { name: 'Email address' }).count(), 0);
   const first = await created();
-  await visibility.selectOption('members');
+  assert.equal(await visibility.inputValue(), 'members', 'a new link is for project members');
+  await visibility.selectOption('anyone');
   await status.getByText('Visibility updated.').waitFor();
   await button('Close').click();
   await open(1);
   assert.equal(await link.inputValue(), first);
-  assert.equal(await visibility.inputValue(), 'members');
+  assert.equal(await visibility.inputValue(), 'anyone');
   await button('Close').click();
 
   await open(2);

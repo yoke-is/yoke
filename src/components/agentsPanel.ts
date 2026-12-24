@@ -5,11 +5,11 @@ import { remoteProblemNote } from "./remoteProblem";
 import { restartNote } from "./kitchenRestart";
 import { restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
-import { clockKey, retireText, retiresIn } from "../autoRetire";
+import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
 import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
-import { agentsPaused, elapsed, oldestWaiting } from "../thread";
-import { connectionsRunning } from "../stopSignal";
+import { elapsed, oldestWaiting } from "../thread";
+import { resumeBox } from "./pausedThread";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -327,13 +327,14 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     if (watching) b.setAttribute("aria-pressed", "true");
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
+  // `openLive` closes a view already open for this agent; this item only opens.
+  const watch = withContext(menuItem("Open live view", () => { if (!watching) openLive(p, a.name); }), controlContext(`Show ${shown}'s live screen`, p));
+  watch.prepend(icon(Monitor, 14));
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson(), guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
-  // Yoke holds the agents' thread until the host writes. While stopped, writing wouldn't resume it.
-  const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
-    ? h("span", { class: "now thread-paused" }, `Agents' thread paused. Write in ${remote ? `${p.name}'s` : "this"} chat to resume it.`)
-    : null;
+  const box = sous ? resumeBox(p) : null;
+  const paused = box ? h("span", { class: "now thread-paused" }, `Agents' thread paused. To resume it, write in ${box}.`) : null;
   const tone = heldTone(a, tip);
   const roleLine = (opened ? [r.role, model] : closedPill ? [] : [r.role]).filter(Boolean).join(" · ");
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.
@@ -341,8 +342,10 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
   // The Concierge answers people's messages a turn at a time: how long the oldest has waited.
-  const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, Date.now()) : null;
-  const waited = oldest === null ? null : h("span", { class: "oldest-wait" }, "Oldest message waiting ", h("span", { "data-since": String(Date.now() - oldest) }, elapsed(oldest)));
+  // One reading of the clock for the row: a second could be a millisecond on, and move the times below.
+  const drawnAt = Date.now();
+  const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, drawnAt) : null;
+  const waited = oldest === null ? null : h("span", { class: "oldest-wait" }, "Oldest message waiting ", h("span", { "data-since": String(drawnAt - oldest) }, elapsed(oldest)));
   // The mark takes the project square's colours, its task bead's state included; a borrowed task's
   // state comes from the panel's board, so another Mac's square can stay a calmer colour.
   const { color, why } = agentMark(p, a, task);
@@ -358,11 +361,11 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
   // inside a ring that empties over the delay. A row that shows work now shows no countdown.
   const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
-  const left = idle ? retiresIn(autoRetire, p.id, a.name, Date.now(), !!p.improving) : null;
-  const at = left !== null ? String(Date.now() + left) : "";
+  const left = idle ? retiresIn(autoRetire, p.id, a.name, drawnAt, !!p.improving) : null;
+  const at = left !== null ? String(drawnAt + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
-  // Staffing may retire an agent it added without a countdown on screen, so Keep is offered then too.
-  const keepable = left !== null || (idle && !kept && !!autoRetire.staffed?.has(clockKey(p.id, a.name)));
+  // Staffing, or a later look at one found waiting, may retire an agent without a countdown on screen, so Keep is offered then too.
+  const keepable = left !== null || (idle && !kept && (!!autoRetire.staffed?.has(clockKey(p.id, a.name)) || foundWaiting(autoRetire, p.id, a.name)));
   // Only Claude agents move to another account, so only they can be kept paused on a limit.
   const movesOnLimit = host && (a.backend ?? "claude") === "claude";
   const keptOnLimit = movesOnLimit && keptPaused(p.id, a.name);
@@ -376,6 +379,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         `${p.id}:${a.name}`,
         shown,
         [
+          watch,
           details ? detailsNote(details) : null,
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
@@ -391,7 +395,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
       )
     : null;
   const marked = left !== null
-    ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
+    ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / waitOf(autoRetire, clockKey(p.id, a.name))), h("span", { class: "n", "data-retires-at": at, "data-wait": String(waitOf(autoRetire, clockKey(p.id, a.name))), "data-show": "ring" }, retireText(left, true))))
     : mark;
   // The mark, the arrow and the name are one pill. Closed, all of it opens the row; open, the
   // mark and arrow close it and the name renames. Closed on a task, the mark and arrow open the row
