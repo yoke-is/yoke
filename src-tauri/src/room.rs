@@ -9130,6 +9130,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_canvas_of_someone_demoted_gives_back_to_the_role_it_counted_for() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, mut all) = one_of_each(d.path(), &sous);
+        h.beads = Some(["b-1".to_string()].into_iter().collect());
+        let one_each = crate::request_cap::Limit {
+            admins: Some(1),
+            collaborators: Some(1),
+            ..Default::default()
+        };
+        crate::request_cap::set(d.path(), "P", one_each, "Dan", 0).unwrap();
+        let full =
+            |role: RoomRole| crate::request_cap::full(d.path(), "P", "sous", role, "2026-12-20");
+        let hi = serde_json::json!({"text": "hi"});
+        h.on_frame(send(&h, 1, "cal", "c1", hi), &sous, &all);
+        h.approve("cal", "c1", &sous).1.unwrap();
+        host_at(d.path(), crate::risk::Autonomy::Yolo);
+        h.on_frame(canvas_ask(&h, 2, "ana", "a1", None), &sous, &all);
+        assert!(full(RoomRole::Owner) && full(RoomRole::Collaborator));
+        all.0[0].role = RoomRole::Collaborator;
+        h.refresh(&all).unwrap();
+        let drawn = Ok(("sends/S-1".to_string(), false));
+        h.canvas_answered("ana", "a1", drawn, &sous).1.unwrap();
+        assert_eq!(held_ids(&h), ["a1"]);
+        assert!(!full(RoomRole::Owner));
+        assert!(full(RoomRole::Collaborator));
+    }
+
+    #[test]
     fn a_canvas_is_judged_for_the_concierge_it_goes_to_whatever_agent_it_names() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
