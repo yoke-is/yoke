@@ -1090,6 +1090,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("dm_resend", "send a direct message again"),
     ("dm_send", "send a direct message"),
     ("hands_refresh", "checking tasks for the daily checklist"),
+    ("log_link_make", "make a log link"),
     ("pull_request", "read pull request state"),
     (
         "pull_request_stage",
@@ -1278,6 +1279,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "hands_set_done",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
+    // Which saved Codex accounts it can offer: files on this Mac, and kitchen's own list and help.
+    "codex_accounts",
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_add",
     "library_add_attachment",
@@ -1466,6 +1469,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "instruction_updates",
     "knightwatch_settings",
     "list_plow_chats",
+    "log_copy_text",
+    // Deleting a link only takes back what was sent; listing reads this Mac's own file.
+    "log_link_delete",
+    "log_links",
     "log_ui",
     "memories_list",
     "memory_feedback",
