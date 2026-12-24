@@ -580,11 +580,13 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// this Mac. Named someone else, it syncs and takes the next task. Named nobody, it starts over
 /// once from the pull, as the other Mac's change may have taken the task out of the work order;
 /// a second conflict, or one more than 4 minutes in, leaves nothing claimed and exits 2. A claim
-/// in conflict that two tries can't undo is named, with whoever holds the task, and not queued; with
-/// no conflict this copy still syncs, so the cook goes on. The revert is an SQL call because
-/// `dolt revert` refuses where Dolt has no user name set, and bd doesn't need one.
-/// Anything else (no `dolt`, no answer from the remote, no such task there, a push refused with
-/// no conflict) queues the task and says the claim isn't sent yet.
+/// in conflict that two tries can't undo is named, with whoever holds the task, and not queued. One
+/// more pull tells whether it is in conflict: if that works, this copy still syncs and the cook goes
+/// on. The revert is an SQL call because `dolt revert` refuses where Dolt has no user name set, and
+/// bd doesn't need one. A pull that fails for another reason, such as a remote that has just gone,
+/// looks like a conflict: the claim is undone and nothing is claimed.
+/// Anything else (no `dolt`, a push cut off or refused alone, no such task there) queues the task
+/// and says the claim isn't sent yet.
 /// Pushing before queuing means a command cut off between the two leaves a task claimed with no
 /// ticket until someone releases it; queuing first left two cooks on one task, which nothing
 /// noticed.
@@ -629,7 +631,7 @@ db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/d
 owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p | tr -d '\"\\r'); \
 [ -n \"$owner\" ] && [ \"$owner\" != \"$as\" ] || return 1; \
 undo \"$1\" && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
-free() {{ [ -d \"$db\" ] && [ -z \"$owner\" ] && (cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && \
+free() {{ [ -d \"$db\" ] && [ -z \"$owner\" ] && (cd \"$db\" && \
 dolt sql -r csv -q \"SELECT id FROM issues AS OF 'origin/main' WHERE id = '$1' AND COALESCE(assignee, '') = ''\" 2>/dev/null | sed -n 2p | grep -q .); }}; \
 again=''; while :; do \
 if ! sync_or_why pull; then \
@@ -646,9 +648,9 @@ line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P
 if ! sync_or_why push; then \
 gave_up \"$id\"; lost=$?; \
 [ $lost -eq 0 ] || [ -z \"$stuck\" ] || ! free \"$id\" || undo \"$id\"; \
-if [ \"$undone\" = no ] && [ -n \"$stuck\" ]; then echo \"No ticket was queued: $id is still claimed by $as here, but the claim could be neither sent nor undone, so this Mac's copy of the tracker may not sync.${{owner:+ $owner holds it on the shared tracker, so leave the task to them.}} Tell the lead.\" >&2; exit 2; fi; \
+if [ \"$undone\" = no ] && ! sync_or_why pull; then echo \"No ticket was queued: $id is still claimed by $as here, but the claim could be neither sent nor undone, so this Mac's copy of the tracker may not sync.${{owner:+ $owner holds it on the shared tracker, so leave the task to them.}} Tell the lead.\" >&2; exit 2; fi; \
 if [ $lost -eq 0 ]; then echo \"$id went to $owner first, so this takes the next task.\" >&2; [ -n \"$synced\" ] || echo \"This Mac's copy of the tracker may still name $as on $id. Leave it: $owner holds it on the shared tracker.\" >&2; continue; fi; \
-if [ -n \"$undone\" ]; then \
+if [ \"$undone\" = yes ]; then \
 if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: the claim on $id could not be sent, so it was undone. Run this again.\" >&2; exit 2; fi; \
 again=1; continue 2; fi; \
 printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
@@ -2877,15 +2879,23 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         );
     }
 
+    /// How the shared tracker answers a push in [`refused`]. `CutOff` ran past its limit, which is
+    /// not tried again, so no pull has shown a conflict.
+    enum Push {
+        Works,
+        Refused,
+        CutOff,
+    }
+
     /// The same with stand-ins, so it runs without bd and Dolt: the shared tracker answers `row`
     /// for the task's owner. A push is refused, and the pull after it conflicts, while this Mac
-    /// has a claim made before `conflicts` undos; `offline` refuses pushes alone. `clock` is what
+    /// has a claim made before `conflicts` undos; `push` can fail pushes alone. `clock` is what
     /// each reading of the time adds, in seconds. The first `failed_undos` undos fail. Every wait is
     /// a tenth as long, so a sync's 50 polls still give it 5 seconds.
     fn refused(
         row: &str,
         conflicts: u32,
-        offline: bool,
+        push: Push,
         clock: u32,
         failed_undos: u32,
     ) -> (i32, String) {
@@ -2913,10 +2923,14 @@ date() {{ n=$(($(cat \"$HOME/now\") + {clock})); echo $n | tee \"$HOME/now\"; }}
 more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOME/claim\"; }}; \
 fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
 bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{READY}';; 'where '*) echo \"$HOME\";; \
-'dolt pull '*) fits;; 'dolt push '*) fits && {can_push};; *--claim) : > \"$HOME/claim\";; esac; }}; \
+'dolt pull '*) fits;; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
 dolt() {{ case \"$*\" in *CALL*) c=$(($(cat \"$HOME/tried\") + 1)); echo $c > \"$HOME/tried\"; [ $c -gt {failed_undos} ] && more;; *COALESCE*) printf 'id\\n{free}';; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
 kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
-            can_push = !offline
+            pushed = match push {
+                Push::Works => "fits",
+                Push::Refused => "return 1",
+                Push::CutOff => "return 137",
+            }
         );
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
@@ -2939,23 +2953,23 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
     fn a_blank_owner_on_the_shared_tracker_is_nobody() {
         let unsent = "Could not send the claim on yet";
         for row in ["\"\"\\n", "\\n"] {
-            let (code, out) = refused(row, 1, false, 0, 0);
+            let (code, out) = refused(row, 1, Push::Works, 0, 0);
             assert_eq!(code, 0, "{row}: {out}");
             assert!(out.contains("Claimed x-1"), "{row}: {out}");
             assert!(!out.contains("went to"), "{row}: {out}");
             assert!(!out.contains(unsent), "{row}: {out}");
             // No conflict: nothing needs undoing, and the next sync can send the claim.
-            let (code, out) = refused(row, 0, true, 0, 0);
+            let (code, out) = refused(row, 0, Push::Refused, 0, 0);
             assert_eq!(code, 0, "{row}: {out}");
             assert!(out.contains("Claimed x-1"), "{row}: {out}");
             assert!(out.contains(unsent), "{row}: {out}");
         }
         // No such task there, so nothing says the claim lost: it isn't undone.
-        let (code, out) = refused("", 9, false, 0, 0);
+        let (code, out) = refused("", 9, Push::Works, 0, 0);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("Claimed x-1"), "{out}");
         assert!(out.contains(unsent), "{out}");
-        let (_, out) = refused("wren\\n", 1, false, 0, 0);
+        let (_, out) = refused("wren\\n", 1, Push::Works, 0, 0);
         assert!(out.contains("x-1 went to wren first"), "{out}");
         assert!(out.contains("Claimed x-2"), "{out}");
     }
@@ -2964,7 +2978,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
     #[test]
     fn a_conflicting_claim_that_cant_be_undone_is_said_not_queued() {
         for row in ["\\n", "wren\\n"] {
-            let (code, out) = refused(row, 9, false, 0, 9);
+            let (code, out) = refused(row, 9, Push::Works, 0, 9);
             assert_eq!(code, 2, "{row}: {out}");
             assert!(out.contains("x-1 is still claimed by nova here"), "{out}");
             // Named with whoever has it, so nobody takes it for this agent's task.
@@ -2982,17 +2996,26 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
     #[test]
     fn an_undo_that_fails_once_is_tried_again() {
         for (row, got) in [("\\n", "x-1"), ("wren\\n", "x-2")] {
-            let (code, out) = refused(row, 1, false, 0, 1);
+            let (code, out) = refused(row, 1, Push::Works, 0, 1);
             assert_eq!(code, 0, "{row}: {out}");
             assert!(out.contains(&format!("Claimed {got}")), "{row}: {out}");
             assert!(!out.contains("nor undone"), "{row}: {out}");
         }
     }
 
+    /// A push that ran out of time says nothing of a conflict, so the stop can't rest on one seen.
+    #[test]
+    fn a_conflict_is_found_after_a_push_that_was_cut_off() {
+        let (code, out) = refused("wren\\n", 9, Push::CutOff, 0, 9);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("wren holds it on the shared tracker"), "{out}");
+        assert!(!out.contains("<ticket>"), "{out}");
+    }
+
     /// With no conflict this copy still syncs, so a claim that can't be undone stops nothing.
     #[test]
     fn a_lost_claim_with_no_conflict_is_passed_over_even_if_it_cant_be_undone() {
-        let (code, out) = refused("wren\\n", 0, true, 0, 99);
+        let (code, out) = refused("wren\\n", 0, Push::Refused, 0, 99);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("x-1 went to wren first"), "{out}");
         assert!(out.contains("Nothing in the work order to take."), "{out}");
@@ -3005,7 +3028,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
     #[test]
     fn a_task_that_keeps_changing_is_left_unclaimed() {
         for (conflicts, clock) in [(9, 0), (1, 241)] {
-            let (code, out) = refused("\\n", conflicts, false, clock, 0);
+            let (code, out) = refused("\\n", conflicts, Push::Works, clock, 0);
             assert_eq!(code, 2, "{out}");
             assert!(
                 out.contains("No task was claimed: the claim on x-1 could not be sent"),
