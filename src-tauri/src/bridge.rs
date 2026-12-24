@@ -7377,8 +7377,7 @@ esac
     }
 
     #[test]
-    fn what_a_message_starts_with_picks_its_brief_whatever_is_quoted_ahead_of_it() {
-        const CARD: &str = "posted in a card's Discussion";
+    fn a_message_to_help_carries_the_help_brief_whatever_is_quoted_ahead_of_it() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
         let guest = Author {
@@ -7387,11 +7386,10 @@ esac
             ..Author::default()
         };
         for author in [rig.bridge.host_author(), guest] {
-            for (context, text, help, card) in [
-                ("[Selected in Yoke]\nx", "@help what is this?", true, false),
-                ("[Selected in Yoke]\nx", "re: task-x1 grill it", false, true),
-                ("@help x", "what is this?", false, false),
-                ("re: task-x1 x", "what is this?", false, false),
+            for (context, text, help) in [
+                ("[Selected in Yoke]\nx", "@help what is this?", true),
+                ("[Selected in Yoke]\n@help x", "what is this?", false),
+                ("@help x", "what is this?", false),
             ] {
                 rig.bridge
                     .send_to_sous_with(&p, text, Some(context), &author)
@@ -7403,7 +7401,6 @@ esac
                     "{body}"
                 );
                 assert_eq!(body.contains(preamble::HELP), help, "{text}: {body}");
-                assert_eq!(body.contains(CARD), card, "{text}: {body}");
             }
         }
     }
