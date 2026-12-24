@@ -3506,8 +3506,6 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
       return rows;
     }
-    case "instruction_scan_status":
-      return { state: "missing-key", message: "The weekly scan needs an Exa API key." };
     case "instruction_updates":
       return instructionUpdates.list();
     case "instruction_update_accept":
