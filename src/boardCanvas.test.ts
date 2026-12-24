@@ -957,4 +957,22 @@ describe("Share and Export on a canvas", () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(editor.mounts).toHaveLength(2);
   });
+
+  it("says when the card to land on isn't there: at once with no tasks at all, but a guest's empty list waits for the host's", async () => {
+    const all = beads;
+    beads = [];
+    const missed = vi.fn();
+    landOn("t-1", false, null, missed);
+    boardView(proj, call as never, false, tell);
+    await vi.waitFor(() => expect(missed).toHaveBeenCalledTimes(1));
+    stopBoard();
+    landOn("nope-9", false, null, missed);
+    const el = boardView({ ...proj, id: "r1", folder: "" }, call as never, true, tell);
+    await vi.waitFor(() => expect(el.querySelector(".lanes")).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 10));
+    expect(missed).toHaveBeenCalledTimes(1);
+    beads = all;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(missed).toHaveBeenCalledTimes(2));
+  });
 });

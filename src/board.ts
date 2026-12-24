@@ -1187,7 +1187,7 @@ class Board {
   private land(beads: Bead[]) {
     const id = landing;
     // A guest's first list can come before the host's snapshot: wait for one with tasks.
-    if (id === null || !beads.length) return;
+    if (id === null || (this.room && !beads.length)) return;
     landing = null;
     if (!beads.some((b) => b.id === id)) return landingMissed();
     if (this.room && landingInvite) this.landingCanvas = id;
