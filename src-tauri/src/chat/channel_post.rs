@@ -142,8 +142,11 @@ pub(super) fn plain(
         .collect();
     let also = if also_channel { ALSO } else { "" };
     let (head, body) = markers(text);
-    let by = from.map_or(String::new(), |from| format!("**{from}:**\n\n"));
     let body = body.trim_start();
+    // A marker spelled wrong stays first, where `split` finds it and refuses the post.
+    let by = from
+        .filter(|_| !speaks_of_one(body))
+        .map_or(String::new(), |from| format!("**{from}:**\n\n"));
     format!("{places}{also}{head}\n{by}{body}")
 }
 
@@ -245,6 +248,23 @@ mod tests {
                 let text = format!("{first}{mark}\nThe secret.");
                 assert_eq!(split(&text), (Goes::Unreadable, text.clone()), "{text}");
             }
+        }
+    }
+    #[test]
+    fn a_misspelled_mark_in_a_json_post_is_refused_whoever_it_is_from() {
+        let goes = |from, text| split(&plain(None, Some("A"), false, from, text)).0;
+        for from in [None, Some("birch")] {
+            for text in [
+                "<!--yoke:also-channel-->\nHi.",
+                "<!-- yoke:needs-answer -->\n<!-- yoke:also-chanel -->\nHi?",
+            ] {
+                assert_eq!(goes(from, text), Goes::Unreadable, "{from:?} {text}");
+            }
+            let answers = Goes::Answers {
+                id: "A".into(),
+                also_channel: false,
+            };
+            assert_eq!(goes(from, "Yoke also fixes it."), answers);
         }
     }
 }

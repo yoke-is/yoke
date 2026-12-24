@@ -1017,7 +1017,8 @@ function build(): Built {
       // then. Asked once they are in the box again.
       const back = () => {
         wroteIn(p.id, channel);
-        if (ticked) choosesAlso(p, true);
+        // As it was sent: a tick made since would send these words where they weren't meant to go.
+        choosesAlso(p, ticked);
         if (mine) mine.returning = true;
         handedBack(settled);
       };

@@ -463,10 +463,12 @@ describe("the thread panel", () => {
       [`![Screen](${png})`, "[Image: Screen]"],
       ["See [the plan](docs/plan.md)", "See the plan"],
       ["**birch:**\n\nIt is live.", "birch: It is live."],
+      ["```\n```", ""],
+      ["---", ""],
     ]) {
       chat.threads.set("p", [{ type: "posted", id: "r", at: 1, file: "r.md", text }, { type: "posted", id: "f", at: 6, file: "f.md", text: "More.", answers: "r", also_channel: true }] as never);
       draw();
-      expect(links().map((l) => l.textContent)).toEqual([`Replied to a thread: ${words}`]);
+      expect(links().map((l) => l.textContent)).toEqual([words ? `Replied to a thread: ${words}` : "Replied to a thread"]);
     }
   });
 
@@ -479,6 +481,42 @@ describe("the thread panel", () => {
     draw();
     expect(channelKeys().slice(0, 2)).toEqual(["a", "b"]);
     expect(document.querySelector(".thread .thread-bar")!.textContent).toContain("Needs your answer");
+  });
+
+  it("says in the channel too that a reply also sent there was cancelled, or its question settled, once under its link", async () => {
+    const { chat, draw } = await start();
+    const mine = sent("b", 3, "Nice", { context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true }) });
+    const asks = { type: "posted", id: "f", at: 6, file: "f.md", text: "<!-- yoke:needs-answer -->\nShip it?", answers: "a", also_channel: true };
+    const settles = { type: "posted", id: "g", at: 7, file: "g.md", text: "<!-- yoke:resolved msg-f -->\nShipped." };
+    const under = () => links().map((l) => {
+      const [msg, note] = [l.nextElementSibling as HTMLElement, l.nextElementSibling!.nextElementSibling as HTMLElement | null];
+      return [msg.dataset.msg, note?.matches(".working.note") ? note.textContent!.trim().split(" ").slice(0, 2).join(" ") : ""];
+    });
+    chat.threads.set("p", [events[0], events[1], mine, asks] as never);
+    draw();
+    expect(under()).toEqual([["b", ""], ["f#0", ""]]);
+    chat.threads.set("p", [events[0], events[1], mine, { type: "cancelled", id: "b", at: 4 }, asks, settles] as never);
+    draw();
+    expect(under()).toEqual([["b", "Cancelled"], ["f#0", "Settled in"]]);
+  });
+
+  it("comes back unticked with an unticked reply that didn't go, whatever was picked since", async () => {
+    const { to } = await start();
+    await to("a");
+    let fail!: () => void;
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation((cmd, a) => cmd === "chat_send" ? new Promise((_, reject) => { fail = () => reject(new Error("no")); }) : usual(cmd, a));
+    try {
+      write("Just here.");
+      document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+      await flush();
+      also().click();
+      fail();
+      await flush();
+      expect([box().value, also().checked]).toEqual(["Just here.", false]);
+    } finally {
+      call.mockImplementation(usual);
+    }
   });
 
   it("holds its own words, apart from the channel's and another thread's", async () => {

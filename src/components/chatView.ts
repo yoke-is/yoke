@@ -577,14 +577,15 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   for (const top of groups) {
     const root = threads.top(top[0].id);
     if (root !== top[0].id) {
-      const over = repliedTo(p, top[0], root);
-      for (const t of top) {
+      const said = top.flatMap((t) => {
         const k = drawOnce(t, top);
         for (const replay of k.after) replay(prompts);
-        // How it stands and what answers it are in its thread.
-        const said = k.nodes.filter((n) => n instanceof HTMLElement && n.dataset.msg && !inThread.has(n));
-        for (const node of said) rows.push({ at: t.at, node: over }, { at: t.at, node });
-      }
+        // Whether it is waited on and what answers it are in its thread; that it no longer holds is
+        // said wherever it shows.
+        const holds = k.nodes.filter((n) => n instanceof HTMLElement && !inThread.has(n) && (n.dataset.msg || n.matches(".working.cancelled, .working.settled")));
+        return holds.map((node) => ({ at: t.at, node }));
+      });
+      if (said.length) rows.push({ at: said[0].at, node: repliedTo(p, top[0], root) }, ...said);
       continue;
     }
     const replies = threads.under.get(top[0].id) ?? [];
@@ -664,7 +665,9 @@ function repliedTo(p: Project, reply: Turn, root: string): HTMLElement {
   const first = threadTurns(p.id).find((t) => t.id === root);
   // A post by an agent opens with its name on a line of its own.
   const words = first ? firstLine(quoteText(first.posted ? first.replies[0].text : sentWithFiles(first.text)).replace(/^([^\n]+:)\n+/, "$1 "), 80) : "";
-  const el = focusKeyed(button([h("span", {}, "Replied to a thread:"), " ", h("b", {}, words)], () => {
+  // An empty message, or a line across, names nothing.
+  const named = /[^-\s]/.test(words);
+  const el = focusKeyed(button(named ? [h("span", {}, "Replied to a thread:"), " ", h("b", {}, words)] : [h("span", {}, "Replied to a thread")], () => {
     setThread(p.id, root, reply.posted ? `${reply.id}#0` : reply.id);
     render();
   }, "replied-to-thread"), `replied:${p.id}|${reply.id}`);
