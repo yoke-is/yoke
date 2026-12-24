@@ -633,7 +633,7 @@ impl KitchenBridge {
     fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
             return Err(BridgeError::Failed(
-                "Only the host's Mac can run these tools.".into(),
+                "Only the owner's Mac can run these tools.".into(),
             ));
         }
         Ok(())
@@ -1862,7 +1862,7 @@ impl KitchenBridge {
         .map_err(|e| {
             crate::report::record(&format!("an invited person's image couldn't be kept: {e}"));
             BridgeError::Refused(
-                "The host's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
+                "The owner's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
             )
         })
     }
@@ -5566,7 +5566,7 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             let mut config = Config {
                 user_name: "Pat".into(),
-                // Most fixtures test transport, not the asynchronous reply reviewer.
+                // Most fixtures test transport, not the review of tasks that need the person.
                 no_reply_review: true,
                 tools: tools.clone(),
                 ..Default::default()
@@ -7396,7 +7396,7 @@ esac
             assert_eq!(error.kind, "failed");
             assert_eq!(
                 error.message,
-                "command failed: Only the host's Mac can run these tools."
+                "command failed: Only the owner's Mac can run these tools."
             );
         }
         assert!(rig.bridge.status(&p).is_err() && rig.bridge.send_to_sous(&p, "hi").is_err());

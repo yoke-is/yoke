@@ -35,6 +35,15 @@ it("offers a review only where the current commit has no finished verdict, and a
   expect(a.review).toHaveBeenCalledWith(3);
 });
 
+it("offers no review of a pull request that is refused here, and says why", () => {
+  const refused = "This pull request comes from a fork, so Knightwatch doesn't review it on this Mac.";
+  const a = ask([pull(1, { refused }), pull(2, { refused: null }), pull(3, { refused })], { mode: "automatic" });
+  const el = knightwatchSection([saved(3, { reviewed_sha: "bbbbbbb222" })], a)!;
+  expect([1, 2, 3].map(n => go(el, n)?.textContent)).toEqual([undefined, "Review now", undefined]);
+  expect([1, 2, 3].map(n => row(el, n).textContent!.includes("comes from a fork"))).toEqual([true, false, true]);
+  expect(el.textContent).toContain("New commits are reviewed on their own, except on pull requests from forks.");
+});
+
 it("offers nothing while Off or not set up, and says which", () => {
   const off = knightwatchSection([saved(1)], ask(null, { mode: "off", setup: undefined }))!;
   expect(off.textContent).toContain("Knightwatch is off for this project");

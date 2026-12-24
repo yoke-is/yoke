@@ -1157,7 +1157,7 @@ fn example_24_someone_else_is_admitted_while_the_host_s_reply_streams() {
         w.line(Line::Answer);
         w.publish();
         w.session(&|r, w| r.session_ended(FL, w));
-        w.finish("What only the host could see.");
+        w.finish("What only the owner could see.");
         assert_eq!(w.thread, [passing("the lead")]);
         assert_eq!(w.record().decision.choice, Some(Choice::Handoff));
     });

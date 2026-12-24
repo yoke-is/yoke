@@ -1170,8 +1170,8 @@ fn waits(target: &str, why: Hold, words: Option<String>) -> Waiting {
     let line = words.unwrap_or_else(|| {
         match why {
             Hold::Unchecked => "This waits until Yoke can check who may ask here.",
-            Hold::Admit => "This waits until the host lets you in.",
-            Hold::Approve | Hold::Cap => "This waits for the host's Approve.",
+            Hold::Admit => "This waits until the owner lets you in.",
+            Hold::Approve | Hold::Cap => "This waits for the owner's Approve.",
         }
         .into()
     });
