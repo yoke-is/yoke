@@ -10,17 +10,20 @@ export interface ViewsEnv {
   POSTHOG_PROJECT_TOKEN?: string;
   /** Keys the visitors' ids: anyone with it could work out an id's address by trying them all. */
   VISITOR_SALT?: string;
-  /** One visitor's views of one page, then all of one page's. Either missing or failing means no count,
-   *  since a public page could otherwise be used to fill the PostHog project. */
-  VISITOR_VIEWS_RL?: RateLimit;
+  /** Views from one address, then of one page, then all of them. Any of these missing or failing means no
+   *  count, since a public page could otherwise be used to fill the PostHog project. The first goes by the
+   *  address alone: a browser's name is the sender's to change. */
+  SENDER_VIEWS_RL?: RateLimit;
   PAGE_VIEWS_RL?: RateLimit;
+  ALL_VIEWS_RL?: RateLimit;
 }
 
 const CAPTURE = "https://us.i.posthog.com/i/v0/e/";
-const BOT = /bot|crawl|spider|slurp|headless|preview|facebookexternalhit/i;
+// 'Cubot' is a make of phone.
+const BOT = /(?<!cu)bot|crawl|spider|slurp|headless|preview|facebookexternalhit/i;
 
 /** Whether this is a person opening a page: not one of its files, a frame (such as a Use card's live
- *  preview), a prefetch, a bot, Yoke's own headless screenshot, or someone who asks not to be tracked. */
+ *  preview; Safari before 16.4 doesn't say, so its frames count), a prefetch, a bot, Yoke's own headless screenshot, or someone who asks not to be tracked. */
 export function isView(request: Request, response: Response): boolean {
   const said = (name: string) => request.headers.get(name) ?? "";
   return request.method === "GET" && response.ok
@@ -43,10 +46,11 @@ export async function visitorId(request: Request, salt: string, now = new Date()
 /** Counts a view of `page` if this was one. Never throws: a failed count changes nothing for the visitor. */
 export async function countView(page: string, request: Request, response: Response, env: ViewsEnv, send: typeof fetch = fetch): Promise<void> {
   try {
-    if (!env.POSTHOG_PROJECT_TOKEN || (env.VISITOR_SALT?.length ?? 0) < 32 || !env.VISITOR_VIEWS_RL || !env.PAGE_VIEWS_RL || !request.headers.has("cf-connecting-ip") || !isView(request, response)) return;
-    const visitor = await visitorId(request, env.VISITOR_SALT!);
-    if (!(await env.VISITOR_VIEWS_RL.limit({ key: `${page}:${visitor}` })).success) return;
+    if (!env.POSTHOG_PROJECT_TOKEN || (env.VISITOR_SALT?.length ?? 0) < 32 || !env.SENDER_VIEWS_RL || !env.PAGE_VIEWS_RL || !env.ALL_VIEWS_RL || !request.headers.has("cf-connecting-ip") || !isView(request, response)) return;
+    if (!(await env.SENDER_VIEWS_RL.limit({ key: senderAddress(request) })).success) return;
     if (!(await env.PAGE_VIEWS_RL.limit({ key: page })).success) return;
+    if (!(await env.ALL_VIEWS_RL.limit({ key: "all" })).success) return;
+    const visitor = await visitorId(request, env.VISITOR_SALT!);
     const answer = await send(CAPTURE, {
       method: "POST",
       headers: { "content-type": "application/json" },
