@@ -640,6 +640,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_move_paused",
     "set_replacements",
     "set_switch_at",
+    "set_theme",
     "set_title",
     "update_check",
     "update_restart",
@@ -10129,6 +10130,7 @@ pub fn run() {
             person_photo,
             auth_cancel_sign_in,
             attention::set_badge,
+            attention::set_theme,
             attention::set_title,
             attention::notify,
             list_projects,
@@ -11640,7 +11642,8 @@ mod tests {
     }
 
     fn eventually(what: &str, done: impl Fn() -> bool) {
-        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // Long: a build starts several programs, and a loaded Mac has taken over 10 s to begin one.
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !done() {
             assert!(std::time::Instant::now() < by, "never happened: {what}");
             std::thread::sleep(std::time::Duration::from_millis(20));
