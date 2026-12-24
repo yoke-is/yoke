@@ -39,6 +39,16 @@ pub enum LocalUser {
 
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
+/// How `Failed` begins when Clerk didn't answer, or answered with a failure of its own.
+const CLERK_UNREACHABLE: &str = "couldn't reach Clerk";
+const CLERK_ANSWERED: &str = "Clerk answered";
+
+/// Whether `error`, an `AuthError` in words, says Clerk was down: the saved sign-in may be fine.
+pub fn clerk_down(error: &str) -> bool {
+    [CLERK_UNREACHABLE, CLERK_ANSWERED]
+        .iter()
+        .any(|why| error.starts_with(&AuthError::Failed(why.to_string()).to_string()))
+}
 /// Sign out when the Keychain won't let go of the saved sign-in.
 pub const SIGN_OUT_KEPT: &str =
     "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
@@ -181,6 +191,9 @@ pub struct Person {
     pub user_id: String,
     pub name: String,
     pub email: String,
+    /// Clerk says this account proved it holds `email`.
+    #[serde(skip)]
+    pub email_verified: bool,
     /// Where their photo is: `None` without one, or until `read_profile` has asked.
     pub photo: Option<String>,
     /// The `org_…` id of the org picked at consent: what rooms are created under.
@@ -345,6 +358,7 @@ impl Auth {
                 given_name: Option<String>,
                 family_name: Option<String>,
                 email: Option<String>,
+                email_verified: Option<bool>,
             }
             let url = format!("{}/oauth/userinfo", self.cfg.issuer);
             let info: Info = self
@@ -371,6 +385,7 @@ impl Auth {
                 user_id: info.sub,
                 name,
                 email: info.email.unwrap_or_default(),
+                email_verified: info.email_verified == Some(true),
                 photo: None,
                 org,
                 org_name,
@@ -492,6 +507,15 @@ impl Auth {
         self.edited(&before.user_id, kept)
     }
 
+    /// [`Auth::sign_out`], only while `expected` is who this Mac knows is signed in, so someone
+    /// who signed in after a confirmation opened isn't signed out by it. Asks Clerk nothing.
+    pub fn sign_out_as(&mut self, expected: &str) -> Result<(), AuthError> {
+        if self.local_user()? != LocalUser::Known(expected.into()) {
+            return Err(AuthError::Account(ACCOUNT_CHANGED.into()));
+        }
+        self.sign_out()
+    }
+
     /// Forget the saved sign-in here, then revoke it at Clerk; Clerk being unreachable doesn't
     /// keep anyone signed in. While the Keychain keeps the saved sign-in, nothing changes: the
     /// session is still whole, so it isn't revoked either and "still signed in" stays true.
@@ -575,11 +599,11 @@ fn why(e: ureq::Error) -> AuthError {
             });
             match err {
                 Some(e) if code < 500 => AuthError::Refused(e),
-                _ => AuthError::Failed(format!("Clerk answered {code}")),
+                _ => AuthError::Failed(format!("{CLERK_ANSWERED} {code}")),
             }
         }
         ureq::Error::Transport(t) => {
-            AuthError::Failed(format!("couldn't reach Clerk ({})", t.kind()))
+            AuthError::Failed(format!("{CLERK_UNREACHABLE} ({})", t.kind()))
         }
     }
 }
@@ -1085,6 +1109,10 @@ pub fn access_token() -> Result<String, AuthError> {
     with(|a| a.access_token())
 }
 
+pub fn sign_out_as(expected: &str) -> Result<(), AuthError> {
+    with(|a| a.sign_out_as(expected))
+}
+
 pub fn person() -> Result<Option<Person>, AuthError> {
     with(|a| a.person())
 }
@@ -1097,6 +1125,11 @@ pub fn last_known_person() -> Option<Person> {
 
 pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
+}
+
+/// The signed-in person as this launch last read them, never asking Clerk: `None` until it has.
+pub fn known_person() -> Option<Person> {
+    with(|a| Ok(a.person.clone())).ok().flatten()
 }
 
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
@@ -1196,6 +1229,7 @@ pub(crate) mod tests {
             user_id: sub_claim(token).unwrap(),
             name: name.into(),
             email: String::new(),
+            email_verified: false,
             photo: None,
             org: org_claim(token),
             org_name: None,
@@ -1283,7 +1317,7 @@ pub(crate) mod tests {
             match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
-            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#.into()),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com","email_verified":true}"#.into()),
             _ => (200, "{}".into()),
         }
         }
@@ -1358,6 +1392,10 @@ pub(crate) mod tests {
             err.contains("couldn't reach Clerk (Connection Failed)"),
             "{err}"
         );
+        assert!(clerk_down(&err));
+        assert!(clerk_down("sign-in failed: Clerk answered 502"));
+        assert!(!clerk_down("sign-in failed: Keychain read failed (-25300)"));
+        assert!(!clerk_down(SIGNED_OUT));
         assert_eq!(*waits.lock().unwrap(), CLERK_RETRY_WAITS);
     }
 
@@ -1626,6 +1664,7 @@ pub(crate) mod tests {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
                 email: "jane@example.com".into(),
+                email_verified: true,
                 photo: None,
                 org: Some("org_9".into()),
                 org_name: None,
@@ -1975,6 +2014,22 @@ pub(crate) mod tests {
         );
         auth.forget().unwrap();
         assert_eq!(auth.local_user(), Ok(LocalUser::SignedOut));
+    }
+
+    #[test]
+    fn a_sign_out_for_one_person_leaves_another_signed_in() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.person().unwrap();
+        assert_eq!(
+            auth.sign_out_as("user_other"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert!(vault.get().unwrap().is_some());
+        auth.sign_out_as("user_1").unwrap();
+        assert!(vault.get().unwrap().is_none());
     }
 
     #[test]
