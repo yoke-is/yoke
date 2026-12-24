@@ -36,14 +36,15 @@ export async function openLiveStream(project: string, title: string): Promise<HT
     return current.id;
   };
   /** After a change that failed, the stream as this Mac knows it now: a refused change leaves who
-   *  can watch known, where only a lost answer leaves it unconfirmed. */
+   *  can watch known, where only a lost answer leaves it unconfirmed. One the Mac no longer has, as
+   *  when the server ended it, has no link. */
   const known = async (error: unknown): Promise<never> => {
     const id = current?.id;
     const now = await call<StreamView[]>("stream_state", { id: project }).catch(() => null);
     const found = now?.find((s) => s.id === id);
-    if (!found) throw error;
+    if (!now) throw error;
     current = found;
-    throw new KnownLink(error, streamLink(found));
+    throw new KnownLink(error, found && streamLink(found));
   };
   const dialog = openSecretShare({ title, stream: true, membersApart, link: current && streamLink(current) }, {
     async createLink(visibility, hide, signal) {

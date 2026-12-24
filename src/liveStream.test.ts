@@ -8,6 +8,8 @@ let stopConfirms = true;
 /** Another Mac narrowed the stream since, so the server refuses this Mac's widening. */
 let narrowedSince = false;
 let setLiveFails = false;
+/** The server has ended the stream, which the Mac finds as it asks for a change. */
+let endedSince = false;
 let ended: { project: string; reached_end: boolean } | null = null;
 /** The next stream_state finds, as the Mac's read of the server does, that the server ended the
  *  streams: it drops them and writes the note only once that read has answered. */
@@ -36,6 +38,7 @@ vi.mock("./app", () => ({
     }
     if (cmd === "stream_set_visibility") {
       const s = streams.find((x) => x.id === args.stream)!;
+      if (endedSince) { streams = []; throw { kind: "other", message: "That live stream has ended." }; }
       if (narrowedSince && args.visibility === "anyone") {
         s.visibility = "members";
         s.visibility_unconfirmed = false;
@@ -47,6 +50,7 @@ vi.mock("./app", () => ({
     }
     if (cmd === "stream_set_live") {
       const s = streams.find((x) => x.id === args.stream)!;
+      if (endedSince) { streams = []; throw { kind: "other", message: "That live stream has ended." }; }
       if (setLiveFails) throw { kind: "other", message: "Couldn't reach the server. Try again." };
       s.state = "live";
       s.held = false;
@@ -69,6 +73,7 @@ beforeEach(async () => {
   stopConfirms = true;
   narrowedSince = false;
   setLiveFails = false;
+  endedSince = false;
   ended = null;
   serverEndsOnRead = false;
   localStorage.clear();
@@ -300,6 +305,27 @@ it("keeps offering Set live for a held stream while who can watch is unconfirmed
   expect(reads()).toBe(before + 1);
   expect(dialog.textContent).toContain("Press Set live to set it live again");
   expect(setLive.hidden).toBe(false);
+});
+
+it.each(["Set live", "a change of who can watch"])("drops the link of a stream the server has ended when %s finds it", async (change) => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "paused", held: true, ends_at: null, viewers: 0 }];
+  endedSince = true;
+  const { openLiveStream } = await import("./liveStream");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  const setLive = buttonIn(dialog, "Set live");
+  if (change === "Set live") setLive.click();
+  else {
+    const select = dialog.querySelector("select")!;
+    select.value = "members";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  await vi.waitFor(() => expect(dialog.querySelector(".secret-share-status")!.textContent).toBe("That live stream has ended."));
+  expect(setLive.hidden).toBe(true);
+  expect(buttonIn(dialog, "Create link").disabled).toBe(false);
+  expect(buttonIn(dialog, "Stop live stream").disabled).toBe(true);
+  // The next stream starts from who the person last chose, not from who could watch this one.
+  expect(dialog.querySelector("select")!.value).toBe("members");
+  expect(dialog.querySelector<HTMLInputElement>(".secret-share-field-row input")!.value).toBe("");
 });
 
 it("says the live stream ended, and why, once the server ended it by itself, until the host dismisses it", async () => {

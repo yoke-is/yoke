@@ -453,6 +453,18 @@ impl Streams {
         }
     }
 
+    /// The server ended the stream at `at` before a change reached it: it is dropped, with the note
+    /// that it ended, so it never shows as live. The error to give for the change.
+    fn found_ended(&self, streams: &mut Vec<Saved>, at: usize) -> String {
+        let gone = streams.remove(at);
+        if let Err(e) = self.save(streams) {
+            return e;
+        }
+        self.log(&gone, "stream_ended", "start a new stream, with a new link");
+        self.note_ended(&[gone], wall_ms());
+        NO_STREAM.into()
+    }
+
     fn forget_ended(&self, project: &str) -> Result<(), String> {
         let mut notes = self.load_ended();
         let before = notes.len();
@@ -878,7 +890,7 @@ impl Streams {
                 self.save(&streams)?;
                 return Err(NARROWED_SINCE.into());
             }
-            Answer::Ended => return Err(NO_STREAM.into()),
+            Answer::Ended => return Err(self.found_ended(&mut streams, at)),
         }
         streams[at].visibility = visibility;
         streams[at].pending_visibility = None;
@@ -927,7 +939,7 @@ impl Streams {
                 s.pause_number = None;
                 Err(PAUSED_SINCE.to_string())
             }
-            Ok(Answer::Ended) => Err(NO_STREAM.to_string()),
+            Ok(Answer::Ended) => return Err(self.found_ended(&mut streams, at)),
             Err(e) => {
                 // Paused once more or not, a pause only adds to one: it is still held, and Set
                 // live is still the way to set it live. Once that pause has a number, the retry
@@ -1280,6 +1292,9 @@ mod tests {
                 self.visibility.borrow_mut().insert(id.into(), visibility);
             }
             self.arrives()?;
+            if self.gone.borrow().contains(&id.to_string()) {
+                return Ok(Answer::Ended);
+            }
             Ok(answer)
         }
         fn set_stream_paused(
@@ -2560,6 +2575,29 @@ mod tests {
         *api.offline.borrow_mut() = false;
         assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
         assert!(api.paused.borrow()[&view.id]);
+    }
+
+    #[test]
+    fn a_change_that_finds_the_stream_ended_drops_it_and_notes_that_it_ended() {
+        for set_live in [true, false] {
+            let (dir, s) = streams();
+            let api = Fake::default();
+            let view = start(&s, &api, Visibility::Anyone);
+            assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+            api.set_stream_paused(&view.id, true, None).unwrap();
+            assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+            api.gone.borrow_mut().push(view.id.clone());
+            let answer = if set_live {
+                s.set_live("p", &view.id, &api, &|| false)
+            } else {
+                s.set_visibility("p", &view.id, Visibility::Members, &api, &|| false)
+            };
+            assert_eq!(answer.unwrap_err(), "That live stream has ended.");
+            assert!(s.list("p").unwrap().is_empty(), "it never shows as live");
+            assert!(s.ended("p").is_some());
+            assert!(!s.pause_pending(false));
+            assert_eq!(log(&dir).pop().unwrap()["action"], "stream_ended");
+        }
     }
 
     #[test]

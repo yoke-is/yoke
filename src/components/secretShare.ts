@@ -56,9 +56,9 @@ export type SecretShareActions = {
 };
 
 /** A change that failed, with the link as the Mac knows it since: the change may have been refused
- *  outright rather than left unconfirmed. */
+ *  outright rather than left unconfirmed, or the link may be gone. */
 export class KnownLink extends Error {
-  constructor(readonly reason: unknown, readonly link: SecretShareLink) {
+  constructor(readonly reason: unknown, readonly link: SecretShareLink | undefined) {
     super("The link is known.");
   }
 }
@@ -200,6 +200,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       } catch (error) {
         if (!(error instanceof KnownLink)) throw error;
         link = error.link;
+        if (!link) {
+          visibility = defaultVisibility(item.stream);
+          hide = newHide();
+        }
         throw error.reason;
       }
     }, true);
@@ -443,8 +447,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
           throw error;
         }
         link = error.link;
-        visibility = link.visibility;
-        hide = link.hide ?? hide;
+        visibility = link?.visibility ?? defaultVisibility(item.stream);
+        hide = link ? link.hide ?? hide : newHide();
         throw error.reason;
       }
       visibility = link.visibility;
