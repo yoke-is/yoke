@@ -199,7 +199,7 @@ fn identity(e: ureq::Error) -> String {
             let body = r.into_json::<serde_json::Value>().unwrap_or_default();
             match body["error"].as_str() {
                 Some("not_member") => NOT_MEMBER.into(),
-                Some("host_only") => "Only the person who shared this project can do that.".into(),
+                Some("host_only") => HOST_ONLY.into(),
                 Some("org_refused") => "Yoke couldn't set up sharing for your account. Use Report a problem so we can fix it.".into(),
                 // The relay words this one, so its limit and advice stay in step with what it enforces.
                 Some("room_quota") => match body["message"].as_str().map(str::trim) {
@@ -226,10 +226,112 @@ fn identity(e: ureq::Error) -> String {
         ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
             ROOM_UNAVAILABLE.into()
         }
-        ureq::Error::Status(503, _) => {
-            "Yoke's sign-in service can't be reached right now. Try again in a minute.".into()
-        }
+        ureq::Error::Status(503, _) => SIGN_IN_SERVICE_DOWN.into(),
         e => why(e),
+    }
+}
+
+/// The relay's 403 `host_only`.
+const HOST_ONLY: &str = "Only the person who shared this project can do that.";
+
+/// The relay couldn't ask Clerk about the access token.
+const SIGN_IN_SERVICE_DOWN: &str =
+    "Yoke's sign-in service can't be reached right now. Try again in a minute.";
+
+/// Clerk couldn't renew the sign-in, so nothing was sent to the relay.
+pub const SIGN_IN_UNREACHABLE: &str =
+    "Yoke can't reach its sign-in service. Check your connection, then try again.";
+
+/// The saved sign-in couldn't be used, so nothing was sent to the relay.
+pub const SIGN_IN_UNUSABLE: &str =
+    "Yoke couldn't use your saved sign-in. Try again; if it keeps failing, use Report a problem.";
+
+/// What a failure to list or delete the host's rooms means, for the window to go by.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(into = "&'static str")]
+pub enum RoomErrorKind {
+    /// No saved sign-in; nothing was sent.
+    SignedOut,
+    /// The sign-in couldn't be renewed just now; nothing was sent.
+    SignInUnreachable,
+    /// Refused, by the relay or before it was asked: nothing was done.
+    Refused,
+    /// Stop sharing a moved project: its old room may not be deleted, and the new one is untouched.
+    OldRoomKept,
+    /// No clear answer, which may come within seconds. The relay may have acted.
+    Passing,
+    /// No clear answer. The relay may have acted.
+    Unclear,
+}
+
+/// The name the window knows it by.
+impl From<RoomErrorKind> for &'static str {
+    fn from(kind: RoomErrorKind) -> &'static str {
+        match kind {
+            RoomErrorKind::SignedOut => "signed_out",
+            RoomErrorKind::SignInUnreachable => "sign_in_unreachable",
+            RoomErrorKind::Refused => "refused",
+            RoomErrorKind::OldRoomKept => "old_room_kept",
+            RoomErrorKind::Passing => "passing",
+            RoomErrorKind::Unclear => "unclear",
+        }
+    }
+}
+
+/// Why the host's rooms couldn't be listed, or one couldn't be deleted, in words fit to show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomError {
+    pub kind: RoomErrorKind,
+    pub message: String,
+}
+
+impl RoomError {
+    pub fn new(kind: RoomErrorKind, message: impl Into<String>) -> RoomError {
+        RoomError {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub fn refused(message: impl Into<String>) -> RoomError {
+        RoomError::new(RoomErrorKind::Refused, message)
+    }
+
+    /// Getting the access token failed.
+    fn before_sending(why: String) -> RoomError {
+        if why == crate::auth::SIGNED_OUT {
+            return RoomError::new(RoomErrorKind::SignedOut, why);
+        }
+        eprintln!("yoke: no sign-in for the relay: {why}");
+        if crate::auth::clerk_down(&why) {
+            RoomError::new(RoomErrorKind::SignInUnreachable, SIGN_IN_UNREACHABLE)
+        } else {
+            RoomError::refused(SIGN_IN_UNUSABLE)
+        }
+    }
+
+    /// The request was sent and failed, as `identity` says.
+    fn answered(message: String) -> RoomError {
+        let kind = match message.as_str() {
+            SIGN_IN_REFUSED | HOST_ONLY | NOT_MEMBER | SHARING_THROTTLED | KEPT_ON_SERVER => {
+                RoomErrorKind::Refused
+            }
+            UNREACHABLE | SHARING_FAILED | SIGN_IN_SERVICE_DOWN => RoomErrorKind::Passing,
+            _ => RoomErrorKind::Unclear,
+        };
+        RoomError { kind, message }
+    }
+}
+
+impl std::fmt::Display for RoomError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<RoomError> for String {
+    fn from(e: RoomError) -> String {
+        e.message
     }
 }
 
@@ -264,30 +366,40 @@ pub struct OwnedRooms {
     pub quota: u32,
 }
 
-pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, String> {
+pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, RoomError> {
     agent()
         .get(&format!("{base}/api/rooms"))
-        .set("Authorization", &bearer(token)?)
+        .set(
+            "Authorization",
+            &bearer(token).map_err(RoomError::before_sending)?,
+        )
         .call()
-        .map_err(identity)?
+        .map_err(|e| RoomError::answered(identity(e)))?
         .into_json()
-        .map_err(|e| e.to_string())
+        .map_err(|e| {
+            eprintln!("yoke: the relay's list of rooms couldn't be read ({e})");
+            RoomError::answered(SHARING_FAILED.into())
+        })
 }
 
 /// Delete one of the signed-in person's rooms for good: every socket in it closes with
 /// [`CLOSE_DELETED`] and its links stop working. One already gone is fine.
-pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
+pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), RoomError> {
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("that isn't a shared project's id".into());
+        return Err(RoomError::refused("that isn't a shared project's id"));
     }
     gone(
         agent()
             .delete(&format!("{base}/api/rooms/{room}"))
-            .set("Authorization", &bearer(token)?)
+            .set(
+                "Authorization",
+                &bearer(token).map_err(RoomError::before_sending)?,
+            )
             .call(),
         &["no_room"],
     )
     .map(drop)
+    .map_err(RoomError::answered)
 }
 
 /// Tell a room the signed-in guest left it, so a host who hadn't admitted them yet stops
@@ -791,17 +903,25 @@ fn stream_error(error: ureq::Error) -> String {
     let ureq::Error::Status(status, response) = error else {
         return identity(error);
     };
-    let code: serde_json::Value =
-        serde_json::from_reader(std::io::Read::take(response.into_reader(), 512))
-            .unwrap_or_default();
-    match (status, code["error"].as_str()) {
+    stream_refusal(status, stream_code(response).as_deref())
+}
+
+/// The relay's own code for a refusal. None when the answer isn't the relay's, as a proxy's page.
+fn stream_code(response: ureq::Response) -> Option<String> {
+    let said: serde_json::Value =
+        serde_json::from_reader(std::io::Read::take(response.into_reader(), 512)).ok()?;
+    Some(said["error"].as_str()?.to_string())
+}
+
+fn stream_refusal(status: u16, code: Option<&str>) -> String {
+    match (status, code) {
         (_, Some("too_many_streams")) => {
             "This project already has 3 live streams. Stop one to start another.".into()
         }
         (_, Some("needs_hide")) => {
             "A live stream for anyone with the link must hide sensitive data.".into()
         }
-        (_, Some("host_only")) => "Only the project's host can manage its live streams.".into(),
+        (_, Some("host_only")) => "Only the project's owner can manage its live streams.".into(),
         (_, Some("tasks_not_here")) => {
             "Only a project on its server can be live streamed. Move this project to the server first.".into()
         }
@@ -849,27 +969,19 @@ impl crate::streams::StreamApi for Api {
         &self,
         id: &str,
         visibility: crate::item_shares::Visibility,
-        change: u64,
-    ) -> Result<(), String> {
-        self.patch_stream(
-            id,
-            serde_json::json!({ "visibility": visibility, "change": change }),
-        )
+        undoes: Option<u64>,
+    ) -> Result<crate::streams::Answer, String> {
+        self.patch_stream(id, "visibility", serde_json::json!(visibility), undoes)
     }
 
-    fn set_stream_paused(&self, id: &str, paused: bool, change: u64) -> Result<bool, String> {
+    fn set_stream_paused(
+        &self,
+        id: &str,
+        paused: bool,
+        undoes: Option<u64>,
+    ) -> Result<crate::streams::Answer, String> {
         let state = if paused { "paused" } else { "live" };
-        let body = serde_json::json!({ "state": state, "change": change });
-        match self.stream_request("PATCH", id)?.send_json(body) {
-            Ok(r) if r.status() == 200 => Ok(true),
-            // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.
-            Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
-                Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(false),
-                _ => Err(SHARING_FAILED.into()),
-            },
-            Ok(_) => Err(SHARING_FAILED.into()),
-            Err(error) => Err(stream_error(error)),
-        }
+        self.patch_stream(id, "state", serde_json::json!(state), undoes)
     }
 
     fn end_stream(&self, id: &str) -> Result<(), String> {
@@ -883,6 +995,10 @@ impl crate::streams::StreamApi for Api {
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(stream_error(error)),
         }
+    }
+
+    fn sign_in(&self) -> Result<(), String> {
+        bearer(&self.token).map(|_| ())
     }
 
     fn list_streams(&self) -> Result<Vec<crate::streams::Listed>, String> {
@@ -910,10 +1026,34 @@ impl crate::streams::StreamApi for Api {
 }
 
 impl Api {
-    fn patch_stream(&self, id: &str, body: serde_json::Value) -> Result<(), String> {
+    /// Change `field` of stream `id` to `value`, naming the pause or narrowing it undoes, if any.
+    fn patch_stream(
+        &self,
+        id: &str,
+        field: &str,
+        value: serde_json::Value,
+        undoes: Option<u64>,
+    ) -> Result<crate::streams::Answer, String> {
+        use crate::streams::Answer;
+        let mut body = serde_json::json!({ field: value });
+        if let Some(n) = undoes {
+            body["undoes"] = n.into();
+        }
         match self.stream_request("PATCH", id)?.send_json(body) {
-            Ok(r) if r.status() == 200 => Ok(()),
+            Ok(r) if r.status() == 200 => r
+                .into_json::<serde_json::Value>()
+                .ok()
+                .and_then(|v| v["number"].as_u64())
+                .map(Answer::Holds)
+                .ok_or_else(|| SHARING_FAILED.into()),
             Ok(_) => Err(SHARING_FAILED.into()),
+            Err(ureq::Error::Status(status, r)) => match (status, stream_code(r).as_deref()) {
+                (409, Some("late_change")) => Ok(Answer::Late),
+                // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.
+                (404, Some("not_found" | "no_room")) => Ok(Answer::Ended),
+                (404, _) => Err(SHARING_FAILED.into()),
+                (_, code) => Err(stream_refusal(status, code)),
+            },
             Err(error) => Err(stream_error(error)),
         }
     }
@@ -1947,7 +2087,7 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
         ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
         Some(CLOSE_DELETED) => Err("sharing for this project was deleted; not reconnecting".into()),
-        Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
+        Some(4001) if !greeted => Err("the relay refused the owner's sign-in".into()),
         _ if greeted => Ok(()),
         _ => Err("the relay closed the connection before saying hello".into()),
     }
@@ -2086,6 +2226,63 @@ mod tests {
             !room.join_read_failed(),
             "a read that went through starts the count again"
         );
+    }
+
+    #[test]
+    fn a_streams_changes_name_what_they_undo_and_the_servers_answers_are_told_apart() {
+        use crate::item_shares::Visibility;
+        use crate::streams::{Answer, StreamApi};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        let replies = [
+            json_reply("200 OK", r#"{"state":"paused","number":3}"#),
+            json_reply("200 OK", r#"{"state":"live","number":3}"#),
+            json_reply("200 OK", r#"{"visibility":"members","number":1}"#),
+            json_reply("409 Conflict", r#"{"error":"late_change"}"#),
+            json_reply("404 Not Found", r#"{"error":"not_found"}"#),
+            json_reply("404 Not Found", "a proxy's page"),
+            json_reply("200 OK", "{}"),
+        ];
+        std::thread::spawn(move || {
+            for reply in replies {
+                let (mut tcp, _) = l.accept().unwrap();
+                let _ = tx.send(read_whole(&mut tcp));
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let api = Api::at(&base, "r1", token);
+        let id = "0123456789abcdef0123456789abcdef";
+        let sent = || -> serde_json::Value {
+            let whole = rx.recv().unwrap();
+            let line = format!("PATCH /api/rooms/r1/streams/{id} HTTP/1.1\r\n");
+            assert!(whole.starts_with(&line), "{whole}");
+            serde_json::from_str(whole.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        assert_eq!(api.set_stream_paused(id, true, None), Ok(Answer::Holds(3)));
+        assert_eq!(sent(), serde_json::json!({ "state": "paused" }));
+        assert_eq!(
+            api.set_stream_paused(id, false, Some(3)),
+            Ok(Answer::Holds(3))
+        );
+        assert_eq!(sent(), serde_json::json!({ "state": "live", "undoes": 3 }));
+        assert_eq!(
+            api.set_stream_visibility(id, Visibility::Members, None),
+            Ok(Answer::Holds(1))
+        );
+        assert_eq!(sent(), serde_json::json!({ "visibility": "members" }));
+        assert_eq!(
+            api.set_stream_visibility(id, Visibility::Anyone, Some(1)),
+            Ok(Answer::Late)
+        );
+        assert_eq!(
+            sent(),
+            serde_json::json!({ "visibility": "anyone", "undoes": 1 })
+        );
+        assert_eq!(api.set_stream_paused(id, true, None), Ok(Answer::Ended));
+        assert!(api.set_stream_paused(id, true, None).is_err());
+        assert!(api.set_stream_paused(id, true, None).is_err(), "no number");
     }
 
     #[test]

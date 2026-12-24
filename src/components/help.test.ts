@@ -59,7 +59,7 @@ describe("@help in chat", () => {
     app.state.status = new Map([["p", sous]]);
   });
 
-  it("the account menu's Help posts @help as the user and Help answers 'How can I help?'", async () => {
+  it("the sidebar's Help posts @help as the user and Help answers 'How can I help?'", async () => {
     const m = await load();
     m.chat.threads.set("p", []);
     const { openHelp } = await import("./helpCard");
@@ -68,8 +68,8 @@ describe("@help in chat", () => {
     expect(recorded().map((e) => [e.role, e.from, e.text])).toEqual([["me", "me", "@help"], ["bot", "Help", "How can I help?"]]);
     const el = m.draw();
     const help = [...el.querySelectorAll(".msg")].at(-1)!;
-    expect(help.querySelector(".who .help-name")!.textContent).toBe("Help");
-    expect(help.querySelector(".who .help-name svg")).not.toBeNull();
+    expect(help.querySelector(".who > b")!.textContent).toBe("Help");
+    expect(help.querySelector(".who > .msg-face svg")).not.toBeNull();
     expect(help.textContent).not.toContain("via Plow");
     expect(help.textContent).not.toContain("another project");
     expect(help.classList.contains("other")).toBe(false);

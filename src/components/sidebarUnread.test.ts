@@ -56,7 +56,7 @@ it("puts Inbox first, above the projects and the other rows; a guest's sidebar s
   const order = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button, nav.side > .project-switcher, nav.side > .project-sections > button")]
     .map((el) => (el.classList.contains("project-switcher") ? "projects" : el.textContent!.replace(/\d+$/, "")));
   // The Inbox lists what only the person can do: there is no Hands row of its own.
-  expect(order()).toEqual(["Inbox", "projects", "People"]);
+  expect(order()).toEqual(["Inbox", "projects", "People", "Help"]);
   app.state.role = "guest";
   expect(order()[0]).toBe("projects");
   expect(order()).not.toContain("Inbox");
