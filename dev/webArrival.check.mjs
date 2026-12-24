@@ -93,6 +93,13 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
   }));
   const open = async () => {
     const page = await context.newPage();
+    // WebKit on Linux reports a request that leaving the page cuts short as an access-control error,
+    // so a page goes elsewhere once it is quiet. One whose request a case holds back is left as it is.
+    const goto = page.goto.bind(page);
+    page.goto = async (...to) => {
+      await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
+      return goto(...to);
+    };
     // A browser says this when a resize is told a frame late, which a busy machine brings on by itself.
     page.on('pageerror', error => { if (error.message !== 'ResizeObserver loop completed with undelivered notifications.') seen.errors.push(error.message); });
     page.on('console', message => seen.sent.push(message.text()));
