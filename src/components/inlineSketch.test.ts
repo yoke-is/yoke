@@ -217,6 +217,13 @@ const three:SketchHistoryItem[]=[{id:"d3",name:"Header",kind:"draft",at:3,thumb:
 const bin=(root:HTMLElement,name:string)=>root.querySelector<HTMLButtonElement>(`[aria-label="Remove sketch ${name}"]`)!;
 const ids=(root:HTMLElement)=>[...root.querySelectorAll<HTMLElement>("[data-entry]")].map(row=>row.dataset.entry);
 const removedLine=(root:HTMLElement)=>root.querySelector<HTMLElement>(".sketch-history-removed")!;
+it("measures where the drawing ends on expanding, and no more once the sketch is discarded",async()=>{
+ const stop=vi.spyOn(ResizeObserver.prototype,"disconnect");const r=rig();const root=await r.open();
+ vi.spyOn(root.querySelector(".inline-sketch-editor")!,"getBoundingClientRect").mockReturnValue({bottom:innerHeight-291} as DOMRect);
+ root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ expect(document.body.style.getPropertyValue("--sketch-floor")).toBe("291px");
+ expect(stop).not.toHaveBeenCalled();dropSketches(new Set());expect(stop).toHaveBeenCalledTimes(1);stop.mockRestore();
+});
 it("cuts a long name short in the line about a removed sketch, keeping why a Remove failed and the Undo",async()=>{
  const r=rig();const name="🎨"+"n".repeat(999);const history=withHistory(r,[{...three[0],name}]);const root=await r.open();
  const cut="🎨nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…";
