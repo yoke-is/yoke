@@ -8,7 +8,7 @@ use crate::store::{read_json, write_json};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -36,6 +36,8 @@ pub const LIBRARY_MAX_TEXT: usize = MAX_TEXT;
 pub const WAIT: Duration = Duration::from_secs(30);
 /// How long a read with nothing new to send follows the conversation for moments found since.
 const CATCH_UP: Duration = Duration::from_secs(3);
+/// The least of it one conversation gets when several share it.
+const LEAST_CATCH_UP: Duration = Duration::from_secs(1);
 /// Sparkle ends a live conversation after an hour with no turn; one this quiet is taken as over.
 const IDLE_MS: u64 = 55 * 60 * 1000;
 /// One read per project cache at a time, so two views or a retry never send the same line twice.
@@ -199,6 +201,15 @@ pub struct Moment {
     /// The host's Library item that supplied this memory, kept only on this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_item: Option<String>,
+    /// The file that item's words were in when they were read. An edit gives it another, so this
+    /// says whether they are still what the item holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_file: Option<String>,
+    /// Where everything it came from was said: Sparkle was sent those lines alone. None when
+    /// that isn't known, or not everyone in the project's room could have read it (`lane`), so it
+    /// is shown only to those who may read all of Memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
 }
 
 impl Moment {
@@ -268,9 +279,14 @@ struct Cache {
     noise: crate::moment_noise::Ledger,
     #[serde(default)]
     chat_metered: bool,
-    /// The conversation new lines go to, while Sparkle keeps it open.
+    /// The conversation lines of no known channel go to, while Sparkle keeps it open. One kept
+    /// from before channels had their own holds lines of every channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
+    /// Each channel's own conversation, so that what is found in one never carries words said in
+    /// another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    channels: Vec<(Source, Open)>,
     /// Explicit Library reads, keyed by item and prepared text, separate from the project's chat.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     library: HashMap<String, LibraryJob>,
@@ -663,6 +679,8 @@ pub fn place(raw: Vec<RawMoment>, origins: &HashMap<String, Origin>) -> Vec<Mome
                 human: first.and_then(|o| o.human.clone()),
                 message: first.map(|o| o.message.clone()),
                 library_item: None,
+                library_file: None,
+                source: None,
             }
         })
         .collect()
@@ -806,12 +824,14 @@ pub fn library_progress(
 }
 
 /// Find memories in one Library item. Retain each acknowledged step so an interruption can
-/// resume without opening a second conversation that carries the same content.
+/// resume without opening a second conversation that carries the same content. `file` is the one
+/// `input` was read from.
 pub fn classify_library_held(
     api: &dyn LibraryApi,
     dir: &Path,
     project: &str,
     input: &LibraryInput,
+    file: &str,
     check: &dyn Fn() -> Result<(), String>,
     hold: Holder,
 ) -> Result<usize, String> {
@@ -936,6 +956,8 @@ pub fn classify_library_held(
             human: Some(job.human.clone()),
             message: None,
             library_item: Some(input.item.clone()),
+            library_file: Some(file.into()),
+            source: None,
         };
         if let Some(previous) = job
             .moments
@@ -976,10 +998,101 @@ pub fn classify_library_held(
     Ok(count)
 }
 
-/// `got` placed in the chat and merged into `kept` by moment id.
-fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
-    for m in place(got, origins) {
-        match kept.iter_mut().find(|k| k.id == m.id) {
+/// Where a line was said that a shared project's room was sent.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Source {
+    /// The channel, by id.
+    pub channel: String,
+    /// How long the thread was when that sharing began (`room::Room::shared_from`), so what was
+    /// said while an earlier room was open isn't taken as said in this one.
+    pub since: usize,
+    /// Whether it was for the channel's people alone. Once the channel is opened to everyone, only
+    /// an Owner is given it, since those who come to read the channel then never got its words.
+    pub private: bool,
+}
+
+/// Each turn a shared project's room is sent, by id, and where it was said.
+pub type Sources = HashMap<String, Source>;
+
+/// What a Memory read takes from `project`'s whole `thread`: the events its host lets Sparkle be
+/// sent, whether the host is still to be asked about agents' conversations, and where each line
+/// was said.
+pub fn read_of(
+    config: &crate::store::Config,
+    app_dir: &Path,
+    project: &str,
+    thread: Vec<Event>,
+) -> (Vec<Event>, bool, std::io::Result<Sources>) {
+    let sources = sources(app_dir, project, &thread);
+    let (events, ask_agents) = config.sparkle_events(project, thread);
+    (events, ask_agents, sources)
+}
+
+/// The `Sources` of `project`, whose whole thread is `thread`; empty when it isn't shared. Called
+/// once the thread is read, as the room does: a message is recorded in its channel before it is
+/// written there.
+fn sources(app_dir: &Path, project: &str, thread: &[Event]) -> std::io::Result<Sources> {
+    // The channels before the room: a channel opened to everyone in between still reads as private.
+    let view = crate::channels::view(app_dir, project)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let Some(sharing) = crate::room::sharing(app_dir, project)? else {
+        return Ok(Sources::new());
+    };
+    Ok(sources_in(thread, &sharing, &view))
+}
+
+fn sources_in(
+    thread: &[Event],
+    sharing: &crate::room::Sharing,
+    view: &crate::channels::View,
+) -> Sources {
+    // Each place's own events, so one place's lines never push another's out of `turns`' window.
+    // A line that window still leaves out has no source.
+    let mut said: BTreeMap<Source, Vec<Event>> = BTreeMap::new();
+    for (n, e) in thread.iter().enumerate().skip(sharing.from) {
+        if crate::chat::stays_on_this_mac(e) {
+            continue;
+        }
+        let placed = crate::channels::message_of(e).and_then(|m| view.placed.get(m));
+        let private = placed.is_some_and(|id| {
+            let channel = view.channels.iter().find(|c| &c.id == id);
+            channel.is_none_or(|c| c.people.is_some())
+                || sharing.sealed.get(id).is_some_and(|until| n < *until)
+        });
+        let source = Source {
+            channel: placed
+                .map_or(crate::channels::GENERAL, String::as_str)
+                .into(),
+            since: sharing.from,
+            private,
+        };
+        said.entry(source).or_default().push(e.clone());
+    }
+    let ids = said.into_iter().flat_map(|(source, events)| {
+        let (turns, _) = turns(&events, "");
+        turns.into_iter().map(move |t| (t.id, source.clone()))
+    });
+    ids.collect()
+}
+
+/// Which of a project's Sparkle conversations a line goes to: that of where it was said, or none
+/// for the one that takes every line without a source.
+type Lane = Option<Source>;
+
+/// `got`, found in `lane`'s conversation, placed in the chat and merged into `kept` by moment id.
+fn merge(
+    kept: &mut Vec<Moment>,
+    got: Vec<RawMoment>,
+    origins: &HashMap<String, Origin>,
+    lane: &Lane,
+) {
+    for mut m in place(got, origins) {
+        let known = kept.iter_mut().find(|k| k.id == m.id);
+        // One found in two conversations has no one source.
+        if known.as_ref().is_none_or(|k| k.source == *lane) {
+            m.source.clone_from(lane);
+        }
+        match known {
             // One whose lines have scrolled out keeps the credit and time it was placed with.
             Some(k) if m.message.is_none() && k.message.is_some() => {
                 let (human, message, at) = (k.human.take(), k.message.take(), k.at);
@@ -997,9 +1110,46 @@ fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, 
 }
 
 impl Cache {
+    /// The lanes with a conversation open.
+    fn lanes(&self) -> Vec<Lane> {
+        let rest = self.open.iter().map(|_| None);
+        rest.chain(self.channels.iter().map(|(s, _)| Some(s.clone())))
+            .collect()
+    }
+
+    fn take(&mut self, lane: &Lane) -> Option<Open> {
+        match lane {
+            Some(source) => {
+                let at = self.channels.iter().position(|(s, _)| s == source)?;
+                Some(self.channels.remove(at).1)
+            }
+            None => self.open.take(),
+        }
+    }
+
+    fn put(&mut self, lane: &Lane, open: Open) {
+        match lane {
+            Some(source) => {
+                self.take(lane);
+                self.channels.push((source.clone(), open));
+            }
+            None => self.open = Some(open),
+        }
+    }
+
+    /// Take `lane`'s conversation if it has been quiet so long that Sparkle has ended it.
+    fn take_idle(&mut self, lane: &Lane, now: u64) -> Option<Open> {
+        let open = self.take(lane)?;
+        if now.saturating_sub(open.added_at) > IDLE_MS {
+            return Some(open);
+        }
+        self.put(lane, open);
+        None
+    }
+
     /// Keep what Sparkle found and count each new find for its moment's noise rate.
-    fn found(&mut self, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
-        merge(&mut self.moments, got, origins);
+    fn found(&mut self, got: Vec<RawMoment>, origins: &HashMap<String, Origin>, lane: &Lane) {
+        merge(&mut self.moments, got, origins, lane);
         self.noise.observe(
             self.moments
                 .iter()
@@ -1008,9 +1158,14 @@ impl Cache {
     }
 }
 
-/// The project's moments. Lines Sparkle hasn't been sent go to the project's open conversation
-/// (a new one when there is none, or Sparkle has ended it), each line once; then the
-/// conversation's stream is followed for what Sparkle found, for `wait` after sending and
+/// Each of `n` conversations' part of `wait`, long enough to be worth asking.
+fn part_of(wait: Duration, n: usize) -> Duration {
+    (wait / n.max(1) as u32).max(LEAST_CATCH_UP.min(wait))
+}
+
+/// The project's moments. Lines Sparkle hasn't been sent go to their channel's open conversation
+/// (a new one when there is none, or Sparkle has ended it), each line once; then each
+/// conversation's stream is followed for what Sparkle found, for `wait` in all after sending and
 /// briefly otherwise. A project with nothing to send and no open conversation is served from
 /// what was kept.
 #[allow(clippy::too_many_arguments)]
@@ -1031,6 +1186,7 @@ pub fn read(
         title,
         events,
         host,
+        &Sources::new(),
         wait,
         still_on,
         &|change| change(),
@@ -1038,7 +1194,8 @@ pub fn read(
 }
 
 /// `read`, with every change to `dir` made through `hold`, so nothing is written to (or
-/// deleted from) a person's folder once they are no longer the one reading.
+/// deleted from) a person's folder once they are no longer the one reading. `sources` is
+/// where each line the project's room is sent was said; what comes of any other has no source.
 #[allow(clippy::too_many_arguments)]
 pub fn read_held(
     api: &dyn Api,
@@ -1047,6 +1204,7 @@ pub fn read_held(
     title: &str,
     events: &[Event],
     host: &str,
+    sources: &Sources,
     wait: Duration,
     still_on: StillOn,
     hold: Holder,
@@ -1059,6 +1217,7 @@ pub fn read_held(
         .unwrap_or_default();
     if api.uses_chat_metering() && !cache.chat_metered {
         cache.open = None;
+        cache.channels.clear();
         cache.chat_metered = true;
     }
     if cache.pending.take().is_some() {
@@ -1119,19 +1278,20 @@ pub fn read_held(
         .map(|t| t.id.clone())
         .collect();
     let now = crate::chat::now_ms();
-    if let Some(old) = cache
-        .open
-        .take_if(|o| now.saturating_sub(o.added_at) > IDLE_MS)
-    {
+    let idle: Vec<(Lane, Open)> = (cache.lanes().into_iter())
+        .filter_map(|lane| Some((lane.clone(), cache.take_idle(&lane, now)?)))
+        .collect();
+    let long = part_of(CATCH_UP, idle.len());
+    for (lane, old) in idle {
         changed = true;
         // What Sparkle found since the last read is collected before the conversation goes. If
         // that fails, it goes anyway: those moments are not read again.
-        if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
+        if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), long) {
             changed |= !got.moments.is_empty();
-            cache.found(got.moments, &origins);
+            cache.found(got.moments, &origins, &lane);
         }
     }
-    if new.is_empty() && cache.open.is_none() {
+    if new.is_empty() && cache.lanes().is_empty() {
         if changed {
             keep(&cache)?;
         }
@@ -1141,7 +1301,14 @@ pub fn read_held(
             reading: false,
         });
     }
-    if !new.is_empty() {
+    let mut lanes: BTreeMap<Lane, Vec<Turn>> = BTreeMap::new();
+    for t in new {
+        lanes
+            .entry(sources.get(&t.id).cloned())
+            .or_default()
+            .push(t);
+    }
+    for (lane, new) in &lanes {
         // The read may have waited for the project's slot: turned off meanwhile, nothing goes.
         // An untick between this check and the send can still let one send through.
         if !still_on() {
@@ -1151,8 +1318,9 @@ pub fn read_held(
         // sign-out landing after this check can still let this one send through, but what
         // comes back is never kept for them.
         hold(&mut || Ok(()))?;
-        let reused = cache.open.is_some();
-        let mut open = match cache.open.take() {
+        let kept = cache.take(lane);
+        let reused = kept.is_some();
+        let mut open = match kept {
             Some(o) => o,
             None => Open {
                 id: api.open(title)?,
@@ -1182,48 +1350,59 @@ pub fn read_held(
         // A conversation Sparkle opened is used again rather than opened twice. One that took
         // lines before and now refuses them may have been ended by Sparkle (a plan limit, say):
         // the next read opens another, and these lines, not marked sent, go there.
-        cache.open = (added.is_ok() || !reused).then_some(open);
+        if added.is_ok() || !reused {
+            cache.put(lane, open);
+        }
         keep(&cache)?;
         added?;
     }
-    let Some(open) = cache.open.as_mut() else {
-        unreachable!("a conversation is open once lines were added or one was kept")
-    };
-    let got = match api.follow(
-        &open.id,
-        open.last_event.as_deref(),
-        if new.is_empty() { CATCH_UP } else { wait },
-    ) {
-        Ok(got) => got,
-        Err(e) => {
-            // A missing stream cannot undo an acknowledged upload. Only future lines
-            // open another conversation; replaying these could meter them again.
-            if e == GONE {
-                cache.open = None;
-                keep(&cache)?;
+    // Those just sent lines first. They share the wait, as Sparkle reads them at the same time.
+    let mut open = cache.lanes();
+    open.sort_by_key(|lane| !lanes.contains_key(lane));
+    let quiet = open.len() - lanes.len();
+    let mut reading = false;
+    let mut failed = None;
+    for lane in &open {
+        let sent = lanes.contains_key(lane);
+        let long = if sent {
+            part_of(wait, lanes.len())
+        } else {
+            part_of(CATCH_UP, quiet)
+        };
+        let Some(mut open) = cache.take(lane) else {
+            continue;
+        };
+        match api.follow(&open.id, open.last_event.as_deref(), long) {
+            Ok(got) => {
+                if got.last.is_some() {
+                    open.last_event = got.last;
+                }
+                if !got.ended {
+                    cache.put(lane, open);
+                }
+                reading |= sent && !got.ended;
+                cache.found(got.moments, &origins, lane);
             }
-            // Catch-up failures can still serve saved moments. A new upload's stream
-            // failure is reported while its acknowledgement remains checkpointed.
-            if new.is_empty() {
-                return Ok(Read {
-                    feedback: cache.noise.dismissed(),
-                    moments: cache.moments,
-                    reading: false,
-                });
+            Err(e) => {
+                // A missing stream cannot undo an acknowledged upload. Only future lines
+                // open another conversation; replaying these could meter them again.
+                if e != GONE {
+                    cache.put(lane, open);
+                }
+                // Catch-up failures can still serve saved moments. A new upload's stream
+                // failure is reported while its acknowledgement remains checkpointed.
+                if sent {
+                    failed.get_or_insert(e);
+                }
             }
-            return Err(e);
         }
-    };
-    if got.last.is_some() {
-        open.last_event = got.last;
     }
-    if got.ended {
-        cache.open = None;
-    }
-    cache.found(got.moments, &origins);
     keep(&cache)?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
     Ok(Read {
-        reading: !new.is_empty() && !got.ended,
+        reading,
         feedback: cache.noise.dismissed(),
         moments: cache.moments,
     })
@@ -1360,7 +1539,7 @@ pub fn needed_seconds(dir: &Path, project: &str, events: &[Event], host: &str) -
         return Some(seconds.min(2000));
     }
     // Current readers collect final moments even from an idle written stream before retiring it.
-    (cache.chat_metered && cache.open.is_some()).then_some(1)
+    (cache.chat_metered && !cache.lanes().is_empty()).then_some(1)
 }
 
 pub fn cached(dir: &Path, project: &str) -> MemoryState {
@@ -1593,6 +1772,81 @@ impl Api for Http {
     }
 }
 
+/// Read `thread` as Memory does under `config`, with the project's channels and room in `dir`, from a
+/// stand-in for Sparkle that repeats all a conversation was sent in each thing it finds there.
+#[cfg(test)]
+pub(crate) fn read_echo_of_for_test(
+    dir: &Path,
+    project: &str,
+    thread: &[Event],
+    config: &crate::store::Config,
+) {
+    use std::cell::RefCell;
+    #[derive(Default)]
+    struct Echo(RefCell<HashMap<String, Vec<Turn>>>);
+    impl Api for Echo {
+        fn open(&self, _: &str) -> Result<String, String> {
+            Ok(crate::store::new_id())
+        }
+        fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
+            let mut said = self.0.borrow_mut();
+            said.entry(id.into()).or_default().extend_from_slice(turns);
+            Ok(())
+        }
+        fn follow(&self, id: &str, _: Option<&str>, _: Duration) -> Result<Followed, String> {
+            let turns = self.0.borrow().get(id).cloned().unwrap_or_default();
+            let words: Vec<&str> = turns.iter().map(|t| t.text.as_str()).collect();
+            let found = |t: &Turn| RawMoment {
+                id: format!("{id}/{}", t.id),
+                kind: "decision".into(),
+                title: None,
+                text: words.join(" / "),
+                speaker: Speaker {
+                    key: t.speaker.clone(),
+                    name: None,
+                },
+                turn_ids: vec![t.id.clone()],
+            };
+            Ok(Followed {
+                moments: turns.iter().map(found).collect(),
+                ..Followed::default()
+            })
+        }
+    }
+    let (read, _, sources) = read_of(config, dir, project, thread.to_vec());
+    let sources = sources.unwrap();
+    read_held(
+        &Echo::default(),
+        dir,
+        project,
+        "P",
+        &read,
+        "Dan",
+        &sources,
+        WAIT,
+        &|| true,
+        &|change| change(),
+    )
+    .unwrap();
+}
+
+/// `read_echo_of_for_test` for a thread of `lines` (message id, words), all of it read.
+#[cfg(test)]
+pub(crate) fn read_echo_for_test(dir: &Path, project: &str, lines: &[(&str, &str)]) {
+    let events: Vec<Event> = (lines.iter().enumerate())
+        .map(|(at, (id, text))| {
+            serde_json::from_value(serde_json::json!({
+                "type": "sent", "id": id, "at": at, "text": text, "to": project, "label": "Concierge",
+            }))
+            .unwrap()
+        })
+        .collect();
+    let config =
+        serde_json::json!({"sparkle_projects": [project], "sparkle_agent_projects": [project]});
+    let config = serde_json::from_value(config).unwrap();
+    read_echo_of_for_test(dir, project, &events, &config);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1650,7 +1904,15 @@ mod tests {
     }
 
     fn find_library(api: &LibraryFake, dir: &Path, input: &LibraryInput) -> Result<usize, String> {
-        classify_library_held(api, dir, "project", input, &|| Ok(()), &|work| work())
+        classify_library_held(
+            api,
+            dir,
+            "project",
+            input,
+            "item.txt",
+            &|| Ok(()),
+            &|work| work(),
+        )
     }
 
     fn found_in_library(id: &str, kind: &str) -> RawMoment {
@@ -1714,7 +1976,18 @@ mod tests {
         api.replies
             .borrow_mut()
             .push_back(library_finished(vec![found_in_library("m1", "memory")]));
-        assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
+        assert_eq!(
+            classify_library_held(
+                &api,
+                dir.path(),
+                "project",
+                &input,
+                item.file.as_deref().unwrap(),
+                &|| Ok(()),
+                &|work| work()
+            ),
+            Ok(1)
+        );
         let sent = api.sent.borrow();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].text, "Ship on Tuesday. [REDACTED SECRET]");
@@ -1723,6 +1996,7 @@ mod tests {
             panic!("the PDF result is available to Memory");
         };
         assert_eq!(moments[0].library_item.as_deref(), Some(item.id.as_str()));
+        assert_eq!(moments[0].library_file, item.file);
     }
 
     #[test]
@@ -1982,6 +2256,7 @@ mod tests {
                 dir.path(),
                 "project",
                 &input,
+                "item.txt",
                 &|| Err("stopped".into()),
                 &|work| work()
             ),
@@ -2110,7 +2385,7 @@ mod tests {
             Origin {
                 at: 2000,
                 message: "s1".into(),
-                human: Some("Pat".into())
+                human: Some("Pat".into()),
             }
         );
     }
@@ -3238,6 +3513,313 @@ mod tests {
         assert_eq!(added[1].1[1].start, 2.0 * SLOT);
     }
 
+    /// Sparkle finding, in each conversation, one thing in every line it was sent.
+    #[derive(Default)]
+    struct Finds {
+        /// (conversation, turn id, words)
+        said: RefCell<Vec<(String, String, String)>>,
+        opened: std::cell::Cell<usize>,
+        waits: RefCell<Vec<Duration>>,
+        broken: RefCell<Option<String>>,
+    }
+    impl Api for Finds {
+        fn open(&self, _: &str) -> Result<String, String> {
+            self.opened.set(self.opened.get() + 1);
+            Ok(format!("cnv_{}", self.opened.get()))
+        }
+        fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
+            let lines = turns
+                .iter()
+                .map(|t| (id.into(), t.id.clone(), t.text.clone()));
+            self.said.borrow_mut().extend(lines);
+            Ok(())
+        }
+        fn follow(&self, id: &str, _: Option<&str>, wait: Duration) -> Result<Followed, String> {
+            self.waits.borrow_mut().push(wait);
+            if self.broken.borrow().as_deref() == Some(id) {
+                return Err("Sparkle answered 500.".into());
+            }
+            let said = self.said.borrow();
+            let moments = said.iter().filter(|(c, ..)| c == id);
+            Ok(Followed {
+                moments: moments
+                    .map(|(c, turn, text)| RawMoment {
+                        id: format!("{c}/{turn}"),
+                        kind: "decision".into(),
+                        title: None,
+                        text: text.clone(),
+                        speaker: Speaker {
+                            key: "person:Dan".into(),
+                            name: None,
+                        },
+                        turn_ids: vec![turn.clone()],
+                    })
+                    .collect(),
+                ..Followed::default()
+            })
+        }
+    }
+    fn found_in(
+        api: &Finds,
+        dir: &Path,
+        events: &[Event],
+        placed: Option<&[(&str, &str)]>,
+    ) -> Result<BTreeMap<String, Option<String>>, String> {
+        let sources = placed.map(|p| {
+            let sharing = crate::room::Sharing {
+                from: 0,
+                sealed: BTreeMap::new(),
+            };
+            let view = crate::channels::View {
+                channels: vec![],
+                placed: (p.iter())
+                    .map(|(m, c)| (m.to_string(), c.to_string()))
+                    .collect(),
+                moved: false,
+            };
+            sources_in(events, &sharing, &view)
+        });
+        let got = read_held(
+            api,
+            dir,
+            "p1",
+            "Search",
+            events,
+            "Dan",
+            &sources.unwrap_or_default(),
+            WAIT,
+            ON,
+            &|change| change(),
+        )?;
+        Ok((got.moments.into_iter())
+            .map(|m| (m.turn_ids[0].clone(), m.source.map(|s| s.channel)))
+            .collect())
+    }
+    fn channels_of(of: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
+        (of.iter())
+            .map(|(turn, c)| (turn.to_string(), c.map(String::from)))
+            .collect()
+    }
+
+    #[test]
+    fn each_channels_lines_go_to_a_conversation_of_their_own_and_a_find_keeps_its_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Finds::default();
+        let by = Author::default;
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 6,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+        };
+        let events = vec![
+            sent("m1", 1, "For everyone", by(), None),
+            sent("m2", 2, "Private words", by(), None),
+            sent("m3", 3, "Said in Design", by(), None),
+            reply("m2", 4, "Private answer", true),
+            // An agent's ticket holds the words of the message it is for.
+            agent_chat(
+                "a1",
+                5,
+                "Concierge",
+                "app",
+                "Private words",
+                None,
+                false,
+                None,
+            ),
+            // An agent's own post in a channel, and one that names none.
+            post("p1", "Private post"),
+            post("p2", "Post for everyone"),
+        ];
+        let placed = [("m2", "secret"), ("m3", "design"), ("p1", "secret")];
+        let got = found_in(&api, dir.path(), &events, Some(&placed)).unwrap();
+        let expected = channels_of(&[
+            ("sent-m1", Some("general")),
+            ("sent-m2", Some("secret")),
+            ("sent-m3", Some("design")),
+            ("reply-m2-m2-4.md", Some("secret")),
+            ("agent-a1", None),
+            ("posted-p1", Some("secret")),
+            ("posted-p2", Some("general")),
+        ]);
+        assert_eq!(got, expected);
+        // No conversation holds the lines of two channels, or agents' own beside a channel's.
+        let mut lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (c, turn, _) in api.said.borrow().iter() {
+            lines.entry(c.clone()).or_default().push(turn.clone());
+        }
+        let mut lines: Vec<_> = lines.into_values().collect();
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                vec!["agent-a1"],
+                vec!["sent-m1", "posted-p2"],
+                vec!["sent-m2", "reply-m2-m2-4.md", "posted-p1"],
+                vec!["sent-m3"],
+            ]
+        );
+        // Four conversations share the time one had.
+        assert_eq!(*api.waits.borrow(), [WAIT / 4; 4]);
+        // The next lines go on in their channel's conversation, and nothing goes twice.
+        let mut more = events.clone();
+        more.push(sent("m4", 7, "More private words", by(), None));
+        let placed = [
+            ("m2", "secret"),
+            ("m3", "design"),
+            ("p1", "secret"),
+            ("m4", "secret"),
+        ];
+        let got = found_in(&api, dir.path(), &more, Some(&placed)).unwrap();
+        assert_eq!(got["sent-m4"].as_deref(), Some("secret"));
+        assert_eq!((api.opened.get(), api.said.borrow().len()), (4, 8));
+    }
+
+    #[test]
+    fn a_find_in_two_channels_conversations_has_no_channel_from_then_on() {
+        let raw = || RawMoment {
+            id: "mom_1".into(),
+            kind: "decision".into(),
+            title: None,
+            text: "Ship it".into(),
+            speaker: Speaker {
+                key: "person:Dan".into(),
+                name: None,
+            },
+            turn_ids: vec![],
+        };
+        let mut cache = Cache::default();
+        let mut found_by = |channel: &str| {
+            let source = Source {
+                channel: channel.into(),
+                since: 0,
+                private: false,
+            };
+            cache.found(vec![raw()], &HashMap::new(), &Some(source));
+            cache.moments[0].source.clone().map(|s| s.channel)
+        };
+        assert_eq!(found_by("secret").as_deref(), Some("secret"));
+        assert_eq!(found_by("secret").as_deref(), Some("secret"));
+        assert_eq!(found_by("general"), None);
+        assert_eq!(found_by("general"), None);
+    }
+
+    #[test]
+    fn a_find_has_no_channel_when_the_channels_couldnt_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Finds::default();
+        let mut events = vec![sent("m1", 1, "Private words", Author::default(), None)];
+        let got = found_in(&api, dir.path(), &events, None).unwrap();
+        assert_eq!(got, channels_of(&[("sent-m1", None)]));
+        // Nor once they can be: what that conversation held is still not known.
+        events.push(sent("m2", 2, "For everyone", Author::default(), None));
+        let got = found_in(&api, dir.path(), &events, Some(&[("m1", "secret")])).unwrap();
+        let expected = channels_of(&[("sent-m1", None), ("sent-m2", Some("general"))]);
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn what_was_found_before_channels_were_kept_apart_has_no_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Finds::default();
+        // As the version before left it: one conversation, still open, of every channel's lines.
+        for turn in ["sent-m1", "sent-m2"] {
+            let line = ("cnv_old".into(), turn.into(), "Private words".into());
+            api.said.borrow_mut().push(line);
+        }
+        let old = serde_json::json!({
+            "turn_ids": ["sent-m1", "sent-m2"],
+            "moments": [{
+                "id": "cnv_old/sent-m1", "kind": "decision", "title": null, "text": "Private words",
+                "speaker": {"key": "person:Dan", "name": "Dan"}, "at": 1,
+                "turn_ids": ["sent-m1"], "message": "m1",
+            }],
+            "open": {"id": "cnv_old", "last_event": null, "next_slot": 2,
+                     "added_at": crate::chat::now_ms()},
+        });
+        std::fs::create_dir_all(dir.path().join("memory")).unwrap();
+        std::fs::write(dir.path().join("memory/p1.json"), old.to_string()).unwrap();
+        let events: Vec<Event> = (1..=3)
+            .map(|n| sent(&format!("m{n}"), n, "Words", Author::default(), None))
+            .collect();
+        let got = found_in(&api, dir.path(), &events, Some(&[("m1", "secret")])).unwrap();
+        // Its later finds have none either, though the lines they name were said in General.
+        let expected = channels_of(&[
+            ("sent-m1", None),
+            ("sent-m2", None),
+            ("sent-m3", Some("general")),
+        ]);
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn one_conversation_that_cant_be_followed_loses_nothing_found_in_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Finds::default();
+        let events = vec![
+            sent("m1", 1, "One", Author::default(), None),
+            sent("m2", 2, "Two", Author::default(), None),
+        ];
+        let placed: &[(&str, &str)] = &[("m2", "secret")];
+        *api.broken.borrow_mut() = Some("cnv_1".into());
+        assert!(found_in(&api, dir.path(), &events, Some(placed)).is_err());
+        assert_eq!(kept(dir.path())["moments"].as_array().unwrap().len(), 1);
+        // The next read collects what the other found, in its channel, and sends nothing again.
+        *api.broken.borrow_mut() = None;
+        let got = found_in(&api, dir.path(), &events, Some(placed)).unwrap();
+        let expected = channels_of(&[("sent-m1", Some("general")), ("sent-m2", Some("secret"))]);
+        assert_eq!(got, expected);
+        assert_eq!(api.said.borrow().len(), 2);
+    }
+
+    #[test]
+    fn quiet_conversations_share_the_time_one_had() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Finds::default();
+        let channels = ["a", "b", "c"];
+        let events: Vec<Event> = channels
+            .iter()
+            .map(|c| sent(c, 1, "Words", Author::default(), None))
+            .collect();
+        let placed = channels.map(|c| (c, c));
+        found_in(&api, dir.path(), &events, Some(&placed)).unwrap();
+        api.waits.borrow_mut().clear();
+        // Read again while open, then once they have been quiet for an hour.
+        found_in(&api, dir.path(), &events, Some(&placed)).unwrap();
+        let mut old = kept(dir.path());
+        for c in channels {
+            let of = |o: &serde_json::Value| o[0]["channel"] == c;
+            let open = old["channels"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|o| of(o));
+            open.unwrap()[1]["added_at"] = (crate::chat::now_ms() - IDLE_MS - 1).into();
+        }
+        std::fs::write(dir.path().join("memory/p1.json"), old.to_string()).unwrap();
+        found_in(&api, dir.path(), &events, Some(&placed)).unwrap();
+        assert_eq!(*api.waits.borrow(), [Duration::from_secs(1); 6]);
+    }
+
+    #[test]
+    fn a_channels_quiet_conversation_is_read_once_more_before_it_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Finds::default();
+        let events = vec![sent("m1", 1, "One", Author::default(), None)];
+        let placed: &[(&str, &str)] = &[("m1", "secret")];
+        found_in(&api, dir.path(), &events, Some(placed)).unwrap();
+        let late = ("cnv_1".into(), "sent-late".into(), "Found late".into());
+        api.said.borrow_mut().push(late);
+        let mut old = kept(dir.path());
+        old["channels"][0][1]["added_at"] = (crate::chat::now_ms() - IDLE_MS - 1).into();
+        std::fs::write(dir.path().join("memory/p1.json"), old.to_string()).unwrap();
+        let got = found_in(&api, dir.path(), &events, Some(placed)).unwrap();
+        assert_eq!(got["sent-late"].as_deref(), Some("secret"));
+        assert!(kept(dir.path()).get("channels").is_none());
+    }
+
     #[test]
     fn a_conversation_sparkle_ended_takes_no_more_lines_and_the_next_line_opens_another() {
         let dir = tempfile::tempdir().unwrap();
@@ -3524,6 +4106,7 @@ mod tests {
             "Search",
             &events,
             "",
+            &Sources::new(),
             WAIT,
             &|| true,
             changed,
@@ -3543,6 +4126,7 @@ mod tests {
             "Search",
             &events,
             "",
+            &Sources::new(),
             WAIT,
             &|| false,
             changed,
@@ -3566,6 +4150,7 @@ mod tests {
             "Search",
             &events,
             "",
+            &Sources::new(),
             Duration::ZERO,
             &|| true,
             late,

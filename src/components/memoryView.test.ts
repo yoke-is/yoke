@@ -153,11 +153,34 @@ describe("the Memory view", () => {
         const note = el.querySelector(".mem-notice")?.textContent ?? "";
         expect(note, shown.state).not.toContain("Settings");
         expect([...el.querySelectorAll("button")].map((b) => b.textContent), shown.state).not.toContain("Open Settings");
+        expect(el.textContent, shown.state).not.toContain("Nothing decided, remembered or assigned yet.");
+        if (shown.state === "error") expect(el.textContent).toContain("Memory can't be shown right now.");
         if (shown.state === "error") expect(note).toBe("The host hasn't turned on Memory for this project.Try again");
         else expect(note).toBe("");
       }
     } finally {
       (state as { role: string }).role = "host";
+    }
+  });
+  it("tells an invited person who isn't an Owner that some finds aren't shown, and never tells one, an Owner included, that there are none", async () => {
+    const { state } = await import("../app");
+    const s = state as { role: string; joined?: unknown };
+    s.role = "guest";
+    try {
+      memory = { state: "ready", moments: [] };
+      const viewer = await drawn();
+      expect(viewer.querySelector(".mem-host-note")?.textContent).toBe("What Memory has found in the channels and Library you can read. It leaves out what was said before the project was shared, what came from agents' own conversations, and anything Yoke can't be sure you may read.");
+      expect(viewer.textContent).toContain("There's nothing here you can read yet.");
+      resetMemory();
+      s.joined = { room: "p1", access: "owner", admitted: true, removed: false };
+      const owner = await drawn();
+      expect(owner.querySelector(".mem-host-note")?.textContent).toContain("What the host's Memory has found in this chat.");
+      expect(owner.textContent).toContain("There's nothing here you can read yet.");
+      [...owner.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "People")!.dispatchEvent(new Event("click"));
+      expect((await drawn()).textContent).toContain("Nothing you can read matches this filter yet.");
+    } finally {
+      s.role = "host";
+      delete s.joined;
     }
   });
   it("shows the credit pause while keeping previously found moments", async () => {

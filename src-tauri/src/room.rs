@@ -161,9 +161,9 @@ fn undelivered(error: String) -> Ack {
 /// names the file's path on the host's Mac.
 const LIBRARY_UNREADABLE: &str = "The Library on the project owner's Mac can't be read right now.";
 
-/// What an Owner's Memory ask hears while the host's app can't tell whose Memory to read.
+/// What an invited person's Memory ask hears while the host's app can't tell whose Memory to read.
 const MEMORY_UNREADY: &str = "The host's Memory isn't ready yet. Try again in a moment.";
-/// What an Owner's Memory ask hears when the host hasn't turned Memory on for the project.
+/// What an invited person's Memory ask hears when the host hasn't turned Memory on for the project.
 pub(crate) const MEMORY_OFF: &str = "The host hasn't turned on Memory for this project.";
 
 /// Whether the host ticked `project` for Memory, as its saved settings say. Settings that
@@ -172,7 +172,7 @@ fn memory_on(store: &Path, project: &str) -> Result<bool, String> {
     match crate::store::read_json::<crate::store::Config>(&store.join("config.json")) {
         Ok(config) => Ok(config.is_some_and(|c| c.sparkle_projects.iter().any(|p| p == project))),
         Err(e) => {
-            eprintln!("yoke: reading settings for an Owner's Memory ask: {e}");
+            eprintln!("yoke: reading settings for a Memory ask: {e}");
             Err(MEMORY_UNREADY.into())
         }
     }
@@ -488,6 +488,14 @@ pub struct Room {
     /// The last relay `seq` handled; the socket asks for what follows it.
     #[serde(default)]
     pub last_seq: u64,
+    /// How long the thread was when sharing began: what was said before stays the host's. In a
+    /// room from before this was kept, how much was broadcast when this version first ran it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_from: Option<usize>,
+    /// How far into the thread each channel's last event sent while it was private is, so those
+    /// stay its people's once it is opened to everyone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sealed: BTreeMap<String, usize>,
     #[serde(default)]
     pub members: Vec<Member>,
     /// Previous display names of admitted members, keyed by Clerk id. Kept on the host for
@@ -1631,7 +1639,7 @@ pub struct HostRoom {
     /// The connected relay advertised private delivery in its hello.
     library_unicast: bool,
     pub(crate) registry_supported: bool,
-    /// The folder of the Memory the host's app answers an Owner's ask from: the signed-in
+    /// The folder of the Memory the host's app answers an invited person's ask from: the signed-in
     /// person's, as Memory itself reads it.
     memory_dir: fn(&Path) -> Result<PathBuf, String>,
     /// How many more Library parts each guest may send now.
@@ -1843,10 +1851,12 @@ impl HostRoom {
             return Ok(());
         }
         let previous = std::mem::replace(&mut self.room.shown, shown);
+        let from = self.room.shared_from.replace(shown);
         self.room.item_shares_only = false;
         if let Err(error) = self.save() {
             self.room.item_shares_only = true;
             self.room.shown = previous;
+            self.room.shared_from = from;
             return Err(error);
         }
         Ok(())
@@ -3778,22 +3788,41 @@ impl HostRoom {
                 self.confirm_role(
                     member,
                     members,
-                    |r| r == RoomRole::Owner,
-                    crate::library_room::OWNERS_MEMORY,
+                    |_| true,
+                    crate::library_room::MEMBERS_MEMORY,
                 )?;
                 if !memory_on(&self.store_dir, &self.room.project)? {
                     return Err(MEMORY_OFF.into());
                 }
                 let dir = (self.memory_dir)(&self.store_dir).map_err(|e| {
-                    eprintln!("yoke: an Owner's Memory ask found no Memory folder: {e}");
+                    eprintln!("yoke: a Memory ask found no Memory folder: {e}");
                     MEMORY_UNREADY.to_string()
                 })?;
-                let hidden = self.hidden_from(member).map_err(|e| {
-                    eprintln!("yoke: an Owner's Memory ask: the channels can't be read: {e}");
+                let unread = |e| {
+                    eprintln!("yoke: a Memory ask: the channels can't be read: {e}");
                     MEMORY_UNREADY.to_string()
-                })?;
+                };
+                let hidden = self.hidden_from(member).map_err(unread)?;
                 let project = &self.room.project;
-                let moments = crate::library_room::memory_for_guest(&dir, project, &hidden);
+                let view = crate::channels::view(&self.store_dir, project).map_err(unread)?;
+                let open = view.channels.iter().filter(|c| c.open_to(member));
+                // The role the relay just confirmed.
+                let owner = self
+                    .member(member)
+                    .is_some_and(|m| m.role == RoomRole::Owner);
+                let items = if owner {
+                    Vec::new()
+                } else {
+                    lib.list().map_err(guest_library_error)?
+                };
+                let sources = crate::library_room::MemorySources {
+                    channels: open.map(|c| (c.id.clone(), c.people.is_some())).collect(),
+                    since: self.room.shared_from,
+                    library: items.into_iter().filter_map(|i| i.file).collect(),
+                    unknown: owner,
+                };
+                let moments =
+                    crate::library_room::memory_for_guest(&dir, project, &hidden, &sources);
                 Ok((Reply::Memory { moments }, Vec::new()))
             }
             Ask::List {} => Ok((
@@ -6064,6 +6093,7 @@ impl HostRoom {
             }
         };
         let from = self.room.shown.min(events.len());
+        self.room.shared_from.get_or_insert(from);
         if self.room.placed_before.is_none() {
             let placed = (events[..from].iter().rev())
                 .filter_map(|e| Some((crate::channels::message_of(e)?, e)))
@@ -6105,6 +6135,7 @@ impl HostRoom {
                 shown = from + i;
                 break;
             }
+            self.room.sealed.insert(channel.id.clone(), from + i + 1);
             // Without a relay that carries both the keys and the frames, it stays on this Mac.
             match self.channel_key(&channel.id) {
                 Some(key) if self.channel_relay && self.dm_relay => {
@@ -7226,6 +7257,38 @@ fn kind_name(runtime: &str) -> &'static str {
     }
 }
 
+/// What a project's saved room says of the lines it was sent.
+pub struct Sharing {
+    /// `Room::shared_from`.
+    pub from: usize,
+    /// `Room::sealed`.
+    pub sealed: BTreeMap<String, usize>,
+}
+
+/// `project`'s sharing, as saved; None when it isn't shared, or where it began isn't kept yet.
+pub fn sharing(app_dir: &Path, project: &str) -> io::Result<Option<Sharing>> {
+    #[derive(Deserialize)]
+    struct Saved {
+        #[serde(default)]
+        item_shares_only: bool,
+        #[serde(default)]
+        shared_from: Option<usize>,
+        #[serde(default)]
+        sealed: BTreeMap<String, usize>,
+    }
+    let saved: Saved = match std::fs::read_to_string(path(app_dir, project)) {
+        Ok(s) => serde_json::from_str(&s)
+            .map_err(|e| crate::seal::unreadable("this project's saved sharing details", e))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let from = saved.shared_from.filter(|_| !saved.item_shares_only);
+    Ok(from.map(|from| Sharing {
+        from,
+        sealed: saved.sealed,
+    }))
+}
+
 /// A new room's key and record. `shown`: the thread's length now; what was
 /// said before the room opened stays the host's.
 pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize) -> Room {
@@ -7238,6 +7301,8 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         item_shares_only: false,
         auto_approve: false,
         last_seq: 0,
+        shared_from: Some(shown),
+        sealed: BTreeMap::new(),
         members: Vec::new(),
         member_names: BTreeMap::new(),
         held: Vec::new(),
@@ -10449,51 +10514,435 @@ pub(crate) mod tests {
         assert_eq!(memory_refusal(error), MEMORY_HOST_UPDATE);
     }
 
+    /// Sam (m1) at `role`, as the host and the relay both have it.
+    fn sam_as(h: &mut HostRoom, role: RoomRole) -> FakeMembers {
+        h.room.members[0].role = role;
+        let mut relay = sam();
+        relay.0[0].role = role;
+        relay
+    }
+
+    /// The ids of the finds Sam is answered with at `role`.
+    fn finds_for(h: &mut HostRoom, role: RoomRole) -> Vec<String> {
+        let relay = sam_as(h, role);
+        match memory_answer(h, &relay) {
+            Some(crate::library_room::Reply::Memory { moments }) => {
+                for m in &moments {
+                    // Neither a channel's id nor a Library item's leaves the host's Mac.
+                    assert_eq!((&m.source, &m.library_item), (&None, &None), "{}", m.id);
+                    assert_eq!(m.library_file, None, "{}", m.id);
+                }
+                moments.into_iter().map(|m| m.id).collect()
+            }
+            other => panic!("{role:?} gets the finds they may read, not {other:?}"),
+        }
+    }
+
+    const NOT_OWNERS: [RoomRole; 3] = [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer];
+
+    /// Memory's file for the room's project, holding `moments`.
+    fn write_finds(h: &HostRoom, dir: &Path, moments: &[serde_json::Value]) {
+        let file = dir.join("memory").join(format!("{}.json", h.room.project));
+        let cache = serde_json::json!({ "turn_ids": [], "moments": moments });
+        std::fs::write(file, cache.to_string()).unwrap();
+    }
+
+    fn find_from(id: &str, message: Option<&str>, channel: Option<&str>) -> serde_json::Value {
+        let turns: Vec<String> = message.iter().map(|m| format!("sent-{m}")).collect();
+        serde_json::json!({
+            "id": id, "kind": "decision", "title": null, "text": id,
+            "speaker": {"key": "person:AD", "name": "AD"}, "at": 1,
+            "turn_ids": turns, "message": message,
+            "source": channel.map(|c| serde_json::json!({"channel": c, "since": 0, "private": false})),
+        })
+    }
+
+    fn channel_for(h: &HostRoom, dir: &Path, name: &str, people: Option<&[&str]>) -> String {
+        let people = people.map(|p| p.iter().map(|p| p.to_string()).collect());
+        crate::channels::add(dir, &h.room.project, name, None, people, "Dan")
+            .unwrap()
+            .0
+            .id
+    }
+
     #[test]
-    fn only_an_admitted_owner_reads_the_hosts_memory_finds() {
-        use crate::library_room::{Reply, OWNERS_MEMORY};
+    fn only_someone_let_in_reads_the_hosts_memory_finds() {
+        use crate::library_room::{Reply, MEMBERS_MEMORY};
         let dir = tempfile::tempdir().unwrap();
         let mut h = host_with_memory(dir.path());
-        let as_role = |h: &mut HostRoom, role: RoomRole| {
-            h.room.members[0].role = role;
-            let mut relay = sam();
-            relay.0[0].role = role;
-            relay
-        };
-
-        let owner = as_role(&mut h, RoomRole::Owner);
-        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
-            panic!("an admitted Owner gets the host's Memory");
-        };
         // What the host dismissed stays hidden; which Library item a find came from stays here.
-        assert_eq!(moments.len(), 1);
-        assert_eq!(moments[0].id, "kept");
-        assert_eq!(moments[0].library_item, None);
+        assert_eq!(finds_for(&mut h, RoomRole::Owner), ["kept"]);
+        let general = [find_from("general", Some("s1"), Some("general"))];
+        write_finds(&h, dir.path(), &general);
+        for role in NOT_OWNERS {
+            assert_eq!(finds_for(&mut h, role), ["general"], "{role:?}");
+        }
 
-        for role in [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer] {
-            let relay = as_role(&mut h, role);
+        // The host let them in, but the relay no longer has them, or has them waiting.
+        for role in [RoomRole::Owner, RoomRole::Viewer] {
+            for gone in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut h = host_with_memory(dir.path());
+                let mut relay = sam_as(&mut h, role);
+                if gone {
+                    relay.0[0].id = "m2".into();
+                } else {
+                    relay.0[0].admitted = false;
+                }
+                assert_eq!(
+                    memory_answer(&mut h, &relay),
+                    Some(Reply::Refused {
+                        error: MEMBERS_MEMORY.into()
+                    }),
+                    "{role:?}, gone: {gone}"
+                );
+            }
+        }
+        // Not let in, or removed: nothing goes back at all.
+        for role in [RoomRole::Owner, RoomRole::Viewer] {
+            let relay = sam_as(&mut h, role);
+            h.room.members[0].admitted = false;
+            assert_eq!(memory_answer(&mut h, &relay), None, "{role:?}");
+            h.room.members[0].admitted = true;
+        }
+        for role in [RoomRole::Owner, RoomRole::Viewer] {
+            let relay = sam_as(&mut h, role);
+            h.room.revoked = vec!["m1".into()];
+            assert_eq!(memory_answer(&mut h, &relay), None, "{role:?}");
+        }
+    }
+
+    #[test]
+    fn someone_the_relay_says_is_no_longer_an_owner_reads_only_what_a_member_may() {
+        use crate::library_room::Reply;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let unknown = find_from("unknown", Some("s1"), None);
+        write_finds(&h, dir.path(), &[unknown]);
+        assert_eq!(finds_for(&mut h, RoomRole::Owner), ["unknown"]);
+        // The host's own record still says Owner.
+        let mut demoted = sam();
+        demoted.0[0].role = RoomRole::Viewer;
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &demoted) else {
+            panic!("a Viewer let in is answered");
+        };
+        assert_eq!(moments, []);
+    }
+
+    #[test]
+    fn a_member_never_gets_a_find_from_a_private_channel_they_arent_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let theirs = channel_for(&h, dir.path(), "Theirs", Some(&["m2"]));
+        let sams = channel_for(&h, dir.path(), "Sam's", Some(&["m1"]));
+        let open = channel_for(&h, dir.path(), "Open", None);
+        for (message, channel) in [("s2", &theirs), ("s3", &sams), ("s4", &open)] {
+            crate::channels::place(dir.path(), &h.room.project, message, channel).unwrap();
+        }
+        let finds = [
+            find_from("general", Some("s1"), Some("general")),
+            find_from("theirs", Some("s2"), Some(&theirs)),
+            // One whose lines aren't known is still known to be that channel's.
+            find_from("theirs-untraced", None, Some(&theirs)),
+            // One said to be General's that names a line of theirs.
+            find_from("mislabelled", Some("s2"), Some("general")),
+            find_from("sams", Some("s3"), Some(&sams)),
+            find_from("open", Some("s4"), Some(&open)),
+            find_from("channel-gone", Some("s5"), Some("no-such-channel")),
+        ];
+        write_finds(&h, dir.path(), &finds);
+        for role in NOT_OWNERS {
+            let got = finds_for(&mut h, role);
+            assert_eq!(got, ["general", "sams", "open"], "{role:?}");
+        }
+        // An invited Owner who isn't in it gets no more of it than they do.
+        let got = finds_for(&mut h, RoomRole::Owner);
+        assert_eq!(got, ["general", "sams", "open"]);
+        // Taken out of a channel, or once one is made private, they get no more from it.
+        let project = h.room.project.clone();
+        for channel in [&sams, &open] {
+            let people = Some(vec!["m2".to_string()]);
+            crate::channels::set_people(dir.path(), &project, channel, people, "Dan").unwrap();
+        }
+        for role in NOT_OWNERS {
+            assert_eq!(finds_for(&mut h, role), ["general"], "{role:?}");
+        }
+    }
+
+    #[test]
+    fn a_find_with_no_known_source_goes_to_an_owner_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let from_library = |id: &str, item: &str, file: Option<&str>| {
+            let mut m = find_from(id, None, None);
+            m["library_item"] = item.into();
+            m["library_file"] = file.into();
+            m
+        };
+        let note = crate::library::NewItem {
+            kind: Some(crate::library::Kind::Text),
+            text: Some("Everyone let in can read this".into()),
+            ..Default::default()
+        };
+        let item = crate::library::Library::of(dir.path(), &h.room.project)
+            .unwrap()
+            .add(note, "Dan", 1)
+            .unwrap();
+        let finds = [
+            // From before channels were recorded: its line reads as General's, but what else it
+            // drew on isn't known.
+            find_from("before", Some("s1"), None),
+            find_from("untraced", None, None),
+            find_from("an-agents-session", Some("session-1"), None),
+            from_library("library", &item.id, item.file.as_deref()),
+            // From before the file was kept: whether the item still says it isn't known.
+            from_library("library-before", &item.id, None),
+            from_library("library-item-gone", "lib-gone", Some("lib-gone.txt")),
+        ];
+        write_finds(&h, dir.path(), &finds);
+        assert_eq!(finds_for(&mut h, RoomRole::Owner).len(), finds.len());
+        for role in NOT_OWNERS {
+            assert_eq!(finds_for(&mut h, role), ["library"], "{role:?}");
+        }
+        // Once its words are changed, what was found in the earlier ones isn't theirs to read.
+        let change = crate::library::Edit {
+            text: Some("The sensitive part is gone".into()),
+            ..Default::default()
+        };
+        crate::library::Library::of(dir.path(), &h.room.project)
+            .unwrap()
+            .edit(&item.id, change, "Dan", 2)
+            .unwrap();
+        assert_eq!(finds_for(&mut h, RoomRole::Owner).len(), finds.len());
+        for role in NOT_OWNERS {
+            assert_eq!(finds_for(&mut h, role), Vec::<String>::new(), "{role:?}");
+        }
+    }
+
+    /// What was said before the project was shared stays the host's, in Memory as in the chat.
+    #[test]
+    fn a_member_gets_no_find_from_before_this_sharing_began() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        let lines = [("s1", "Said alone"), ("s2", "Said to all")];
+        let said_to = |h: &mut HostRoom, role| {
+            let relay = sam_as(h, role);
+            let answer = serde_json::to_string(&memory_answer(h, &relay)).unwrap();
+            lines.map(|(_, words)| answer.contains(words))
+        };
+        // Memory was on while the host worked alone, and is read again once shared.
+        std::fs::remove_file(path(dir.path(), &project)).unwrap();
+        write_finds(&h, dir.path(), &[]);
+        crate::sparkle::read_echo_for_test(dir.path(), &project, &lines[..1]);
+        h.room.shared_from = Some(1);
+        h.save().unwrap();
+        crate::sparkle::read_echo_for_test(dir.path(), &project, &lines);
+        assert_eq!(said_to(&mut h, RoomRole::Owner), [true, true]);
+        for role in NOT_OWNERS {
+            assert_eq!(said_to(&mut h, role), [false, true], "{role:?}");
+        }
+        // Memory turned on only once shared reads the earlier lines then.
+        write_finds(&h, dir.path(), &[]);
+        crate::sparkle::read_echo_for_test(dir.path(), &project, &lines);
+        for role in NOT_OWNERS {
+            assert_eq!(said_to(&mut h, role), [false, true], "{role:?}");
+        }
+        // Shared again after Stop sharing: what the earlier room was sent stays the host's too.
+        h.room.shared_from = Some(2);
+        assert_eq!(said_to(&mut h, RoomRole::Owner), [true, true]);
+        for role in NOT_OWNERS {
+            assert_eq!(said_to(&mut h, role), [false, false], "{role:?}");
+        }
+        // Nor is anything answered while it isn't known when sharing began.
+        h.room.shared_from = None;
+        for role in NOT_OWNERS {
+            assert_eq!(said_to(&mut h, role), [false, false], "{role:?}");
+        }
+    }
+
+    /// A project whose host hasn't answered about agents' conversations is read without them, so
+    /// its read reaches further back in the chat than one with them.
+    #[test]
+    fn a_long_threads_lines_from_before_sharing_reach_no_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        write_finds(&h, dir.path(), &[]);
+        let event = |v: serde_json::Value| serde_json::from_value::<Event>(v).unwrap();
+        let said = |n: usize, text: &str| {
+            event(serde_json::json!({
+                "type": "sent", "id": format!("s{n}"), "at": n, "text": text, "to": project,
+                "label": "Concierge",
+            }))
+        };
+        let mut thread: Vec<Event> = (0..250).map(|n| said(n, "Said alone")).collect();
+        for n in 250..350 {
+            thread.push(event(serde_json::json!({
+                "type": "agent_chat", "id": format!("a{n}"), "at": n, "text": "Said alone",
+                "from": {"name": "Concierge", "project": project},
+                "to": {"name": "app", "project": project}, "reply_to": null, "is_final": true,
+            })));
+        }
+        h.room.shared_from = Some(thread.len());
+        h.save().unwrap();
+        thread.push(said(350, "Said to all"));
+        let config: crate::store::Config =
+            serde_json::from_str(&format!(r#"{{"sparkle_projects":["{project}"]}}"#)).unwrap();
+        let (read, pending) = config.sparkle_events(&project, thread.clone());
+        assert!(
+            pending && read.len() == 251,
+            "agents' lines wait for the host"
+        );
+        crate::sparkle::read_echo_of_for_test(dir.path(), &project, &thread, &config);
+        for role in NOT_OWNERS {
+            let relay = sam_as(&mut h, role);
+            let answer = serde_json::to_string(&memory_answer(&mut h, &relay)).unwrap();
+            assert!(answer.contains("Said to all"), "{role:?}");
+            assert!(!answer.contains("Said alone"), "{role:?}: {answer}");
+        }
+    }
+
+    /// Opening a private channel to everyone never hands out what was said while it was private.
+    #[test]
+    fn what_was_said_while_a_channel_was_private_reaches_no_member_once_it_is_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        h.me = Some("host".into());
+        let project = h.room.project.clone();
+        let channel = channel_for(&h, dir.path(), "Theirs", Some(&["m2"]));
+        let lines = [("s1", "Said in private"), ("s2", "Said once open")];
+        for (message, _) in lines {
+            crate::channels::place(dir.path(), &project, message, &channel).unwrap();
+        }
+        let events: Vec<Event> = (lines.iter())
+            .map(|(id, text)| {
+                serde_json::from_value(serde_json::json!({
+                    "type": "sent", "id": id, "at": 1, "text": text, "to": project,
+                    "label": "Concierge",
+                }))
+                .unwrap()
+            })
+            .collect();
+        let open = || {
+            crate::channels::set_people(dir.path(), &project, &channel, None, "Dan").unwrap();
+        };
+        let close_to = |member: &str| {
+            let people = Some(vec![member.to_string()]);
+            crate::channels::set_people(dir.path(), &project, &channel, people, "Dan").unwrap();
+        };
+        // Memory reads the private line while it is private, before the room has sent it.
+        write_finds(&h, dir.path(), &[]);
+        crate::sparkle::read_echo_for_test(dir.path(), &project, &lines[..1]);
+        h.broadcast(&events[..1]);
+        open();
+        for role in NOT_OWNERS {
+            assert_eq!(finds_for(&mut h, role), Vec::<String>::new(), "{role:?}");
+        }
+        assert_eq!(finds_for(&mut h, RoomRole::Owner).len(), 1);
+        h.broadcast(&events);
+        let seen = |h: &mut HostRoom, role| {
+            let relay = sam_as(h, role);
+            let answer = serde_json::to_string(&memory_answer(h, &relay)).unwrap();
+            lines.map(|(_, words)| answer.contains(words))
+        };
+        // Or only once it is open.
+        write_finds(&h, dir.path(), &[]);
+        crate::sparkle::read_echo_for_test(dir.path(), &project, &lines);
+        for role in NOT_OWNERS {
+            assert_eq!(seen(&mut h, role), [false, true], "{role:?}");
+        }
+        // Someone added once it is private again reads both, as in the chat.
+        close_to("m1");
+        for role in NOT_OWNERS {
+            assert_eq!(seen(&mut h, role), [true, true], "{role:?}");
+        }
+    }
+
+    #[test]
+    fn a_room_keeps_where_sharing_began() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |dir: &Path| sharing(dir, "P").unwrap().map(|s| s.from);
+        assert_eq!(of(dir.path()), None, "not shared");
+        let mut room = new_room("P", "https://relay.test", "r1", "org_1", 3);
+        room.item_shares_only = true;
+        let mut h = HostRoom::new(dir.path(), room).unwrap();
+        assert_eq!(of(dir.path()), None, "only a link is shared");
+        h.enable_project_sharing(4).unwrap();
+        assert_eq!(of(dir.path()), Some(4));
+        // Sharing what is said next doesn't move it, nor does moving the room.
+        let line = serde_json::json!({
+            "type": "sent", "id": "s1", "at": 1, "text": "One", "to": "P", "label": "Concierge",
+        });
+        let events = vec![serde_json::from_value::<Event>(line).unwrap(); 6];
+        h.broadcast(&events);
+        assert_eq!((h.shown(), of(dir.path())), (6, Some(4)));
+        let moved = h
+            .room
+            .clone()
+            .moved_to("https://b.test", "r2", "org_1", "me", 1);
+        assert_eq!(moved.shared_from, Some(4));
+        // A room from before this was kept counts from what it had already sent.
+        h.room.shared_from = None;
+        h.broadcast(&events);
+        assert_eq!(of(dir.path()), Some(6));
+    }
+
+    #[test]
+    fn an_owner_gets_finds_while_the_librarys_list_cant_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        let list = dir.path().join("library").join(&project);
+        std::fs::create_dir_all(&list).unwrap();
+        std::fs::write(list.join("items.json"), "{ no").unwrap();
+        assert_eq!(finds_for(&mut h, RoomRole::Owner), ["kept"]);
+    }
+
+    #[test]
+    fn a_member_gets_no_finds_while_the_channels_cant_be_read() {
+        use crate::library_room::Reply;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let general = [find_from("general", Some("s1"), Some("general"))];
+        write_finds(&h, dir.path(), &general);
+        let channels = dir.path().join("channels");
+        std::fs::create_dir_all(&channels).unwrap();
+        std::fs::write(channels.join(format!("{}.json", h.room.project)), "{ no").unwrap();
+        for role in NOT_OWNERS {
+            let relay = sam_as(&mut h, role);
             assert_eq!(
                 memory_answer(&mut h, &relay),
                 Some(Reply::Refused {
-                    error: OWNERS_MEMORY.into()
+                    error: MEMORY_UNREADY.into()
                 }),
                 "{role:?}"
             );
         }
+    }
 
-        // The host's record says Owner, but the relay says the host made them a Collaborator.
-        as_role(&mut h, RoomRole::Owner);
-        let mut demoted = sam();
-        demoted.0[0].role = RoomRole::Collaborator;
-        assert!(matches!(
-            memory_answer(&mut h, &demoted),
-            Some(Reply::Refused { .. })
-        ));
-
-        // Removed: nothing goes back at all.
-        let owner = as_role(&mut h, RoomRole::Owner);
-        h.room.revoked.push("m1".into());
-        assert_eq!(memory_answer(&mut h, &owner), None);
+    /// From the chat to the answer: a private channel's words read by the host's Memory never
+    /// reach a Viewer who isn't in it, in any field of any find.
+    #[test]
+    fn private_words_read_by_the_hosts_memory_reach_no_viewer_outside_the_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        write_finds(&h, dir.path(), &[]);
+        let theirs = channel_for(&h, dir.path(), "Theirs", Some(&["m2"]));
+        crate::channels::place(dir.path(), &h.room.project, "s2", &theirs).unwrap();
+        crate::sparkle::read_echo_for_test(
+            dir.path(),
+            &h.room.project,
+            &[("s1", "Plain words"), ("s2", "Secret words")],
+        );
+        for role in NOT_OWNERS {
+            let relay = sam_as(&mut h, role);
+            let answer = serde_json::to_string(&memory_answer(&mut h, &relay)).unwrap();
+            assert!(answer.contains("Plain words"), "{role:?}: {answer}");
+            for secret in ["Secret words", "s2", &theirs, "Theirs"] {
+                assert!(!answer.contains(secret), "{role:?} got {secret}: {answer}");
+            }
+        }
     }
 
     #[test]

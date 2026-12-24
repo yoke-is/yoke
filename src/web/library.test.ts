@@ -72,6 +72,27 @@ it('puts content back together from parts in any order, and passes over parts no
   await expect(read).resolves.toEqual({ mime: 'text/plain', data: btoa('hello \u00ff\n\nbytes') });
 });
 
+it('reads what Memory found for a Viewer, and says when the host\'s Yoke is too old to answer them', async () => {
+  g = await guest(); online();
+  const find = { id: 'f1', kind: 'decision', title: null, text: 'Ship at 5%', speaker: { key: 'person:Ana', name: 'Ana' }, at: 5, turn_ids: ['sent-m1'], message: 'm1' };
+  const read = g.bridge.invoke('room_memory', { id: room });
+  const ask = await g.nextAsk();
+  expect(ask).toMatchObject({ ask: { op: 'memory' }, recipient: 'me', private_reply: true });
+  g.answer(ask.req, { op: 'memory', moments: [find] })[0]();
+  await expect(read).resolves.toEqual({ state: 'ready', moments: [find], feedback: [], missing: [], reading: false, notice: null });
+  const answers: [object, string][] = [
+    [{ op: 'refused', error: "Only an Owner the host let in can open the project's Memory" }, "The host's Yoke needs an update before it can share the project's Memory."],
+    [{ op: 'refused', error: 'not a Library ask: unknown variant' }, "The host's Yoke needs an update before it can share the project's Memory."],
+    [{ op: 'refused', error: "The host hasn't turned on Memory for this project" }, "The host hasn't turned on Memory for this project."],
+    [{ op: 'items', items: [] }, "The host's Yoke answered with something else; try again."],
+  ];
+  for (const [n, [header, said]] of answers.entries()) {
+    const refused = expect(g.bridge.invoke('room_memory', { id: room })).rejects.toThrow(said);
+    g.answer((await g.nextAsk(n + 2)).req, header)[0]();
+    await refused;
+  }
+});
+
 it('gives the host\'s refusal as a sentence', async () => {
   g = await guest(); online();
   const list = g.bridge.invoke('library_list', { id: room });

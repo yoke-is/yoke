@@ -5,8 +5,8 @@
 //! sealed with the room key as `presence` frames under ids `lib-<request>-<part>`: the relay
 //! passes a guest's parts only to the host. It delivers each host reply only to its admitted
 //! requester as transient presence. A guest also checks the sealed recipient before using it.
-//! An admitted Owner reads the project's Memory finds the same way: the host's app answers
-//! with what its own Memory has found, to that Owner only.
+//! Someone let in reads the project's Memory finds the same way: the host's app answers with
+//! what its own Memory has found that they may read, to them only.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
@@ -72,7 +72,7 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edit: Option<crate::library::UndoEdit>,
     },
-    /// What the host's Memory has found in the project's chat: an admitted Owner's only.
+    /// What the host's Memory has found in the project's chat, as far as the asker may read it.
     Memory {},
 }
 
@@ -91,8 +91,11 @@ impl Ask {
 pub const OWNERS_EDIT: &str = "Only Owners and Team leads can change or remove Library items";
 /// Why a Team lead can't change or remove an item an Owner or the host added.
 pub const LEAD_EDIT: &str = "A Team lead can't change or remove what an Owner or the host added";
-/// Why a guest who isn't an admitted Owner can't open the project's Memory.
-pub const OWNERS_MEMORY: &str = "Only an Owner the host let in can open the project's Memory";
+/// Why someone not let in can't open the project's Memory.
+pub const MEMBERS_MEMORY: &str = "Only someone let in to the project can open its Memory";
+
+/// What a host from before Collaborators and Viewers could read Memory answers them with.
+const OWNERS_MEMORY: &str = "Only an Owner the host let in can open the project's Memory";
 
 /// The host's answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -137,7 +140,8 @@ impl Reply {
             }
             Reply::Memory { moments } => {
                 for moment in moments {
-                    moment.library_item = None;
+                    (moment.library_item, moment.library_file) = (None, None);
+                    moment.source = None;
                 }
             }
             _ => {}
@@ -220,14 +224,52 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
     Ok((ask, payload))
 }
 
+/// Where a find may have come from for the person asking to read it.
+pub struct MemorySources {
+    /// The channels they can read, by id, and whether each is private now.
+    pub channels: std::collections::BTreeMap<String, bool>,
+    /// When this sharing began (`Room::shared_from`): what was said before stays with Owners.
+    /// None when that isn't known.
+    pub since: Option<usize>,
+    /// The files of the Library's items, which everyone let in can read. An item's earlier words
+    /// were in another file.
+    pub library: std::collections::BTreeSet<String>,
+    /// Whether they are an Owner, who also reads what was found before this sharing began, while
+    /// a channel since opened to everyone was private, in an item's earlier words, and with no
+    /// known source.
+    pub unknown: bool,
+}
+
+impl MemorySources {
+    fn has(&self, m: &crate::sparkle::Moment) -> bool {
+        match (&m.source, &m.library_item) {
+            (Some(source), _) => {
+                let Some(private) = self.channels.get(&source.channel) else {
+                    return false;
+                };
+                self.unknown
+                    || (self.since.is_some_and(|since| source.since >= since)
+                        && (*private || !source.private))
+            }
+            (None, Some(_)) => {
+                self.unknown
+                    || (m.library_file.as_ref()).is_some_and(|file| self.library.contains(file))
+            }
+            (None, None) => self.unknown,
+        }
+    }
+}
+
 /// The finds the host's Memory keeps for `project` in `dir` (its signed-in person's Memory
-/// folder), as an admitted Owner sees them: none the host dismissed, and without which Library
+/// folder), as someone let in sees them: none the host dismissed, and without which Library
 /// item a find came from, which stays on the host's Mac. One that came even in part from a
-/// message in `hidden` is left out. Reading sends nothing to Sparkle.
+/// message in `hidden` is left out, as is any not from `sources`. No find says which channel it is
+/// from. Reading sends nothing to Sparkle.
 pub fn memory_for_guest(
     dir: &std::path::Path,
     project: &str,
     hidden: &std::collections::BTreeSet<String>,
+    sources: &MemorySources,
 ) -> Vec<crate::sparkle::Moment> {
     // A cache that is missing or can't be read gives no finds, as it does for the host.
     let (moments, feedback) = match crate::sparkle::cached(dir, project) {
@@ -240,14 +282,16 @@ pub fn memory_for_guest(
         .into_iter()
         .filter(|m| !feedback.iter().any(|f| f.moment == m.id))
         .filter(|m| !hidden.iter().any(|h| m.is_from(h)))
+        .filter(|m| sources.has(m))
         .map(|mut m| {
-            m.library_item = None;
+            (m.library_item, m.library_file) = (None, None);
+            m.source = None;
             m
         })
         .collect()
 }
 
-/// What an Owner's window says when the host's app couldn't answer a Memory ask: an older host
+/// What an invited person's window says when the host's app couldn't answer a Memory ask: an older host
 /// can't read the ask at all, which its parser's own words would only confuse.
 pub fn memory_refusal(error: String) -> String {
     // Hosts from before Memory was shared answer with this same literal.
@@ -257,13 +301,16 @@ pub fn memory_refusal(error: String) -> String {
     {
         return MEMORY_HOST_UPDATE.into();
     }
+    if error.trim_end_matches('.') == OWNERS_MEMORY {
+        return MEMORY_HOST_UPDATE.into();
+    }
     error
 }
 
 /// How the host's app starts its answer to a header it can't read as an [`Ask`].
 pub const NOT_AN_ASK: &str = "not a Library ask";
 
-/// What an Owner's window says when the host's Yoke predates sharing Memory.
+/// What an invited person's window says when the host's Yoke predates sharing Memory with them.
 pub const MEMORY_HOST_UPDATE: &str =
     "The host's Yoke needs an update before it can share the project's Memory.";
 
@@ -806,7 +853,10 @@ mod tests {
         ] {
             assert_eq!(memory_refusal(error), MEMORY_HOST_UPDATE);
         }
-        assert_eq!(memory_refusal(OWNERS_MEMORY.into()), OWNERS_MEMORY);
+        for old in [OWNERS_MEMORY.into(), format!("{OWNERS_MEMORY}.")] {
+            assert_eq!(memory_refusal(old), MEMORY_HOST_UPDATE);
+        }
+        assert_eq!(memory_refusal(MEMBERS_MEMORY.into()), MEMBERS_MEMORY);
         assert_eq!(memory_refusal("é".into()), "é");
     }
 

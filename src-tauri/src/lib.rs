@@ -5937,7 +5937,8 @@ async fn library_make_memories(
         let text = lib.memory_text(&item, &expected_file, &|| check().is_err());
         check().map_err(BridgeError::Invalid)?;
         let text = text?;
-        let input = sparkle::LibraryInput::new(&item, &text, chat::now_ms(), &b.host_author().name)
+        let by = b.host_author().name;
+        let input = sparkle::LibraryInput::new(&item, &text, chat::now_ms(), &by)
             .map_err(BridgeError::Invalid)?;
         let seconds =
             match sparkle::library_progress(&dir, &id, &input).map_err(BridgeError::Invalid)? {
@@ -5959,7 +5960,15 @@ async fn library_make_memories(
             })
             .map_err(|e| e.to_string())
         };
-        let result = sparkle::classify_library_held(&funded, &dir, &id, &input, &check, &hold);
+        let result = sparkle::classify_library_held(
+            &funded,
+            &dir,
+            &id,
+            &input,
+            &expected_file,
+            &check,
+            &hold,
+        );
         // Turning off Memory can delete the cache while a checkpoint is being written.
         if !b.config().sparkle_projects.contains(&id) {
             auth::while_user(&who, &mut || {
@@ -6142,8 +6151,8 @@ async fn memory_feedback(
     .await
 }
 
-/// For an admitted Owner in a project on someone else's Mac: what the host's Memory has found,
-/// read from the host's app over the room. Nothing goes to Sparkle for it.
+/// For someone let in to a project on another Mac: what its host's Memory has found that they may
+/// read, asked of the host's app over the room. Nothing goes to Sparkle for it.
 #[tauri::command]
 async fn room_memory(
     b: State<'_, Bridge>,
@@ -6235,7 +6244,8 @@ fn memory_read_for(
             return Ok(state);
         }
         let p = b.store().get_project(&id)?;
-        let (events, ask_agents) = config.sparkle_events(&id, t.load(&id)?);
+        let (events, ask_agents, sources) =
+            sparkle::read_of(&config, b.store().dir(), &id, t.load(&id)?);
         // A sign-out or account change mid-read must not write into, or delete from, the
         // folder it left; the identity is held steady while each change is made.
         let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
@@ -6260,6 +6270,13 @@ fn memory_read_for(
             Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
         let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
+        // Without them the read goes on, and what it finds is kept with no source.
+        let sources = sources.unwrap_or_else(|e| {
+            applog::write(&format!(
+                "Memory: what {id}'s room was sent can't be read: {e}"
+            ));
+            sparkle::Sources::new()
+        });
         let state = memory_read_in(
             credential.api(),
             &|| credential.missing(),
@@ -6269,6 +6286,7 @@ fn memory_read_for(
             &p.name,
             &events,
             &host,
+            &sources,
             sparkle::WAIT,
             &|| b.config().sparkle_projects.contains(&id),
             &hold,
@@ -6414,11 +6432,14 @@ fn memory_read_in(
     name: &str,
     events: &[Event],
     host: &str,
+    sources: &sparkle::Sources,
     wait: std::time::Duration,
     still_on: sparkle::StillOn,
     hold: sparkle::Holder,
 ) -> sparkle::MemoryState {
-    match sparkle::read_held(api, dir, id, name, events, host, wait, still_on, hold) {
+    match sparkle::read_held(
+        api, dir, id, name, events, host, sources, wait, still_on, hold,
+    ) {
         Ok(sparkle::Read {
             moments,
             reading,
@@ -10864,6 +10885,7 @@ mod tests {
             "Search",
             &events,
             "",
+            &crate::sparkle::Sources::new(),
             std::time::Duration::ZERO,
             &|| true,
             &|change| change(),
@@ -11194,6 +11216,7 @@ mod tests {
                 "Search",
                 &events,
                 "",
+                &crate::sparkle::Sources::new(),
                 std::time::Duration::ZERO,
                 &|| true,
                 hold,
