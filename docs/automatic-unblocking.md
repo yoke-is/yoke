@@ -16,7 +16,7 @@ For each checklist item the Concierge answers with a verdict and one line, which
 | `decided` | Autonomy lets the agents decide it, and they did | The same, naming the decision. While Autonomy leaves agents nothing to decide, it stays |
 | `person` | Only the host can do it | Keeps it, with the line saying what to do |
 
-An item with no readable answer stays as it was. One the host put back with Undo is never rechecked. Answers to a review that was cancelled, or asked under another policy, don't count. One review carries at most 60 items; the rest go in the next, at the usual interval. A question leaves when the Concierge posts its `yoke:resolved` marker, as it does outside a review. Another agent's question isn't rechecked: only that agent can mark it.
+An item with no readable answer stays as it was. One the host put back with Undo is never rechecked. Answers to a review that was cancelled, or asked under another policy, don't count. One review carries at most 60 items; the rest go in the next, at the usual interval. A question leaves when the Concierge posts its `yoke:resolved` marker, as it does outside a review. That post says only that no answer is needed any more, since everyone in the project may read it and the question may have been private. Another agent's question isn't rechecked: only that agent can mark it.
 
 ## Backlog sweeps
 
