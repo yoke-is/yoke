@@ -322,6 +322,22 @@ fn an_agent_woken_many_times_keeps_its_first_id_and_its_latest_ones() {
     assert_eq!(agents.now("r1"), None);
 }
 
+#[test]
+fn what_a_run_answered_can_be_asked_by_its_id() {
+    let mut m = Mac::new();
+    m.start("a1", json!({}));
+    m.ended("a1");
+    assert_eq!(m.message("m1", "a1", "second words")["ok"], true);
+    m.ended("m1");
+    let answer =
+        |m: &mut Mac, run: &str| body(&m.c.ask("q", "agent.answer", json!({"agent": run})));
+    let (first, second) = (answer(&mut m, "a1"), answer(&mut m, "m1"));
+    assert_eq!(first["state"], "done", "{first}");
+    assert_eq!(second["outcome"], "completed", "{second}");
+    assert!(second["text"].as_str().is_some_and(|t| !t.is_empty()));
+    assert_eq!(answer(&mut m, "none")["state"], "ended");
+}
+
 /// An agent `a1` that ran at Intern, which asks nobody, and ended.
 fn ended_intern() -> Mac {
     let mut m = Mac::new();

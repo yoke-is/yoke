@@ -211,6 +211,9 @@ export interface Channels {
   of(project: string, id: string): string | undefined;
   /** The channel on screen; null when the chat shows the whole thread. */
   shown(project: string): string | null;
+  /** Where the list of threads is shown instead of a channel: whether message `id` is in the thread open
+   *  beside it. Null where a channel is shown. */
+  listed?(project: string): ((id: string) => boolean) | null;
   name(project: string, channel: string): string;
   /** Read the channels again. */
   refresh(project: string): Promise<void>;
@@ -235,7 +238,9 @@ const onScreen = (thread: string): OnScreen => (i) => {
   const shown = channels?.shown(thread) ?? null;
   if (shown === null) return true;
   const place = placeOf(thread, i);
-  return place === undefined ? undefined : place === shown;
+  if (place === undefined) return undefined;
+  const inOpen = channels?.listed?.(thread);
+  return inOpen ? inOpen(idOf(i)) : place === shown;
 };
 
 /** Each thread whose channels are being read: the messages that read is for, those that came since
@@ -358,6 +363,9 @@ let showMessage: (project: string, key: string) => void = () => {};
 export function showMessagesWith(f: (project: string, key: string) => void) {
   showMessage = f;
 }
+
+/** Bring message `key` into view in the chat, in its own channel. */
+export const bringIntoView = (project: string, key: string) => showMessage(project, key);
 
 let openTaskChat: (project: string, task: string) => void = () => {};
 /** How to open a task's chat on the Board, for a banner about the task. */
