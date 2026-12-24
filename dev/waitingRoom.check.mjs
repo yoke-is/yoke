@@ -32,7 +32,7 @@ async function check(name, engine) {
           state.view = view;
           render();
           const main = document.querySelector('main:not(.sidebar)');
-          const box = (el) => { const { left, right, height } = el.getBoundingClientRect(); return { left, right, height }; };
+          const box = (el) => { const { left, right, height } = el.getBoundingClientRect(); return { left, right, seen: height > 0 && el.checkVisibility({ visibilityProperty: true }) }; };
           const said = [...main.querySelectorAll('[role=status]')];
           return {
             main: box(main),
@@ -46,14 +46,14 @@ async function check(name, engine) {
           assert.equal(waiting.length, 1, `${where} ${view}: said once`);
           assert.ok(!all.includes('Waiting for the host to let you in'), `${where} ${view}: no second notice`);
           const [{ text, words }] = waiting;
-          assert.ok(words.height > 0, `${where} ${view}: it can be seen`);
+          assert.ok(words.seen, `${where} ${view}: it can be seen`);
           assert.ok(words.left - main.left >= 12 && main.right - words.right >= 12, `${where} ${view}: the words keep clear of the edges`);
           assert.equal(text.includes('You can write a message now'), view === 'chat' && access === 'collaborator', `${where} ${view}: what they can do`);
           if (out) await page.screenshot({ path: `${out}/waiting-${view}-${access}-${size}-${name}${tag}.png` });
         }
         const { loading, page: all } = await show('chat', { admitted: true });
         assert.equal(loading.length, 1, `${where}: once let in, the chat says it is loading`);
-        assert.ok(loading[0].height > 0, `${where}: that can be seen`);
+        assert.ok(loading[0].seen, `${where}: that can be seen`);
         assert.ok(!all.includes('Waiting to be let in'), `${where}: the notice goes once let in`);
         await page.close();
       }
