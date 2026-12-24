@@ -3553,7 +3553,7 @@ mod tests {
     }
 
     #[test]
-    fn a_member_list_that_couldnt_be_read_on_connecting_is_read_again_and_messages_go() {
+    fn a_member_list_that_couldnt_be_read_on_connecting_is_read_again_and_waiting_requests_go() {
         /// Sam's relay, whose first member list doesn't arrive.
         struct LateList(std::cell::Cell<bool>);
         impl Members for LateList {
@@ -3581,7 +3581,12 @@ mod tests {
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
         h.admit("m1", &sous, &sam()).1.unwrap();
-        let frames = [send(&h, 101, "m1", "c1", serde_json::json!({"text": "hi"}))];
+        // Held as the last connection was lost; no message comes on the next one.
+        h.lost_track();
+        let hi = serde_json::json!({"text": "hi"});
+        let down = crate::room::tests::FakeMembers(vec![]);
+        h.on_frame(send(&h, 101, "m1", "c1", hi), &sous, &down);
+        assert_eq!(h.room.held.len(), 1);
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut room = h.room.clone();
         room.relay = format!("http://{}", l.local_addr().unwrap());
@@ -3592,7 +3597,7 @@ mod tests {
         let got = std::thread::scope(|s| {
             let served = s.spawn(|| {
                 let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    serve(&l, "host-1", 0, &frames, 1)
+                    serve(&l, "host-1", 101, &[], 1)
                 }));
                 stop.store(true, Ordering::Relaxed);
                 got

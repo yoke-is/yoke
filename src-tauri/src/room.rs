@@ -8919,7 +8919,8 @@ pub(crate) mod tests {
             crate::agent_autonomy::set(dir, &defs, "P", "app", ana, "Dan", false, 0).unwrap();
         };
         let yolo = |_: &mut HostRoom, dir: &Path| host_at(dir, crate::risk::Autonomy::Yolo);
-        let ways: [(&str, &dyn Fn(&mut HostRoom, &Path)); 3] = [
+        type Way<'a> = &'a dyn Fn(&mut HostRoom, &Path);
+        let ways: [(&str, Way); 3] = [
             ("everyone", &lets_everyone),
             ("let through", &lets_ana),
             ("yolo", &yolo),
