@@ -591,13 +591,14 @@ fn same_person(a: &Who, b: &Who) -> bool {
 fn claude_logins<'a>(views: impl IntoIterator<Item = &'a AccountView>) -> usize {
     let claude = |v: &&AccountView| v.account.provider == "claude";
     let views: Vec<_> = views.into_iter().filter(claude).collect();
-    let first = |label: &'a str| {
-        let card = views.iter().find(|v| v.account.label == label);
-        card.and_then(|v| v.duplicate_of.as_deref())
-            .unwrap_or(label)
-    };
     let live = |v: &&&AccountView| v.logged_in && v.sign_in != Some(SignIn::Out);
-    let login = |v: &&'a AccountView| first(v.same_login_as.as_ref().unwrap_or(&v.account.label));
+    // This Mac's own login goes by the saved card marked as the same one, never by finding its
+    // label: another login's card can have that label too.
+    let saved = views.iter().find(|v| v.mac_login);
+    let login = |v: &&'a AccountView| {
+        let card = v.same_login_as.as_ref().and(saved).unwrap_or(v);
+        card.duplicate_of.as_ref().unwrap_or(&card.account.label)
+    };
     let logins: BTreeSet<_> = views.iter().filter(live).map(login).collect();
     logins.len()
 }
@@ -3980,11 +3981,28 @@ mod tests {
         again.view.duplicate_of = Some("Older".into());
         let mut old = acct("old", "Old", None);
         old.view.duplicate_of = Some("Older".into());
+        old.view.mac_login = true;
         f.accts[0].view.same_login_as = Some("Old".into());
         f.accts = vec![f.accts[0].clone(), acct("older", "Older", None), old, again];
         f.expired = ["older", "old"].map(String::from).into();
         assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
         assert!(f.applied.borrow().is_empty());
+        // Nor does an expired or unchecked card whose label a second name for that login shares.
+        for unchecked in [false, true] {
+            let mut f = fake(false, false);
+            f.move_paused = None;
+            let mut again = acct("again", "Work", Some(5.0));
+            again.view.duplicate_of = Some("Main".into());
+            f.accts.push(again);
+            let failed = if unchecked {
+                &mut f.unchecked
+            } else {
+                &mut f.expired
+            };
+            failed.insert("w".into());
+            assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+            assert!(f.stays.borrow().is_empty(), "{:?}", f.stays.borrow());
+        }
         // A config saved before the choice was kept, with Off or nothing in it, is unchosen.
         let old: crate::store::Config = serde_json::from_str("{}").unwrap();
         assert_eq!(old.move_paused, None);
@@ -4018,6 +4036,7 @@ mod tests {
         // Nor for this Mac's own login, when that is the same one and signed in.
         let mut mac = view("claude-default", "This Mac's Claude login", None);
         mac.same_login_as = Some("Old".into());
+        dead.mac_login = true;
         assert!(moves_paused_with(None, [&mac, &dead, &work]));
         // This Mac's login and the same one saved again share the expired card: one login.
         assert!(!moves_paused_with(None, [&mac, &dead, &again]));
@@ -4031,6 +4050,21 @@ mod tests {
         dead.duplicate_of = None;
         dead.logged_in = true;
         assert!(!moves_paused_with(None, [&mac, &dead]));
+        // A failed card doesn't stand for another login's card that has its label, in any order.
+        for sign_in in [SignIn::Out, SignIn::Unchecked] {
+            let mut failed = view("w", "Work", None);
+            (failed.logged_in, failed.sign_in) = (false, Some(sign_in));
+            let mut same = view("again", "Work", Some(5.0));
+            same.duplicate_of = Some("Main".into());
+            assert!(!moves_paused_with(None, [&main, &failed, &same]));
+            assert!(!moves_paused_with(None, [&failed, &main, &same]));
+            assert!(!moves_paused_with(None, [&main, &same, &failed]));
+            // Nor when this Mac's own login is the one signed in to that card.
+            same.mac_login = true;
+            mac.same_login_as = Some("Work".into());
+            assert!(!moves_paused_with(None, [&mac, &main, &failed, &same]));
+            assert!(!moves_paused_with(None, [&mac, &main, &same, &failed]));
+        }
         assert!(!moves_paused_with(Some(false), [&main, &work]));
         assert!(moves_paused_with(Some(true), [&main]));
     }
