@@ -700,7 +700,6 @@ it("doesn't lead to a message the chat doesn't show, as one said only in an Inbo
 
 it("a step that mentions merging without asking to approve it still leads to where it is done", async () => {
   await openTaskAsking("Review PR #12 and say whether to merge it.");
-  expect(actions(await shown())[0]).toEqual(["Open PR #12", ""]);
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #12 · open"));
   expect(actions(await shown())[0]).toEqual(["Open PR #12", ""]);
   // One that only explains the wait isn't the step, though GitHub can't confirm it.
@@ -725,6 +724,21 @@ it("doesn't lead to a pull request GitHub says is merged, whether the merge was 
     expect(actions(await shown())[0]).toEqual(["Open on the Board", ""]);
     closeInboxCard();
   }
+});
+
+it("holds the lead's place while the state of the pull request to review is read, and goes by that one's alone", async () => {
+  let answer!: (x: unknown) => void;
+  app.call.mockImplementation((cmd: string, a: { repo?: string | null }) => {
+    if (cmd === "bead_show") return Promise.resolve({ ...detail, comments: [{ author: "vale", text: "Unblock: Review PR #12 and say whether to merge it after yoke-is/yoke-site#12.\n", created_at: "2026-12-17T10:00:00Z" }] });
+    if (cmd === "pull_request") return a.repo ? Promise.resolve({ repo: "yoke-is/yoke-site", state: "merged", url: "" }) : new Promise((r) => (answer = r));
+    return Promise.resolve(null);
+  });
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "A review" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke-site #12 · merged"));
+  expect(actions(await shown())[0]).toEqual(["Checking…", ""]);
+  answer({ repo: "yoke-is/yoke", state: "open", url: "" });
+  await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual(["Open PR #12", ""]));
 });
 
 it("a blocked task that names no place leads with the Board", async () => {
