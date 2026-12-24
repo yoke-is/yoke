@@ -883,14 +883,13 @@ mod real {
         assert!(!Hdiutil.mounted(&p.at));
         open(&p, &keys, &Hdiutil).unwrap();
         assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
-        // Out of its folder, but still unlocked: closing ejects it.
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
-        let out = std::process::Command::new("/usr/sbin/diskutil")
-            .args(["unmount", "force"])
-            .arg(&p.at)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
+        close(&p, &Hdiutil, false).unwrap();
+        // Unlocked, but open in no folder: closing ejects it. Attached that way from the start, since
+        // macOS can let go of an image by itself once its folder is unmounted.
+        let key = keys.items.borrow()[&p.id().unwrap()].clone();
+        let unlock = ["attach", "-quiet", "-stdinpass", "-nomount"];
+        Hdiutil::run(&unlock, &[&p.bundle], &[], Some(&key)).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
         close(&p, &Hdiutil, false).unwrap();
