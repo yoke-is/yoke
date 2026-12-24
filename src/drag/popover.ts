@@ -55,7 +55,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the ${subject}` },
     h("div", { class: "yk-pop-head" }, h("b", {}, `Ask ${label} about`), closeBtn),
     selectionTagLine(block),
-    prepareOpening ? h("p", { class: "muted", role: "status" }, `The ${subject === "screenshot" ? "screenshot" : "annotated image"} is included with the opening question.`) : null,
+    prepareOpening ? h("p", { class: "muted", role: "status" }, `The ${subject === "screenshot" ? "screenshot" : "image with your sketch"} is included with the opening question.`) : null,
     thread,
     failed,
     where,
