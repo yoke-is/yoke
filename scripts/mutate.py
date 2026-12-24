@@ -232,14 +232,14 @@ def main(argv):
     plain_status, plain_output = run(echo=False)
     if interrupted is not None:
         return 128 + interrupted
-    plain_red = red_tests(plain_output)
+    plain_red = red_tests(plain_output) if plain_status != 0 else {}  # a passing shell test can print a stand-in's FAIL line
     if plain_status != 0 and not plain_red:
         print(f"mutate: NOT PROVEN: the command fails without the mutation too (exit {plain_status}), and names no test:")
         print("\n".join(plain_output.splitlines()[-20:]))
         return 4
     # A shell check's line can hold what it got, so one that is red either way may read differently in each run.
     reworded = [line for name, line in plain_red.items() if name.startswith("FAIL ") and name not in red]
-    if plain_status != 0 and reworded:
+    if reworded:
         print("mutate: NOT PROVEN: the shell test fails without the mutation too, so this may be the same check:")
         for line in reworded:
             print(f"  {line}")

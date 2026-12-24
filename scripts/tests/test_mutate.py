@@ -187,9 +187,10 @@ class MutateTest(unittest.TestCase):
             self.assertIn(f"\n  {line.format(1)}\n", out.stdout)
 
     def test_a_fail_line_printed_by_a_passing_shell_test_hides_no_catch(self):
-        out = self.run_helper("!stopped()", "true", "echo 'FAIL held'; exit 1", unmutated="echo 'FAIL a stand-in, in /tmp/x1'; exit 0")
-        self.assertEqual(out.returncode, 1)
-        self.assertIn("mutate: CAUGHT by:\n  held\n", out.stdout)
+        for printed in ("a stand-in, in /tmp/x1", "held"):
+            out = self.run_helper("!stopped()", "true", "echo 'FAIL held'; exit 1", unmutated=f"echo 'FAIL {printed}'; exit 0")
+            self.assertEqual(out.returncode, 1, printed)
+            self.assertIn("mutate: CAUGHT by:\n  held\n", out.stdout)
 
     def test_a_shell_check_that_only_the_mutation_breaks_is_caught_beside_one_red_already(self):
         out = self.run_helper("!stopped()", "true", "echo 'FAIL old'; echo 'FAIL new: got 1'; exit 1", unmutated="echo 'FAIL old'; exit 1")
