@@ -1,5 +1,5 @@
 // An invited person's Channels panel: the channels they can read and no other, each with only its
-// own messages, and a message sent in one stays there. With an older host there is no panel.
+// own messages, and a message sent in one stays there. With an older host it says why it lists none.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
@@ -82,8 +82,15 @@ try {
 
   await open("mode=guest&oldhost");
   await page.locator(".thread").getByText("Launch is Thursday").waitFor();
-  assert.equal(await panel.count(), 0, "an older host shares no channels");
-  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, and no panel with an older host.");
+  await panel.getByText("The channel list hasn't arrived yet").waitFor();
+  assert.deepEqual(await names(), [], "an older host shares no channels");
+  await shot(page, "guest-no-channels");
+  await page.setViewportSize({ width: 400, height: 800 });
+  await page.locator(".window.compact-guest").waitFor();
+  const [note, whole] = [await panel.boundingBox(), await page.locator(".thread-box > .thread").boundingBox()];
+  assert.ok(note.y + note.height <= whole.y + 1 && note.height < 120 && whole.height > 200, `the note takes the thread's room: ${JSON.stringify([note, whole])}`);
+  await shot(page, "guest-no-channels-narrow");
+  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, and a panel that says why it lists none with an older host.");
 } finally {
   await browser.close();
 }

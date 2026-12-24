@@ -1,3 +1,5 @@
+pub mod log_link;
+
 pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
@@ -15,9 +17,11 @@ pub mod asks;
 pub mod attention;
 pub mod audit;
 pub mod auth;
+pub mod autonomy_policy;
 mod autoscale;
 pub mod bd_mirror;
 pub mod beads;
+mod block_starts;
 mod blog_share;
 pub mod bots;
 pub mod bridge;
@@ -75,6 +79,7 @@ pub mod library_room;
 pub mod limit_move;
 pub mod links;
 mod local_web;
+pub mod log_copy;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
@@ -357,6 +362,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_ask_again",
     "chat_interrupt",
     "claude_pointer_offer",
+    "codex_accounts",
     "dismiss_project_action",
     "ensure_project_swarms",
     "front_desks",
@@ -626,6 +632,10 @@ const GUEST_SAFE: &[&str] = &[
     // This Mac's own window, settings, logs, updates and dictation.
     "app_version",
     "get_settings",
+    "log_copy_text",
+    "log_link_delete",
+    "log_link_make",
+    "log_links",
     "log_ui",
     "notify",
     "open_in_app",
@@ -639,6 +649,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_move_paused",
     "set_replacements",
     "set_switch_at",
+    "set_theme",
     "set_title",
     "update_check",
     "update_restart",
@@ -4281,6 +4292,66 @@ fn host_name(b: State<'_, Bridge>) -> String {
     b.host_author().name
 }
 
+/// Copy logs: Yoke's recent log for the clipboard, with all but what is known to be safe hidden
+/// (`log_copy`).
+#[tauri::command]
+async fn log_copy_text<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    links: State<'_, Arc<log_link::LogLinks>>,
+) -> Result<String, String> {
+    let version = app.package_info().version.to_string();
+    let links = Arc::clone(links.inner());
+    // one-shot: cleans the log for the copy the person pressed
+    tauri::async_runtime::spawn_blocking(move || {
+        links.copy(|| {
+            Ok(log_copy::text(
+                &version,
+                &report::os_line(),
+                &report::recent(),
+            ))
+        })
+    })
+    .await
+    .map_err(|_| "Couldn't clean the logs, so nothing was copied.".to_string())?
+}
+
+/// Put the text the last Copy logs showed behind a secret link on yoke.is, as the signed-in person.
+#[tauri::command]
+async fn log_link_make(
+    links: State<'_, Arc<log_link::LogLinks>>,
+    stop: State<'_, Arc<stop::Stop>>,
+) -> R<log_link::LinkView> {
+    let links = Arc::clone(links.inner());
+    let unstopped = stop.unstopped_since();
+    // one-shot: the upload the person pressed
+    tauri::async_runtime::spawn_blocking(move || links.make(auth::access_token, unstopped))
+        .await
+        .unwrap_or_else(|_| Err("Couldn't make the link. Try again.".into()))
+        .map_err(|message| UiError {
+            kind: sharing_error_kind(&message).into(),
+            message,
+        })
+}
+
+/// Delete a log link on yoke.is before its week is up.
+#[tauri::command]
+async fn log_link_delete(
+    links: State<'_, Arc<log_link::LogLinks>>,
+    url: String,
+) -> Result<log_link::Deleted, String> {
+    let links = Arc::clone(links.inner());
+    // one-shot: the delete the person pressed
+    tauri::async_runtime::spawn_blocking(move || links.delete(&url))
+        .await
+        .map_err(|_| "Couldn't delete the link. Try again.".to_string())?
+}
+
+/// This Mac's log links still within their week.
+#[tauri::command]
+fn log_links(links: State<'_, Arc<log_link::LogLinks>>) -> Result<Vec<log_link::LinkView>, String> {
+    links.list()
+}
+
 /// Change a bead from the board as the host; returns the name it was recorded under.
 #[tauri::command]
 async fn bead_write(
@@ -7155,7 +7226,7 @@ async fn room_move(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
 /// The signed-in person's project rooms on the relay, for Settings to list.
 #[tauri::command]
 async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
-    on_rooms(r, |r| r.owned()).await
+    on_rooms(r, |r| Ok(r.owned())).await
 }
 
 /// Delete one of the signed-in person's rooms on server `relay` for good (a moved project's
@@ -7170,14 +7241,19 @@ async fn room_delete(
 ) -> R<bool> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
-        let ended = r.delete(&room, &relay)?;
-        for room in ended.rooms {
-            // The relay deleted the room's streams with it; ending them here forgets their keys.
-            end_streams(&streams, &stop, streams.end_in_room(&room));
-        }
-        Ok(ended.still_shared)
+        Ok(r.delete(&room, &relay).map(|ended| {
+            for room in ended.rooms {
+                // The relay deleted the room's streams with it; ending them here forgets their keys.
+                end_streams(&streams, &stop, streams.end_in_room(&room));
+            }
+            ended.still_shared
+        }))
     })
-    .await
+    .await?
+    .map_err(|e| UiError {
+        kind: <&str>::from(e.kind).into(),
+        message: e.message,
+    })
 }
 
 /// A single-use invite link for someone who joins as `role`, Collaborator when not given
@@ -7727,7 +7803,8 @@ fn message_preview(
 
 /// Change who can open an item's link and whether it hides sensitive data. A message's link that
 /// would be sealed at another level for anyone with it is made again, from the words the window
-/// sends, and the old one revoked: the Mac keeps no copy of a message's text.
+/// sends, and the old one revoked once the new one is published: the Mac keeps no copy of a
+/// message's text.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn item_share_visibility(
@@ -7764,13 +7841,14 @@ async fn item_share_visibility(
             .item_share_room(&id, false, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
         let hide = hide.unwrap_or(true);
+        // A link made again earlier whose old one the relay hadn't yet confirmed revoked.
+        shares.finish_replaced(&id, &target, &room, &api)?;
         if shares.needs_new_link(&id, &target, visibility, hide, &room)? {
             if words.text.is_empty() {
                 return Err(MESSAGE_GONE.into());
             }
             let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
-            shares.revoke(&id, &target, &room, &api)?;
-            return shares.create(
+            return shares.replace(
                 &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
             );
         }
@@ -8312,6 +8390,15 @@ async fn agent_hire(
             }
         }
         Ok(hire)
+    })
+    .await
+}
+
+/// Which saved Codex accounts Add agent can offer in a project.
+#[tauri::command]
+async fn codex_accounts(b: State<'_, Bridge>, id: String) -> R<agents::CodexAccounts> {
+    blocking(&b, move |b| {
+        Ok(agents::codex_accounts(b, &b.store().get_project(&id)?)?)
     })
     .await
 }
@@ -9531,6 +9618,7 @@ pub fn run() {
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
+    let link_store = Arc::new(log_link::LogLinks::new(store_dir.clone()));
     // A stop the server never confirmed before Yoke quit, or a start a crash left half made, ends
     // now; a pause owed by a Stop made while offline goes too.
     if live_streams.unfinished().is_ok_and(|left| !left.is_empty())
@@ -9664,7 +9752,8 @@ pub fn run() {
             });
         })
     };
-    // Tells the agents on a task's Informed list when it becomes blocked or done.
+    // Notes when each task's block began, and tells the agents on a task's Informed list when it
+    // becomes blocked or done.
     let informed_loop = {
         let (b, t, r) = (
             Arc::clone(&bridge),
@@ -9677,6 +9766,16 @@ pub fn run() {
             let running = || !s.is_stopped();
             if !running() {
                 return;
+            }
+            // Only this Mac's own: a remote project's list costs a `bd` run over SSH each time, so
+            // its tasks are looked at when the window reads them.
+            let read = |p: &store::Project| {
+                let here = p.is_local() && g.hosts(&p.id) && running();
+                here.then(|| beads::list_in_turn(&b, p).ok().map(ideas::without))
+                    .flatten()
+            };
+            if let Err(e) = block_starts::tick(b.store(), read) {
+                applog::write(&format!("when tasks were blocked: {e}"));
             }
             if let Err(e) = task_informed::tick(&b, &t, &r, &|id| g.hosts(id), &running) {
                 applog::write(&format!("Informed agents: {e}"));
@@ -9881,6 +9980,7 @@ pub fn run() {
         .manage(rooms)
         .manage(item_shares)
         .manage(live_streams)
+        .manage(link_store)
         .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
@@ -10112,6 +10212,7 @@ pub fn run() {
             person_photo,
             auth_cancel_sign_in,
             attention::set_badge,
+            attention::set_theme,
             attention::set_title,
             attention::notify,
             list_projects,
@@ -10314,6 +10415,10 @@ pub fn run() {
             set_agent_sessions,
             updater::app_version,
             report::report_preview,
+            log_copy_text,
+            log_link_delete,
+            log_link_make,
+            log_links,
             report::report_send,
             support_ticket_create,
             support_ticket_read,
@@ -10342,6 +10447,7 @@ pub fn run() {
             agent_retire,
             agent_retire_finished,
             agent_hire,
+            codex_accounts,
             node_agent_start,
             node_macs,
             node_pair,
@@ -11623,7 +11729,8 @@ mod tests {
     }
 
     fn eventually(what: &str, done: impl Fn() -> bool) {
-        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // Long: a build starts several programs, and a loaded Mac has taken over 10 s to begin one.
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !done() {
             assert!(std::time::Instant::now() < by, "never happened: {what}");
             std::thread::sleep(std::time::Duration::from_millis(20));
