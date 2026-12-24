@@ -323,6 +323,7 @@ describe("what stays out of the chat when a message may not have arrived", () =>
     expect(text(said(60_000), note)).not.toContain("Why now?");
     expect(text(said(11 * 60_000))).not.toContain("Why now?");
     expect(text(said(11 * 60_000), note)).toContain("No answer from Concierge after 10 minutes.Ask again");
+    expect(text(said(11 * 60_000), note, { type: "asked_again", id: "m1", at: Date.now(), resent: true, ticket: "t2" })).toContain("Why now?");
     expect(text(said(11 * 60_000), note, { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Because." })).not.toContain("Why now?");
   });
 

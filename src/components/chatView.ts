@@ -32,7 +32,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, deliveryDetail, deliveryUnconfirmed, unconfirmedSend, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, deliveryDetail, unconfirmedSend, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -285,11 +285,12 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
   return h("span", { class: "chip agent-pill", title: found.name }, ...pillWords(kindOf(found.kind), said));
 }
 
-/** Whether what was said inside an Inbox card stays there: all but the viewer's own message that may
- *  not have arrived and has no answer past the wait, which only the chat offers to ask again. A card
- *  writes to its own project's lead, so `t.to` is the thread it is in. */
+/** Whether what was said inside an Inbox card stays there: all but the viewer's own message whose
+ *  arrival Yoke couldn't confirm and that has no answer past the wait, which only the chat offers to
+ *  ask again; it stays once asked again, until answered. A card writes to its own project's lead, so
+ *  `t.to` is the thread it is in. */
 const inCardOnly = (t: Turn) => saidInCard(t)
-  && !(isMine(t, viewerIn(t.to)) && Date.now() - t.at >= SLOW_MS && deliveryUnconfirmed(chat.threads.get(t.to) ?? [], t));
+  && !(isMine(t, viewerIn(t.to)) && Date.now() - t.at >= SLOW_MS && t.unconfirmed !== undefined && !t.answered && !t.cancelled);
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
  *  need to act on once the Ask window is closed (an answer waiting on them, or no answer past the
