@@ -63,6 +63,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - A change that tightens a request's contract (a field it now requires, a value it now refuses) greps the method name across the whole repo, `dev/`, `scripts/` and tests included, and updates every caller in the same commit, not only those in the language you changed.
 - After a `git revert`, check that `git diff REVIEWED_SHA HEAD` shows only what you meant before you amend or push: a revert refused for a bad flag runs nothing, and an `--amend` chained after it relabels your fix commit.
 - A feature that reads an existing record type from a second source (another room, a cache, an older node) lists each field and asks whether that source can know it, and reuses the existing predicate instead of writing a new one (`let_in` in `src-tauri/src/room.rs` says whether a member is admitted and not revoked).
+- A change to which message a reply answers, or who it goes to, is tested by sending one from the box it is written in and checking who receives it (the `cook` in `chat_send`), not only which message it quotes. Cover the Concierge, an agent that has answered and one that hasn't, a message to several agents, a channel for chosen agents, and another agent's newer question elsewhere (`src/components/threadPanel.test.ts`).
 
 ## How we work
 - Brainstorm, plan, test first, implement, review.
