@@ -1372,24 +1372,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_deliverys_reason_is_one_short_line_without_keys() {
-        let key = format!("ghp_{}", "aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zA1bC2");
-        let error = BridgeError::NotDelivered(format!(
-            "kitchen peek on box:\n  token {key}\n{}",
-            "word ".repeat(200)
-        ));
-        let why = undelivered_why("AP", &error);
-        assert!(
-            why.starts_with("Agent message was not delivered to AP: kitchen peek on box: token "),
-            "{why}"
-        );
-        assert!(!why.contains(&key), "{why}");
-        assert_eq!(why.lines().count(), 1);
-        let around = undelivered_why("AP", &BridgeError::NotDelivered(String::new()));
-        assert!(why.chars().count() <= around.chars().count() + REASON_MAX);
-    }
-
-    #[test]
     fn selected_transport_gets_the_durable_canonical_request_once() {
         use crate::agent_transport::{Message, Transport};
         struct Capture<'a> {
@@ -2668,6 +2650,24 @@ mod tests {
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert!(inbox(&rig, &source, "AD").is_empty());
         assert_eq!(refusals(&rig, &source, "Dragon").len(), 2);
+    }
+
+    #[test]
+    fn a_failed_deliverys_reason_is_one_short_line_without_keys() {
+        let key = format!("ghp_{}", "aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zA1bC2");
+        let error = BridgeError::NotDelivered(format!(
+            "kitchen peek on box:\n  token {key}\n{}",
+            "word ".repeat(200)
+        ));
+        let why = undelivered_why("AP", &error);
+        assert!(
+            why.starts_with("Agent message was not delivered to AP: kitchen peek on box: token "),
+            "{why}"
+        );
+        assert!(!why.contains(&key), "{why}");
+        assert_eq!(why.lines().count(), 1);
+        let around = undelivered_why("AP", &BridgeError::NotDelivered(String::new()));
+        assert!(why.chars().count() <= around.chars().count() + REASON_MAX);
     }
 
     #[test]
