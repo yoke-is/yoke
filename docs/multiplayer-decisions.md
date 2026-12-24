@@ -82,8 +82,9 @@ Only deleting the project erases it, for everyone at once. Deleting the creator'
 same (#1683).
 
 The log keeps a former member's name on purpose. Taking someone out of a project deletes the email and
-photo the server kept for them there, but any `member` event that recorded their name keeps it, with their
-id and role, and everyone let in can read those. The copy of a project that Delete account offers its
+photo the server kept for them there, but the event that says they are gone records the name they had, as
+any earlier `member` event does with their id and role, and everyone let in can read those. So what they
+wrote still shows their name (`former` in `GET /members`). The copy of a project that Delete account offers its
 creator names former members from there (`src/projectExportLogic.ts`), and a stream that hides sensitive
 data is to learn the name there, to hide it wherever others wrote it (`named` in
 `relay/src/projectLog.ts`; nothing serves a stream yet).

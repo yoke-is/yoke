@@ -184,3 +184,69 @@ it("says a log erased with its creator's account apart from one the caller isn't
   expect((await live.rooms("DELETE", "?erase=project")).status).toBe(204);
   expect(await live.api(live.host, "GET", "/events")).toEqual({ status: 404, body: { error: "no_room" } });
 });
+
+it("names those taken out, as the log holds their names, until their account is deleted", async () => {
+  const p = await project();
+  const [vic, ada, bo] = [await p.member("vic", "viewer"), await p.member("ada"), await p.member("bo")];
+  await p.member("wim", "collaborator", false);
+  const former = async (who = vic) => (await p.api(who, "GET", "/members")).body.former;
+  expect(await former()).toEqual([]);
+  const { members } = (await p.api(vic, "GET", "/members")).body;
+  const [adas, bos] = [ada, bo].map((x) => ({ id: x.user, name: members.find((m: Msg) => m.id === x.user).name }));
+  for (const who of [ada, bo]) expect((await p.rooms("DELETE", `/members/${who.user}`)).status).toBe(204);
+  // Nothing but the id and name: no email, for an Owner either.
+  for (const who of [vic, p.host]) expect((await former(who)).sort((a: Msg, b: Msg) => a.name.localeCompare(b.name))).toEqual([adas, bos]);
+  await p.stub.forgetJoined(ada.user);
+  expect(await former()).toEqual([bos]);
+  // Back in, they are a member again.
+  await p.join(bo, "collaborator");
+  expect(await former()).toEqual([]);
+});
+
+it("names someone taken out by the last name the log recorded for them", async () => {
+  const p = await project();
+  const [vic, ada] = [await p.member("vic", "viewer"), await p.member("ada")];
+  await p.rooms("DELETE", `/members/${ada.user}`);
+  named.set(ada.user, { first_name: "Adele", last_name: null });
+  await p.join(ada, "viewer");
+  await p.rooms("DELETE", `/members/${ada.user}`);
+  expect((await p.api(vic, "GET", "/members")).body.former).toEqual([{ id: ada.user, name: "Adele" }]);
+});
+
+it("names someone taken out as they were called then, though the log had an older name or none", async () => {
+  // Let in before the project moved here, so no event says they joined.
+  const p = await project({ moved: false });
+  const [vic, ada] = [await p.member("vic", "viewer"), await p.member("ada")];
+  await p.move([]);
+  const bo = await p.member("bo");
+  // As a new name saved in Edit profile leaves it: no event says so either.
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET name = 'Bobby' WHERE id = ?", bo.user));
+  const { members } = (await p.api(vic, "GET", "/members")).body;
+  const adas = members.find((m: Msg) => m.id === ada.user).name;
+  expect(adas).not.toBe("");
+  for (const who of [ada, bo]) expect((await p.rooms("DELETE", `/members/${who.user}`)).status).toBe(204);
+  const { former } = (await p.api(vic, "GET", "/members")).body;
+  expect(Object.fromEntries(former.map((m: Msg) => [m.id, m.name]))).toEqual({ [ada.user]: adas, [bo.user]: "Bobby" });
+});
+
+it("tells no one the name of someone whose account is deleted while they are a member", async () => {
+  const p = await project();
+  const [vic, ada] = [await p.member("vic", "viewer"), await p.member("ada")];
+  const c = await socket(p.room, vic);
+  await c.until((m) => m.type === "live");
+  await p.stub.forgetJoined(ada.user);
+  const gone = await c.until((m) => m.type === "event" && m.kind === "member" && m.ref === ada.user && m.data.role === null);
+  expect(gone.data).toEqual({ role: null });
+  expect((await p.api(vic, "GET", "/members")).body.former).toEqual([]);
+});
+
+it("gives no email address for the name of someone taken out, though an old event holds one", async () => {
+  const p = await project();
+  const [vic, ada] = [await p.member("vic", "viewer"), await p.member("ada")];
+  await runInDurableObject(p.stub, (_, ctx) => {
+    ctx.storage.sql.exec("UPDATE people SET name = email WHERE id = ?", ada.user);
+    ctx.storage.sql.exec("UPDATE events SET data = json_set(data, '$.name', 'ada@example.com') WHERE kind = 'member' AND ref = ?", ada.user);
+  });
+  await p.rooms("DELETE", `/members/${ada.user}`);
+  expect((await p.api(vic, "GET", "/members")).body.former).toEqual([]);
+});

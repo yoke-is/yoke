@@ -575,7 +575,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Invites waiting for their addresses go even with no membership left, read before the person
     // row that holds those addresses.
     const waiting = this.endInvitesTo(user);
-    const ended = this.takeOut(user, 4003, "revoked");
+    const ended = this.takeOut(user, 4003, "revoked", "forget", true);
     // The host's app keeps its own list of who is in: it hears they left, by id, as from `/leave`.
     if (ended) this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, left: true });
     this.sql.exec("DELETE FROM people WHERE id = ?", user);
@@ -1284,10 +1284,13 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Ends someone's membership and everything the room held of it, their device chain too unless
-   *  `chain` keeps it (a leave). The addresses whose invites it ended, for `unnote`, or null when
-   *  they had no membership. */
-  private takeOut(member: string, code: number, reason: string, chain: "keep" | "forget" = "forget"): string[] | null {
+   *  `chain` keeps it (a leave), but for their name, which the log records as they go so what they
+   *  wrote still says whose it is. `nameless` leaves it out, as every open window and node is sent
+   *  that event. The addresses whose invites it ended, for `unnote`, or null when they had no
+   *  membership. */
+  private takeOut(member: string, code: number, reason: string, chain: "keep" | "forget" = "forget", nameless = false): string[] | null {
     const had = this.access(member);
+    const name = nameless ? "" : this.nameOf(member);
     // The chain here, before the membership check: one kept from a leave still ends at a removal
     // that comes after it.
     if (chain === "forget") forgetMemberKeys(this.sql, member, "forget");
@@ -1306,7 +1309,7 @@ export class Room extends DurableObject<RoomEnv> {
       if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, code, reason);
     }
     this.openLog()?.forget(member);
-    this.noteRole(member, had);
+    this.noteRole(member, had, name);
     return ended;
   }
 
@@ -1376,15 +1379,18 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Tells the log's clients when what `user` may do is no longer what it `was`. */
-  private noteRole(user: string, was: RoomRole | undefined) {
+  private noteRole(user: string, was: RoomRole | undefined, name = this.nameOf(user)) {
     const role = this.access(user);
     if (role === was) return;
-    const person = this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0];
-    this.openLog()?.member(user, role ?? null, personName(person?.name ?? ""));
+    this.openLog()?.member(user, role ?? null, name);
+  }
+
+  private nameOf(user: string): string {
+    return personName(this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0]?.name ?? "");
   }
 
   /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email. */
-  private members(role: RoomRole): unknown[] {
+  private members(role: RoomRole): { id: string }[] {
     const host = this.meta("owner")!;
     const owner = role === "owner";
     return this.sql
@@ -1497,7 +1503,13 @@ export class Room extends DurableObject<RoomEnv> {
     };
     if (path === "/events") return { status: 200, body: this.log.since(user, seq("since", 0)) };
     if (path === "/channels") return { status: 200, body: { channels: this.log.channels(user), seq: this.log.head() } };
-    if (path === "/members") return { status: 200, body: { host: this.meta("owner"), members: this.members(role), seq: this.log.head() } };
+    if (path === "/members") {
+      const members = this.members(role);
+      const here = new Set(members.map((m) => m.id));
+      // The log's oldest events can have an email address for a name.
+      const former = this.log.recorded().map((p) => ({ ...p, name: personName(p.name) })).filter((p) => p.name && !here.has(p.id));
+      return { status: 200, body: { host: this.meta("owner"), members, former, seq: this.log.head() } };
+    }
     if (path === "/requests") return { status: 200, body: { requests: this.log.requests(user), seq: this.log.head() } };
     const channel = /^\/channels\/([\w-]+)\/messages$/.exec(path);
     if (channel) return { status: 200, body: this.log.messages(user, channel[1], seq("before", Number.MAX_SAFE_INTEGER)) };
