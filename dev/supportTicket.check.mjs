@@ -200,6 +200,29 @@ try {
   await panel.locator('.ticket-error').filter({ hasText: "Support on yoke.is can't be reached right now. Try again in a few minutes." }).waitFor();
   assert.equal(await box.inputValue(), 'I need support for sign-in');
   await page.screenshot({ path: `${out}/ticket-7-failed${tag}.png` });
+
+  // A ticket whose link was replaced on yoke.is: the panel says so and what to do, keeps the
+  // conversation it has, and keeps an answer that couldn't go.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&support=replaced`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
+  await page.evaluate(async () => {
+    const app = await import('/src/app.ts');
+    app.setMode({ kind: 'view' });
+    app.setView('chat');
+    (await import('/src/supportTicket.ts')).startTicket(app.selectedProject(), 'My agents stopped');
+  });
+  await panel.waitFor();
+  await panel.getByRole('button', { name: 'Create ticket' }).click();
+  await pill.waitFor();
+  const dead = panel.locator('.ticket-error').filter({ hasText: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." });
+  await page.evaluate(async () => (await import('/src/supportTicket.ts')).refreshTicket());
+  await dead.waitFor();
+  assert.equal(await panel.locator('.ticket-line').count(), 1, 'the conversation stays');
+  await box.fill('Any news?');
+  await box.press('Enter');
+  await dead.waitFor();
+  assert.equal(await box.inputValue(), 'Any news?');
+  await page.screenshot({ path: `${out}/ticket-9-link-replaced${tag}.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {
