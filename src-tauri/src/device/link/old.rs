@@ -120,8 +120,8 @@ impl OldMac {
         View {
             rows: rows.collect(),
             copied: self.states.iter().filter(|s| **s == State::Copied).count(),
-            list_failed: over.is_some()
-                && (self.open.is_none() || self.states.contains(&State::Unlisted)),
+            no_list: self.open.is_none(),
+            list_failed: over.is_some() && self.states.contains(&State::Unlisted),
             waiting: over.is_none() && self.link.confirmed().is_some() && quiet,
             over,
         }

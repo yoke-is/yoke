@@ -266,6 +266,8 @@ pub struct View {
     /// "Couldn't get the whole list": a page of it couldn't be read, with Try again, or the link
     /// ended before all of it was.
     pub list_failed: bool,
+    /// The list isn't known yet: the old Mac fixes it at Confirm, and the new one reads the Open.
+    pub no_list: bool,
     /// The other Mac hasn't said anything for a while.
     pub waiting: bool,
     pub over: Option<Over>,
@@ -277,7 +279,7 @@ impl View {
         let too_many = self.over == Some(Over::TooManyProjects);
         self.over.is_some()
             && !too_many
-            && (self.list_failed || self.rows.iter().any(|r| !r.state.settled()))
+            && (self.no_list || self.list_failed || self.rows.iter().any(|r| !r.state.settled()))
     }
 }
 

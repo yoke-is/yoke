@@ -633,7 +633,7 @@ fn more_projects_than_a_list_holds_are_refused() {
     }
     assert!(!m.on_old(|o, c| o.confirm(c, "Ann's iMac")));
     assert_eq!(m.old_view().over, Some(Over::TooManyProjects));
-    assert!(!m.old_view().link_again());
+    assert!(!m.old_view().link_again() && !m.old_view().list_failed);
     std::fs::remove_file(dir.join("r0.json")).unwrap();
     m.relink();
     assert_eq!(m.old_view().rows.len(), 10_000);
@@ -881,6 +881,26 @@ fn a_link_that_ended_before_its_list_offers_another() {
     m.on_new(|n, c| n.cancel(c));
     m.run(2 * SEC);
     assert!(m.new_view().link_again() && m.old_view().link_again());
+    // No list was asked for, so none failed.
+    assert!(!m.new_view().list_failed && !m.old_view().list_failed);
+}
+
+#[test]
+fn a_key_is_added_only_for_the_epoch_as_it_was_announced_here() {
+    let old = DeviceKey::random();
+    let (h, held) = host_room(&old, "room000", 1);
+    let (mut mine, mut theirs) = (held.clone(), held);
+    // The host announced two different keys for one epoch.
+    h.key_change(&old, &mut theirs, 1);
+    let key = RoomKey::random().at(1);
+    let n = RoomNumbers::new(&h.kc);
+    assert!((mine.keys).announced(&h.h.announce(&h.host, &n, &key, 10).unwrap()));
+    mine.keys.add_missing(&theirs.keys);
+    assert_eq!(mine.keys.current(), Some(0));
+    assert!(mine.keys.waiting());
+    h.key_change(&old, &mut theirs, 2);
+    mine.keys.add_missing(&theirs.keys);
+    assert_eq!(mine.keys.current(), Some(2));
 }
 
 #[test]

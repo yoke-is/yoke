@@ -132,9 +132,11 @@ impl NewMac {
         View {
             copied: rows.iter().filter(|r| r.state == State::Copied).count(),
             rows,
-            list_failed: self.list.as_ref().map_or(over.is_some(), |l| {
-                !l.failed.is_empty() || (over.is_some() && !l.unread.is_empty())
-            }),
+            no_list: self.list.is_none(),
+            list_failed: self
+                .list
+                .as_ref()
+                .is_some_and(|l| !l.failed.is_empty() || (over.is_some() && !l.unread.is_empty())),
             waiting: over.is_none() && self.link.confirmed().is_some() && quiet,
             over,
         }
