@@ -9,12 +9,14 @@ It is for the project's maintainers and needs `dolt`, `bd` and a signed-in `gh`.
 ## What a run does
 
 1. It fetches the shared list and compares. The list is overdue when a change on either side has
-   waited 30 minutes, or 100 changes here are unsent.
+   waited 30 minutes, or 100 changes here are unsent. When other processes hold the store and the
+   fetch can't run, it compares with the shared list as the last sync left it.
 2. An overdue list gets one `bd dolt pull` and `bd dolt push`. If nothing is overdue after them,
    nothing is reported.
 3. After a second failed run in a row, it reports the counts, the last check that found nothing
-   overdue, and the error's last line. A list that can't be compared (no network, a locked store) is reported once
-   that has lasted 30 minutes.
+   overdue, and the error's last line. A list that can't be compared is reported once that has lasted
+   30 minutes: no network, or a held store whose copy of the shared list has no change from the last
+   30 minutes.
 
 ## Who hears
 

@@ -448,12 +448,14 @@ else
   echo "FAIL web-project must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
   fail=1
 fi
-if chromium_install .github/workflows/ci.yml app-bar-fit macOS 0; then
-  echo "ok   app-bar-fit installs Chromium on macOS without touching APT"
-else
-  echo "FAIL app-bar-fit must install Chromium on macOS without touching APT"
-  fail=1
-fi
+for job in app-bar-fit build-and-test; do
+  if chromium_install .github/workflows/ci.yml "$job" macOS 0; then
+    echo "ok   $job installs Chromium on macOS without touching APT"
+  else
+    echo "FAIL $job must install Chromium on macOS without touching APT"
+    fail=1
+  fi
+done
 
 for cut in 124 137 100; do
   if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit "$cut" &&

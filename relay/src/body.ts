@@ -34,6 +34,27 @@ export async function jsonWithin<T>(request: Request, limit = MAX_JSON_BYTES): P
   }
 }
 
+/** A request's body when it is exactly `size` bytes long, else null. Never reads more than that. */
+export async function bytesExactly(request: Request, size: number): Promise<Uint8Array | null> {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return at === size ? bytes : null;
+      if (at + value.length > size) return null;
+      bytes.set(value, at);
+      at += value.length;
+    }
+  } catch {
+    return null;
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
 function tooLarge(): Response {
   return Response.json({ error: "body_too_large" }, { status: 413, headers: { "cache-control": "no-store" } });
 }

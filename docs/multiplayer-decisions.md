@@ -27,7 +27,11 @@ In a project not moved, a Mac that only joins runs no tools. A joined project is
 host's frames, and its messages go out as sealed `send` frames for the host to act on. A Mac that
 only joins never runs or looks for kitchen, `bd` or other tools (the top of
 `src-tauri/src/guest.rs`, the `guest` flag in `src-tauri/src/bridge.rs`); one that hosts projects of
-its own goes on hosting them.
+its own goes on hosting them. An admitted Owner can add their own agents, which run in those
+projects of theirs, to the joined project, where they show under that person's name. Only the ones
+they add are named there. They join without the host's approval, since they
+use nothing of the host's; one the host removed needs it to come back. A new agent on the host's Mac
+still waits for the host (`OwnerAsk` in `src-tauri/src/room.rs`).
 
 ## D3. The server is the one writer
 
@@ -86,7 +90,8 @@ data is to learn the name there, to hide it wherever others wrote it (`named` in
 
 While the log itself is kept, only deleting their account takes a person's name out of those events, in
 each project on that person's list (`forgetJoined` in `relay/src/room.ts`). What they wrote stays. A
-project they were taken out of earlier can be off that list by then, and then keeps the name.
+project they were taken out of or left earlier can be off that list by then, and then keeps the name,
+unless it still holds their device chain (`joinedRooms` in `relay/src/mail.ts`).
 
 What keeps a private channel private is the server's access check, not a key. One rule, `channels()` in
 `relay/src/projectLog.ts`, decides which channels a person reads, and every read, replay and live event goes
