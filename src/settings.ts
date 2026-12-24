@@ -6,6 +6,7 @@ import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
+import { themeChoices } from "./theme";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
@@ -291,7 +292,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const autonomySlider = h("input", { type: "range", class: "autonomy-slider", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
-  const ownerMerges = h("input", { type: "checkbox", "aria-label": "Merge what Owners ask for without asking me", "aria-describedby": "owner-merges-help" });
+  const ownerMerges = h("input", { type: "checkbox", "aria-label": "Merge what Admins ask for without asking me", "aria-describedby": "owner-merges-help" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
   const autonomyDescription = h("p", { class: "help", id: "autonomy-level-help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
@@ -401,11 +402,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("label", { class: "field" }, "Ask before other actions at", actionThreshold),
       h("label", { class: "check" }, automaticDeploys, "Automatic deploys"),
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults."),
-      h("label", { class: "check" }, ownerMerges, "Merge what Owners ask for without asking me"),
-      h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Owner, whether by you or by another Owner. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you.")),
+      h("label", { class: "check" }, ownerMerges, "Merge what Admins ask for without asking me"),
+      h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you.")),
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
-    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, including ones already waiting, except agents you set to another level. PRs an Owner asked for merge below your merge threshold without asking you; Fine-tune this level turns that off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
+    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, including ones already waiting, except agents you set to another level. PRs an Admin asked for merge below your merge threshold without asking you; Fine-tune this level turns that off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
     h("div", { class: "row" }, autonomySave));
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
@@ -681,6 +682,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       keepImprovingSection(),
       autonomySection,
       ai.element,
+      h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
       readAloud.element,
       h(
         "section",
@@ -738,7 +740,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Memory"),
         h("p", { class: "help" }, "Send selected projects to Sparkle."),
-        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and their terminal sessions, only when someone opens Memory. Words that look like keys or tokens are hidden before any of it is kept or sent. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
+        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and their terminal sessions, only when someone opens Memory. Words that look like keys or tokens are hidden before any of it is kept or sent. It sends Library text only when the owner chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
         momentNoise(call, ownProjects()),
@@ -820,7 +822,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay, " in:"),
         h("div", { class: "retire-in", role: "group", "aria-label": "Projects whose idle agents are retired" }, ...retireIn),
-        settingsHelp(`Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. An agent with a job still running, a task in progress or an open pull request is kept however long it's idle, and so is one Yoke can't check. A reviewer, or an agent with no set role, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired, and hears of each agent that is.`),
+        settingsHelp(`Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. An agent with a job still running, a task in progress or an open pull request is kept however long it's idle, and so is one Yoke can't check. A follow-up message that Yoke still has to send again keeps its agent for up to a day. A reviewer, or an agent with no set role, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired, and hears of each agent that is.`),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),

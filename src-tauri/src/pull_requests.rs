@@ -436,6 +436,36 @@ fn stage_with(
     }
 }
 
+/// How many pull requests wait in the merge queue of project `id`'s repository, and its latest
+/// published release. None when GitHub couldn't be read.
+pub(crate) fn shipping(bridge: &KitchenBridge, id: &str) -> Option<crate::front_facts::Shipping> {
+    shipping_with(&repo_in_project(bridge, Some(id), None).ok()?, &gh)
+}
+
+fn shipping_with(repo: &str, gh: Gh) -> Option<crate::front_facts::Shipping> {
+    let (owner, name) = repo.split_once('/')?;
+    let query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name)\
+        {mergeQueue{entries{totalCount}} latestRelease{tagName}}}";
+    let args = [
+        "api".into(),
+        "graphql".into(),
+        "--hostname".into(),
+        "github.com".into(),
+        "-f".into(),
+        format!("query={query}"),
+        "-f".into(),
+        format!("owner={owner}"),
+        "-f".into(),
+        format!("name={name}"),
+    ];
+    let said: serde_json::Value = serde_json::from_str(&gh(&args)?).ok()?;
+    let repo = &said["data"]["repository"];
+    Some(crate::front_facts::Shipping {
+        queue: repo["mergeQueue"]["entries"]["totalCount"].as_u64(),
+        release: repo["latestRelease"]["tagName"].as_str().map(String::from),
+    })
+}
+
 fn gh(args: &[String]) -> Option<String> {
     let output = exec::run(Spec {
         program: "gh",
@@ -488,6 +518,31 @@ mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::store::LOCAL;
+
+    #[test]
+    fn shipping_reads_the_queue_and_the_release_in_one_query() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let says = |answer: &'static str| {
+            let asked = &asked;
+            move |args: &[String]| {
+                asked.borrow_mut().push(args.to_vec());
+                Some(answer.to_string())
+            }
+        };
+        let both = says(
+            r#"{"data":{"repository":{"mergeQueue":{"entries":{"totalCount":12}},"latestRelease":{"tagName":"v0.1.33"}}}}"#,
+        );
+        let s = shipping_with("team/app", &both).unwrap();
+        assert_eq!((s.queue, s.release.as_deref()), (Some(12), Some("v0.1.33")));
+        let sent = asked.borrow();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(&"owner=team".into()) && sent[0].contains(&"name=app".into()));
+        drop(sent);
+        let neither = says(r#"{"data":{"repository":{"mergeQueue":null,"latestRelease":null}}}"#);
+        let s = shipping_with("team/app", &neither).unwrap();
+        assert_eq!((s.queue, s.release), (None, None));
+        assert!(shipping_with("team/app", &|_| None).is_none());
+    }
 
     /// A project folder called `yoke` that holds these clones. It is a repository itself only when
     /// one is named "".
