@@ -291,7 +291,14 @@ export function codeRanges(text: string, depth = 0): CodeRange[] {
  * last `close` characters. A list item (`ul`, `ol`) runs from its bullet or number to its line's
  * end, a heading from its `#`, a `fence` from its opening line to its closing one.
  */
-export type FormatSpan = { kind: "strong" | "em" | "del" | "code" | "heading" | "ul" | "ol" | "fence"; start: number; end: number; open: number; close: number };
+/** How many backticks the longest run of them in `words` has. */
+export function longestTicks(words: string): number {
+  let most = 0;
+  for (const m of words.matchAll(/`+/g)) most = Math.max(most, m[0].length);
+  return most;
+}
+
+export type FormatSpan = { kind: "strong" | "em" | "del" | "code" | "heading" | "ul" | "ol" | "fence" | "table"; start: number; end: number; open: number; close: number };
 
 /**
  * Where `text`'s formatting is, in order, found in each paragraph, list item, table cell and quote
@@ -374,6 +381,7 @@ function blockSpans(lines: DraftLine[], depth: number, out: FormatSpan[]) {
         }
       }
       i--;
+      out.push({ kind: "table", start: at, end: lines[i].at + lines[i].words.length, open: 0, close: 0 });
       continue;
     }
     const heading = HEADING.exec(line);

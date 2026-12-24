@@ -38,7 +38,7 @@ describe("formatSpans: where a draft will show formatted once sent", () => {
     expect(show("```\n**a**")).toEqual([["fence", "```\n", "**a**", ""]]);
   });
   it("reads a table cell by cell", () => {
-    expect(show("| *a | b* |\n|---|---|\n| **c** | d |\nafter")).toEqual([["strong", "**", "c", "**"]]);
+    expect(show("| *a | b* |\n|---|---|\n| **c** | d |\nafter")).toEqual([["table", "", "| *a | b* |\n|---|---|\n| **c** | d |\nafter", ""], ["strong", "**", "c", "**"]]);
   });
 
   it("finds as many of each as the message draws, whatever is typed", () => {
@@ -47,7 +47,7 @@ describe("formatSpans: where a draft will show formatted once sent", () => {
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     for (let i = 0; i < 6000; i++) {
       const s = Array.from({ length: 1 + next(14) }, () => bits[next(bits.length)]).join("");
-      const drawn = { strong: 0, em: 0, del: 0, code: 0, fence: 0, ul: 0, ol: 0 };
+      const drawn = { strong: 0, em: 0, del: 0, code: 0, fence: 0, table: 0, ul: 0, ol: 0 };
       const inline = (xs: Inline[]) => xs.forEach((x) => {
         // A heading with no words draws nothing.
         if ("children" in x && !x.children.length) return;
@@ -58,11 +58,11 @@ describe("formatSpans: where a draft will show formatted once sent", () => {
         if (b.kind === "p") inline(b.inline);
         else if (b.kind === "quote") b.blocks.forEach(block);
         else if (b.kind === "code") drawn.fence++;
-        else if (b.kind === "table") [b.header, ...b.rows].flat().forEach(inline);
+        else if (b.kind === "table") (drawn.table++, [b.header, ...b.rows].flat().forEach(inline));
         else if (b.kind === "ul" || b.kind === "ol") (drawn[b.kind] += b.items.length, b.items.forEach(inline));
       };
       parseMarkdown(s).forEach(block);
-      const found = { strong: 0, em: 0, del: 0, code: 0, fence: 0, ul: 0, ol: 0 };
+      const found = { strong: 0, em: 0, del: 0, code: 0, fence: 0, table: 0, ul: 0, ol: 0 };
       for (const f of formatSpans(s)) {
         expect(f.start + f.open <= f.end - f.close, JSON.stringify([s, f])).toBe(true);
         // The chat draws a heading as a bold line.

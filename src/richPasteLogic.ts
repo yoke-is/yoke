@@ -2,7 +2,7 @@
 // clipboard's HTML never becomes a document: it is read here into plain objects, and only words,
 // known formats and web links are taken from them. Browsers and editors write that HTML out from a
 // page they already parsed, so its tags are closed and its characters mostly themselves.
-import { codeRanges, formatSpans, safeHref } from "./markdown";
+import { codeRanges, formatSpans, longestTicks, safeHref } from "./markdown";
 
 const DROP = new Set(["SCRIPT", "STYLE", "TITLE", "HEAD", "META", "SVG", "TEMPLATE", "IFRAME", "OBJECT", "NOSCRIPT", "IMG"]);
 const BLOCK = new Set(["P", "DIV", "SECTION", "ARTICLE", "HEADER", "FOOTER", "MAIN", "ASIDE", "NAV", "FIGURE", "TABLE", "DL", "DT", "DD", "FORM", "DETAILS", "SUMMARY"]);
@@ -16,10 +16,20 @@ const VOID = new Set(["AREA", "BASE", "BR", "COL", "EMBED", "HR", "IMG", "INPUT"
 const RAW = new Set(["SCRIPT", "STYLE", "TITLE", "NOSCRIPT", "TEXTAREA", "IFRAME"]);
 const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", mdash: "—", ndash: "–", hellip: "…", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", bull: "•", middot: "·", copy: "©", reg: "®", trade: "™" };
 
-const unescape = (words: string) => words.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z]{2,6}));/gi, (all, dec, hex, name) => {
+/** Where a format starts and ends while the words are put together, before its markers are chosen. */
+const LOOKS = [
+  { kind: "strong", open: "\ue000", close: "\ue001", markers: ["**", "__"] },
+  { kind: "em", open: "\ue002", close: "\ue003", markers: ["*", "_"] },
+  { kind: "del", open: "\ue004", close: "\ue005", markers: ["~~"] },
+] as const;
+type Look = (typeof LOOKS)[number];
+const [STRONG, EM, DEL] = LOOKS;
+const HELD = /[\ue000-\ue005]/g;
+
+const unescape = (words: string) => words.replace(HELD, "").replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z]{2,6}));/gi, (all, dec, hex, name) => {
   if (name) return NAMED[name] ?? all;
   const code = dec ? Number(dec) : parseInt(hex, 16);
-  return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  return code > 0 && code <= 0x10ffff && !(code >= 0xe000 && code <= 0xe005) ? String.fromCodePoint(code) : all;
 });
 
 const TAG = /<(\/?)([a-z][a-z0-9:-]{0,40})/iy;
@@ -44,8 +54,9 @@ function tagEnd(html: string, at: number): number | null {
 /** Tags nested past this are read as part of the one they are in. */
 const DEEPEST = 200;
 
-/** `html` as pieces. A `<` that starts no tag is a word's own. */
-function parse(html: string): Tag {
+/** `html` as pieces. A `<` that starts no tag is a word's own. A picture is its `alt` where `plain`,
+ *  the same copy as plain words, has it: that is how chats and mail draw an emoji. */
+function parse(html: string, plain = ""): Tag {
   const root: Tag = { name: "BODY", attrs: new Map(), inside: [] };
   const open = [root];
   const lower = html.toLowerCase();
@@ -80,7 +91,9 @@ function parse(html: string): Tag {
       continue;
     }
     const tag: Tag = { name, attrs: new Map([...inTag.matchAll(ATTR)].map((a) => [a[1].toLowerCase(), unescape(a[2] ?? a[3] ?? a[4] ?? "")])), inside: [] };
-    open[open.length - 1].inside.push(tag);
+    const alt = name === "IMG" ? (tag.attrs.get("alt") ?? "").trim() : "";
+    if (alt && /^:[\w+-]+:$|\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(alt) && plain.includes(alt)) open[open.length - 1].inside.push(alt);
+    else open[open.length - 1].inside.push(tag);
     if (RAW.has(name)) {
       const end = lower.indexOf(`</${name.toLowerCase()}`, at);
       at = end === -1 ? html.length : end;
@@ -100,24 +113,24 @@ const styleOf = (t: Tag, property: string) =>
 
 /** The formats one element adds to its words. A style wins over the tag: a Google Docs copy is one
  *  `<b>` whose style says it isn't bold. */
-function looksOf(e: Tag): string[] {
+function looksOf(e: Tag): Look[] {
   const weight = styleOf(e, "font-weight");
   const bold = weight ? weight === "bold" || weight === "bolder" || Number(weight) >= 600 : /^(B|STRONG)$/.test(e.name);
   const slant = styleOf(e, "font-style");
   const italic = slant ? slant === "italic" || slant.startsWith("oblique") : /^(I|EM|CITE)$/.test(e.name);
   const line = `${styleOf(e, "text-decoration")} ${styleOf(e, "text-decoration-line")}`;
   const struck = /line-through/.test(line) || /^(S|DEL|STRIKE)$/.test(e.name);
-  return [...(bold ? ["**"] : []), ...(italic ? ["*"] : []), ...(struck ? ["~~"] : [])];
+  return [...(bold ? [STRONG] : []), ...(italic ? [EM] : []), ...(struck ? [DEL] : [])];
 }
 
-/** `words` between `mark`s, on each of its lines, its outer spaces outside them. */
-const wrap = (words: string, mark: string) =>
-  words.split("\n").map((l) => l.replace(/^(\s*)(.*?)(\s*)$/, (_, a, w, b) => (w ? `${a}${mark}${w}${mark}${b}` : a + b))).join("\n");
+/** `words` in `look`, on each of its lines, its outer spaces outside it. */
+const wrap = (words: string, look: Look) =>
+  words.split("\n").map((l) => l.replace(/^(\s*)(.*?)(\s*)$/, (_, a, w, b) => (w ? `${a}${look.open}${w}${look.close}${b}` : a + b))).join("\n");
 
 function codeSpan(words: string): string {
   const w = words.replace(/\s+/g, " ").trim();
   if (!w) return "";
-  const longest = Math.max(0, ...[...w.matchAll(/`+/g)].map((m) => m[0].length));
+  const longest = longestTicks(w);
   const mark = "`".repeat(longest + 1);
   return longest ? `${mark} ${w} ${mark}` : `${mark}${w}${mark}`;
 }
@@ -130,7 +143,7 @@ function keepsBreaks(t: Tag, were: boolean): boolean {
 
 /** What `node` holds as Markdown. A line break stands as "\n" and a new block as "\n\n". `breaks`:
  *  its words' own line breaks show, as in a chat's messages. */
-function read(node: Tag, on: readonly string[], depth: number, broken = false): string {
+function read(node: Tag, on: readonly Look[], depth: number, broken = false): string {
   const breaks = keepsBreaks(node, broken);
   let out = "";
   for (const e of node.inside) {
@@ -143,13 +156,13 @@ function read(node: Tag, on: readonly string[], depth: number, broken = false): 
     if (tag === "BR") out += "\n";
     else if (tag === "INPUT") out += e.attrs.get("type") === "checkbox" ? (e.attrs.has("checked") ? "[x]" : "[ ]") : "";
     else if (tag === "PRE") {
-      const words = wordsIn(e).replace(/\r\n?/g, "\n").replace(/\n+$/, "");
-      const mark = "`".repeat(Math.max(2, ...[...words.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
+      const words = withoutEnd(wordsIn(e).replace(/\r\n?/g, "\n"), "\n");
+      const mark = "`".repeat(Math.max(2, longestTicks(words)) + 1);
       if (words.trim()) out += `\n\n${mark}\n${words}\n${mark}\n\n`;
     } else if (/^(CODE|KBD|SAMP|TT)$/.test(tag)) out += codeSpan(wordsIn(e));
     else if (/^H[1-6]$/.test(tag)) {
       // A heading is bold already.
-      const words = tidy(read(e, [...on, "**"], depth, breaks)).replace(/\s*\n\s*/g, " ");
+      const words = tidy(read(e, [...on, STRONG], depth, breaks)).replace(/\s*\n\s*/g, " ");
       if (words) out += `\n\n${"#".repeat(Number(tag[1]))} ${words}\n\n`;
     } else if (tag === "UL" || tag === "OL") out += `${depth ? "\n" : "\n\n"}${list(e, on, depth, breaks)}${depth ? "\n" : "\n\n"}`;
     else if (tag === "BLOCKQUOTE") {
@@ -173,7 +186,7 @@ function read(node: Tag, on: readonly string[], depth: number, broken = false): 
 
 const sameAddress = (label: string, href: string) => [href, href.replace(/\/$/, "")].some((h) => h === label || h.replace(/^https?:\/\//, "") === label);
 
-function list(e: Tag, on: readonly string[], depth: number, broken: boolean): string {
+function list(e: Tag, on: readonly Look[], depth: number, broken: boolean): string {
   const breaks = keepsBreaks(e, broken);
   const numbered = e.name === "OL";
   let n = Number(e.attrs.get("start") ?? 1) || 1;
@@ -223,8 +236,58 @@ function tidy(words: string): string {
   return lines.join("\n");
 }
 
-export function htmlToMarkdown(html: string): string {
-  return tidy(read(parse(html), [], 0));
+/** `words` without the characters of `ends` it finishes with. */
+function withoutEnd(words: string, ends: string): string {
+  let n = words.length;
+  while (n && ends.includes(words[n - 1])) n--;
+  return words.slice(0, n);
+}
+
+/** `words` with Markdown's markers where each look starts and ends. Beside other markers, or a `*` of
+ *  the words' own, one kind can read as part of them: then the next is tried, and where none formats
+ *  the words, they go in without, since a marker would show. */
+function marked(words: string): string {
+  // Words in one look that a page holds in two pieces are one run.
+  for (let was = ""; was !== words; ) {
+    was = words;
+    for (const l of LOOKS) words = words.replaceAll(l.close + l.open, "");
+  }
+  const bits = words.split(/([\ue000-\ue005])/);
+  const looks: { look: Look; line: number; pick: number; start: number; end: number }[] = [];
+  /** For each bit that is a look's start or end, which look. */
+  const of = new Map<number, number>();
+  const open = new Map<Look, number>();
+  let line = 0;
+  bits.forEach((b, i) => {
+    const look = i % 2 ? LOOKS.find((l) => l.open === b || l.close === b)! : null;
+    if (!look) line += b.split("\n").length - 1;
+    else if (b === look.open) {
+      open.set(look, looks.length);
+      of.set(i, looks.push({ look, line, pick: 0, start: 0, end: 0 }) - 1);
+    } else of.set(i, open.get(look)!);
+  });
+  for (let round = 0; ; round++) {
+    let now = "";
+    bits.forEach((b, i) => {
+      const l = looks[of.get(i) ?? -1];
+      if (!l) return void (now += b);
+      const start = now.length;
+      now += l.look.markers[l.pick] ?? "";
+      if (b === l.look.open) l.start = start;
+      else l.end = now.length;
+    });
+    const drawn = new Set(formatSpans(now).map((s) => `${s.kind} ${s.start} ${s.end}`));
+    const bad = looks.filter((l) => l.pick < l.look.markers.length && !drawn.has(`${l.look.kind} ${l.start} ${l.end}`));
+    if (!bad.length) return now;
+    // One on each line at a time, the outermost first: the others may be right once it is.
+    if (round < 12) for (const [i, l] of bad.entries()) l.pick += bad[i - 1]?.line === l.line ? 0 : 1;
+    else for (const l of round < 20 ? bad : looks) l.pick = l.look.markers.length;
+  }
+}
+
+/** `plain`: the same copy as plain words, where there is one. */
+export function htmlToMarkdown(html: string, plain = ""): string {
+  return marked(tidy(read(parse(html, plain), [], 0)));
 }
 
 /** Whether a paste's own words are Markdown already, as copied from a file or an agent's reply. */
@@ -239,17 +302,18 @@ export function pastedWords(plain: string, html: string, draft: string, at: numb
   const tags = tagsIn(body).filter((t) => !DROP.has(t.name));
   const only = tags.length === 1 && body.inside.every((p) => typeof p !== "string" || !p.trim()) ? tags[0] : null;
   if (only && (only.name === "PRE" || styleOf(only, "white-space").startsWith("pre") && /mono|menlo|consolas|courier/.test(styleOf(only, "font-family")))) return plain;
-  const words = htmlToMarkdown(html);
+  const words = htmlToMarkdown(html, plain);
   const says = formatSpans(words).length > 0 || /\]\(https?:/.test(words) || /^> /m.test(words);
   // Nothing that was copied goes missing, however its HTML was written. Addresses are looked
   // for apart: the plain words may leave a link's out.
-  return says && letters(words) >= letters(plain) && addresses(plain).every((a) => words.includes(a)) ? words : plain;
+  return says && count(words) >= count(plain) && addresses(plain).every((a) => words.includes(a)) ? words : plain;
 }
 
 const ADDRESS = /https?:\/\/[^\s<>()]+/gi;
 /** The web addresses in `words`, without the punctuation after them. */
-const addresses = (words: string) => (words.match(ADDRESS) ?? []).map((a) => a.replace(/[\/.,;:!?'"]+$/, ""));
-const letters = (words: string) => words.replace(ADDRESS, "").match(/[\p{L}\p{N}]/gu)?.length ?? 0;
+const addresses = (words: string) => (words.match(ADDRESS) ?? []).map((a) => withoutEnd(a, "/.,;:!?'\""));
+/** How many letters, digits and emoji `words` has, its addresses aside. */
+const count = (words: string) => words.replace(ADDRESS, "").match(/[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}]/gu)?.length ?? 0;
 
 const STARTS_LINE = /^\s*(?:#{1,6}\s|[-*+]\s|\d{1,9}[.)]\s|>|`{3})/;
 

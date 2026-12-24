@@ -1,7 +1,7 @@
 // What the message box's format buttons and keys do to a draft, apart from the DOM. The draft is
 // Markdown text, and formatSpans (../markdown) says what of it the sent message will format, so a
 // button reads as on, and takes a format off, exactly where the message would show it.
-import { formatSpans, type FormatSpan } from "../markdown";
+import { formatSpans, longestTicks, type FormatSpan } from "../markdown";
 
 export type Format = "strong" | "em" | "del" | "ol" | "ul" | "code" | "fence";
 type InlineFormat = "strong" | "em" | "del" | "code";
@@ -64,13 +64,24 @@ const covers = (s: Line, p: Line) => s.start <= p.start && p.end <= s.end;
 /** The words of `s`, without its markers. */
 const inside = (s: FormatSpan): Line => ({ start: s.start + s.open, end: s.end - s.close });
 
-const takeOff = (s: FormatSpan): Change[] => [{ at: s.start, remove: s.open, insert: "" }, { at: s.end - s.close, remove: s.close, insert: "" }];
+/** Code whose words hold a backtick keeps a space at each end, which goes with its markers. */
+function takeOff(text: string, s: FormatSpan): Change[] {
+  const { start, end } = inside(s);
+  const pad = s.kind === "code" && s.open > 1 && end - start > 2 && text[start] === " " && text[end - 1] === " " ? 1 : 0;
+  return [{ at: s.start, remove: s.open + pad, insert: "" }, { at: end - pad, remove: s.close + pad, insert: "" }];
+}
+
+/** Whether line `l` is one of a code block's or a table's, whose words and shape stay as written. */
+const setApart = (spans: readonly FormatSpan[], l: Line) => spans.some((s) => (s.kind === "fence" || s.kind === "table") && s.start < l.end && l.start <= s.end);
 
 /** The parts of the selection an inline format goes on: on each line, the words without the line's
  *  bullet, number or `#`, the spaces around them, or half of a format they cut through. */
 function pieces(text: string, start: number, end: number, spans: readonly FormatSpan[]): Line[] {
   const out: Line[] = [];
-  for (const line of linesAt(text, start, end)) {
+  const lines = linesAt(text, start, end);
+  for (const line of lines) {
+    // One cell of a table can take a format; a selection that runs past a row leaves tables out.
+    if (setApart(lines.length > 1 ? spans : spans.filter((s) => s.kind === "fence"), line)) continue;
     const words = text.slice(line.start, line.end);
     const lead = LEAD.exec(words)![0].length;
     const first = line.start + lead + (BLOCK_START.exec(words.slice(lead))?.[0].length ?? 0);
@@ -109,12 +120,12 @@ function waiting(text: string, at: number): Set<InlineFormat> {
 
 /** The formats on at the selection: every word of it has each one. */
 export function formatsAt(text: string, start: number, end: number): Set<Format> {
-  const pair = start === end ? waiting(text, start) : new Set<Format>();
-  if (pair.size) return pair;
   const spans = formatSpans(text);
+  const pair = start === end && !inMarker(spans, start) ? waiting(text, start) : new Set<Format>();
+  if (pair.size) return pair;
   const on = new Set<Format>();
-  const lines = linesAt(text, start, end).filter((l, _, all) => all.length === 1 || text.slice(l.start, l.end).trim());
-  for (const f of ["ol", "ul"] as const) if (lines.every((l) => spans.some((s) => s.kind === f && covers(l, s)))) on.add(f);
+  const lines = linesAt(text, start, end).filter((l, _, all) => all.length === 1 || (text.slice(l.start, l.end).trim() && !setApart(spans, l)));
+  for (const f of ["ol", "ul"] as const) if (lines.length && lines.every((l) => spans.some((s) => s.kind === f && covers(l, s)))) on.add(f);
   if (spans.some((s) => s.kind === "fence" && covers(s, { start, end }))) on.add("fence");
   const parts = start === end ? [{ start, end }] : pieces(text, start, end, spans);
   for (const f of ["strong", "em", "del", "code"] as const) {
@@ -122,6 +133,10 @@ export function formatsAt(text: string, start: number, end: number): Set<Format>
   }
   return on;
 }
+
+/** Whether `at` is between the characters of a marker that formats words. */
+const inMarker = (spans: readonly FormatSpan[], at: number) =>
+  spans.some((s) => isInline(s.kind) && ((s.start < at && at < s.start + s.open) || (s.end - s.close < at && at < s.end)));
 
 /** The span of format `f` that holds `p`. A caret counts just past the markers too, where a person
  *  who finished the words has it, but not outside them. */
@@ -135,23 +150,25 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   const sel = { start, end };
   // Pressed again before anything was written: the markers it put in go. Read before the spans, since
   // an empty pair can read as something else (a line of four tildes opens a code block).
-  if (start === end && waiting(text, start).has(f)) {
+  if (start === end && !inMarker(formatSpans(text), start) && waiting(text, start).has(f)) {
     const size = f === "code" ? 1 : MARKER[f].length;
     return { start: start - size, end: start + size, insert: "", from: start - size, to: start - size };
   }
   const spans = formatSpans(text);
   // Code shows its words as written: another format's markers would show there too.
-  if (spans.some((s) => s.kind === "fence" && s.start < Math.max(end, start + 1) && start < s.end)) return null;
+  if (start === end && spans.some((s) => s.kind === "fence" && s.start <= start && start <= s.end)) return null;
   if (f !== "code" && spans.some((s) => s.kind === "code" && covers(inside(s), sel))) return null;
   if (start === end) {
     const on = holding(spans, f, sel, true);
-    if (on) return asEdit(text, takeOff(on), sel);
+    if (on) return asEdit(text, takeOff(text, on), sel);
+    // Between the characters of a marker there is nowhere to put another.
+    if (inMarker(spans, start)) return null;
     const mark = f === "code" ? "`" : MARKER[f];
     return { start, end, insert: mark + mark, from: start + mark.length, to: start + mark.length };
   }
   const parts = pieces(text, start, end, spans);
   const on = parts.map((p) => holding(spans, f, p, false));
-  if (parts.length && on.every(Boolean)) return asEdit(text, [...new Set(on as FormatSpan[])].flatMap(takeOff), sel);
+  if (parts.length && on.every(Boolean)) return asEdit(text, [...new Set(on as FormatSpan[])].flatMap((s) => takeOff(text, s)), sel);
   const off = parts.filter((_, i) => !on[i]);
   const markers = f === "code" ? ["`"] : MARKERS[f];
   // Every part starts with the same markers, and the ones that don't come out right take the next.
@@ -233,10 +250,10 @@ function put(text: string, spans: readonly FormatSpan[], p: Line, f: InlineForma
   let mark = marker;
   let pad = "";
   if (f === "code" && words.includes("`") && !within.length) {
-    mark = "`".repeat(Math.max(...[...words.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
+    mark = "`".repeat(longestTicks(words) + 1);
     pad = " ";
   }
-  const cuts = within.flatMap(takeOff);
+  const cuts = within.flatMap((s) => takeOff(text, s));
   const first = cuts.find((c) => c.at === p.start);
   const last = cuts.find((c) => c.at + c.remove === p.end);
   if (first) first.insert = mark + pad;
@@ -248,9 +265,9 @@ function put(text: string, spans: readonly FormatSpan[], p: Line, f: InlineForma
 
 function toggleList(text: string, start: number, end: number, f: "ol" | "ul"): DraftEdit | null {
   const spans = formatSpans(text);
-  if (spans.some((s) => s.kind === "fence" && s.start < Math.max(end, start + 1) && start < s.end)) return null;
   const all = linesAt(text, start, end);
-  const lines = all.length === 1 ? all : all.filter((l) => text.slice(l.start, l.end).trim());
+  const lines = all.filter((l) => !setApart(spans, l) && (all.length === 1 || text.slice(l.start, l.end).trim()));
+  if (!lines.length) return null;
   const on = lines.every((l) => spans.some((s) => s.kind === f && covers(l, s)));
   const above = /(?:^|\n)[ \t>]*(\d{1,9})[.)]\s[^\n]*\n$/.exec(text.slice(0, lines[0]?.start ?? 0));
   let n = above ? Number(above[1]) : 0;
@@ -276,10 +293,11 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
   const lines = linesAt(text, start, end);
   const from = lines[0].start;
   const to = lines[lines.length - 1].end;
-  // In a quote, the fence's own lines are quoted too.
-  const quote = /^(?: {0,3}> ?)*/.exec(text.slice(from, to))![0];
   const words = text.slice(from, to);
-  const mark = "`".repeat(Math.max(2, ...[...words.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
+  // In a quote, the fence's own lines are quoted too.
+  const first = /^(?: {0,3}> ?)*/.exec(words)![0];
+  const quote = lines.every((l) => text.startsWith(first.trimEnd(), l.start)) ? first : "";
+  const mark = "`".repeat(Math.max(2, longestTicks(words)) + 1);
   const open = `${quote}${mark}\n`;
   const at = (n: number) => open.length + n;
   return { start: from, end: to, insert: `${open}${words}\n${quote}${mark}`, from: at(start), to: at(end) };

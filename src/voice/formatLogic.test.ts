@@ -99,8 +99,42 @@ describe("inline formats", () => {
     expect(edit.insert.startsWith(starts)).toBe(true);
   }, 60_000);
 
+  it("leaves a code block alone from its end too, closed or still open", () => {
+    for (const f of ["strong", "em", "del", "code", "ul", "ol"] as const) {
+      expect(press("```\nnpm ci\n```[]", f)).toBeNull();
+      expect(press("```\nnpm ci[]", f)).toBeNull();
+    }
+    expect(press("```\na\n```\n[b]", "strong")).toBe("```\na\n```\n**[b]**");
+  });
+
+  it("formats the words around a code block or a table, not theirs", () => {
+    expect(press("[a\n```\nb\n```\nc]", "strong")).toBe("**[a**\n```\nb\n```\n**c]**");
+    expect(press("**[a**\n```\nb\n```\n**c]**", "strong")).toBe("[a\n```\nb\n```\nc]");
+    expect(press("[a\n```\nb\n```\nc]", "ul")).toBe("- [a\n```\nb\n```\n- c]");
+    const table = "| a | b |\n|---|---|\n| c | d |\n\n";
+    const all = `Costs:\n${table}Thanks`;
+    const e = toggleFormat(all, 0, all.length, "strong")!;
+    expect(e.insert).toBe(`**Costs:**\n${table}**Thanks**`);
+    expect(toggleFormat(e.insert, e.from, e.to, "strong")!.insert).toBe(all);
+    expect(toggleFormat(table, 2, 3, "strong")).toMatchObject({ start: 2, end: 3, insert: "**a**" });
+    expect(toggleFormat(table, 0, table.length, "strong")).toBeNull();
+  });
+
+  it("closes a code block over a quote and the words after it, and takes it off", () => {
+    expect(press("[> a\nreply]", "fence")).toBe("```\n[> a\nreply]\n```");
+    expect(press("```\n[> a\nreply]\n```", "fence")).toBe("[> a\nreply]");
+    expect(press("[> a\n> b]", "fence")).toBe("> ```\n[> a\n> b]\n> ```");
+  });
+
+  it("takes code's spaces off with its markers, and puts nothing inside a marker", () => {
+    expect(press("[what`s it]", "code")).toBe("`` [what`s it] ``");
+    expect(press("`` [what`s it] ``", "code")).toBe("[what`s it]");
+    expect(press("**bold*[]*", "em")).toBeNull();
+  });
+
   it("does nothing in code, where markers would show as words", () => {
     expect(press("`a [b] c`", "strong")).toBeNull();
+    expect(press("`a | c`", "strong")).toBeNull();
     expect(press("```\n[a]\n```", "strong")).toBeNull();
   });
 });

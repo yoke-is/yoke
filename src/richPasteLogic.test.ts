@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatSpans } from "./markdown";
 import { htmlToMarkdown, pastedAt, pastedWords } from "./richPasteLogic";
 
 describe("htmlToMarkdown", () => {
@@ -18,7 +19,35 @@ describe("htmlToMarkdown", () => {
     ["line breaks that don't", '<div style="white-space: pre-wrap"><p style="white-space: normal">a\n<b>b</b></p></div>', "a **b**"],
     ["a task list's ticks", '<ul><li><input type="checkbox" checked disabled> a</li><li><input type="checkbox"> b</li></ul>', "- [x] a\n- [ ] b"],
     ["bold across lines, on each", "<b>a<br>b</b>", "**a**\n**b**"],
+    ["italic words that start with bold", "<em><strong>Note:</strong> ships Friday</em>", "_**Note:** ships Friday_"],
+    ["one format in two pieces", "<p><i>Ow</i><i>ner</i> <b><i>a</i></b><b><i>b</i></b></p>", "*Owner* ***ab***"],
+    ["bold around a star of its own", "<p><b>5 * 3</b> and <b>x</b></p>", "__5 * 3__ and **x**"],
+    ["no markers where none would format the words", "<p>un<b>*</b>it and <b>x</b></p>", "un*it and **x**"],
   ])("%s", (_, html, words) => expect(htmlToMarkdown(html)).toBe(words));
+
+  it("shows none of its markers, whatever holds what", () => {
+    let seed = 5;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const tags = ["b", "i", "s", "code", "p", "li", "h2"];
+    // None holds a pair of marks that would format its words as written.
+    const words = ["one", "two ", "my_var", " ", "5 * 3", ":", "x"];
+    const node = (deep: number): string => {
+      if (!deep || next(3) === 0) return words[next(words.length)];
+      const t = tags[next(tags.length)];
+      return `<${t}>${Array.from({ length: 1 + next(3) }, () => node(deep - 1)).join("")}</${t}>`;
+    };
+    for (let i = 0; i < 4000; i++) {
+      const html = Array.from({ length: 1 + next(4) }, () => node(3)).join("");
+      const out = htmlToMarkdown(html);
+      const shown = Array.from(out);
+      for (const s of formatSpans(out)) {
+        if (s.kind === "ul" || s.kind === "ol") continue;
+        shown.fill("", s.start, s.start + s.open).fill("", s.end - s.close, s.end);
+      }
+      const own = (w: string) => [...w].filter((c) => "*_~".includes(c)).sort().join("");
+      expect(own(shown.join("")), JSON.stringify([html, out])).toBe(own(html.replace(/<[^>]*>/g, "")));
+    }
+  });
 
   it("takes no script, style, picture or unsafe address", () => {
     expect(htmlToMarkdown('<style>p{}</style><script>x()</script><p><img src="https://a.is/x.png" alt="pic">a <a href="javascript:x">b</a> <a href="data:text/html,x">c</a></p>')).toBe("a b c");
@@ -43,6 +72,10 @@ describe("the clipboard's HTML", () => {
       htmlToMarkdown(bad.repeat(Math.ceil(300_000 / bad.length)));
       expect((process.cpuUsage().user - start) / 1000, bad).toBeLessThan(2000);
     }
+    const start = process.cpuUsage().user;
+    htmlToMarkdown(`<pre>x${"\n".repeat(200_000)}y</pre><pre>${"` ".repeat(200_000)}</pre>`);
+    pastedWords(`https://a.is/${".".repeat(100_000)}x`, "<b>a</b>", "", 0);
+    expect((process.cpuUsage().user - start) / 1000).toBeLessThan(3000);
   });
 });
 
@@ -52,6 +85,14 @@ describe("pastedWords", () => {
     expect(pastedWords("Owner: Sam", html, "", 0)).toBe("**Owner:** Sam");
     expect(pastedWords("Owner: Sam", "<p>Owner: Sam</p>", "", 0)).toBe("Owner: Sam");
     expect(pastedWords("Owner: Sam", "", "", 0)).toBe("Owner: Sam");
+  });
+  it("keeps emoji that are pictures", () => {
+    const img = (alt: string) => `<img src="https://a.is/x.png" alt="${alt}">`;
+    expect(pastedWords("API ✅\nUI ❌", `<ul><li><b>API</b> ${img("✅")}</li><li><b>UI</b> ${img("❌")}</li></ul>`, "", 0)).toBe("- **API** ✅\n- **UI** ❌");
+    expect(pastedWords("Shipped :tada:", `<b>Shipped</b> ${img(":tada:")}`, "", 0)).toBe("**Shipped** :tada:");
+    // A picture's description isn't words that were copied, and an emoji that would be lost keeps the plain words.
+    expect(pastedWords("Shipped", `<b>Shipped</b> ${img("A 🚀 launch")}`, "", 0)).toBe("**Shipped**");
+    expect(pastedWords("Shipped 🚀", `<b>Shipped</b> <img src="x.png">`, "", 0)).toBe("Shipped 🚀");
   });
   it("is the plain words where the HTML was cut off", () => {
     expect(pastedWords("Owner: Sam and Lee", '<b>Owner:</b> Sam <a href="and Lee', "", 0)).toBe("Owner: Sam and Lee");
