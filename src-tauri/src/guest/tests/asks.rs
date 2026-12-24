@@ -489,6 +489,22 @@ fn the_hosts_stop_ends_what_the_project_has_the_agent_doing_and_drops_the_rest()
 }
 
 #[test]
+fn the_hosts_stop_reaches_a_message_its_owner_is_still_asked_about() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    *node.taken.borrow_mut() = Taken::Waiting;
+    t.kim_asks("one", None).unwrap();
+    // Looked at again soon, not as late as a node that can't be asked.
+    assert!(!t.step(&node).troubled);
+    t.h.stop_owner_agent("m1", "Scout", &t.sous).unwrap();
+    t.trade();
+    t.step(&node);
+    let run = node.messages.borrow()[0].0.clone();
+    assert_eq!(*node.stopped.borrow(), [run]);
+    assert_eq!(node.words(), ["one"], "it was sent again after the Stop");
+}
+
+#[test]
 fn an_agent_taken_out_of_the_project_stops_and_its_messages_say_so() {
     let mut t = Two::new();
     let node = FakeNode::new(true);

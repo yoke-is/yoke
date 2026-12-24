@@ -575,9 +575,9 @@ fn stopped_text(text: String, stopped: usize, left: &[&str]) -> (bool, String) {
 }
 
 /// Why a start fails whose agent was stopped while it started.
-const CANCELLED: &str = "It was stopped while it was starting.";
+pub(crate) const CANCELLED: &str = "It was stopped while it was starting.";
 /// Why a start fails when everything was stopped after it was asked for, resumed since or not.
-const ALL_STOPPED: &str =
+pub(crate) const ALL_STOPPED: &str =
     "Everything was stopped while this agent was starting, so it isn't running.";
 
 /// Why a Concierge's start fails above the level its person confirmed for it.

@@ -102,6 +102,8 @@ pub enum Taken {
     Yes,
     /// The agent is at work, or the node can't be asked now: send the same message again.
     Later,
+    /// The node hasn't answered yet, as while it asks this person: send the same message again soon.
+    Waiting,
     No(String),
 }
 
@@ -626,6 +628,7 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
                 done.troubled = true;
                 continue;
             }
+            Taken::Waiting => continue,
             Taken::No(why) => Step::failed(why),
         };
         let what = if next.ended() { "refuse" } else { "woke" };

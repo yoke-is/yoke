@@ -45,7 +45,8 @@ const LOOK: Duration = Duration::from_millis(50);
 /// one is there.
 static NODE: Mutex<()> = Mutex::new(());
 
-/// The starts this app is waiting on a node to answer. One is added only while [`NODE`] is held.
+/// The starts and messages this app is waiting on a node to answer. One is added only while
+/// [`NODE`] is held.
 static AT_NODE: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 
 struct Waiting {
@@ -124,12 +125,16 @@ fn new_id(what: &str) -> String {
 /// for the person's confirm, so it gets the prompt's time on top.
 const START_ANSWER: Duration = ASK_TIMEOUT.saturating_add(crate::yoked::confirm::WAIT);
 
+/// How long one sending of a message waits. It can be sent again for the same answer, and until this
+/// returns the joined project's other messages wait, and the host's Stop with them.
+const MESSAGE_ANSWER: Duration = Duration::from_secs(5);
+
 /// How long the app waits for the node's answer to `method`.
 fn answer_within(method: &str) -> Duration {
-    if method == "agent.start" {
-        START_ANSWER
-    } else {
-        ASK_TIMEOUT
+    match method {
+        "agent.start" => START_ANSWER,
+        "agent.message" => MESSAGE_ANSWER,
+        _ => ASK_TIMEOUT,
     }
 }
 
@@ -938,17 +943,32 @@ pub fn message_agent(
     level: crate::risk::Autonomy,
     go_on: &dyn Fn() -> bool,
 ) -> Taken {
-    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
-    if !ready_held(home) || !go_on() {
+    let held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    if !ready_held(home) {
         return Taken::Later;
     }
     let params = json!({"agent": agent, "text": text, "autonomy": level});
-    send_message(&contract::dir(home), run, params)
+    message_from(held, &contract::dir(home), run, params, go_on)
 }
 
-/// Send `agent.message` with `params` to the node in `dir`, once, as the run `run`. The person can
-/// take longer over the node's prompt than this waits: the same message sent again gets their one
-/// answer.
+/// Send the message once the node in `dir` runs. It lets go of [`NODE`] as a start does.
+fn message_from(
+    held: MutexGuard<'static, ()>,
+    dir: &Path,
+    run: &str,
+    params: Value,
+    go_on: &dyn Fn() -> bool,
+) -> Taken {
+    let _at = AtNode::new(dir);
+    drop(held);
+    if !go_on() {
+        return Taken::Later;
+    }
+    send_message(dir, run, params)
+}
+
+/// Send `agent.message` with `params` to the node in `dir`, once, as the run `run`. The person takes
+/// longer over the node's prompt than this waits: the same message sent again gets their one answer.
 fn send_message(dir: &Path, run: &str, params: Value) -> Taken {
     // One that can't ask them stays until no agent runs on it.
     if may_send_start(dir, &params).is_err() {
@@ -973,11 +993,16 @@ fn taken(sent: Sent) -> Taken {
             } else if why == crate::yoked::confirm::NOT_CONFIRMED {
                 // The node says it to the person; this goes to everyone who reads the thread.
                 Taken::No("its owner didn't confirm it with Touch ID or their password.".into())
-            } else {
+            } else if [crate::yoked::CANCELLED, crate::yoked::ALL_STOPPED].contains(&why) {
                 Taken::No(why.into())
+            } else {
+                // It can name a folder or a file on this Mac: that stays here.
+                eprintln!("yoke: this Mac's node didn't wake an agent: {why}");
+                Taken::No("it couldn't be started on its owner's Mac.".into())
             }
         }
-        Sent::NotTaken(_) | Sent::Unanswered(_) => Taken::Later,
+        Sent::NotTaken(_) => Taken::Later,
+        Sent::Unanswered(_) => Taken::Waiting,
     }
 }
 
@@ -1913,7 +1938,14 @@ mod tests {
         assert_eq!(taken(Sent::NotTaken("x".into())), Taken::Later);
         let older = "This Mac's Yoke node doesn't take \"agent.message\".";
         assert_eq!(taken(no(json!({"error": older}))), Taken::Later);
-        assert_eq!(taken(no(json!({"error": "No."}))), Taken::No("No.".into()));
+        let why = |error: &str| taken(no(json!({"error": error})));
+        assert_eq!(
+            why("/Users/sam/secret-plan isn't a folder on this Mac."),
+            Taken::No("it couldn't be started on its owner's Mac.".into())
+        );
+        let stopped = "It was stopped while it was starting.";
+        assert_eq!(why(stopped), Taken::No(stopped.into()));
+        assert_eq!(taken(Sent::Unanswered("x".into())), Taken::Waiting);
         // Everyone who reads the thread sees why, so "your password" would be the wrong person's.
         let unconfirmed = json!({"error": "Not confirmed with Touch ID or your password."});
         assert_eq!(
@@ -2522,6 +2554,55 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty(), "it reached the older node");
         assert_eq!(message("intern"), Taken::Yes);
         assert_eq!(*seen.lock().unwrap(), ["agent.message"]);
+    }
+
+    #[test]
+    fn a_message_its_person_is_asked_about_holds_up_no_start_and_soon_lets_go() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = contract::dir(home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        let (asked, heard) = std::sync::mpsc::channel();
+        // one-shot: a test's stand-in node, whose person never answers its prompt.
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let asked = asked.clone();
+                // one-shot: one connection to it.
+                std::thread::spawn(move || {
+                    let mut out = c.try_clone().unwrap();
+                    for line in BufReader::new(c).lines().map_while(Result::ok) {
+                        match Message::parse(&line) {
+                            Ok(Message::Request { method, .. }) if method == "agent.message" => {
+                                asked.send(()).unwrap();
+                            }
+                            Ok(Message::Request { id, .. }) => {
+                                let ok = Message::ok(&id, json!({"confirms_starts": true}));
+                                let _ = writeln!(out, "{}", ok.to_line());
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+        let at = dir.clone();
+        let sent = std::thread::spawn(move || {
+            let held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+            let params = json!({"agent": "a1", "text": "hi", "autonomy": "teammate"});
+            let began = Instant::now();
+            (
+                message_from(held, &at, "m1", params, &|| true),
+                began.elapsed(),
+            )
+        });
+        heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        // The lock a start needs is free while the prompt is open, and the node isn't taken away.
+        let held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(starting(&dir), "it held up every start until it let go");
+        drop(held);
+        let (taken, took) = sent.join().unwrap();
+        assert_eq!(taken, Taken::Waiting);
+        assert!(took < Duration::from_secs(30), "{took:?}");
     }
 
     #[test]
