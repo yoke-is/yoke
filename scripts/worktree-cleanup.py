@@ -301,8 +301,8 @@ def tracked(folder):
 
 
 def plain(text):
-    """Words without what a shell, a link or a branch name puts between them."""
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    """Words without what a shell, a terminal's colours, a link or a branch name puts between them."""
+    return re.sub(r"[^a-z0-9]+", "-", re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", " ", text).lower()).strip("-")
 
 
 def words(text):
@@ -491,9 +491,10 @@ def package_links(folder):
     return links
 
 
-def links_near(checkout):
-    """The links in a checkout and in the folders right inside it. One around the person's home has none:
-    macOS asks them before anything looks in some of the folders there."""
+def links_near(checkout, trees):
+    """The links in a checkout and in the folders right inside it, but not in another of `trees`, which has
+    its own. One around the person's home has none: macOS asks them before anything looks in some of the
+    folders there."""
     if not os.path.isdir(checkout) or under(os.path.realpath(Path.home()), os.path.realpath(checkout)):
         return []
     links, inside = [], [checkout]
@@ -502,9 +503,18 @@ def links_near(checkout):
             for entry in entries:
                 if entry.is_symlink():
                     links.append(entry.path)
-                elif folder == checkout and entry.name not in (".git", *ARTIFACTS) and entry.is_dir(follow_symlinks=False):
+                elif folder == checkout and entry.name not in (".git", *ARTIFACTS) and entry.path not in trees and entry.is_dir(follow_symlinks=False):
                     inside.append(entry.path)
     return links
+
+
+def meant(link):
+    """Where a link leads, by its name alone: opening a private folder could fail, or ask the person."""
+    to = os.path.realpath(link)
+    if to.startswith("/.vol/"):
+        with contextlib.suppress(OSError):
+            return one_name(to)
+    return to.removeprefix("/System/Volumes/Data")
 
 
 def leads(snapshot):
@@ -513,9 +523,9 @@ def leads(snapshot):
     once for each snapshot."""
     if "leads" not in snapshot:
         found, copies = [], {}
-        trees = snapshot.get("trees") or [tree["path"] for tree in snapshot["worktrees"]]
-        for folder in dict.fromkeys(trees):
-            found += [(folder, one_name(link), True) for link in links_near(folder)]
+        trees = dict.fromkeys(snapshot.get("trees") or [tree["path"] for tree in snapshot["worktrees"]])
+        for folder in trees:
+            found += [(folder, meant(link), True) for link in links_near(folder, trees)]
         for folder in snapshot.get("sharing") or trees:
             for name in ARTIFACTS:
                 real = one_name(os.path.join(folder, name))
@@ -554,6 +564,9 @@ def reason(reader, snapshot, tree, now, idle_seconds):
         return "unreadable checkout commit"
     if not git or not stat.S_ISREG(git.st_mode):
         return "not a linked worktree"
+    # Node finds packages in the folders around it, so that one can use this one's with no link to them.
+    if any(other != str(path) and under(other, str(path)) and there(other) for other in snapshot.get("trees", ())):
+        return "another worktree is inside it"
     # lsof writes a control character as a caret and a letter, which a name can also hold as typed, and
     # some versions leave a backslash single: a process there might not be seen.
     if re.search(r"[\\\x00-\x1f\x7f]", str(path)):
@@ -623,6 +636,13 @@ def artifact_info(path):
 def reproducible(artifact, name):
     marker = there(artifact / MADE_BY[name])
     return marker is not None and stat.S_ISREG(marker.st_mode)
+
+
+def mark(marker):
+    """Makes a tool's marker if it is gone. One still there keeps its time: npm takes a newer one as proof
+    that every package is whole."""
+    if there(marker) is None:
+        marker.touch()
 
 
 def record(manifest, row):
@@ -705,7 +725,7 @@ def remove_artifact(path, expected, still_retired, marker):
                     # later run would finish it. Anything else restored here is as it was found.
                     if removing:
                         with contextlib.suppress(OSError):
-                            (Path(quarantine) / marker).touch()
+                            mark(Path(quarantine) / marker)
                     os.rename(quarantine, path.name)
 
 
@@ -1027,7 +1047,7 @@ def put_back(repo, manifest):
                 try:
                     if claimed.get((tree["path"], name)) != identity(left):
                         continue
-                    (left / MADE_BY[name]).touch()
+                    mark(left / MADE_BY[name])
                     left.rename(artifact)
                 except OSError:
                     continue  # its own worktree is kept as changed; the others go on

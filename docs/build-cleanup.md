@@ -61,7 +61,7 @@ only when all of this holds:
   that the agents of an open swarm work in: neither `src-tauri/target`, `node_modules` nor a link right
   inside `node_modules`, as `npm link` leaves, leads to it, into it or to a folder around it, and no other
   link at the top of that worktree or in a folder there leads into this one;
-- no checkout or mounted disk is inside it;
+- no other worktree of those is inside this one, and no checkout or mounted disk inside the build folder;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
@@ -82,6 +82,7 @@ folders. Source files, branches and the worktrees themselves stay.
 - A link deeper in another worktree than the places above, or in one that was moved by hand and that git no
   longer lists, isn't seen. If it leads to a build folder that goes, building that one again fixes it. Nor
   is any link looked for in a checkout that holds your whole home folder, beyond those fixed places.
+- Another worktree that uses a build folder by a setting, such as Cargo's `target-dir`, isn't seen either.
 - A schedule that sends a ticket shows its name, not its words, until the ticket is sent. Until then only
   its name can keep a worktree.
 - A suspended swarm doesn't say where its agents work. Only the checkout its own folder is in waits; if one

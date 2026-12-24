@@ -414,6 +414,18 @@ class CleanupTest(unittest.TestCase):
         self.clock_mock.return_value = self.now
         self.assertEqual(self.actions(True)[0]["action"], "removed", "a later run finishes it")
 
+    def test_a_marker_still_there_after_a_partial_removal_keeps_its_time(self):
+        # npm trusts what is in node_modules when this file is newer than the packages.
+        marker = self.artifact / ".package-lock.json"
+        os.utime(marker, (1000, 1000))
+        def partial(path):
+            (Path(path) / "cache").unlink()
+            raise OSError("injected partial failure")
+        with patch.object(cleanup.shutil, "rmtree", side_effect=partial) as remove:
+            remove.avoids_symlink_attacks = True
+            self.assertEqual(self.actions(True)[0]["action"], "error")
+        self.assertEqual(marker.stat().st_mtime, 1000)
+
     def test_a_folder_given_the_placeholders_number_is_not_taken_for_it(self):
         # Some disks hand a freed number to the next folder made.
         expected = cleanup.artifact_info(self.artifact)["inode"]
@@ -794,7 +806,7 @@ class ProjectTest(unittest.TestCase):
     def test_a_checkout_inside_a_build_folder_keeps_it(self):
         path = self.worktree("done", "app-a1b")
         inner = path / "src-tauri" / "target" / "inner"
-        self.git("worktree", "add", "-q", "-b", "inner", str(inner), "main")
+        subprocess.run(["git", "init", "-q", str(inner)], check=True)
         (inner / "unsaved.txt").write_text("work")
         report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
         self.assertEqual(self.reasons(report)["done"], "a checkout is inside it")
@@ -1398,6 +1410,7 @@ class ProjectTest(unittest.TestCase):
         target = path / "src-tauri" / "target"
         left = target.parent / ".yoke-cleanup-abc"
         target.rename(left)
+        (left / "CACHEDIR.TAG").unlink()
         row = {"worktree": str(path), "artifact": "src-tauri/target"}
         manifest = self.home / "m.jsonl"
         manifest.write_text(json.dumps({**row, "action": "removing", "identity": cleanup.identity(left)}) + "\n" +
@@ -1429,6 +1442,12 @@ class ProjectTest(unittest.TestCase):
             raise KeyboardInterrupt
         killed.avoids_symlink_attacks = True
         manifest = self.home / "m.jsonl"
+        with patch.object(cleanup.shutil, "rmtree", killed), self.assertRaises(KeyboardInterrupt):
+            cleanup.project(self.folder, apply=True, only=str(path), manifest=manifest)
+        os.utime(target / "CACHEDIR.TAG", (1000, 1000))
+        target.rename(target.parent / ".yoke-cleanup-abc")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.assertEqual((target / "CACHEDIR.TAG").stat().st_mtime, 1000)
         with patch.object(cleanup.shutil, "rmtree", killed), self.assertRaises(KeyboardInterrupt):
             cleanup.project(self.folder, apply=True, only=str(path), manifest=manifest)
         (target / "CACHEDIR.TAG").unlink()
@@ -1653,12 +1672,46 @@ class ProjectTest(unittest.TestCase):
         for row in (row for row in report["items"] if row["worktree"] == str(path)):
             self.assertEqual((row["action"], row["unchecked"]), ("skip", True))
             self.assertIn(str(user / "relay"), row["reason"])
+        # One that leads somewhere private says nothing of this worktree, and nobody is asked to open it.
+        private = self.home / "private"
+        (private / "in").mkdir(parents=True)
+        (user / "assets").symlink_to(private / "in")
+        private.chmod(0)
+        seen = self.reasons(cleanup.project(self.folder, beside=[str(user)]))["done"]
+        private.chmod(0o700)
+        self.assertEqual(seen, "would-remove")
+        (user / "assets").unlink()
+        for place in (Path("/System/Volumes/Data") / build.relative_to("/"), Path(f"/.vol/{build.stat().st_dev}/{build.stat().st_ino}")):
+            (user / "target").symlink_to(place)
+            self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(user)]))["done"], "another worktree uses it", place)
+            (user / "target").unlink()
         # A checkout around someone's home isn't searched: macOS asks them about folders there.
         (user / "target").symlink_to(build)
-        self.assertEqual(cleanup.links_near(str(user)), [str(user / "target")])
+        self.assertEqual(cleanup.links_near(str(user), {}), [str(user / "target")])
         for home in (user, user / "relay"):
             with patch.object(cleanup.Path, "home", return_value=home):
-                self.assertEqual(cleanup.links_near(str(user)), [])
+                self.assertEqual(cleanup.links_near(str(user), {}), [])
+
+    def test_a_worktrees_own_links_dont_keep_it_wherever_it_is(self):
+        bare = self.home / "b.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.repo), str(bare)], check=True)
+        inside = bare / "done"
+        subprocess.run(["git", "-C", str(bare), "worktree", "add", "-q", "--detach", str(inside)], check=True)
+        (inside / "CLAUDE.md").symlink_to("AGENTS.md")
+        self.assertEqual(cleanup.links_near(str(bare), {str(inside)}), [])
+        self.assertEqual(cleanup.links_near(str(inside), {str(inside)}), [str(inside / "CLAUDE.md")])
+
+    def test_a_worktree_with_another_one_inside_it_is_kept(self):
+        # Node looks for packages in the folders around it, so that one can use this one's with no link.
+        path = self.worktree("done", "app-a1b")
+        exclude = self.repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text(exclude.read_text() + "busy/\n" if exclude.exists() else "busy/\n")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.git("worktree", "add", "-q", "-b", "busy", str(path / "busy"))
+        self.assertEqual(self.reasons()["done"], "another worktree is inside it")
+        shutil.rmtree(path / "busy")
+        self.assertEqual(self.reasons()["done"], "would-remove")
 
     def test_a_repo_of_another_login_is_listed(self):
         real = subprocess.run
@@ -1704,7 +1757,8 @@ class ProjectTest(unittest.TestCase):
     def test_a_ticket_that_names_it_in_code_or_a_link_counts(self):
         path = self.worktree("d&ne", "app-a1b")
         for text, reason in ((r"see\nd&ne now", "names"), (r"see\\td&ne", "names"), ("wt%2Fd%2526ne", "names"), ("x/d&amp;ne", "names"), ("x%2Fd%26amp%3Bne", "names"),
-                             (r"x/d\u0026ne", "names"), (r"\u003cd&ne\u003e", "names"), (r"x\x1bd&ne", "names"), ("see and one", "")):
+                             (r"x/d\u0026ne", "names"), (r"\u003cd&ne\u003e", "names"), (r"x\x1bd&ne", "names"),
+                             ("\x1b[1md&ne\x1b[0m", "names"), (r"\u001b[1;31md&ne", "names"), ("see and one", "")):
             self.waiting = [{"status": "queued", "text": text}]
             self.assertEqual(self.reasons()[path.name], "a waiting ticket or scheduled command names it" if reason else "would-remove", text)
 
