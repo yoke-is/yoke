@@ -910,6 +910,21 @@ describe("a question asked about a selection", () => {
     expect(view.querySelector('[data-msg="m2"]')).toBeNull();
   });
 
+  it("shows a selection sent to an agent, and its answer, like any message", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { sentBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at: 2, text: "@otter Fix this spacing.", to: "p", label: "otter", cook: "otter", context: sentBlock([{ kind: "region", text: "Autonomy level" }], "Settings") },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "Spacing fixed." },
+    ]);
+    const view = chatView(p as never);
+    expect(view.textContent).toContain("Fix this spacing.");
+    expect(view.textContent).toContain("Selected: “Autonomy level”");
+    expect(view.textContent).toContain("Spacing fixed.");
+  });
+
   it("shows one whose answer asks the person something, so it isn't missed once the Ask window closes", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");

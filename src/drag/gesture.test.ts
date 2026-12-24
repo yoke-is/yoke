@@ -8,6 +8,8 @@ const app = vi.hoisted(() => ({ call: vi.fn(), state: { role: "host", joined: nu
 vi.mock("../app", () => ({ selectedProject: () => project.id === app.state.selected ? project : undefined, ...app }));
 const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"), close: async () => {} }));
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
+const sender = vi.fn((..._args: unknown[]) => "the agent picker");
+vi.mock("./sendToAgent", () => ({ selectionSender: (...args: unknown[]) => sender(...args) }));
 const view = vi.fn((..._args: unknown[]) => document.createElement("div"));
 vi.mock("../components/attachmentViewer", () => ({ openViewer: (...args: unknown[]) => view(...args) }));
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
@@ -73,6 +75,9 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   expect(ask).toHaveBeenCalledTimes(1);
   expect(app.call).toHaveBeenCalledWith("selection_capture", { rect: { left: 205, top: 205, right: 280, bottom: 250 } });
   expect(document.querySelector(".yk-box")).toBeNull();
+  expect(view.mock.calls[0]?.[2]).toMatchObject({ send: "the agent picker" });
+  expect(sender.mock.lastCall?.slice(0, 2)).toEqual([project, "Yoke selection.png"]);
+  expect(sender.mock.lastCall?.[2]).toMatch(/^\[Sent from a selection in Yoke\]\n[^]*non-text target/);
   const actions = view.mock.calls[0]?.[2] as { chat: (shown: string) => void; download: (shown: string) => Promise<boolean> };
   app.call.mockResolvedValueOnce(null);
   expect(await actions.download(picture)).toBe(false);

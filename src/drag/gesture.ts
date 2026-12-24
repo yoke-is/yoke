@@ -17,9 +17,10 @@ import type { Project } from "../logic";
 import { openPopover, type Popover } from "./popover";
 import { setAskAbout } from "./askAbout";
 import { attachQuestionImage } from "./questionImage";
+import { selectionSender } from "./sendToAgent";
 import { installTextSelection } from "./textSelection";
 import { guestHere, isGuestIn } from "../role";
-import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
+import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, sentBlock, startsAsk, textUnder, type Point, type Rect } from "./selection";
 
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
@@ -209,6 +210,8 @@ export function installDragToChat(): void {
     const picked = selectionFor(items, items.length ? "" : visibleText(sel));
     const location = where();
     const block = picked.length ? contextBlock(picked, location) : null;
+    // Now: the chat can show another channel by the time the picture is taken.
+    const send = selectionSender(p, "Yoke selection.png", sentBlock(picked, location));
     const { view, mode } = state;
     const guest = isGuestIn(p.id);
     const stillHere = () => state.selected === p.id && state.view === view && state.mode.kind === mode.kind && isGuestIn(p.id) === guest;
@@ -226,7 +229,7 @@ export function installDragToChat(): void {
       const picture = await call<string>("selection_capture", { rect });
       if (capture !== rect || !stillHere()) return;
       const name = "Yoke selection.png";
-      openViewer({ name: "Selection", picture }, opener, pngViewerActions(name, (shown) => {
+      openViewer({ name: "Selection", picture }, opener, { ...pngViewerActions(name, (shown) => {
         const current = selectedProject();
         if (!current || !stillHere()) return;
         const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
@@ -238,7 +241,7 @@ export function installDragToChat(): void {
           if (popover === pop) popover = null;
         }, attachment);
         popover = pop;
-      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))));
+      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))), send });
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {

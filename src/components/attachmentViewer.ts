@@ -9,6 +9,7 @@ import { blogShare } from "./blogShare";
 import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
 import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
+import { sendPanel, type SendTo } from "./sendPanel";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
 export interface Viewed {
@@ -29,6 +30,8 @@ export interface ViewerActions {
   requiresAnnotationToChat?: boolean;
   /** Records the area this image was taken from as a video, once the viewer has closed. */
   video?: () => void;
+  /** Sends the image to an agent the person picks, from a panel in the viewer. */
+  send?: SendTo;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -68,10 +71,12 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     : first;
   const note = h("p", { class: "viewer-note", role: "status" });
   const share = !v.pdf && !browserGuest && isShareableImage(v.picture) ? shareActions(first, note) : null;
-  const tools = !v.pdf && actions ? imageActions(actions, first, note, startAnnotation, () => shut(), share?.trigger) : null;
+  const send = !v.pdf && actions?.send ? sendPanel(first, note, actions.send) : null;
+  const panels = [share, send].filter((p) => p !== null);
+  const tools = !v.pdf && actions ? imageActions(actions, first, note, startAnnotation, () => shut(), share?.trigger, send?.trigger) : null;
   const bar = tools?.bar ?? (share && h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, share.trigger));
   note.hidden = !bar;
-  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
+  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, send?.panel, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   let watcher: IntersectionObserver | null = null;
   let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
@@ -79,7 +84,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
 
   function startAnnotation() {
     if (!tools || annotation) return;
-    share?.dismiss(false);
+    for (const p of panels) p.dismiss(false);
     first.hidden = tools.bar.hidden = true;
     annotation = createViewerAnnotation(first, finishAnnotation, say);
     dialog.insertBefore(annotation.el, note);
@@ -118,15 +123,18 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
       e.preventDefault();
       e.stopImmediatePropagation();
       if (annotation) finishAnnotation();
-      else if (share && !share.panel.hidden) share.dismiss();
-      else shut();
+      else {
+        const open = panels.find((p) => !p.panel.hidden);
+        if (open) open.dismiss();
+        else shut();
+      }
     }
   };
   close.addEventListener("click", shut);
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim) shut();
   });
-  // Focus stays in the viewer, including the active editor, Share options or PDF pages.
+  // Focus stays in the viewer, including the active editor, an open panel or PDF pages.
   const buttons = tools?.buttons ?? (share ? [share.trigger] : []);
   dialog.addEventListener("keydown", (e) => {
     if (e.key !== "Tab" || e.defaultPrevented) return;
@@ -134,17 +142,18 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     const stops = annotation ? [close, ...[...annotation.el.querySelectorAll<HTMLElement>(
       "button, input, select, textarea, [tabindex]",
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
-      v.pdf ? [close, body] : [close, ...buttons.flatMap((tool) =>
-        share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool],
-      )];
+      v.pdf ? [close, body] : [close, ...buttons.flatMap((tool) => {
+        const open = panels.find((p) => !p.panel.hidden && tool === p.trigger);
+        return open ? [tool, ...open.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool];
+      })];
     const at = stops.indexOf(document.activeElement as HTMLElement);
     const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
     stops[next].focus();
   });
-  if (share) dialog.addEventListener("click", (e) => {
-    if (share.panel.hidden || !(e.target instanceof Node)) return;
-    if (!share.trigger.contains(e.target) && !share.panel.contains(e.target)) {
-      share.dismiss(share.panel.contains(document.activeElement));
+  for (const p of panels) dialog.addEventListener("click", (e) => {
+    if (p.panel.hidden || !(e.target instanceof Node)) return;
+    if (!p.trigger.contains(e.target) && !p.panel.contains(e.target)) {
+      p.dismiss(p.panel.contains(document.activeElement));
     }
   });
   document.addEventListener("keydown", key, true);
@@ -154,7 +163,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   return scrim;
 }
 
-function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTMLElement, startAnnotation: () => void, close: () => void, share?: HTMLButtonElement) {
+function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTMLElement, startAnnotation: () => void, close: () => void, share?: HTMLButtonElement, send?: HTMLButtonElement) {
   let busy = false;
   const run = async (act: () => Promise<boolean>, success: string, failure: string) => {
     if (busy) return;
@@ -200,7 +209,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     actions.video?.();
   }, "viewer-action viewer-video");
   const camera = video && cameraToggle();
-  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), chat];
+  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), chat, ...(send ? [send] : [])];
   return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b))), buttons, annotate, updateChat };
 }
 

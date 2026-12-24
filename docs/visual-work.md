@@ -38,6 +38,12 @@ Attached pictures and editable scenes remain together under the app’s `sketche
 
 Generated attachment pairs are retained so earlier messages can still open their editable scene, following the existing screenshot attachment policy; removing a pending chip does not delete a source file.
 
+## Send part of Yoke to an agent
+
+Drag a box over any part of the Yoke window. The picture opens with its actions: choose **Send to agent**, pick a Claude, Codex or other agent of the project, or its Concierge, add a few words if you like, and press **Send**. The agent gets the picture as you see it, drawings from Annotate included, and a description of each task, message or control under the box, with anything that looks like a key hidden in the description. The picture itself is not checked for keys.
+
+The message and the answer show in the chat, in the channel the box was drawn over, or in General from anywhere else. An agent that is working takes it after its current work.
+
 ## Share a screenshot
 
 Open the screenshot in the image viewer and choose **Share**. **Share via macOS** hands the displayed picture to a service you pick. Type a caption before opening the X or LinkedIn composer. For Facebook, choose **Copy caption**, then **Open Facebook** and start a post from the feed. **Copy image** puts the picture on your clipboard for you to paste into your post. Use **Copy caption** if your browser opens an empty post.
