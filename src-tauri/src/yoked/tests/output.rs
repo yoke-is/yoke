@@ -353,6 +353,22 @@ fn an_agent_with_an_earlier_ones_id_sends_none_of_the_earlier_ones_output() {
     d.sent("b", &[(&a, 0, "new")]);
 }
 
+/// The message can come from another project, whose people alone may read the answer.
+#[test]
+fn an_agent_a_message_woke_sends_none_of_its_output() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    let mut s = d.n.shared.lock();
+    let now = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
+    s.live = Some((now.clone(), [a.clone()].into()));
+    let mut b = s.agents.get("b").unwrap().clone();
+    assert_eq!(s.sends(&now, &b), Some((a, 0)));
+    b.was.push("earlier".into());
+    assert_eq!(s.sends(&now, &b), None);
+}
+
 #[test]
 fn what_the_server_said_in_another_pairing_sends_nothing() {
     let mut d = Sender::new();

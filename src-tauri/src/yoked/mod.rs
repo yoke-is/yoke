@@ -5,7 +5,8 @@
 //! `agent.stop` (the agent's whole process tree, [`tree`]) and `agent.list`, and global `stop`
 //! ends every agent it runs. Claude Code and Codex are both driven through one interface
 //! ([`crate::adapters`]): each agent is given its first message, and once that turn ends its stdin
-//! is closed, so the runtime ends. Its kitchen and file-watch handlers are interim: they do what the
+//! is closed, so the runtime ends. `agent.message` starts one that ended again, for one more turn of
+//! the same conversation. Its kitchen and file-watch handlers are interim: they do what the
 //! app's SSH scripts do today, for agents still run by kitchen.
 
 pub mod agents;
@@ -167,7 +168,14 @@ pub fn run(
     params: &Map<String, Value>,
 ) -> (State, String) {
     match method {
-        "agent.start" => start_agent(shared, id, params),
+        "agent.start" => match serde_json::from_value(Value::Object(params.clone())) {
+            Ok(start) => start_agent(shared, id, start, None),
+            Err(_) => (
+                State::Failed,
+                "agent.start sends name, project, folder and prompt".into(),
+            ),
+        },
+        "agent.message" => wake_agent(shared, id, params),
         "node.pair" | "node.paired" | "node.unpaired" => {
             match node_pairing(shared, method, params) {
                 Ok(text) => (State::Done, text),
@@ -570,16 +578,19 @@ const ALL_STOPPED: &str =
     "Everything was stopped while this agent was starting, so it isn't running.";
 
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
-/// thread of its own and its exit recorded when it comes.
-fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (State, String) {
-    let start: Start = match serde_json::from_value(Value::Object(params.clone())) {
-        Ok(s) => s,
-        Err(_) => {
-            return (
-                State::Failed,
-                "agent.start sends name, project, folder and prompt".into(),
-            )
-        }
+/// thread of its own and its exit recorded when it comes. With `from`, an agent that ended, it is
+/// that agent started again, going on with its conversation.
+fn start_agent(
+    shared: &Arc<Shared>,
+    id: &str,
+    start: Start,
+    from: Option<Agent>,
+) -> (State, String) {
+    // A Stop of one agent also ends the message that was waking it.
+    let all_stopped = if from.is_some() {
+        CANCELLED
+    } else {
+        ALL_STOPPED
     };
     let Some(adapter) = adapters::adapter(&start.runtime) else {
         return (
@@ -604,15 +615,20 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         let mut s = shared.lock();
         // The sign-in check can take long enough for a Stop and a Resume.
         if s.start_stopped(id) {
-            return (State::Failed, ALL_STOPPED.into());
+            return (State::Failed, all_stopped.into());
         }
-        let tag = match s.agents.begin(id, &start) {
+        let begun = match &from {
+            Some(from) => s.agents.wake(id, &start, from),
+            None => s.agents.begin(id, &start),
+        };
+        let tag = match begun {
             Ok(tag) => tag,
             Err(e) => return (State::Failed, format!("couldn't save the agent: {e}")),
         };
         (s.agents.output(id), tag)
     };
-    let want = start.want(id);
+    let resume = from.as_ref().and_then(|from| from.session.as_deref());
+    let want = start.want(id, resume);
     let launch = match adapter.launch(output.parent().expect("in a folder"), &want) {
         Ok(l) => l,
         Err(e) => {
@@ -657,7 +673,7 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         let _ = sp.child.wait();
         let why = match ended {
             State::Failed => return (State::Failed, left),
-            _ if late => ALL_STOPPED,
+            _ if late => all_stopped,
             _ => CANCELLED,
         };
         return (State::Failed, why.into());
@@ -714,6 +730,19 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     (State::Done, id.to_string())
 }
 
+/// `agent.message`: start an agent that ended again, as request `id`, with the message as its next
+/// turn. It runs as any agent does: one turn, then it ends.
+fn wake_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (State, String) {
+    let gone = || (State::Failed, "That agent is gone.".to_string());
+    let Ok(wake) = serde_json::from_value::<agents::Wake>(Value::Object(params.clone())) else {
+        return gone();
+    };
+    let Some(from) = shared.lock().agents.get(&wake.agent).cloned() else {
+        return gone();
+    };
+    start_agent(shared, id, wake.start(&from), Some(from))
+}
+
 /// Record what an agent's runtime said, for every attached client, with any secret it quotes
 /// hidden: a refused command line or a runtime's error can carry a token. Once its turn has
 /// ended, or it can't take one, its stdin closes and the runtime ends.
@@ -736,12 +765,14 @@ fn heard(shared: &Arc<Shared>, a: &Agent, stdin: &agents::Stdin, event: Event) {
             ("agent.broken", json!({"text": why}))
         }
         Event::Refused(what) => ("agent.refused", json!({"text": what})),
+        Event::Session(session) => {
+            if let Err(e) = shared.lock().agents.set_session(&a.id, &session) {
+                eprintln!("yoked: couldn't save agent {}: {e}", a.id);
+            }
+            return;
+        }
         // A tool call is answered where it is read, not logged.
-        Event::Session(_)
-        | Event::Ready
-        | Event::TurnStarted
-        | Event::Text(_)
-        | Event::Call { .. } => return,
+        Event::Ready | Event::TurnStarted | Event::Text(_) | Event::Call { .. } => return,
     };
     body["text"] = crate::secrets::redact(body["text"].as_str().unwrap_or_default()).into();
     body["kind"] = kind.into();

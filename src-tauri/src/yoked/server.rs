@@ -23,6 +23,7 @@ const EFFECTS: &[&str] = &[
     "stop",
     "resume",
     "agent.start",
+    "agent.message",
     "agent.stop",
     "agent.autonomy",
     "node.pair",
@@ -117,6 +118,8 @@ pub struct Server {
     /// The starts under way, each with whether a Stop came since it was asked for: Resume doesn't
     /// bring those back.
     starting: HashMap<String, bool>,
+    /// The ended agents a message is waking, each with the request that does.
+    waking: HashMap<String, String>,
     /// While a newer node is being installed in this one's place: until when starts are refused.
     pub(super) replacing: Option<Instant>,
     /// The agents this node started.
@@ -214,6 +217,7 @@ impl Server {
             pending_pair: None,
             waiting: HashMap::new(),
             starting: HashMap::new(),
+            waking: HashMap::new(),
             replacing: None,
             agents,
             work,
@@ -498,7 +502,9 @@ impl Server {
         if self.stopped && !WHILE_STOPPED.contains(&method) {
             return reply(Message::error(id, STOPPED));
         }
-        if method == "agent.start" && self.replacing.is_some_and(|until| Instant::now() < until) {
+        if matches!(method, "agent.start" | "agent.message")
+            && self.replacing.is_some_and(|until| Instant::now() < until)
+        {
             let mut m = Message::error(id, REPLACING);
             if let Message::Response { body, .. } = &mut m {
                 body.insert("retry".into(), true.into());
@@ -575,8 +581,15 @@ impl Server {
                     }
                 }
             }
-            "stop" | "resume" | "agent.start" | "agent.stop" | "agent.autonomy" | "node.pair"
-            | "node.paired" | "node.unpaired" => {
+            "stop" | "resume" | "agent.start" | "agent.message" | "agent.stop"
+            | "agent.autonomy" | "node.pair" | "node.paired" | "node.unpaired" => {
+                let mut params = params.clone();
+                if method == "agent.message" {
+                    match self.may_wake(id, &params) {
+                        Ok(agent) => params.insert("agent".into(), agent.into()),
+                        Err(m) => return reply(m),
+                    };
+                }
                 if method == "agent.start" {
                     let start = serde_json::from_value::<super::agents::Start>(Value::Object(
                         params.clone(),
@@ -619,8 +632,17 @@ impl Server {
                         self.agents.live().iter().map(|a| a.id.clone()).collect();
                     self.work.stopping(live);
                 } else if method == "agent.stop" {
-                    self.work
-                        .stopping(params["agent"].as_str().map(String::from));
+                    // A message may have started it again since the caller read its id.
+                    let named = params["agent"].as_str().unwrap_or_default();
+                    let agent = self.agents.now(named).unwrap_or(named).to_string();
+                    // One a message is about to wake isn't running yet: its start sees this.
+                    for (woken, by) in &self.waking {
+                        if [woken, by].contains(&&agent) {
+                            self.starting.insert(by.clone(), true);
+                        }
+                    }
+                    self.work.stopping([agent.clone()]);
+                    params.insert("agent".into(), agent.into());
                 }
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));
@@ -628,23 +650,70 @@ impl Server {
                 if matches!(method, "stop" | "resume") {
                     self.set_stopped(method == "stop")?;
                 }
-                if method == "agent.start" {
+                if matches!(method, "agent.start" | "agent.message") {
                     self.starting.insert(id.into(), false);
+                }
+                if method == "agent.message" {
+                    let agent = params["agent"].as_str().unwrap_or_default();
+                    self.waking.insert(agent.into(), id.into());
                 }
                 Ok(Step::Run {
                     id: id.into(),
                     method: method.into(),
-                    params: params.clone(),
+                    params,
                 })
             }
             other => reply(Message::error(id, &contract::not_taken(other))),
         }
     }
 
+    /// The agent `agent.message` with `params` may wake now, by its id now, or the answer that says
+    /// why not. One that is still at work is `busy`: nothing was done, and the same request can be
+    /// sent again.
+    fn may_wake(&self, id: &str, params: &Map<String, Value>) -> Result<String, Message> {
+        let no = |why: &str| Err(Message::error(id, why));
+        let Ok(wake) = serde_json::from_value::<super::agents::Wake>(Value::Object(params.clone()))
+        else {
+            return no("agent.message sends agent, text and autonomy");
+        };
+        let Some(a) = (self.agents.now(&wake.agent)).and_then(|now| self.agents.get(now)) else {
+            return no("No agent by that id is on this Mac.");
+        };
+        if a.role == super::agents::Role::Concierge {
+            return no("A Concierge takes messages from its own project only.");
+        }
+        if self.agents.get(id).is_some() {
+            return no("An agent already has this request's id. Send the message under another.");
+        }
+        if let Err(e) = wake.start(a).check() {
+            return no(&e);
+        }
+        // One it was told it has isn't over until the node has ended its work on it.
+        let has_task = self.work.agents().iter().any(|b| b.id == a.id);
+        // Its own start may still be spawning it, though a Stop has it as stopped already.
+        let starting = self.starting.contains_key(&a.id) || self.waking.contains_key(&a.id);
+        if has_task || starting || self.agents.may_still_run(&a.id) {
+            let mut m = Message::error(id, &format!("{} is still at work.", a.name));
+            if let Message::Response { body, .. } = &mut m {
+                body.insert("busy".into(), true.into());
+            }
+            return Err(m);
+        }
+        if a.session.is_none() {
+            let why = format!(
+                "{} has no conversation to go on with. Start it again.",
+                a.name
+            );
+            return no(&why);
+        }
+        Ok(a.id.clone())
+    }
+
     /// Record how a request ended; its response, which also goes to each connection waiting
     /// on its id.
     pub fn finish(&mut self, id: &str, state: State, text: String) -> io::Result<Message> {
         self.starting.remove(id);
+        self.waking.retain(|_, by| by != id);
         let m = response(&self.done.finish(id, state, text)?);
         for tx in self.waiting.remove(id).unwrap_or_default() {
             let _ = tx.send(m.clone());

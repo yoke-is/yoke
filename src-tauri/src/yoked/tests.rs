@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod wake;
 mod work;
 
 #[derive(Default)]
@@ -5558,6 +5559,10 @@ fn an_agent(id: &str) -> Agent {
         started: None,
         boot: None,
         code: None,
+        model: None,
+        effort: None,
+        session: None,
+        was: Vec::new(),
         at: 0,
     }
 }
