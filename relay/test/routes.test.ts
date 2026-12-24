@@ -73,7 +73,8 @@ describe("production routes on yoke.is", () => {
   // Staging serves its whole host, so a path the relay answers there can still miss every
   // production pattern and reach the site instead. Paths matched by a regex are listed above.
   it("routes every literal path the relay answers", () => {
-    const notDeployed = new Set(["/api/mail/"]);
+    // Link a device's mailbox gets its route with the screens that use it.
+    const notDeployed = new Set(["/api/mail/", "/api/link"]);
     const exact = [...source.matchAll(/pathname === "([^"]+)"/g)].map((m) => m[1]);
     const prefixes = [...source.matchAll(/pathname\.startsWith\("([^"]+)"\)/g)].map((m) => m[1]);
     expect(exact.length + prefixes.length).toBeGreaterThan(10);

@@ -138,6 +138,12 @@ export function sessionSetup(p: Project, name: string, there = false): HTMLEleme
   return setup;
 }
 
+/** Where a session connected from outside `p` is found again: a Mac's own chat opens from its row's
+ *  menu, and a project kept on that Mac opens from the sidebar. Both list it under Sessions. */
+const whereListed = (p: Project): string => isRemoteAgent(p)
+  ? `To find it again, choose Open its chat in the ⋯ menu beside ${p.name} in the Agents panel. That chat’s Agents panel lists it under Sessions.`
+  : `To find it again, open ${p.name} from the sidebar. Its Agents panel lists it under Sessions.`;
+
 /** Add agent's form for a session the person already runs; `there`: on the project's own Mac. */
 export function connectSessionForm(p: Project, there = false): HTMLFormElement {
   const name = h("input", { name: "session", "aria-label": "Name", autocomplete: "off", spellcheck: "false", maxlength: "40" });
@@ -172,7 +178,7 @@ export function connectSessionForm(p: Project, there = false): HTMLFormElement {
       if (!failed) setup.replaceChildren();
       say(failed ? plainSentence(call, failed, { from: "the project's Mac", failed: `Yoke couldn't disconnect ${n}.` }) : `Disconnected ${n}.`);
     }, "link");
-    say(`Connected ${n}. ${!there ? "Agents in this project" : isRemoteAgent(p) ? `Agents on ${p.name}` : `Agents in ${p.name}`} can address it as @${n}. `, undo);
+    say(`Connected ${n}. ${!there ? "Agents in this project" : isRemoteAgent(p) ? `Agents on ${p.name}` : `Agents in ${p.name}`} can address it as @${n}. ${there ? `${whereListed(p)} ` : ""}`, undo);
     setup.replaceChildren(instructions);
   });
   return form;

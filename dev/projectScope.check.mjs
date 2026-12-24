@@ -65,18 +65,18 @@ try {
   console.log(tag, JSON.stringify(seen, null, 1));
   assert.deepEqual(errors, []);
   if (strict) {
-    assert.equal(seen.peopleYoke.crumb, 'Yoke › Yoke › People');
+    assert.equal(seen.peopleYoke.crumb, 'Yoke › People');
     assert.deepEqual(seen.peopleYoke.people, ['Me', 'Ana Lee', 'Priya Nair', 'Sam Ortiz']);
     assert.ok(seen.peopleYoke.roles.every((r) => r.includes(' in Yoke: ')), `only Yoke's roles: ${seen.peopleYoke.roles}`);
     assert.ok(seen.peopleDrodio.stillPeople, 'picking another project keeps People open');
-    assert.equal(seen.peopleDrodio.crumb, 'Yoke › DROdio › People');
+    assert.equal(seen.peopleDrodio.crumb, 'DROdio › People');
     assert.deepEqual(seen.peopleDrodio.people, ['Me']);
     assert.deepEqual(seen.peopleDrodio.roles, ['Owner in DROdio: runs the project from this Mac and approves what ships']);
-    assert.equal(seen.libraryYoke.crumb, 'Yoke › Yoke › Library');
-    assert.equal(seen.libraryDrodio.crumb, 'Yoke › DROdio › Library');
+    assert.equal(seen.libraryYoke.crumb, 'Yoke › Library');
+    assert.equal(seen.libraryDrodio.crumb, 'DROdio › Library');
     assert.equal(seen.libraryDrodio.items, 0);
-    assert.equal(seen.memoryDrodio.crumb, 'Yoke › DROdio › Memory');
-    assert.equal(seen.memoryYoke.crumb, 'Yoke › Yoke › Memory');
+    assert.equal(seen.memoryDrodio.crumb, 'DROdio › Memory');
+    assert.equal(seen.memoryYoke.crumb, 'Yoke › Memory');
   }
 } finally {
   await browser.close();
