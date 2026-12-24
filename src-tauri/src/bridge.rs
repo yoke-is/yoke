@@ -257,15 +257,6 @@ pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
-/// What `kitchen sub` on `host` said when it failed.
-fn kitchen_failed(sub: &str, host: &str, out: &Output) -> BridgeError {
-    let msg = match out.stderr.trim() {
-        "" => out.stdout.trim(),
-        said => said,
-    };
-    BridgeError::Failed(format!("kitchen {sub} on {host}: {msg}"))
-}
-
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {
@@ -2255,7 +2246,7 @@ impl KitchenBridge {
             let _ = crate::waiting::take(dir, id);
             return Ok(None);
         }
-        if let Err(e) = self.write_waiting(k, &project.id, agent, at, id, body, &stopped) {
+        if let Err(e) = self.write_waiting_until(k, &project.id, agent, at, id, body, &stopped) {
             if stopped() {
                 return Err(BridgeError::Unconfirmed(e.to_string()));
             }
@@ -2316,7 +2307,7 @@ impl KitchenBridge {
         if !matches!(crate::waiting::set_copied(dir, e, Copied::Maybe), Ok(true)) {
             return;
         }
-        let written = self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body, &|| false);
+        let written = self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body);
         // Cancelled, or sent again, while it was being written. One that joined another ticket
         // meanwhile has its own file under this name.
         let stale = !crate::waiting::is_kept(dir, e)
@@ -2372,8 +2363,21 @@ impl KitchenBridge {
     }
 
     /// Writes message `id` into `agent`'s waiting folder on the Mac it runs on.
-    #[allow(clippy::too_many_arguments)]
     fn write_waiting(
+        &self,
+        k: &KitchenRef,
+        project: &str,
+        agent: &str,
+        at: u64,
+        id: &str,
+        body: &str,
+    ) -> Result<()> {
+        self.write_waiting_until(k, project, agent, at, id, body, &|| false)
+    }
+
+    /// `write_waiting`; on another Mac, killed as soon as `cancelled` says so.
+    #[allow(clippy::too_many_arguments)]
+    fn write_waiting_until(
         &self,
         k: &KitchenRef,
         project: &str,
@@ -2490,8 +2494,7 @@ impl KitchenBridge {
             // The poll writes the copy of a ticket of its own again. One that joined another
             // ticket has only this file, for that ticket's turn.
             if gone && !e.own_ticket() {
-                if let Err(err) =
-                    self.write_waiting(&k, &e.project, &e.agent, e.at, &e.id, &e.body, &|| false)
+                if let Err(err) = self.write_waiting(&k, &e.project, &e.agent, e.at, &e.id, &e.body)
                 {
                     crate::report::record(&format!(
                         "waiting messages: {message_id} waits for its ticket to end: {err}"
@@ -3640,6 +3643,15 @@ unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path yoke_bridge_dir Y
 {script}"#,
         capture = sh_quote(&capture)
     )
+}
+
+/// What `kitchen sub` on `host` said when it failed.
+fn kitchen_failed(sub: &str, host: &str, out: &Output) -> BridgeError {
+    let msg = match out.stderr.trim() {
+        "" => out.stdout.trim(),
+        said => said,
+    };
+    BridgeError::Failed(format!("kitchen {sub} on {host}: {msg}"))
 }
 
 /// The script a remote host runs: check the program, cd, run the quoted argv.
