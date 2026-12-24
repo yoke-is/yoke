@@ -24,6 +24,7 @@ for file in .github/workflows/*.yml .github/actions/*/action.yml; do
 done
 
 # Each job that compiles Rust: the runner image has a Rust of its own, which changes with the image.
+# The npm scripts are relay/'s, whose pre-scripts build the redactor.
 found=0
 for file in .github/workflows/*.yml; do
   while read -r job pinned; do
@@ -34,7 +35,7 @@ for file in .github/workflows/*.yml; do
     /^jobs:/ { jobs = 1; next }
     jobs && /^  [A-Za-z0-9_-]+:/ { done_job(); job = $1; sub(/:.*/, "", job); cargo = 0; pinned = 0; next }
     /uses: \.\/\.github\/actions\/rust$/ { pinned = 1 }
-    /cargo (build|test|clippy|fmt|run|metadata)|npx tauri|build:redact/ { if (!cargo) first = pinned; cargo = 1 }
+    /cargo (build|check|test|clippy|fmt|run|metadata)|cargo-slot\.sh|npx tauri|build:redact|npm run (test:workerd|test:selfhost|test:node|package:selfhost|check:bundle)/ { if (!cargo) first = pinned; cargo = 1 }
     END { done_job() }
   ')
 done
