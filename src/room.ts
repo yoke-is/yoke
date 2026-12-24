@@ -17,25 +17,27 @@ import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
+import { placeArrivals } from "./components/channelsPanel";
 import { beadLabel } from "./boardLogic";
 import { threadLinked } from "./threadLogic";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
+import { ROLE_NAMES, roleName } from "./roleNames";
 import { Check, ChevronDown, Globe, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
  *  Owner, above a Collaborator. */
 export type RoomRole = "owner" | "lead" | "collaborator" | "viewer";
 export const ROLES: readonly { role: RoomRole; label: string }[] = [
-  { role: "owner", label: "Owner" },
-  { role: "lead", label: "Team lead" },
-  { role: "collaborator", label: "Collaborator" },
-  { role: "viewer", label: "Viewer" },
+  { role: "owner", label: ROLE_NAMES.owner },
+  { role: "lead", label: ROLE_NAMES.lead },
+  { role: "collaborator", label: ROLE_NAMES.collaborator },
+  { role: "viewer", label: ROLE_NAMES.viewer },
 ];
 /** A role's name. No role is a Collaborator's; one this window doesn't know yet reads as the
  *  relay names it, never as another role. */
 export const roleLabel = (r: RoomRole | undefined) =>
-  !r ? "Collaborator" : ROLES.find((x) => x.role === r)?.label ?? `${r[0].toUpperCase()}${r.slice(1)}`;
+  roleName(r ?? "collaborator");
 
 export interface Member {
   id: string;
@@ -261,7 +263,10 @@ export function watchRooms() {
     // The room first: a long chat takes seconds to read, and a request waiting on the host's
     // Approve can't wait for it, or be lost with it.
     const room = load(id, true);
-    const events = await call<ChatEvent[]>("chat_history", { id }).catch(() => null);
+    let events: ChatEvent[] | null;
+    // Read afresh after a wait for the channels, so an older copy never replaces what a poll brought.
+    do events = await call<ChatEvent[]>("chat_history", { id }).catch(() => null);
+    while (events && await placeArrivals(id, events));
     if (events && change > (chatShown.get(id) ?? 0)) {
       chatShown.set(id, change);
       replaceThread(id, events);
@@ -598,7 +603,7 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
   const open = openCards.get(p.id) === card.role;
   // Until the first read answers, a card can't tell whether its role has a link.
   const unread = !links.has(p.id);
-  const create = () => withContext(button([icon(Link, 14), "Create secret link"], () => createLink(p, card.role, bead, canvas), "btn primary link-action"), controlContext(`Create a ${card.label} secret link`, p));
+  const create = () => withContext(button([icon(Link, 14), "Create secret link"], () => createLink(p, card.role, bead, canvas), "btn primary link-action"), controlContext(`Create the ${card.label} secret link`, p));
   const joined = l && l.joined !== null ? h("span", { class: "share-joined" }, joinedText(l.joined)) : null;
   const toggle = () => toggleCard(p, card.role);
   const roleKey = `share-role-${p.id}-${card.role}`;
