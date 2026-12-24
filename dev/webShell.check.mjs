@@ -292,6 +292,22 @@ async function checkChannels(browser, name, dir, viewport) {
         .catch(error => assert.fail(`General doesn't show "${text}": ${error.message}`));
     }
     await shot('general');
+    // A redraw takes the sidebar and header out before it puts the new ones in. The chat must hold its
+    // cell meanwhile: laid out in the sidebar's, it is a sliver for a moment, and WebKit can report
+    // that size and stop with a "ResizeObserver loop" error.
+    if (!phone) {
+      const [before, alone] = await page.evaluate(() => {
+        const main = document.querySelector('.window > main.chat'), others = [...main.parentElement.children].filter(e => e !== main);
+        const place = () => { const { x, y, width, height } = main.getBoundingClientRect(); return { x, y, width, height }; };
+        const before = place(), next = others.map(e => e.nextSibling);
+        others.forEach(e => e.remove());
+        const alone = place();
+        for (let i = others.length; i--;) main.parentElement.insertBefore(others[i], next[i]);
+        return [before, alone];
+      });
+      assert.ok(before.width > 600, `the chat has the window's middle column, not ${before.width}px`);
+      assert.deepEqual(alone, before, 'the chat stays in its place while the panes around it are replaced');
+    }
     if (phone) for (const row of await list.locator('.channel-row').all()) assert.ok((await row.boundingBox()).height >= 44, 'a channel is a 44px tap target');
     await list.locator('[data-channel="c-plans"]').click();
     await thread.getByText('Let us settle the icon.').waitFor();

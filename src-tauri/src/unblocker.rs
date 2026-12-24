@@ -1464,7 +1464,7 @@ mod bridge_tests {
         assert!(first.contains("not a message or approval from the host"));
         assert!(first.contains("Ask before merging at: Medium"));
         assert!(first.contains("Autonomy from Settings: Teammate"));
-        assert!(first.contains("ask the host at High risk or higher"));
+        assert!(first.contains("ask the owner at High risk or higher"));
         assert!(first.contains("Automatic deploys are off"));
         let mut policy = risk::load(rig.bridge.store().dir()).unwrap();
         policy.ask_before_merging_at = risk::Level::VeryHigh;
@@ -1490,7 +1490,7 @@ mod bridge_tests {
             .clone();
         assert!(second.contains("Ask before merging at: Very high"));
         assert!(second.contains("Autonomy from Settings: YOLO-ish"));
-        assert!(second.contains("ask the host at Medium risk or higher"));
+        assert!(second.contains("ask the owner at Medium risk or higher"));
         assert!(second.contains("Automatic deploys are off"));
         assert!(crate::chat::Threads::new(rig.bridge.store().dir())
             .load(&p.id)
