@@ -91,6 +91,11 @@ pub struct Definitions {
     /// host's own does; none is yes. Read only through [`Definitions::owners_merge`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_merges: Option<bool>,
+    /// Whether other people in a project someone else hosts can task this person's own agents
+    /// there without their Approve; none goes by each agent's level, where only YOLO lets them.
+    /// Read only through [`crate::agent_autonomy::lets_others_task`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others_task: Option<bool>,
     /// The host's own wording for this level's agent instructions, from
     /// `autonomy-instructions.json` ([`for_ticket`] fills it in); else they're generated.
     #[serde(skip)]
@@ -105,6 +110,7 @@ impl Default for Definitions {
             ask_before_acting_at: None,
             automatic_deploys: None,
             owner_merges: None,
+            others_task: None,
             instructions: None,
             low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.".into(),
             medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.".into(),
@@ -143,7 +149,8 @@ impl Definitions {
         let custom = self.ask_before_merging_at != profile.merge_threshold()
             || self.action_threshold() != profile.action_threshold()
             || self.deploys_automatically() != (profile == Autonomy::Yolo)
-            || self.owners_merge() != (profile == Autonomy::Yolo);
+            || self.owners_merge() != (profile == Autonomy::Yolo)
+            || (self.others_task).is_some_and(|on| on != (self.autonomy == Some(Autonomy::Yolo)));
         format!("{}{}", profile.name(), if custom { "-ish" } else { "" })
     }
 

@@ -1,0 +1,684 @@
+//! Messages to an Owner's own agent, from the host's app to that Owner's node and back, with a
+//! stand-in for the node: no agent runs.
+
+use super::*;
+use crate::chat::Author;
+use crate::guest::asks::{step, Done, OwnNode, OwnRun};
+use crate::risk::Autonomy;
+use crate::room::{Ack, OwnerAgentRef, RoomRole::*};
+use std::cell::{Cell, RefCell};
+
+/// The node of the agent's owner, and what they let run.
+struct FakeNode {
+    lets: Cell<bool>,
+    /// The answer to a message; `Later` as of an agent at work.
+    taken: RefCell<Taken>,
+    said: RefCell<Option<Said>>,
+    found: RefCell<Option<Result<OwnRun, String>>>,
+    asked_for: RefCell<Vec<Option<String>>>,
+    messages: RefCell<Vec<(String, String, String)>>,
+    stopped: RefCell<Vec<String>>,
+    stops: Cell<bool>,
+}
+
+impl FakeNode {
+    fn new(lets: bool) -> FakeNode {
+        FakeNode {
+            lets: Cell::new(lets),
+            taken: RefCell::new(Taken::Yes),
+            said: RefCell::new(Some(Said::Working)),
+            found: RefCell::new(Some(Ok(OwnRun {
+                id: "node-1".into(),
+                project: "home".into(),
+            }))),
+            asked_for: RefCell::default(),
+            messages: RefCell::default(),
+            stopped: RefCell::default(),
+            stops: Cell::new(true),
+        }
+    }
+
+    fn answers(&self, text: &str) {
+        *self.said.borrow_mut() = Some(Said::Answer(text.into()));
+    }
+
+    /// The words of each message the agent was woken with, last line only.
+    fn words(&self) -> Vec<String> {
+        (self.messages.borrow().iter())
+            .map(|m| m.2.lines().last().unwrap().to_string())
+            .collect()
+    }
+}
+
+impl OwnNode for FakeNode {
+    fn find(&self, _: &str, _: &str, pinned: Option<&str>) -> Option<Result<OwnRun, String>> {
+        self.asked_for.borrow_mut().push(pinned.map(str::to_string));
+        self.found.borrow().clone()
+    }
+    fn lets(&self, project: &str, _: &str, _: &str) -> bool {
+        assert_eq!(
+            project, "home",
+            "the owner's own project, not the shared one"
+        );
+        self.lets.get()
+    }
+    fn level(&self, _: &str, _: &str) -> Result<Autonomy, String> {
+        Ok(Autonomy::Teammate)
+    }
+    fn message(
+        &self,
+        run: &str,
+        agent: &str,
+        text: &str,
+        _: Autonomy,
+        _: &dyn Fn() -> bool,
+    ) -> Taken {
+        let sent = (run.to_string(), agent.to_string(), text.to_string());
+        self.messages.borrow_mut().push(sent);
+        self.taken.borrow().clone()
+    }
+    fn said(&self, _: &str) -> Option<Said> {
+        self.said.borrow().clone()
+    }
+    fn stop(&self, run: &str) -> bool {
+        self.stopped.borrow_mut().push(run.into());
+        self.stops.get()
+    }
+}
+
+/// The host's app, and Sam (`m1`), an Owner whose own agent scout is in the project, beside Kim
+/// (`m2`), a Collaborator.
+struct Two {
+    d: tempfile::TempDir,
+    h: HostRoom,
+    g: Mutex<GuestRoom>,
+    relay: crate::room::tests::FakeMembers,
+    sous: FakeSous,
+    seq: u64,
+}
+
+impl Two {
+    fn new() -> Two {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let (relay, sous) = (people(Owner, Collaborator), FakeSous::default());
+        h.refresh(&relay).unwrap();
+        for m in ["m1", "m2"] {
+            h.admit(m, &sous, &relay).1.unwrap();
+        }
+        let hello = Frame {
+            channels: Some(true),
+            ..host_hello_as("host-1")
+        };
+        h.on_frame(hello, &sous, &relay);
+        g.hello(true, Some("host-1"), Some(Owner));
+        g.set_dm_relay(true);
+        g.offer("scout", &[("scout".into(), "claude".into())])
+            .unwrap();
+        g.pin_offer("scout", Some("node-1".into()));
+        let mut two = Two {
+            d,
+            h,
+            g: Mutex::new(g),
+            relay,
+            sous,
+            seq: 0,
+        };
+        two.trade();
+        two
+    }
+
+    /// What Sam's Yoke has on its way, through the relay to the host, and the host's frames back.
+    fn trade(&mut self) {
+        let out = self.g.lock().unwrap().outgoing(&HashSet::new());
+        for f in relayed(
+            out.into_iter().map(|(_, f)| f).collect(),
+            "m1",
+            &mut self.seq,
+        ) {
+            let back = self.h.on_frame(f, &self.sous, &self.relay);
+            self.deliver(back);
+        }
+    }
+
+    fn deliver(&mut self, frames: Vec<Frame>) {
+        for f in relayed(frames, "host-1", &mut self.seq) {
+            self.g.lock().unwrap().on_frame(f, Instant::now());
+        }
+    }
+
+    /// Kim's message to scout, as the host's app takes it from Kim's.
+    fn kim_asks(&mut self, text: &str, channel: Option<&str>) -> Result<String, String> {
+        let (id, frames) = self.h.ask_owner_agent(
+            &Author::guest("m2", "Kim"),
+            Some("m2"),
+            &scout(),
+            text,
+            None,
+            channel,
+            &self.sous,
+        )?;
+        self.deliver(frames);
+        Ok(id)
+    }
+
+    fn step(&self, node: &FakeNode) -> Done {
+        step(&self.g, node, &|| true)
+    }
+
+    /// The exchanges in the project's thread: role, who, words.
+    fn thread(&self) -> Vec<(String, String, String)> {
+        (self.sous.events.borrow().iter())
+            .filter_map(|e| match e {
+                Event::Bot {
+                    role, from, text, ..
+                } => Some((role.clone(), from.clone(), text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn last(&self) -> (String, String) {
+        let (role, _, text) = self.thread().pop().unwrap();
+        (role, text)
+    }
+
+    fn waiting(&self) -> Vec<(String, bool)> {
+        (self.g.lock().unwrap().ask_views().into_iter())
+            .map(|a| (a.text, a.waiting))
+            .collect()
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.d.path().join("guest/agent-asks.jsonl")).unwrap()
+    }
+}
+
+fn scout() -> OwnerAgentRef {
+    OwnerAgentRef {
+        member: "m1".into(),
+        name: "scout".into(),
+    }
+}
+
+fn pair_of(role: &str, text: &str) -> (String, String) {
+    (role.into(), text.into())
+}
+
+#[test]
+fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    let id = t.kim_asks("how is the build?", None).unwrap();
+    t.step(&node);
+    {
+        let sent = node.messages.borrow();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1, "node-1");
+        assert!(sent[0].2.contains("Kim is not Sam"), "{}", sent[0].2);
+        assert!(sent[0].2.ends_with("\n\nhow is the build?"));
+    }
+    assert_eq!(*node.asked_for.borrow(), [Some("node-1".to_string())]);
+    t.trade();
+    // Under way, which the thread doesn't say.
+    assert_eq!(t.thread().len(), 1);
+    node.answers("It is green.");
+    t.step(&node);
+    t.trade();
+    assert_eq!(
+        t.thread(),
+        [
+            ("me".into(), "me".into(), "how is the build?".to_string()),
+            (
+                "bot".into(),
+                "scout (Sam's agent)".into(),
+                "It is green.".to_string()
+            )
+        ]
+    );
+    let ids: Vec<String> = (t.sous.events.borrow().iter())
+        .filter_map(|e| crate::channels::message_of(e).map(str::to_string))
+        .collect();
+    assert_eq!(ids, [id.clone(), id]);
+    // Heard: neither side keeps it, and it doesn't run again.
+    assert!(t.waiting().is_empty());
+    assert_eq!(
+        t.h.settle_asked(now_ms() + 40 * 86_400_000, &t.sous)
+            .0
+            .len(),
+        0
+    );
+    assert_eq!(t.thread().len(), 2);
+    t.step(&node);
+    assert_eq!(node.words(), ["how is the build?"]);
+    let log = t.log();
+    assert!(log.contains("\"do\":\"start\"") && !log.contains("the build"));
+}
+
+#[test]
+fn a_message_waits_for_the_agents_owner_who_approves_or_declines_it() {
+    let mut t = Two::new();
+    let node = FakeNode::new(false);
+    let one = t.kim_asks("one", None).unwrap();
+    let two = t.kim_asks("two", None).unwrap();
+    t.step(&node);
+    t.trade();
+    assert_eq!(
+        t.last(),
+        pair_of("note", "Waiting for Sam to approve this for scout.")
+    );
+    assert_eq!(t.waiting(), [("one".into(), true), ("two".into(), true)]);
+    t.step(&node);
+    assert!(node.words().is_empty());
+
+    let answer = |id: &str, yes| t.g.lock().unwrap().answer_held(id, yes);
+    answer(&one, true).unwrap();
+    answer(&two, false).unwrap();
+    assert!(answer(&two, true).is_err(), "answered already");
+    t.step(&node);
+    assert_eq!(node.words(), ["one"]);
+    t.trade();
+    assert_eq!(t.last(), pair_of("note", "Sam declined this for scout."));
+    node.answers("done");
+    t.step(&node);
+    t.trade();
+    assert_eq!(t.last(), pair_of("bot", "done"));
+}
+
+#[test]
+fn an_owners_own_message_goes_at_once_but_one_the_host_only_says_is_theirs_waits() {
+    let mut t = Two::new();
+    let node = FakeNode::new(false);
+    {
+        let mut g = t.g.lock().unwrap();
+        g.queue_to("mine", None, None, None, Some(&scout()), None)
+            .unwrap();
+        g.note_own_ask(&scout(), "mine");
+    }
+    // The host's frames of this trade carry the message back to Sam's Mac.
+    t.trade();
+    let (_, forged) =
+        t.h.ask_owner_agent(
+            &Author::guest("m1", "Sam"),
+            Some("m1"),
+            &scout(),
+            "mine",
+            None,
+            None,
+            &t.sous,
+        )
+        .unwrap();
+    t.deliver(forged);
+    t.step(&node);
+    assert_eq!(node.words(), ["mine"]);
+    assert!(node.messages.borrow()[0]
+        .2
+        .starts_with("[From Sam, whose agent you are,"));
+    assert_eq!(t.waiting(), [("mine".into(), false), ("mine".into(), true)]);
+}
+
+#[test]
+fn an_agent_takes_one_message_at_a_time_and_one_at_work_is_asked_again_under_the_same_id() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    t.kim_asks("one", None).unwrap();
+    t.kim_asks("two", None).unwrap();
+    *node.taken.borrow_mut() = Taken::Later;
+    assert!(t.step(&node).troubled);
+    t.step(&node);
+    assert_eq!(node.words(), ["one", "one"]);
+    {
+        let sent = node.messages.borrow();
+        assert_eq!(sent[0].0, sent[1].0, "the node runs it once");
+    }
+    *node.taken.borrow_mut() = Taken::Yes;
+    t.step(&node);
+    node.answers("first");
+    t.step(&node);
+    t.step(&node);
+    assert_eq!(node.words(), ["one", "one", "one", "two"]);
+}
+
+#[test]
+fn a_message_sent_twice_and_a_restart_run_it_once() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    let (_, frames) =
+        t.h.ask_owner_agent(
+            &Author::guest("m2", "Kim"),
+            Some("m2"),
+            &scout(),
+            "once",
+            None,
+            None,
+            &t.sous,
+        )
+        .unwrap();
+    t.deliver(frames.clone());
+    t.deliver(frames.clone());
+    t.step(&node);
+    // Sam's Yoke restarts while the agent works.
+    let g = GuestRoom::load(&t.d.path().join("guest")).unwrap().unwrap();
+    t.g = Mutex::new(g);
+    {
+        let mut g = t.g.lock().unwrap();
+        g.hello(true, Some("host-1"), Some(Owner));
+        g.set_dm_relay(true);
+    }
+    node.answers("ok");
+    t.step(&node);
+    t.trade();
+    assert_eq!(t.last(), pair_of("bot", "ok"));
+    t.deliver(frames);
+    t.step(&node);
+    assert_eq!(node.words(), ["once"]);
+    t.trade();
+    assert_eq!(t.thread().len(), 2);
+}
+
+#[test]
+fn an_answer_lost_on_the_way_goes_again_on_the_next_connection() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    t.kim_asks("hello", None).unwrap();
+    t.step(&node);
+    node.answers("hi");
+    t.step(&node);
+    // Sent on a socket that dropped.
+    let lost = t.g.lock().unwrap().outgoing(&HashSet::new());
+    assert!(!lost.is_empty());
+    assert!(t.g.lock().unwrap().asks_out().is_empty(), "said once");
+    {
+        let mut g = t.g.lock().unwrap();
+        g.disconnected();
+        g.hello(true, Some("host-1"), Some(Owner));
+        g.set_dm_relay(true);
+    }
+    t.trade();
+    assert_eq!(t.last(), pair_of("bot", "hi"));
+}
+
+#[test]
+fn an_answer_from_anyone_but_that_agents_person_changes_nothing() {
+    let mut t = Two::new();
+    let id = t.kim_asks("hello", None).unwrap();
+    let forged = |from: &str, agent: &str, id: &str| {
+        let said = crate::dm::Sealed::Stands {
+            from: from.into(),
+            to: "host-1".into(),
+            id: id.into(),
+            agent: agent.into(),
+            state: crate::dm::AskState::Answered {
+                text: "forged".into(),
+            },
+        };
+        let g = t.g.lock().unwrap();
+        crate::dm::seal(&g.key, Sender::Guest, &g.j.room, &said)
+    };
+    let tries = [
+        ("m2", forged("m2", "scout", &id)),
+        // Sealed as Sam's, sent by Kim.
+        ("m2", forged("m1", "scout", &id)),
+        ("m1", forged("m1", "probe", &id)),
+        ("m1", forged("m1", "scout", "another")),
+    ];
+    for (from, f) in tries {
+        for f in relayed(vec![f], from, &mut t.seq) {
+            t.h.on_frame(f, &t.sous, &t.relay);
+        }
+    }
+    assert_eq!(t.thread().len(), 1);
+    // And Kim's Yoke can't pass Sam's a message of its own.
+    let ask = crate::dm::Sealed::Ask(crate::dm::Ask {
+        id: "x1".into(),
+        from: "m2".into(),
+        to: "m1".into(),
+        agent: "scout".into(),
+        text: "do it".into(),
+        sender: "m2".into(),
+        name: "Kim".into(),
+    });
+    let mut g = t.g.lock().unwrap();
+    let f = crate::dm::seal(&g.key, Sender::Guest, &g.j.room, &ask);
+    for f in relayed(vec![f], "m2", &mut t.seq) {
+        g.on_frame(f, Instant::now());
+    }
+    assert_eq!(g.j.asks.len(), 1);
+}
+
+#[test]
+fn the_hosts_stop_ends_what_the_project_has_the_agent_doing_and_drops_the_rest() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    t.kim_asks("one", None).unwrap();
+    t.kim_asks("two", None).unwrap();
+    t.step(&node);
+    let frames = t.h.stop_owner_agent("m1", "Scout").unwrap();
+    t.deliver(frames);
+    // One that can't be ended yet is tried again.
+    node.stops.set(false);
+    assert!(t.step(&node).troubled);
+    node.stops.set(true);
+    t.step(&node);
+    let run = node.messages.borrow()[0].0.clone();
+    assert_eq!(*node.stopped.borrow(), [run.clone(), run]);
+    assert_eq!(node.words(), ["one"]);
+    t.trade();
+    let stopped = (
+        "note".to_string(),
+        "scout was stopped before it answered.".to_string(),
+    );
+    let said: Vec<_> = (t.thread().into_iter().skip(2))
+        .map(|l| (l.0, l.2))
+        .collect();
+    assert_eq!(said, [stopped.clone(), stopped]);
+    // It stays in the project, and the next message goes to it.
+    t.kim_asks("three", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["one", "three"]);
+    let log = std::fs::read_to_string(t.d.path().join("room-owner-actions.jsonl"));
+    let log = log.or_else(|_| {
+        std::fs::read_to_string(t.d.path().join("host").join("room-owner-actions.jsonl"))
+    });
+    assert!(log.unwrap().contains("\"do\":\"stop_owner_agent\""));
+}
+
+#[test]
+fn an_agent_taken_out_of_the_project_stops_and_its_messages_say_so() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    t.kim_asks("one", None).unwrap();
+    t.step(&node);
+    t.g.lock().unwrap().withdraw_offer("scout").unwrap();
+    t.trade();
+    t.step(&node);
+    assert_eq!(node.stopped.borrow().len(), 1);
+    let (frames, changed) = t.h.settle_asked(now_ms(), &t.sous);
+    assert!(frames.is_empty() && changed);
+    assert_eq!(
+        t.last(),
+        pair_of(
+            "note",
+            "scout didn't answer: it's no longer in this project."
+        )
+    );
+    assert_eq!(
+        t.kim_asks("two", None).unwrap_err(),
+        "That agent is no longer in the project"
+    );
+}
+
+#[test]
+fn a_message_for_a_yoke_that_is_closed_goes_again_and_says_so_after_a_day() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    let ask = |t: &mut Two, text: &str| {
+        let kim = Author::guest("m2", "Kim");
+        t.h.ask_owner_agent(&kim, Some("m2"), &scout(), text, None, None, &t.sous)
+            .unwrap()
+    };
+    ask(&mut t, "lost");
+    let now = now_ms();
+    assert!(t.h.settle_asked(now, &t.sous).0.is_empty(), "sent already");
+    let hello = |t: &mut Two| {
+        let hello = Frame {
+            channels: Some(true),
+            ..host_hello_as("host-1")
+        };
+        t.h.on_frame(hello, &t.sous, &t.relay);
+    };
+    hello(&mut t);
+    let (again, _) = t.h.settle_asked(now, &t.sous);
+    assert_eq!(again.len(), 1);
+    t.deliver(again);
+    t.step(&node);
+    assert_eq!(node.words(), ["lost"]);
+
+    ask(&mut t, "never");
+    let day = 24 * 60 * 60 * 1000;
+    t.trade();
+    assert!(!t.h.settle_asked(now + day - 60_000, &t.sous).1);
+    assert!(t.h.settle_asked(now + day + 60_000, &t.sous).1);
+    assert_eq!(
+        t.last(),
+        pair_of(
+            "note",
+            "scout didn't answer: Sam's Yoke wasn't open for a day."
+        )
+    );
+}
+
+#[test]
+fn only_someone_who_may_ask_reaches_the_agent_and_never_past_a_channel_its_person_isnt_in() {
+    let mut t = Two::new();
+    let host = t.d.path().join("host");
+    let private = |people: &[&str]| {
+        let people = people.iter().map(|p| p.to_string()).collect();
+        let name = format!("Plans {}", crate::store::new_id());
+        let (c, _) = crate::channels::add(&host, "P", &name, None, Some(people), "Dan").unwrap();
+        c.id
+    };
+    let (kims, both) = (private(&["m2"]), private(&["m1", "m2"]));
+    let chosen = Some(vec!["dragon".to_string()]);
+    let agents = crate::channels::add(&host, "P", "Agents", chosen, None, "Dan").unwrap();
+
+    let why = t.kim_asks("secret", Some(&kims)).unwrap_err();
+    assert!(why.starts_with("They can't read this channel"), "{why}");
+    assert!(t.kim_asks("x", Some(&agents.0.id)).is_err());
+    assert!(t.kim_asks("x", Some("gone")).is_err());
+    assert!(t.kim_asks("  ", None).is_err());
+    assert!(t.kim_asks(&"x".repeat(20_001), None).is_err());
+    assert!(t.thread().is_empty() && t.g.lock().unwrap().j.asks.is_empty());
+    t.kim_asks("ours", Some(&both)).unwrap();
+    assert_eq!(t.g.lock().unwrap().j.asks.len(), 1);
+
+    // A Viewer, over the wire as a Yoke sends it.
+    t.h.refresh(&people(Owner, Viewer)).unwrap();
+    let body = serde_json::json!({"text": "hi", "agent": {"member": "m1", "name": "scout"}});
+    let key = t.g.lock().unwrap().key.clone();
+    let send = |t: &mut Two, id: &str| -> Ack {
+        let f = Frame {
+            v: 1,
+            kind: "send".into(),
+            body: Some(key.seal(Sender::Guest, "send", ROOM, id, body.to_string().as_bytes())),
+            ..Default::default()
+        };
+        let f = relayed(vec![f], "m2", &mut t.seq).remove(0);
+        let out = t.h.on_frame(f, &t.sous, &t.relay);
+        let ack = out.iter().find(|f| f.kind == "ack").unwrap();
+        let sealed = ack.body.as_deref().unwrap();
+        let (_, said) = key.open(Sender::Host, "ack", ROOM, sealed).unwrap();
+        let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+        serde_json::from_value(said["ack"].clone()).unwrap()
+    };
+    let refused = send(&mut t, "v1");
+    assert!(
+        matches!(&refused, Ack::Refused { error } if error == crate::room::VIEWER_ONLY),
+        "{refused:?}"
+    );
+    assert_eq!(t.thread().len(), 1);
+    // A higher role waits for the host's Admit again, and so do its messages.
+    t.h.refresh(&people(Owner, Collaborator)).unwrap();
+    let refused = send(&mut t, "v2");
+    assert!(
+        matches!(&refused, Ack::Refused { error } if error == "Wait for the host to let you in first."),
+        "{refused:?}"
+    );
+    t.h.admit("m2", &t.sous, &t.relay).1.unwrap();
+    let sent = send(&mut t, "v3");
+    assert!(matches!(sent, Ack::Sent { .. }), "{sent:?}");
+    assert_eq!(t.thread().len(), 2);
+}
+
+#[test]
+fn an_older_yoke_that_takes_no_messages_is_named_and_a_stopped_project_sends_none() {
+    let mut t = Two::new();
+    let older = {
+        let g = t.g.lock().unwrap();
+        let said = serde_json::json!({"kind": "reads", "from": "m1", "to": "host-1"});
+        let body = g.key.seal(
+            Sender::Guest,
+            "dm",
+            ROOM,
+            "dc-1",
+            said.to_string().as_bytes(),
+        );
+        Frame {
+            kind: "dm".into(),
+            body: Some(body),
+            ..Default::default()
+        }
+    };
+    for f in relayed(vec![older], "m1", &mut t.seq) {
+        t.h.on_frame(f, &t.sous, &t.relay);
+    }
+    assert_eq!(
+        t.kim_asks("hi", None).unwrap_err(),
+        "Sam's agent can't take messages until Sam opens the newest Yoke."
+    );
+    let mut t = Two::new();
+    let stop = [t.d.path().to_path_buf(), t.d.path().join("host")];
+    for dir in stop {
+        std::fs::write(dir.join(crate::stop::FILE), "{}").unwrap();
+    }
+    assert_eq!(
+        t.kim_asks("hi", None).unwrap_err(),
+        "Everything is stopped in this project. Its owner can resume it."
+    );
+    assert!(t.thread().is_empty());
+}
+
+#[test]
+fn an_agent_that_cant_answer_says_why_without_its_macs_details() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    *node.found.borrow_mut() = Some(Err("it's no longer on its owner's Mac.".into()));
+    t.kim_asks("one", None).unwrap();
+    t.step(&node);
+    t.trade();
+    assert_eq!(
+        t.last(),
+        pair_of(
+            "note",
+            "scout didn't answer: it's no longer on its owner's Mac."
+        )
+    );
+    // The node hears of an agent's end a little before its last words.
+    *node.found.borrow_mut() = Some(Ok(OwnRun {
+        id: "node-1".into(),
+        project: "home".into(),
+    }));
+    t.kim_asks("two", None).unwrap();
+    *node.said.borrow_mut() = Some(Said::Nothing);
+    for _ in 0..3 {
+        t.step(&node);
+        t.trade();
+        assert_eq!(t.last(), pair_of("me", "two"));
+    }
+    t.step(&node);
+    t.trade();
+    assert_eq!(
+        t.last(),
+        pair_of("note", "scout didn't answer: it ended without an answer.")
+    );
+}

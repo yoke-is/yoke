@@ -6,6 +6,7 @@
 //! the node holds its agents' connections, so a restart would end them. Until then the older one
 //! keeps working, and takes new agents.
 
+use crate::guest::{Said, Taken};
 use crate::yoked::agents::{self, Agent};
 use crate::yoked::contract::{self, Message};
 use crate::yoked::server::VERSION;
@@ -774,6 +775,134 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// The own agent `name` of kind `runtime` on this Mac, running or ended: its id now and the
+/// project it works in. With `pinned`, the id it had when its person added it, that agent alone;
+/// with none, the only one of that name and kind. None while the node doesn't answer.
+pub fn own_run(
+    home: &Path,
+    name: &str,
+    runtime: &str,
+    pinned: Option<&str>,
+) -> Option<Result<(String, String), String>> {
+    let body = ask(&contract::dir(home), "agent.list", json!({})).ok()?;
+    Some(own_run_of(&body["agents"], name, runtime, pinned))
+}
+
+fn own_run_of(
+    agents: &Value,
+    name: &str,
+    runtime: &str,
+    pinned: Option<&str>,
+) -> Result<(String, String), String> {
+    let is = |a: &&Value| match pinned {
+        Some(id) => {
+            a["id"] == id
+                || a["was"]
+                    .as_array()
+                    .is_some_and(|w| w.iter().any(|x| x == id))
+        }
+        None => {
+            a["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                && a["runtime"] == runtime
+        }
+    };
+    let mut found = (agents.as_array().into_iter().flatten())
+        .filter(|a| a["role"] != "concierge")
+        .filter(is)
+        .filter_map(|a| Some((a["id"].as_str()?.into(), a["project"].as_str()?.into())));
+    match (found.next(), found.next()) {
+        (Some(one), None) => Ok(one),
+        (None, _) => Err("it's no longer on its owner's Mac.".into()),
+        // Someone else's words must never reach an agent its person didn't add.
+        _ => Err("its owner's Mac has more than one agent by that name.".into()),
+    }
+}
+
+/// The node's id for this Mac's own agent `name`, as [`own_agents`] picks it.
+pub fn own_agent_id(home: &Path, name: &str) -> Option<String> {
+    let body = ask(&contract::dir(home), "agent.list", json!({})).ok()?;
+    let live = own_live(&body["agents"]);
+    let a = live.iter().find(|a| {
+        a["name"]
+            .as_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    });
+    a.and_then(|a| Some(a["id"].as_str()?.into()))
+}
+
+/// Wake `agent` with `text` at `level`, as the run `run`, once whatever is sent again: the node
+/// answers a message it took before as it did then. A node that isn't there is started first.
+pub fn message_agent(
+    home: &Path,
+    run: &str,
+    agent: &str,
+    text: &str,
+    level: crate::risk::Autonomy,
+    go_on: &dyn Fn() -> bool,
+) -> Taken {
+    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    let ready =
+        bundled().and_then(|b| ensure_from(home, &b, Path::new("/bin/launchctl"), START_TIMEOUT));
+    if let Err(e) = ready {
+        eprintln!("yoke: a message for an agent waits for this Mac's node: {e}");
+        return Taken::Later;
+    }
+    if !go_on() {
+        return Taken::Later;
+    }
+    let params = json!({"agent": agent, "text": text, "autonomy": level});
+    taken(send(
+        &contract::dir(home),
+        &Message::request(run, "agent.message", params),
+    ))
+}
+
+fn taken(sent: Sent) -> Taken {
+    match sent {
+        Sent::Answer { ok: true, .. } => Taken::Yes,
+        Sent::Answer { body, .. } => {
+            let on = |k: &str| body.get(k) == Some(&Value::Bool(true));
+            let why = body.get("error").and_then(Value::as_str).unwrap_or("");
+            // The node keeps a Stop until it hears of the Resume.
+            if on("busy") || on("retry") || why == crate::yoked::server::STOPPED {
+                Taken::Later
+            } else if unsure(&body) {
+                Taken::No("its Mac's node ended before it could say whether it started.".into())
+            } else {
+                Taken::No(why.into())
+            }
+        }
+        Sent::NotTaken(_) | Sent::Unanswered(_) => Taken::Later,
+    }
+}
+
+/// What the run `run` came to; none while the node can't say.
+pub fn said(home: &Path, run: &str) -> Option<Said> {
+    match ask(&contract::dir(home), "agent.answer", json!({"agent": run})) {
+        Ok(body) => said_of(&body),
+        Err(e) if doesnt_know(&e, "agent.answer") => Some(Said::Failed(
+            "its owner's Yoke node needs an update.".into(),
+        )),
+        Err(_) => None,
+    }
+}
+
+fn said_of(body: &Map<String, Value>) -> Option<Said> {
+    let of = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("");
+    let text = of("text").trim();
+    Some(match (of("state"), of("outcome")) {
+        ("working", _) => Said::Working,
+        ("done", "completed") if !text.is_empty() => Said::Answer(text.into()),
+        ("done", "completed") | ("ended", _) if text.is_empty() => Said::Nothing,
+        ("done", "interrupted") => Said::Failed("it was stopped before it finished.".into()),
+        // Why it broke can name what is on its owner's Mac: that stays there.
+        ("done" | "ended", _) => Said::Failed("it ran into a problem on its owner's Mac.".into()),
+        _ => return None,
+    })
+}
+
 /// This Mac's own agents that may still run, across its projects: each one's name and kind,
 /// once per name. A Concierge stays with its own project. A node that isn't running, or doesn't
 /// answer, runs none that can be offered.
@@ -784,13 +913,17 @@ pub fn own_agents(home: &Path) -> Vec<(String, String)> {
     }
 }
 
+/// This Mac's agents that may still run, besides its Concierges.
+fn own_live(agents: &Value) -> Vec<&Value> {
+    let ended = |a: &&Value| matches!(a["life"].as_str(), Some("exited" | "stopped"));
+    (agents.as_array().into_iter().flatten())
+        .filter(|a| !ended(a) && a["role"] != "concierge")
+        .collect()
+}
+
 fn own_of(agents: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for a in agents.as_array().into_iter().flatten() {
-        let ended = matches!(a["life"].as_str(), Some("exited" | "stopped"));
-        if ended || a["role"] == "concierge" {
-            continue;
-        }
+    for a in own_live(agents) {
         let (Some(name), Some(runtime)) = (a["name"].as_str(), a["runtime"].as_str()) else {
             continue;
         };
@@ -1571,6 +1704,60 @@ mod tests {
         assert!(e.starts_with("couldn't copy the node"), "{e}");
         assert_eq!(mac.asked(), "replace\ncancel\n");
         assert_eq!(mac.did(), (String::new(), false));
+    }
+
+    #[test]
+    fn a_message_finds_the_agent_its_person_added_and_never_another_of_its_name() {
+        let agents = json!([
+            {"id": "b", "was": ["a", "a2"], "name": "scout", "runtime": "claude", "life": "exited", "project": "one"},
+            {"id": "c", "name": "Scout", "runtime": "claude", "life": "running", "project": "two"},
+            {"id": "d", "name": "probe", "runtime": "codex", "life": "exited", "project": "one"},
+            {"id": "e", "name": "AD", "runtime": "claude", "role": "concierge", "project": "one"}
+        ]);
+        let find = |name: &str, runtime: &str, pinned| own_run_of(&agents, name, runtime, pinned);
+        let is = |id: &str, project: &str| Ok((id.to_string(), project.to_string()));
+        assert_eq!(find("scout", "claude", Some("a")), is("b", "one"));
+        assert_eq!(find("scout", "claude", Some("c")), is("c", "two"));
+        assert!(find("scout", "claude", Some("gone")).is_err());
+        assert!(find("scout", "claude", None).is_err(), "either could be it");
+        assert_eq!(find("Probe", "codex", None), is("d", "one"));
+        assert!(find("probe", "claude", None).is_err());
+        assert!(find("AD", "claude", Some("e")).is_err());
+    }
+
+    #[test]
+    fn what_the_node_says_of_a_message_and_its_run_is_read_without_its_macs_details() {
+        let no = |body: Value| Sent::Answer {
+            ok: false,
+            body: body.as_object().unwrap().clone(),
+        };
+        let yes = Sent::Answer {
+            ok: true,
+            body: Map::new(),
+        };
+        assert_eq!(taken(yes), Taken::Yes);
+        assert_eq!(taken(no(json!({"error": "x", "busy": true}))), Taken::Later);
+        assert_eq!(taken(Sent::NotTaken("x".into())), Taken::Later);
+        assert_eq!(taken(no(json!({"error": "No."}))), Taken::No("No.".into()));
+
+        let said = |v: Value| said_of(v.as_object().unwrap());
+        let done = |outcome: &str, text: &str| {
+            said(json!({"state": "done", "outcome": outcome, "text": text}))
+        };
+        assert_eq!(said(json!({"state": "working"})), Some(Said::Working));
+        assert_eq!(done("completed", " hi "), Some(Said::Answer("hi".into())));
+        assert_eq!(done("completed", ""), Some(Said::Nothing));
+        assert_eq!(said(json!({"state": "ended"})), Some(Said::Nothing));
+        for failed in [
+            done("failed", "/Users/sam/secret"),
+            said(json!({"state": "ended", "text": "/Users/sam/secret"})),
+        ] {
+            let Some(Said::Failed(why)) = failed else {
+                panic!("{failed:?}")
+            };
+            assert!(!why.contains("sam"), "{why}");
+        }
+        assert_eq!(said(json!({"state": "new"})), None);
     }
 
     #[test]
