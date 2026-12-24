@@ -623,7 +623,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .person-pill:hover, .person-pill[aria-pressed="true"] { background: var(--side); }
 /* A person's side panel and their People page (personPanel.ts). */
 /* The card a name or picture in chat opens on hover (personCard.ts), over the thread panel and under toasts. */
-.person-card { position: fixed; z-index: 40; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 220px; padding: 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16); color: var(--ink); font-size: 13px; }
+.person-card { position: fixed; z-index: 40; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 220px; padding: 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 6px 24px rgb(var(--shade) / 0.16); color: var(--ink); font-size: 13px; }
 .person-card .member-avatar { width: 96px; height: 96px; font-size: 32px; }
 .person-card-name { max-width: 100%; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 .person-card .person-message { max-width: 100%; margin-top: 0; }
