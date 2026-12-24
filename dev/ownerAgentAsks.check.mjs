@@ -74,6 +74,8 @@ for (const type of [chromium, webkit]) {
     await first.scrollIntoViewIfNeeded();
     await shot(first, 'agent-ask-card');
     await shot(page, 'agent-ask-chat');
+    // The words show as written, line by line.
+    assert.equal(await cards.nth(1).locator('.question').innerText(), '@probe MOCK-REFUSE\nIt has two lines.');
     await cards.nth(1).getByRole('button', { name: 'Deny' }).click();
     await cards.nth(1).getByRole('alert').getByText('Everything is stopped. Resume, then try again.').waitFor();
     await shot(cards.nth(1), 'agent-ask-failed');

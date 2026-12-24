@@ -42,7 +42,7 @@ try {
 
   // Stop ends what the project's messages have it doing, and leaves it in the project.
   await group.locator('.owner-agent-stop').click();
-  await page.getByText(/^Stopped what messages from .+ had finch doing\. It stays in the project\.$/).first().waitFor();
+  await page.getByText(/^Told Sam Ortiz's Mac to stop what messages from .+ had finch doing\. finch stays in the project\.$/).first().waitFor();
   assert.deepEqual(await page.evaluate(() => window.mockOwnerAgentCalls), [['stop', 'm0', 'finch']]);
   assert.equal(await group.locator('.owner-agent', { hasText: 'finch' }).count(), 1, 'Stop leaves the agent in the project');
 

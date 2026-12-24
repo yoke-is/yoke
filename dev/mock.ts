@@ -977,7 +977,7 @@ const guestOffers: { name: string; runtime: string; state: string; error?: strin
 let guestAgentAsks: { id: string; agent: string; text: string; name: string; at: number; waiting: boolean }[] = params.has("agentasks")
   ? [
       { id: "ask-1", agent: "probe", text: "@probe can you check the signup page on a phone?", name: "Kim Lee", at: Date.now() - 4 * 60_000, waiting: true },
-      { id: "ask-2", agent: "probe", text: "@probe MOCK-REFUSE", name: "Omar Haddad", at: Date.now() - 60_000, waiting: true },
+      { id: "ask-2", agent: "probe", text: "@probe MOCK-REFUSE\nIt has two lines.", name: "Omar Haddad", at: Date.now() - 60_000, waiting: true },
     ]
   : [];
 /** The last Stop, message to an Owner's agent and answer, for a check to read. */

@@ -387,7 +387,8 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
   // A request has no priority to filter by and waits on the host's Approve, so only the project
   // filter applies: a priority filter never hides one.
   const items = ordered(all, { ...f, priorities: [] }, (x) => x.project.id, () => null).map((x) => x.item);
-  const own = ordered(ownAgentAsks(), { ...f, priorities: [] }, (x) => x.project.id, () => null).map((x) => x.item);
+  // The filter names only this person's own projects, so it hides none of these.
+  const own = ownAgentAsks();
   if (!items.length && !own.length) return null;
   const title = "Requests to your agents";
   return h(

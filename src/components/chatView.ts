@@ -214,11 +214,11 @@ export function showAnswerInChat(item: InboxItem) {
  *  including its Concierge. The host can also address other projects, Plow chats and Help. */
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
   // Agents' names first, then people's, then the groups in whatever names are left, then the
-  // Owners' own agents, whose names their people picked.
+  // Owners' own agents, whose names their people picked: none is Help's, which a guest writes to too.
   const withPeople = (agents: Mentionable[]) => {
     const people = peopleMentions(p, agents.map((k) => k.handle));
     const known = [...agents, ...groupMentions(p.id, [...agents, ...people].map((k) => k.handle)), ...people];
-    return [...known, ...(onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), known.map((k) => k.handle)))];
+    return [...known, ...(onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), [...known.map((k) => k.handle), "help"]))];
   };
   if (by === "guest") return withPeople([...(onServer(p.id) ? [] : mentionables([p])), ...cookMentionables(p.id, projectCooks(p))]);
   const joined = isGuestIn(p.id);

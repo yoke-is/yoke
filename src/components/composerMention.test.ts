@@ -82,6 +82,10 @@ describe("@-mentions in the composer", () => {
       expect(await offered("host", "ask @fin")).toEqual(["@finch Dana's agent"]);
       expect(await offered("guest", "@fin")).toEqual(["@finch Dana's agent"]);
       expect(await offered("guest", "ask @fin")).toEqual([]);
+      // Help keeps its name in a guest's window too.
+      const { knownMentions } = await import("./chatView");
+      app.state.status.set("p", { agents: [], owner_agents: [own("help")] });
+      expect(knownMentions(p as never).filter((m) => m.handle.startsWith("help")).map((m) => m.handle)).toEqual(["help-dana"]);
     } finally {
       Object.assign(app.state, { role: "host", joined: undefined, relayUp: undefined });
       call.mockImplementation(plain);
