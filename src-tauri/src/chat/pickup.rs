@@ -40,6 +40,22 @@ pub(super) struct Looks {
     asked: HashMap<(String, String), u64>,
     /// Kept messages with a ticket of their own that weren't in the thread yet at the last poll.
     early: HashSet<String>,
+    /// Invited people's messages due to go again: when each was first due, and last tried.
+    role: HashMap<String, (u64, u64)>,
+}
+
+impl Looks {
+    /// Whether message `id`, due to go again at `now`, may still wait for its sender's role
+    /// ([`ROLE_WAIT_MS`]). A gap in the tries (everything was stopped, or the Mac slept) starts
+    /// the wait again, since the role couldn't have been read meanwhile.
+    fn may_wait(&mut self, id: &str, now: u64) -> bool {
+        let (since, last) = self.role.entry(id.into()).or_insert((now, now));
+        if now.saturating_sub(*last) > ROLE_WAIT_MS / 2 {
+            *since = now;
+        }
+        *last = now;
+        now.saturating_sub(*since) < ROLE_WAIT_MS
+    }
 }
 
 #[derive(Default)]
@@ -544,6 +560,7 @@ impl Threads {
                 .any(|e| e.project == *project && e.ticket == *ticket)
         });
         looks.early.retain(|id| kept.iter().any(|e| e.id == *id));
+        looks.role.retain(|id, _| kept.iter().any(|e| e.id == *id));
         // Messages that joined one ticket share one read of it.
         let mut statuses: HashMap<(String, String), Option<String>> = HashMap::new();
         let note = |e: &waiting::Entry, what: &str| {
@@ -659,7 +676,8 @@ impl Threads {
                         );
                         continue;
                     }
-                    let sending = match bridge.waiting_now(&project, e, over_for < ROLE_WAIT_MS) {
+                    let sending = match bridge.waiting_now(&project, e, looks.may_wait(&e.id, now))
+                    {
                         Ok(sending) => sending,
                         Err(err) => {
                             note(e, &format!("not sent again yet: {err}"));
@@ -2231,7 +2249,14 @@ pub(crate) mod tests {
             assert!(!waiting_file(&s).exists());
             if !comes_back {
                 // It never can be: after a while it goes for an answer only.
-                settle(12);
+                settle(30);
+                // Tries stopped meanwhile, as when everything is: the wait starts again.
+                assert_eq!(tickets_sent(&s).len(), 1);
+                for minutes in [34, 38] {
+                    settle(minutes);
+                }
+                assert_eq!(tickets_sent(&s).len(), 1);
+                settle(41);
                 let sent = tickets_sent(&s);
                 assert_eq!(sent.len(), 2);
                 assert!(sent[1].contains("Yoke can't tell now that this person's role"));
