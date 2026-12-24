@@ -912,7 +912,16 @@ function forgetBrowserRoom(room: string) {
   render();
 }
 
+/** Whether `m` still waits, here or with the host, so its sender can take it back. A project on Yoke's
+ *  server has its message as soon as it goes. */
+const canWithdraw = (m: Pending, v: GuestView) => !m.withdraw && (m.ack?.status === "held" || (!m.ack && !v.server && (!v.connected || !v.host_online)));
+
 function ackLine(p: Pending, v: GuestView): string {
+  if (p.withdraw) {
+    if (!v.connected) return "Cancelling: the host hears of it once the project is reachable";
+    return v.host_online ? "Cancelling…" : "Cancelled: the host's Yoke drops it when they're back";
+  }
+  if (p.not_withdrawn) return `Couldn't cancel: ${p.not_withdrawn}`;
   switch (p.ack?.status) {
     case "waiting":
       return "Waiting for the host to let you in";
@@ -932,7 +941,7 @@ function ackLine(p: Pending, v: GuestView): string {
 }
 
 /** The host's app said this message didn't go: it stays until the person dismisses it. */
-export const notSent = (m: Pending) => m.ack?.status === "refused" || m.ack?.status === "failed";
+export const notSent = (m: Pending) => !m.withdraw && (m.ack?.status === "refused" || m.ack?.status === "failed");
 
 /** Messages still in the outbox, drawn as the guest's own with where each stands. */
 export function pendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
@@ -940,11 +949,11 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
   if (!v || !isGuestIn(p.id)) return [];
   // One that didn't go shows in its channel, which the Channels panel marks.
   return channelTurns(p.id, v.outbox).filter((m) => here(m.context)).map((m) => {
-    const done = notSent(m);
+    // One that went while its cancel failed is in the chat: only why is left to read here.
+    const done = notSent(m) || (!!m.not_withdrawn && m.ack?.status === "sent");
     // Its channel is gone, so it shows in General: say it wasn't written, or sent, there.
     const was = m.channel && channelGone(p.id, m.channel) ? `Written for ${channelName(p.id, m.channel)}, not for this channel. ` : null;
-    // Waiting for the host's Approve, it can still be taken back.
-    const cancel = m.ack?.status === "held" && mayCancel("guest", v, browserGuest)
+    const cancel = canWithdraw(m, v) && mayCancel("guest", v)
       ? withContext(button("Cancel this message", () => void cancelMessage(p, m).then(refreshGuest), "link"), controlContext("Cancel this message", p))
       : null;
     if (cancel && isCancelling(m.id)) (cancel as HTMLButtonElement).disabled = true;
