@@ -1422,7 +1422,10 @@ mod tests {
         assert_eq!(notices[0][4], "sous");
         assert_eq!(
             notices[0][5],
-            format!("Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. Check AP's live screen before you send it again.")
+            format!(
+                "Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. Check AP's live screen before you send it again.\n\n{}",
+                crate::waiting::ahead(&source.id, "sous")
+            )
         );
     }
 
