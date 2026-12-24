@@ -592,6 +592,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
+    "guest_channel_join",
     "guest_hire",
     "guest_invite",
     "guest_link",
@@ -604,6 +605,7 @@ const GUEST_SAFE: &[&str] = &[
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
+    "screen_video_prepare",
     "screen_video_recording",
     "screen_video_reveal",
     "screen_video_start",
@@ -1724,6 +1726,20 @@ async fn guest_hire(
 ) -> R<crate::guest::Hired> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
+}
+
+/// An invited person joins public channel `channel` of a joined project (`join`), or leaves it,
+/// which undoes it: the host's app checks they were let in, and does it.
+#[tauri::command]
+async fn guest_channel_join(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    channel: String,
+    join: bool,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.set_joined(&id, &channel, join))).await
 }
 
 /// This Mac's own agents that may still run, for their own person's window alone: each one's name
@@ -8837,8 +8853,8 @@ fn request_cap_host(g: &guest::Guest, project: &str) -> Result<(), UiError> {
     })
 }
 
-/// `project`'s limit on requests from other people each agent on the host's own subscription
-/// takes a day, for Project details.
+/// `project`'s limits on the requests each agent on the host's own subscription takes a day from
+/// people with each role, for Settings.
 #[tauri::command]
 async fn request_cap(
     b: State<'_, Bridge>,
@@ -8852,26 +8868,25 @@ async fn request_cap(
     .await
 }
 
-/// Save that limit (`None`: no limit), if it has had `expect` changes.
+/// Save those limits, if they have had `expect` changes.
 #[tauri::command]
 async fn request_cap_set(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
     project: String,
-    per_day: Option<u32>,
+    limit: request_cap::Limit,
     expect: usize,
 ) -> R<request_cap::View> {
     request_cap_host(&g, &project)?;
     blocking(&b, move |b| {
         let by = b.host_author().name;
-        let limit = request_cap::Limit { per_day };
         request_cap::set(b.store().dir(), &project, limit, &by, expect)
             .map_err(|e| bridge::BridgeError::Refused(e).into())
     })
     .await
 }
 
-/// Put that limit back as it was before its last change, if it has had `expect` changes.
+/// Put those limits back as they were before their last change, if they have had `expect` changes.
 #[tauri::command]
 async fn request_cap_undo(
     b: State<'_, Bridge>,
@@ -9073,6 +9088,29 @@ async fn short_clip_record(
     })
 }
 
+/// What a screen video needs before the camera comes on: Screen Recording, and an answer about the
+/// microphone, whose prompt can stay up a while.
+#[tauri::command]
+async fn screen_video_prepare(s: State<'_, Arc<stop::Stop>>) -> R<()> {
+    screen_video_access()?;
+    // one-shot: one microphone question
+    tauri::async_runtime::spawn_blocking(screen_video::ask_for_sound)
+        .await
+        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))?;
+    // Everything may have been stopped while the prompt was up.
+    stopped_refusal(s.is_stopped(), "screen_video_prepare").map_or(Ok(()), Err)
+}
+
+fn screen_video_access() -> R<()> {
+    if capture::screen_access() == "not_granted" {
+        return Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Record Yoke's own windows in the dragged area, with the microphone, until
 /// `screen_video_stop` or the cap. Answers the cap in seconds, so the window can count down to
 /// it, and whether the video has sound.
@@ -9084,18 +9122,8 @@ async fn screen_video_start(
     videos: State<'_, Arc<screen_video::Videos>>,
     rect: screen_video::PageRect,
 ) -> R<screen_video::Started> {
-    if capture::screen_access() == "not_granted" {
-        return Err(UiError {
-            kind: "screen-denied".into(),
-            message: "Yoke doesn't have Screen Recording.".into(),
-        });
-    }
-    // Ask macOS for the microphone first, when it never has: the prompt can stay up a while, so
-    // Stop and where the window is are read only once it has been answered.
-    // one-shot: one microphone question
-    let sound = tauri::async_runtime::spawn_blocking(screen_video::sound_allowed)
-        .await
-        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))?;
+    screen_video_access()?;
+    let sound = screen_video::sound_allowed();
     if let Some(refused) = stopped_refusal(s.is_stopped(), "screen_video_start") {
         return Err(refused);
     }
@@ -9136,6 +9164,8 @@ async fn screen_video_start(
     .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
     Ok(screen_video::Started {
         cap: screen_video::MAX_SECS,
+        x: at.x,
+        y: at.y,
         sound,
     })
 }
@@ -10542,6 +10572,7 @@ pub fn run() {
             guest_dismiss,
             guest_invite,
             guest_members,
+            guest_channel_join,
             guest_hire,
             guest_offer_agent,
             guest_withdraw_agent,
@@ -10569,6 +10600,7 @@ pub fn run() {
             selection_capture,
             share_image,
             short_clip_record,
+            screen_video_prepare,
             screen_video_recording,
             screen_video_reveal,
             screen_video_start,
