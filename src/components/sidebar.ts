@@ -6,7 +6,7 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, ChevronDown, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -16,6 +16,7 @@ import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
+import { openHelp } from "./helpCard";
 import { withShortcut } from "../shortcuts";
 import { featuresIn, isGuestIn, onServer } from "../role";
 import { guestLeaveButton, openBrowserRoom } from "../guest";
@@ -110,7 +111,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
         });
         const preview = p.kitchen.host === "local" ? " Yoke takes down any previews with the account that deployed them. It retries on launch or sign-in." : "";
-        li.append(trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays and its Library is deleted. Links you shared from it stop working.${preview}`, "Forget", () => removeProject(p)));
+        li.append(trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays, and its Library and past sketches are deleted. Links you shared from it stop working.${preview}`, "Forget", () => removeProject(p)));
       } else if (!rail) {
         // Leaving is the guest's own, from any of the project's views.
         const leave = guestLeaveButton(p);
@@ -142,6 +143,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
+    withContext(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), controlContext("Ask how to use Yoke, or report a problem")),
     ...(rail ? sections : []),
     accountMenu(),
   );

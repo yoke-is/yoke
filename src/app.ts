@@ -11,6 +11,7 @@ import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { isGuestIn } from "./role";
 import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { closeThreadList, openThread } from "./threadOpen";
 
 export interface KitchenInfo {
   id: string;
@@ -72,6 +73,9 @@ export interface GuestView {
   outbox: Pending[];
   /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
   host?: { name: string; photo?: string | null } | null;
+  /** Who else is in the project by name, as the host sent them with the tasks: the host too while
+   *  `host` is missing. Only the web app gives it. */
+  people?: string[];
   /** The host's member id once the relay has named it: whom a direct message to the host goes to. */
   host_id?: string | null;
   /** The channels this person can read, where each message is, and the names of the people the
@@ -79,6 +83,8 @@ export interface GuestView {
   channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
   /** This Owner's new agents the host kept for their Approve, and how each went; none from an older Yoke. */
   hires?: import("./addAgent").HeldHire[];
+  /** This Mac's own agents offered to the project, and how each stands; none from an older Yoke. */
+  offers?: import("./ownerAgentsLogic").OwnerOffer[];
 }
 
 export const state = {
@@ -102,6 +108,8 @@ export const state = {
   loadError: null as UiError | null,
   notice: null as string | null,
   status: new Map<string, KitchenStatus | UiError | "loading">(),
+  /** When the read behind each project's `status` began, so a line can tell a read from before a send. */
+  statusReadAt: new Map<string, number>(),
   beads: new Map<string, boolean | UiError>(),
 };
 
@@ -203,7 +211,7 @@ export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingS
 // A view that reads on its first draw treats a "preparing" refusal as not read yet: refusedWhilePreparing (logic.ts).
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke", "message_timing_read"].includes(cmd) || (cmd === "room_act" && args.act === "close");
   if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || swarmPreparing(projectId))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
@@ -232,6 +240,8 @@ export function setView(view: View) {
   // Leaving Chat or Board saves it too: a launch restored onto one never went through here.
   const build = [view, state.view].find((v) => v === "chat" || v === "board");
   if (build) localStorage.setItem("yoke.build", build);
+  // Asking for the chat shows its channel; a thread opened from the list keeps the list behind it.
+  if (view === "chat" && !(state.selected && openThread(state.selected))) closeThreadList();
   state.view = view;
   localStorage.setItem("yoke.view", view);
   render();
@@ -318,9 +328,11 @@ const refreshSeq = new Map<string, number>();
 /** Store a status read begun now unless a refresh started since has the newer one. */
 export function statusWriter(id: string) {
   const seq = refreshSeq.get(id) ?? 0;
+  const began = Date.now();
   return (st: KitchenStatus | UiError) => {
     if ((refreshSeq.get(id) ?? 0) === seq) {
       state.status.set(id, st);
+      state.statusReadAt.set(id, began);
       const p = state.projects.find((p) => p.id === id);
       if (p && "agents" in st) rememberRemote(p);
     }
@@ -332,6 +344,7 @@ export async function refreshProject(id: string, draw = true) {
   if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
+  const began = Date.now();
   if (!state.status.has(id)) state.status.set(id, "loading");
   if (draw) render();
   const [st, beads] = await Promise.allSettled([
@@ -340,6 +353,7 @@ export async function refreshProject(id: string, draw = true) {
   ]);
   if (refreshSeq.get(id) !== seq) return;
   state.status.set(id, st.status === "fulfilled" ? st.value : (st.reason as UiError));
+  state.statusReadAt.set(id, began);
   const p = state.projects.find((p) => p.id === id);
   if (p && st.status === "fulfilled") rememberRemote(p);
   state.beads.set(id, beads.status === "fulfilled" ? beads.value : (beads.reason as UiError));

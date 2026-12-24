@@ -32,45 +32,65 @@ const RETRY: Duration = Duration::from_secs(5);
 const RETRY_CAP: Duration = Duration::from_secs(60);
 /// How long a node just loaded under launchd gets to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// What an install says of a node that didn't answer in its time.
+const DIDNT_START: &str = "This Mac's Yoke node didn't start.";
 /// How often the app looks again whether an older node can be replaced.
 const UPDATE_EVERY: Duration = Duration::from_secs(60);
 /// How often a wait on the node looks again.
 const LOOK: Duration = Duration::from_millis(50);
 
-/// Held while the app starts an agent or installs the node, so neither an install nor an update
-/// takes the node away from under a start.
+/// Held while the app installs the node or makes sure it runs, one at a time. A start lets go of it
+/// once it is in [`AT_NODE`], so starts wait on the node side by side; no node is taken away while
+/// one is there.
 static NODE: Mutex<()> = Mutex::new(());
 
-/// The start this app is waiting on the node in a folder to answer, with whether everything was
-/// stopped since it was sent. [`NODE`] is held meanwhile, so there is at most one.
-static AT_NODE: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
+/// The starts this app is waiting on a node to answer. One is added only while [`NODE`] is held.
+static AT_NODE: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 
-fn at_node() -> MutexGuard<'static, Option<(PathBuf, bool)>> {
+struct Waiting {
+    id: u64,
+    /// The node's folder.
+    dir: PathBuf,
+    /// Whether everything was stopped since it was sent.
+    stopped: bool,
+}
+
+fn at_node() -> MutexGuard<'static, Vec<Waiting>> {
     AT_NODE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the node in `dir` still has a start to answer.
+fn starting(dir: &Path) -> bool {
+    at_node().iter().any(|w| w.dir == dir)
 }
 
 /// Whether the node in `dir` still has a start sent before everything was stopped. A node from
 /// before it kept count of that itself refuses such a start only while it is stopped, so it isn't
 /// resumed until it has answered.
 fn start_before_stop(dir: &Path) -> bool {
-    at_node()
-        .as_ref()
-        .is_some_and(|(d, stopped)| *stopped && d == dir)
+    at_node().iter().any(|w| w.stopped && w.dir == dir)
 }
 
 /// A start at the node in `dir`, until this is dropped.
-struct AtNode;
+struct AtNode(u64);
 
 impl AtNode {
     fn new(dir: &Path) -> AtNode {
-        *at_node() = Some((dir.to_path_buf(), false));
-        AtNode
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let id = N.fetch_add(1, Ordering::Relaxed);
+        at_node().push(Waiting {
+            id,
+            dir: dir.to_path_buf(),
+            stopped: false,
+        });
+        AtNode(id)
     }
 }
 
 impl Drop for AtNode {
     fn drop(&mut self) {
-        *at_node() = None;
+        at_node().retain(|w| w.id != self.0);
     }
 }
 
@@ -99,60 +119,125 @@ fn new_id(what: &str) -> String {
     .replace('.', "-")
 }
 
-/// Ask the node listening in `dir` one request: its response body when it answers `ok`, else its
-/// error in the node's words.
-pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>, String> {
-    let id = new_id(method.split('.').next_back().unwrap_or("ask"));
-    ask_as(dir, &id, method, params)
+/// What sending a request to a node once came to.
+pub enum Sent {
+    /// The node's response, which may say to send it again (`retry: true`).
+    Answer { ok: bool, body: Map<String, Value> },
+    /// No node took it: none was running, or `yoked call` exited [`contract::CALL_NOT_RUNNING`].
+    NotTaken(String),
+    /// It went and no answer came, so the node may have taken it.
+    Unanswered(String),
 }
 
-/// [`ask`], with the request's id.
-fn ask_as(dir: &Path, id: &str, method: &str, params: Value) -> Result<Map<String, Value>, String> {
-    use std::io::ErrorKind::{ConnectionRefused, NotFound};
-    let conn = UnixStream::connect(dir.join(contract::CALL_SOCKET)).map_err(|e| {
-        if matches!(e.kind(), NotFound | ConnectionRefused) {
-            NOT_RUNNING.to_string()
-        } else {
-            format!("Can't reach this Mac's Yoke node: {e}")
+/// How often a request that starts something is sent again, and for how long: past the time a
+/// node being replaced takes no starts, and past one answer that never came.
+const RESEND: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(90));
+
+/// `send` `ask` until a node answers it for good. Every sending is the same request, id and all,
+/// so a node that took one that seemed lost answers for that one and runs nothing twice. Once
+/// `go_on` says no it isn't sent again: a start sent before a Stop must not reach a node after it.
+pub fn resend(
+    ask: &Message,
+    (every, wait): (Duration, Duration),
+    go_on: &dyn Fn() -> bool,
+    send: &mut dyn FnMut(&Message) -> Sent,
+) -> Result<Map<String, Value>, String> {
+    let until = Instant::now() + wait;
+    loop {
+        if !go_on() {
+            return Err("Everything was stopped before this Mac's Yoke node answered, so it wasn't asked again.".into());
         }
-    })?;
+        let why = match send(ask) {
+            Sent::Answer { ok: true, body } => return Ok(body),
+            Sent::Answer { body, .. } => {
+                let why = refused(&body);
+                if body.get("retry") != Some(&Value::Bool(true)) {
+                    return Err(why);
+                }
+                why
+            }
+            Sent::NotTaken(why) | Sent::Unanswered(why) => why,
+        };
+        if Instant::now() + every >= until {
+            return Err(why);
+        }
+        std::thread::sleep(every);
+    }
+}
+
+/// Whether a node that didn't say yes can't tell whether it did what it was asked.
+fn unsure(body: &Map<String, Value>) -> bool {
+    body.get("state").and_then(Value::as_str) == Some("unknown")
+}
+
+fn refused(body: &Map<String, Value>) -> String {
+    if unsure(body) {
+        return "This Mac's Yoke node ended before it could say how this went, so it may have been done. Check before you try again.".into();
+    }
+    let why = body.get("error").and_then(Value::as_str).unwrap_or("");
+    format!("{REFUSED}{why}")
+}
+
+/// Ask the node listening in `dir` one request, once: its response body when it answers `ok`, else
+/// its error in the node's words.
+pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>, String> {
+    let id = new_id(method.split('.').next_back().unwrap_or("ask"));
+    match send(dir, &Message::request(&id, method, params)) {
+        Sent::Answer { ok: true, body } => Ok(body),
+        Sent::Answer { body, .. } => Err(refused(&body)),
+        Sent::NotTaken(why) | Sent::Unanswered(why) => Err(why),
+    }
+}
+
+/// Send the request `m` to the node listening in `dir`.
+fn send(dir: &Path, m: &Message) -> Sent {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    let Message::Request { id, .. } = m else {
+        unreachable!("only requests are sent")
+    };
+    let conn = match UnixStream::connect(dir.join(contract::CALL_SOCKET)) {
+        Ok(c) => c,
+        Err(e) if matches!(e.kind(), NotFound | ConnectionRefused) => {
+            return Sent::NotTaken(NOT_RUNNING.to_string())
+        }
+        Err(e) => return Sent::NotTaken(format!("Can't reach this Mac's Yoke node: {e}")),
+    };
     // One deadline for the whole answer: the node's pings don't extend it.
     let until = Instant::now() + ASK_TIMEOUT;
-    let mut out = conn.try_clone().map_err(|e| e.to_string())?;
-    let lines = [
-        Message::request(
-            "c0",
-            "connect",
-            json!({"versions": [contract::PROTOCOL_MIN, contract::PROTOCOL_MAX], "client": "app"}),
-        ),
-        Message::request(id, method, params),
-    ];
-    for m in &lines {
-        writeln!(out, "{}", m.to_line()).map_err(|e| e.to_string())?;
+    let mut out = match conn.try_clone() {
+        Ok(out) => out,
+        Err(e) => return Sent::NotTaken(e.to_string()),
+    };
+    let connect = Message::request(
+        "c0",
+        "connect",
+        json!({"versions": [contract::PROTOCOL_MIN, contract::PROTOCOL_MAX], "client": "app"}),
+    );
+    for m in [&connect, m] {
+        if let Err(e) = writeln!(out, "{}", m.to_line()) {
+            return Sent::Unanswered(e.to_string());
+        }
     }
+    let late = || Sent::Unanswered("This Mac's Yoke node didn't answer in time.".into());
     let mut input = BufReader::new(conn);
     let mut line = String::new();
     loop {
         line.clear();
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err("This Mac's Yoke node didn't answer in time.".into());
+            return late();
         }
         let _ = input.get_ref().set_read_timeout(Some(left));
         match input.read_line(&mut line) {
-            Ok(0) => return Err("This Mac's Yoke node closed the connection.".into()),
+            Ok(0) => return Sent::Unanswered("This Mac's Yoke node closed the connection.".into()),
             Ok(_) => {}
-            Err(_) => return Err("This Mac's Yoke node didn't answer in time.".into()),
+            Err(_) => return late(),
         }
         let Ok(Message::Response { id: rid, ok, body }) = Message::parse(line.trim()) else {
             continue;
         };
-        if rid == "c0" && !ok || rid == id {
-            if ok {
-                return Ok(body);
-            }
-            let why = body.get("error").and_then(Value::as_str).unwrap_or("");
-            return Err(format!("{REFUSED}{why}"));
+        if rid == "c0" && !ok || rid == *id {
+            return Sent::Answer { ok, body };
         }
     }
 }
@@ -223,6 +308,11 @@ fn find(dir: &Path, bundled: &Path) -> Result<Found, String> {
 
 /// Whether no agent runs on the node answering in `dir`; from a yes on, it takes no starts.
 fn idle(dir: &Path) -> bool {
+    // One this app is still starting isn't listed yet, and a node too old for `node.replace`
+    // can't say so.
+    if starting(dir) {
+        return false;
+    }
     // A list that can't be read may hold a running agent.
     let idle = ask(dir, "agent.list", json!({}))
         .ok()
@@ -366,8 +456,18 @@ fn ensure_from(
     launchctl: &Path,
     wait: Duration,
 ) -> Result<(), String> {
-    match find(&contract::dir(home), bundled)? {
+    let dir = contract::dir(home);
+    match find(&dir, bundled)? {
         Found::Current | Found::OlderBusy => Ok(()),
+        // It crashed with a start to go again. launchd brings it back and may have it take that
+        // start before an install would take it down, so it is waited for.
+        Found::Missing
+            if starting(&dir)
+                && contract::binary(home).is_file()
+                && loaded(launchctl, &label()) =>
+        {
+            answered(&dir, wait)
+        }
         found @ (Found::Missing | Found::Older) => match install(
             home,
             bundled,
@@ -387,6 +487,9 @@ pub fn update(home: &Path) -> bool {
     let Some(_held) = node_free() else {
         return false;
     };
+    if starting(&contract::dir(home)) {
+        return false;
+    }
     match bundled() {
         Ok(b) => update_from(home, &b, Path::new("/bin/launchctl"), START_TIMEOUT),
         Err(_) => true,
@@ -542,18 +645,23 @@ fn install(
             return Err("launchd didn't start this Mac's Yoke node.".into());
         }
     }
+    answered(&dir, wait)
+}
+
+/// Wait up to `wait` for the node in `dir` to answer.
+fn answered(dir: &Path, wait: Duration) -> Result<(), String> {
     let until = Instant::now() + wait;
     while Instant::now() < until {
-        if ask(&dir, "node.status", json!({})).is_ok() {
+        if ask(dir, "node.status", json!({})).is_ok() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Err("This Mac's Yoke node didn't start.".into())
+    Err(DIDNT_START.into())
 }
 
 /// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id. It is asked
-/// for only while `go_on` says so.
+/// for, and asked for again ([`resend`]), only while `go_on` says so.
 #[allow(clippy::too_many_arguments)]
 pub fn start_agent(
     home: &Path,
@@ -588,8 +696,9 @@ pub fn start_agent(
         .ok_or_else(|| "This Mac's Yoke node didn't say which agent it started.".into())
 }
 
-/// Send `agent.start` with `params` once the node runs. Another start's sign-in check or an
-/// install can hold this up for long enough for a Stop and a Resume, so `go_on` is asked last.
+/// Send `agent.start` with `params` once the node runs, beside any other start it is still
+/// answering. An install can hold this up for long enough for a Stop and a Resume, so `go_on` is
+/// asked last.
 fn start_from(
     home: &Path,
     bundled: &Path,
@@ -598,22 +707,43 @@ fn start_from(
     params: Value,
     go_on: &dyn Fn() -> bool,
 ) -> Result<Map<String, Value>, String> {
-    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    let held = NODE.lock().unwrap_or_else(|e| e.into_inner());
     ensure_from(home, bundled, launchctl, wait)?;
     let dir = contract::dir(home);
-    // Before `go_on` is asked, so a Stop from here on is either seen by it or noted there.
+    // Before `go_on` is asked, so a Stop from here on is either seen by it or noted there. Before
+    // `NODE` is let go, so whoever holds it next leaves this start its node.
     let _at = AtNode::new(&dir);
+    drop(held);
     // It may not have heard of the person's Resume yet.
-    let until = Instant::now() + wait;
+    let mut until = Instant::now() + wait;
     loop {
         if !go_on() {
             return Err(
                 "Everything was stopped before this agent was started, so it wasn't.".into(),
             );
         }
+        // The node hears of the Resume only once every start from before the Stop has answered.
+        if start_before_stop(&dir) {
+            std::thread::sleep(LOOK);
+            until = Instant::now() + wait;
+            continue;
+        }
+        // Every sending is under this one id, which is also its agent's.
         let id = new_id("start");
-        let said = ask_as(&dir, &id, "agent.start", params.clone());
-        let refused = |e: &String| e.starts_with(REFUSED) || e == NOT_RUNNING;
+        let start = Message::request(&id, "agent.start", params.clone());
+        // Whether the node may have taken it: it did, can't say, or never answered.
+        let mut taken = false;
+        let said = resend(&start, RESEND, go_on, &mut |m| {
+            let sent = send(&dir, m);
+            match &sent {
+                // One to send again says nothing of an earlier sending that got no answer.
+                Sent::Answer { body, .. } if body.get("retry") == Some(&Value::Bool(true)) => {}
+                Sent::Answer { ok, body } => taken = *ok || unsure(body),
+                Sent::Unanswered(_) => taken = true,
+                Sent::NotTaken(_) => {}
+            }
+            sent
+        });
         let while_stopped = format!("{REFUSED}{}", crate::yoked::server::STOPPED);
         let while_stopped = said.as_ref().is_err_and(|e| *e == while_stopped);
         if go_on() {
@@ -632,7 +762,7 @@ fn start_from(
             Err(_) if while_stopped => Err(
                 "Everything was stopped while this agent was starting, so it isn't running.".into(),
             ),
-            Err(e) if refused(&e) => Err(e),
+            Err(e) if !taken => Err(e),
             _ => Err(end_started(&dir, &id)),
         };
     }
@@ -694,6 +824,33 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
         Err(e) if e == NOT_RUNNING => Ok(Vec::new()),
         Err(e) => Err(e),
     }
+}
+
+/// This Mac's own agents that may still run, across its projects: each one's name and kind,
+/// once per name. A Concierge stays with its own project. A node that isn't running, or doesn't
+/// answer, runs none that can be offered.
+pub fn own_agents(home: &Path) -> Vec<(String, String)> {
+    match ask(&contract::dir(home), "agent.list", json!({})) {
+        Ok(body) => own_of(&body["agents"]),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn own_of(agents: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for a in agents.as_array().into_iter().flatten() {
+        let ended = matches!(a["life"].as_str(), Some("exited" | "stopped"));
+        if ended || a["role"] == "concierge" {
+            continue;
+        }
+        let (Some(name), Some(runtime)) = (a["name"].as_str(), a["runtime"].as_str()) else {
+            continue;
+        };
+        if !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            out.push((name.into(), runtime.into()));
+        }
+    }
+    out
 }
 
 fn shown(agents: &Value, project: &str) -> Vec<Value> {
@@ -767,8 +924,8 @@ impl Follower {
     /// The app is now stopped (`true`) or resumed.
     pub fn set(&self, stopped: bool) {
         if stopped {
-            if let Some((d, since)) = at_node().as_mut() {
-                *since |= *d == self.dir;
+            for w in at_node().iter_mut().filter(|w| w.dir == self.dir) {
+                w.stopped = true;
             }
         }
         let (m, wake) = &*self.want;
@@ -778,7 +935,7 @@ impl Follower {
 }
 
 /// Which socket file the node in `dir` serves on, if any.
-fn socket_of(dir: &Path) -> Option<(u64, u64)> {
+pub(crate) fn socket_of(dir: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(dir.join(contract::CALL_SOCKET)).ok()?;
     Some((m.dev(), m.ino()))
@@ -849,8 +1006,8 @@ fn follow(
                     w = m.lock().unwrap_or_else(|e| e.into_inner());
                     // A node an update installed starts unstopped, so a Stop the old one took goes
                     // again. Each node binds a socket of its own, so a new one means a new node.
-                    // Not when a Resume waits for a start from before the Stop: the update ran only
-                    // once that start had answered, so the Resume is the state to keep.
+                    // Not when a Resume waits for a start from before the Stop: an update runs only
+                    // once every start has answered, so the Resume is the state to keep.
                     let resume_waits = matches!(again, Some((false, ..)));
                     if last
                         && w.is_none()
@@ -1469,6 +1626,27 @@ mod tests {
     }
 
     #[test]
+    fn own_agents_are_those_that_may_run_once_per_name_without_a_concierge() {
+        let agents = json!([
+            {"name": "scout", "runtime": "claude", "life": "running", "project": "a"},
+            {"name": "Scout", "runtime": "claude", "life": "running", "project": "b"},
+            {"name": "probe", "runtime": "codex", "life": "starting", "project": "a"},
+            {"name": "old", "runtime": "claude", "life": "exited", "project": "a"},
+            {"name": "gone", "runtime": "claude", "life": "stopped", "project": "a"},
+            {"name": "AD", "runtime": "claude", "life": "running", "role": "concierge", "project": "a"},
+            {"name": "odd", "life": "running", "project": "a"}
+        ]);
+        assert_eq!(
+            own_of(&agents),
+            [
+                ("scout".to_string(), "claude".to_string()),
+                ("probe".to_string(), "codex".to_string())
+            ]
+        );
+        assert!(own_of(&json!(null)).is_empty());
+    }
+
+    #[test]
     fn an_update_whose_install_failed_is_tried_again() {
         use std::os::unix::fs::PermissionsExt;
         let mac = Mac::running("0.1.2", json!([]));
@@ -1913,13 +2091,30 @@ mod tests {
     }
 
     /// A stand-in for v0.1.29's node, in the home `h`. It answers a start only once `gate` lets it,
-    /// as after a sign-in check, and refuses it only if everything is stopped then. It records
-    /// each request but `connect` and `node.status`, with the agent an `agent.stop` names, and
-    /// answers `agent.stop` with `ended`.
+    /// as after a sign-in check, and refuses it only if everything is stopped then.
     fn node_without_count(
         h: &Path,
         gate: std::sync::mpsc::Receiver<()>,
         ended: &'static str,
+    ) -> (Seen, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        node_starting(h, gate, ended, |id, stopped, _| {
+            Some(if stopped {
+                Message::error(id, crate::yoked::server::STOPPED)
+            } else {
+                Message::ok(id, json!({"result": id}))
+            })
+        })
+    }
+
+    /// A stand-in node in the home `h`. Once `gate` lets it, it answers a start with what `answer`
+    /// says for its id, whether everything is stopped then, and how many starts came before; with
+    /// none, it closes the connection. It records each request but `connect` and `node.status`,
+    /// with the agent an `agent.stop` names, and answers `agent.stop` with `ended`.
+    fn node_starting(
+        h: &Path,
+        gate: std::sync::mpsc::Receiver<()>,
+        ended: &'static str,
+        answer: fn(&str, bool, usize) -> Option<Message>,
     ) -> (Seen, std::sync::Arc<std::sync::atomic::AtomicBool>) {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         use std::sync::Arc;
@@ -1946,12 +2141,13 @@ mod tests {
                             "connect" => Message::ok(&id, json!({})),
                             "node.status" => Message::ok(&id, json!({"node": VERSION})),
                             "agent.start" => {
+                                let starts = |s: &&String| s.starts_with("start ");
+                                let before = s.lock().unwrap().iter().filter(starts).count();
                                 note(format!("start {id}"));
                                 let _ = gate.lock().unwrap().recv();
-                                if st.load(SeqCst) {
-                                    Message::error(&id, crate::yoked::server::STOPPED)
-                                } else {
-                                    Message::ok(&id, json!({"result": id}))
+                                match answer(&id, st.load(SeqCst), before) {
+                                    Some(m) => m,
+                                    None => return,
                                 }
                             }
                             "agent.stop" => {
@@ -2084,6 +2280,132 @@ mod tests {
     }
 
     #[test]
+    fn two_starts_go_to_the_node_at_once_and_a_stop_between_them_reaches_both() {
+        for wire in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let h = home.path().to_path_buf();
+            let (open, gate) = std::sync::mpsc::channel();
+            let (seen, _) = node_without_count(&h, gate, "cancelled");
+            let stop = std::sync::Arc::new(crate::stop::Stop::load(&h));
+            if wire {
+                wired(&contract::dir(&h), &stop);
+            }
+            let start = || {
+                let (h, go_on) = (h.clone(), stop.unstopped_since());
+                // one-shot: a test's start, joined below.
+                std::thread::spawn(move || start_on(&h, &go_on))
+            };
+            let (first, second) = (start(), start());
+            until(|| seen.lock().unwrap().len() == 2);
+            let starts = seen.lock().unwrap().clone();
+            assert_eq!(starts.len(), 2, "one waited for the other: {starts:?}");
+            stop.stop("test");
+            if wire {
+                until(|| seen.lock().unwrap().len() == 3);
+            }
+            stop.resume(&[]).unwrap();
+            let said = "Everything was stopped while this agent was starting, so it ";
+            open.send(()).unwrap();
+            until(|| first.is_finished() || second.is_finished());
+            if wire {
+                // One has answered; the node still has the other from before the Stop.
+                std::thread::sleep(Duration::from_millis(500));
+                assert_eq!(seen.lock().unwrap()[2..], ["stop"], "resumed too early");
+            }
+            open.send(()).unwrap();
+            for start in [first, second] {
+                let e = start.join().unwrap().unwrap_err();
+                assert!(e.starts_with(said), "{e}");
+            }
+            if wire {
+                until(|| seen.lock().unwrap().len() == 4);
+                assert_eq!(seen.lock().unwrap()[2..], ["stop", "resume"]);
+            } else {
+                // Nothing told the node, so it ran both, and both are ended.
+                let mut ended = seen.lock().unwrap()[2..].to_vec();
+                let mut want: Vec<_> = starts
+                    .iter()
+                    .map(|s| s.replacen("start", "end", 1))
+                    .collect();
+                ended.sort();
+                want.sort();
+                assert_eq!(ended, want);
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_asked_for_after_resume_waits_out_one_from_before_the_stop() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_path_buf();
+        let (open, gate) = std::sync::mpsc::channel();
+        let (seen, _) = node_without_count(&h, gate, "not_found");
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&h));
+        wired(&contract::dir(&h), &stop);
+        let start = |wait| {
+            let (h, go_on) = (h.clone(), stop.unstopped_since());
+            // one-shot: a test's start, joined below.
+            std::thread::spawn(move || {
+                let none = h.join("none");
+                start_from(&h, &none, &none, wait, json!({}), &go_on)
+            })
+        };
+        let old = start(Duration::from_secs(5));
+        until(|| seen.lock().unwrap().len() == 1);
+        stop.stop("test");
+        until(|| seen.lock().unwrap().len() == 2);
+        stop.resume(&[]).unwrap();
+        // The old start is held for longer than the new one waits for a Resume to reach the node.
+        let new = start(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!new.is_finished(), "{:?}", new.join());
+        assert_eq!(seen.lock().unwrap()[1..], ["stop"]);
+        drop(open);
+        old.join().unwrap().unwrap_err();
+        new.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_node_with_a_start_under_way_isnt_replaced_by_another_start() {
+        let mac = Mac::running("0.1.2", json!([]));
+        // Too old to say it can't be replaced, and it lists no agent until its sign-in check ends.
+        mac.set_replace(Value::Null);
+        let dir = contract::dir(mac.home.path());
+        let at = AtNode::new(&dir);
+        mac.ensure().unwrap();
+        assert_eq!(mac.did(), (String::new(), false));
+        assert_eq!(mac.asked(), "", "starts were refused meanwhile");
+        // A start on another node is no reason to wait.
+        let elsewhere = AtNode::new(Path::new("/elsewhere"));
+        drop(at);
+        mac.ensure().unwrap();
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+        drop(elsewhere);
+    }
+
+    #[test]
+    fn a_crashed_node_with_a_start_to_go_again_is_left_to_launchd() {
+        let mac = Mac::running(VERSION, json!([]));
+        let dir = contract::dir(mac.home.path());
+        std::fs::remove_file(dir.join(contract::CALL_SOCKET)).unwrap();
+        let bin = contract::binary(mac.home.path());
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "the crashed node").unwrap();
+        let ensure = || {
+            let wait = Duration::from_millis(300);
+            ensure_from(mac.home.path(), &mac.bundled, &mac.launchctl, wait)
+        };
+        let at = AtNode::new(&dir);
+        assert_eq!(ensure().unwrap_err(), DIDNT_START);
+        assert_eq!(mac.did(), ("print\n".into(), false));
+        // Back, it is used as it is.
+        let _seen = node(&dir, |_, _| false, None);
+        ensure().unwrap();
+        assert!(!mac.did().1);
+        drop(at);
+    }
+
+    #[test]
     fn a_start_the_node_ran_though_all_was_stopped_since_is_ended() {
         for (ended, said) in [
             ("cancelled", "Everything was stopped while this agent was starting, so it was ended."),
@@ -2107,6 +2429,92 @@ mod tests {
             let id = seen[0].strip_prefix("start ").unwrap();
             assert_eq!(seen[1..], [format!("end {id}")]);
         }
+    }
+
+    #[test]
+    fn a_start_that_got_no_answer_goes_again_under_its_id() {
+        let home = tempfile::tempdir().unwrap();
+        let (open, gate) = std::sync::mpsc::channel();
+        drop(open);
+        let (seen, _) = node_starting(home.path(), gate, "not_found", |id, _, before| {
+            (before > 0).then(|| Message::ok(id, json!({"result": id})))
+        });
+        let body = start_on(home.path(), &|| true).unwrap();
+        let sent = format!("start {}", body["result"].as_str().unwrap());
+        assert_eq!(*seen.lock().unwrap(), [sent.clone(), sent]);
+    }
+
+    #[test]
+    fn a_start_the_node_may_have_run_is_ended_after_a_stop_and_only_then_is_the_node_resumed() {
+        let lost: fn(&str, bool, usize) -> Option<Message> = |_, _, _| None;
+        let cant_say: fn(&str, bool, usize) -> Option<Message> = |id, _, _| {
+            let mut m = Message::error(id, "It ended.");
+            if let Message::Response { body, .. } = &mut m {
+                body.insert("state".into(), "unknown".into());
+            }
+            Some(m)
+        };
+        for answer in [lost, cant_say] {
+            let home = tempfile::tempdir().unwrap();
+            let h = home.path().to_path_buf();
+            let (open, gate) = std::sync::mpsc::channel();
+            let (seen, _) = node_starting(&h, gate, "cancelled", answer);
+            let stop = std::sync::Arc::new(crate::stop::Stop::load(&h));
+            wired(&contract::dir(&h), &stop);
+            let go_on = stop.unstopped_since();
+            // one-shot: a test's start, joined below.
+            let started = std::thread::spawn(move || start_on(&h, &go_on));
+            until(|| seen.lock().unwrap().len() == 1);
+            stop.stop("test");
+            until(|| seen.lock().unwrap().len() == 2);
+            stop.resume(&[]).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(seen.lock().unwrap()[1..], ["stop"], "resumed too soon");
+            open.send(()).unwrap();
+            // A start sent again would find it open.
+            drop(open);
+            assert_eq!(
+                started.join().unwrap().unwrap_err(),
+                "Everything was stopped while this agent was starting, so it was ended."
+            );
+            until(|| seen.lock().unwrap().len() == 4);
+            let seen = seen.lock().unwrap();
+            let id = seen[0].strip_prefix("start ").unwrap();
+            assert_eq!(seen[1..], ["stop", &format!("end {id}"), "resume"]);
+        }
+    }
+
+    #[test]
+    fn a_start_with_no_answer_then_put_off_is_still_ended_after_a_stop() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_path_buf();
+        let (open, gate) = std::sync::mpsc::channel();
+        let (seen, _) = node_starting(&h, gate, "cancelled", |id, _, before| {
+            let mut m = Message::error(id, "It is being replaced.");
+            if let Message::Response { body, .. } = &mut m {
+                body.insert("retry".into(), true.into());
+            }
+            (before > 0).then_some(m)
+        });
+        let going = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let g = going.clone();
+        // one-shot: a test's start, joined below.
+        let started = std::thread::spawn(move || {
+            start_on(&h, &|| g.load(std::sync::atomic::Ordering::SeqCst))
+        });
+        until(|| seen.lock().unwrap().len() == 1);
+        open.send(()).unwrap();
+        until(|| seen.lock().unwrap().len() == 2);
+        // Stopped before the second is put off, so there is no third.
+        going.store(false, std::sync::atomic::Ordering::SeqCst);
+        open.send(()).unwrap();
+        assert_eq!(
+            started.join().unwrap().unwrap_err(),
+            "Everything was stopped while this agent was starting, so it was ended."
+        );
+        let seen = seen.lock().unwrap();
+        let id = seen[0].strip_prefix("start ").unwrap();
+        assert_eq!(seen[1..], [seen[0].clone(), format!("end {id}")]);
     }
 
     #[test]

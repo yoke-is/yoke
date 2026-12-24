@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
 
-type Listed = { project: string; target: { kind: string; id: string } };
+type Listed = { project: string; target: { kind: string; id: string }; ids_shown?: boolean };
 const message: Listed = { project: "p", target: { kind: "message", id: "01MADEBEFORE0000000000HIDE" } };
 const task: Listed = { project: "p", target: { kind: "task", id: "yoke-mb1" } };
 let held: Listed[] = [];
@@ -14,7 +14,12 @@ const call = vi.fn(async (cmd: string, args: { target?: Listed["target"] } = {})
   }
   return null;
 });
-vi.mock("../app", () => ({ call, render: vi.fn(), state: { projects: [{ id: "p", name: "Garden" }] } }));
+const select = vi.fn();
+const showInChat = vi.fn();
+const pressToMakeAgain = vi.fn();
+vi.mock("../app", () => ({ call, render: vi.fn(), select, setMode: vi.fn(), state: { projects: [{ id: "p", name: "Garden" }] } }));
+vi.mock("./chatView", () => ({ showInChat }));
+vi.mock("./secretLinkButton", () => ({ pressToMakeAgain }));
 vi.mock("../context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 
 const settle = () => new Promise((r) => setTimeout(r));
@@ -28,6 +33,10 @@ beforeEach(() => {
   resetClosedBanners();
   localStorage.clear();
   call.mockClear();
+  select.mockClear();
+  showInChat.mockClear();
+  pressToMakeAgain.mockClear();
+  document.body.replaceChildren();
   held = [message, task];
   refuse = null;
 });
@@ -124,4 +133,55 @@ it("tells two replies of one message apart", async () => {
   madeBeforeBar();
   await settle();
   expect(rows()).toEqual([`Garden: message msg-${id} reply 1Revoke`, `Garden: message msg-${id} reply 2Revoke`]);
+});
+
+const shown: Listed = { project: "p", target: { kind: "message", id: "01IDSSHOWN0000000000000000" }, ids_shown: true };
+
+it("offers Make again beside Revoke for a message link that still shows ids, and makes nothing again unpressed", async () => {
+  held = [shown];
+  madeBeforeBar();
+  await settle();
+  expect(madeBeforeBar()!.querySelector(".made-before-head")!.textContent).toBe("This message link was made before Hide sensitive data hid task, epic and PR numbers and still shows them to anyone who has it. Make it again to hide them, or revoke it.");
+  expect(rows()).toEqual(["Garden: message msg-01IDSSHOWN0000000000000000still shows task, epic and PR numbersMake againRevoke"]);
+  expect(call.mock.calls.map(([cmd]) => cmd)).toEqual(["item_shares_made_before"]);
+  expect(showInChat).not.toHaveBeenCalled();
+});
+
+it("says what each row still shows when both kinds are listed", async () => {
+  held = [message, shown];
+  madeBeforeBar();
+  await settle();
+  expect(madeBeforeBar()!.querySelector(".made-before-head")!.textContent).toBe("These 2 links show anyone who has them more than Hide sensitive data hides now. Make a message link again to hide its task, epic and PR numbers, or revoke any you no longer want open.");
+  expect(rows()).toEqual([
+    "Garden: message msg-01MADEBEFORE0000000000HIDEstill shows its original textRevoke",
+    "Garden: message msg-01IDSSHOWN0000000000000000still shows task, epic and PR numbersMake againRevoke",
+  ]);
+});
+
+it("opens the message and presses its link button to make the link again", async () => {
+  held = [shown];
+  madeBeforeBar();
+  await settle();
+  const linkButton = document.createElement("button");
+  linkButton.dataset.focusKey = "message-secret-link:p:01IDSSHOWN0000000000000000";
+  document.body.append(linkButton);
+  [...madeBeforeBar()!.querySelectorAll("button")].find((b) => b.textContent === "Make again")!.click();
+  expect(select).toHaveBeenCalledWith("p");
+  expect(showInChat).toHaveBeenCalledWith("p", "01IDSSHOWN0000000000000000");
+  expect(pressToMakeAgain).toHaveBeenCalledWith(linkButton);
+});
+
+it("says the message isn't there when its chat never draws it", async () => {
+  held = [shown];
+  madeBeforeBar();
+  await settle();
+  vi.useFakeTimers();
+  try {
+    [...madeBeforeBar()!.querySelectorAll("button")].find((b) => b.textContent === "Make again")!.click();
+    vi.advanceTimersByTime(10_100);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(pressToMakeAgain).not.toHaveBeenCalled();
+  expect(madeBeforeBar()!.textContent).toContain("That message isn't in its project's chat now, so its link can't be made again from it. You can revoke it.");
 });
