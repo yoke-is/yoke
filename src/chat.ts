@@ -210,6 +210,7 @@ export function beadPriority(projectId: string, id: string): number | null | und
 }
 
 export async function loadBeadIds(projectId: string, needsVerdict = false) {
+  if (state.projects.some((p) => p.id === projectId && p.on_mac)) return;
   if (needsVerdict) chat.beadReadPending.add(projectId);
   if (loadingBeads.has(projectId)) {
     beadsAgain.add(projectId);
@@ -1163,7 +1164,7 @@ export function startPolling() {
     }
   }, POLL_MS);
   setInterval(() => {
-    for (const p of state.projects) void poll(p.id, "chat_outbox");
+    for (const p of state.projects) if (!p.on_mac) void poll(p.id, "chat_outbox");
   }, OUTBOX_MS);
   setInterval(() => {
     const targets = new Set<string>();

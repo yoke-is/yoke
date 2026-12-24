@@ -188,7 +188,9 @@ let badge = 0;
 
 /** Whether Yoke is the app in front, its window showing. */
 export const inFront = () => document.visibilityState === "visible" && document.hasFocus();
-const looking = (thread: string) => inFront() && state.mode.kind === "view" && state.view === "chat" && (state.role === "guest" || state.selected === thread);
+/** The web app can name a project still on a Mac beside the open one, whose chat is then not on screen. */
+const onlyNamed = () => state.projects.some((p) => p.id === state.selected && p.on_mac);
+const looking = (thread: string) => inFront() && !onlyNamed() && state.mode.kind === "view" && state.view === "chat" && (state.role === "guest" || state.selected === thread);
 
 function showBadge() {
   const n = attention.count();

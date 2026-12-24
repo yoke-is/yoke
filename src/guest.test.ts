@@ -121,6 +121,20 @@ describe("the web app's window once signed in", () => {
     expect(app.select).not.toHaveBeenCalled();
   });
 
+  it("lists the projects, not an empty start, once a list that couldn't be read can be", async () => {
+    const { loadInvitations, noneListed, webStartShown } = await import("./guest");
+    let failed = true;
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed } : cmd === "list_projects" ? (failed ? [] : [onMac]) : null);
+    await loadInvitations();
+    expect(noneListed()).toBe("Couldn't load your projects");
+    failed = false;
+    await loadInvitations();
+    expect(app.state.projects).toEqual([onMac]);
+    expect(app.state.selected).toBe("mac");
+    expect(webStartShown()).toBe(false);
+    expect(noneListed()).toBe("No projects yet");
+  });
+
   it("opens Add project on its two choices after an emailed invite is taken from the Join step", async () => {
     const { invitations, loadInvitations } = await import("./guest");
     const invite = { project: "srv", name: "Garden", role: "viewer", host: "Hana" };

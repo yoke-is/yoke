@@ -89,6 +89,32 @@ describe("startPolling", () => {
   });
 });
 
+describe("a project the web app can only name", () => {
+  it("is never read, even while it is on screen", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    const app = await import("./app");
+    const was = { ...app.state };
+    try {
+      const { ensureBeadIds, loadThreads, startPolling } = await import("./chat");
+      const listed = [{ id: "mac", on_mac: true }, { id: "srv" }];
+      Object.assign(app.state, { projects: listed, selected: "mac" });
+      const asked: unknown[] = [];
+      vi.mocked(app.call).mockImplementation(((_: string, args?: { id?: string }) => { asked.push(args?.id); return Promise.resolve([]); }) as never);
+      startPolling();
+      ensureBeadIds("mac");
+      await loadThreads(listed as never);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(asked).toContain("srv");
+      expect(asked).not.toContain("mac");
+    } finally {
+      vi.useRealTimers();
+      for (const k of Object.keys(app.state)) delete (app.state as unknown as Record<string, unknown>)[k];
+      Object.assign(app.state, was);
+    }
+  });
+});
+
 describe("poll cursor", () => {
   it("asks only for what followed the last poll, and leaves the thread alone when nothing did", async () => {
     vi.resetModules();

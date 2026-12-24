@@ -192,8 +192,20 @@ let acceptError: { project: string; message: string } | null = null;
 export async function loadInvitations() {
   const got = await call<{ invites: Invitation[]; failed: boolean; uncounted?: string[] }>("web_invites").catch(() => null);
   const was = JSON.stringify([waitingInvites, listFailed, uncounted]);
+  const failed = !got || got.failed;
+  // The projects come from the same answer, so once it can be read they are taken again first.
+  if (listFailed && !failed) {
+    if (state.role === "fresh") {
+      const projects = await call<Project[]>("list_projects").catch(() => null);
+      if (!projects) return;
+      if (state.role === "fresh") {
+        state.projects = projects;
+        if (!state.selected) landInBrowser();
+      }
+    } else void loadProjects();
+  }
   waitingInvites = got?.invites ?? [];
-  listFailed = !got || got.failed;
+  listFailed = failed;
   uncounted = got?.uncounted ?? [];
   if (JSON.stringify([waitingInvites, listFailed, uncounted]) !== was) render();
 }
