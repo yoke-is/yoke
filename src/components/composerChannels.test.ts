@@ -39,7 +39,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unk
   if (cmd === "channel_add") return { channel: secret, view: { channels: [general, secret], placed: {} } };
   if (cmd === "channel_remove") return { channels: [general], placed: {} };
   if (cmd === "drawing_save") return "/tmp/shot.png";
-  if (cmd === "chat_attach") return { path: a!.path, name: "shot.png", thumb: "data:image/png;base64,AAAA", image: "data:image/png;base64,BBBB" };
+  if (cmd === "chat_attach") return { path: a!.path, name: String(a!.path).split("/").pop(), thumb: "data:image/png;base64,AAAA", image: "data:image/png;base64,BBBB" };
   return null;
 });
 const app = {
@@ -1727,7 +1727,7 @@ describe("unsent words, after Yoke quits and opens again", () => {
       document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
       await flush();
     };
-    store.set("yoke.box-drafts.p", '{"#c8":{"files":["old.png"]},"#c9":{"files":["shot.png"]},"#general":{"files":["plan.pdf"]}}');
+    store.set("yoke.box-drafts.p", '{"#c8":{"files":["old.png","shot.png"]},"#c9":{"files":["shot.png"]},"#general":{"files":["plan.pdf"]}}');
     timers.splice(0).forEach((id) => clearInterval(id));
     await relaunch(false);
     draw();
@@ -1739,10 +1739,17 @@ describe("unsent words, after Yoke quits and opens again", () => {
     for (const name of ["old.png", "shot.png", "plan.pdf"]) expect(note()).toContain(name);
     await attach(["/Users/dan/shot.png"]);
     expect(document.querySelector(".attach-strip")).not.toBeNull();
-    expect(note()).toBe("Yoke restarted, and attachments aren't kept. Attach again: old.png, plan.pdf");
-    await enter();
+    expect(note()).toBe("Yoke restarted, and attachments aren't kept. Attach again: old.png, shot.png, plan.pdf");
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    await attach(["/Users/dan/other.png"]);
+    take(null);
+    await flush();
     expect(note()).toBe("");
     expect(went()).toHaveLength(1);
+    expect(document.querySelector(".attach-strip")!.innerHTML).toContain("Remove other.png");
   });
 
   it("a project left before its box was drawn and joined again keeps its words again", async () => {

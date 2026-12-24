@@ -389,13 +389,16 @@ function keptUnder(key: string): Kept | null {
   const reply = replyFor(key);
   const about = refs.get(key);
   const some = <T>(list: T[] | undefined) => (list?.length ? list : undefined);
+  const { sent } = messageFor(key, "");
+  // A sketch is attached as its picture and its drawing: one thing to attach again.
+  const drawn = sent.some((x) => "sketch" in x && x.sketch);
   const kept: Kept = {
     text: [drafts.get(key), live].filter((x) => x?.trim()).join(" ") || undefined,
     about: about === mine?.about ? undefined : about,
     mentions: some(taskMentions.get(key)?.filter((x) => !mine?.mentions.includes(x))),
     pastes: some(pastes.get(key)?.filter((x) => !mine?.pasted.includes(x)).map((x) => x.text)),
     reply: reply === mine?.reply ? undefined : reply,
-    files: some([...lostIn(key), ...messageFor(key, "").sent.filter((x) => !mine?.sent.includes(x)).map((x) => x.name)]),
+    files: some([...lostIn(key), ...sent.filter((x) => !mine?.sent.includes(x) && !(drawn && x.name.endsWith(".excalidraw"))).map((x) => x.name)]),
   };
   if (Object.values(kept).every((x) => x === undefined)) return null;
   return { ...kept, written: some([...channelsWritten(key)]) };

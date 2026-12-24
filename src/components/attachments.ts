@@ -29,8 +29,9 @@ interface Note {
 }
 const notes = new Map<string, Note>();
 /** What a restart took out of each box, by name: said until each is attached there again, the
- *  message goes or the person dismisses it, whatever a note says meanwhile. */
-const lost = new Map<string, string[]>();
+ *  message goes or the person dismisses it, whatever a note says meanwhile.
+ *  One object per file, so two of the same name stay two. */
+const lost = new Map<string, { name: string }[]>();
 const why = (e: unknown) => plainWords(call, e, { from: "the project's Mac", failed: "something went wrong." });
 const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
@@ -61,12 +62,12 @@ export interface Outgoing {
   /** The note showing when the message was built; one raised since stays. */
   note?: Note;
   /** What was said to be lost by then. */
-  lost?: string[];
+  lost?: { name: string }[];
 }
 
 /** The message went: what it carried is no longer pending; anything attached since stays. */
 export function sentWith(id: string, { sent, note, lost: said }: Outgoing) {
-  if (said && lost.get(id) === said) lost.delete(id);
+  if (said) lost.set(id, (lost.get(id) ?? []).filter((f) => !said.includes(f)));
   if (note && notes.get(id) === note) notes.delete(id);
   const gone = new Set(sent.map(first));
   const left = attached(id).filter((f) => !gone.has(first(f)));
@@ -75,12 +76,14 @@ export function sentWith(id: string, { sent, note, lost: said }: Outgoing) {
 }
 
 /** After a restart: what was attached in `id`'s box has to be attached again. */
-export const noteLost = (id: string, names: string[]) => void lost.set(id, names);
-export const lostIn = (id: string): readonly string[] => lost.get(id) ?? [];
+export const noteLost = (id: string, names: string[]) => void lost.set(id, names.map((name) => ({ name })));
+export const lostIn = (id: string): readonly string[] => (lost.get(id) ?? []).map((f) => f.name);
 function attachedAgain(id: string, now: DraftAttachment[]) {
-  const left = lostIn(id).filter((name) => !now.some((f) => f.name === name));
-  if (left.length) lost.set(id, left);
-  else lost.delete(id);
+  for (const { name } of now) {
+    const had = lost.get(id) ?? [];
+    const it = had.find((f) => f.name === name);
+    if (it) lost.set(id, had.filter((f) => f !== it));
+  }
 }
 
 /** For the message box, which has attachments of its own in each channel and thread. */
