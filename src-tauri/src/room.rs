@@ -1348,9 +1348,14 @@ impl OwnerLog {
         if let Ok(Answer::AgentJoined(agent)) = done {
             line["undo"] = format!("remove the agent {agent}").into();
         }
-        if let Ok(Answer::ThreadNamed { before }) = done {
+        if let (Ok(Answer::ThreadNamed { before }), OwnerAsk::NameThread { name, .. }) =
+            (done, &self.ask)
+        {
             line["before"] = before.clone().into();
-            line["undo"] = "set the thread's name back to before".into();
+            // One that had that name already leaves nothing to undo.
+            if before.as_deref().unwrap_or_default() != crate::channels::clean_thread(name) {
+                line["undo"] = "set the thread's name back to before".into();
+            }
         }
         let write = || -> io::Result<()> {
             let mut f = std::fs::OpenOptions::new()

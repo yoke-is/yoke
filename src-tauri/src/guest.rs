@@ -11819,6 +11819,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_host_too_old_to_rename_a_thread_says_so_in_words_for_a_collaborator() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut room) = pair(d.path());
+        room.hello(true, None, Some(crate::room::RoomRole::Collaborator));
+        let g = Guest::new(d.path().join("guest"));
+        *g.live.lock().unwrap() =
+            Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
+        let kept = std::thread::scope(|s| {
+            let asked = s.spawn(|| g.name_thread(ROOM, "M1", "Launch", ""));
+            let id = loop {
+                let sent = g.with(ROOM, |r| r.asks.first().map(|a| a.id.clone()));
+                if let Some(id) = sent.unwrap() {
+                    break id;
+                }
+                assert!(!asked.is_finished(), "it was never asked");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let old = Ack::Refused {
+                error: format!("{NOT_A_MESSAGE}: unknown variant `name_thread`"),
+            };
+            let frame = relayed(vec![h.ack(&id, &old)], HOST, &mut 0).remove(0);
+            g.with(ROOM, |r| r.on_frame(frame, Instant::now())).unwrap();
+            asked.join().unwrap()
+        });
+        assert_eq!(kept, Err(HOST_TOO_OLD_FOR_THREADS.into()));
+    }
+
+    #[test]
     fn an_owner_or_collaborator_renames_a_thread_they_can_read_through_the_hosts_app() {
         use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
         let d = tempfile::tempdir().unwrap();
@@ -11942,6 +11970,14 @@ pub(crate) mod tests {
         );
         assert_eq!(ask["undo"], "set the thread's name back to before");
 
+        // Asked again, it changes nothing, and the log offers no undo of it.
+        let done = rename(&mut h, &mut g, Collaborator, "P1", " Backups ", "");
+        assert_eq!(done, (named(Some("Backups")), some("Backups")));
+        let again = lines("room-owner-actions.jsonl").pop().unwrap();
+        assert_eq!(again["error"], serde_json::Value::Null);
+        assert_eq!(again["before"], "Backups");
+        assert_eq!(again["undo"], serde_json::Value::Null);
+
         // One in a channel they aren't in is refused in the same words as one that isn't there, or
         // that only the host has.
         for at in ["M2", "nope", "N1", "B1"] {
@@ -11958,11 +11994,6 @@ pub(crate) mod tests {
         let done = rename(&mut h, &mut g, Owner, "M1", "Mine", "Two");
         let newer = Err(crate::channels::THREAD_RENAMED.into());
         assert_eq!(done, (newer, some("The host's")));
-        assert_eq!(
-            thread_kept("That thread is gone.".into()),
-            "That thread is gone."
-        );
-        assert_eq!(thread_kept(HOST_TOO_OLD.into()), HOST_TOO_OLD_FOR_THREADS);
         // The room is held while the host's app answers, so it collects no replies meanwhile.
         assert_eq!(sous.collected.get(), 0);
 

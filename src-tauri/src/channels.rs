@@ -734,14 +734,15 @@ pub fn name_thread(
 }
 
 /// A thread's name as it is kept: its words, single-spaced, without characters that don't show.
-fn clean_thread(name: &str) -> String {
+pub(crate) fn clean_thread(name: &str) -> String {
     let seen = name.replace(crate::chat::invisible, " ");
     seen.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `name_thread`, only while the thread's name is still what it `was` in the window that asks
 /// (blank for none): an invited person's ask takes a moment to come, and must not undo a newer
-/// name. One that already took hold changes nothing, so it can be asked again.
+/// name. One that already has it changes nothing and gives that name as the one before, so it can
+/// be asked again and leaves nothing to undo.
 pub fn name_thread_from(
     dir: &Path,
     project: &str,
@@ -766,7 +767,7 @@ pub fn name_thread_from(
     if let Some(was) = was.map(clean_thread) {
         let now = saved.threads.get(root).map_or("", String::as_str);
         if now == name {
-            return Ok((view_of(saved), Some(was).filter(|w| !w.is_empty())));
+            return Ok((view_of(saved), Some(name).filter(|n| !n.is_empty())));
         }
         if now != was {
             return Err(BridgeError::Invalid(THREAD_RENAMED.into()));
@@ -1367,12 +1368,12 @@ mod tests {
         );
         let renamed = Err(THREAD_RENAMED.to_string());
         assert_eq!(from("", "Card payments"), renamed);
-        // Asked again after its answer was lost: nothing changes, and Undo still knows what was there.
+        // Asked again after its answer was lost: nothing changes, so there is nothing to undo.
         let lines = || std::fs::read_to_string(d.path().join("channels/P.jsonl")).unwrap();
         let logged = lines();
         assert_eq!(
             from("Old name", "Checkout crash"),
-            Ok((some("Checkout crash"), some("Old name")))
+            Ok((some("Checkout crash"), some("Checkout crash")))
         );
         assert_eq!(lines(), logged);
         // An Undo that comes after someone else's rename leaves theirs.
