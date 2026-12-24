@@ -217,6 +217,14 @@ const three:SketchHistoryItem[]=[{id:"d3",name:"Header",kind:"draft",at:3,thumb:
 const bin=(root:HTMLElement,name:string)=>root.querySelector<HTMLButtonElement>(`[aria-label="Remove sketch ${name}"]`)!;
 const ids=(root:HTMLElement)=>[...root.querySelectorAll<HTMLElement>("[data-entry]")].map(row=>row.dataset.entry);
 const removedLine=(root:HTMLElement)=>root.querySelector<HTMLElement>(".sketch-history-removed")!;
+it("cuts a long name short in the line about a removed sketch, keeping why a Remove failed and the Undo",async()=>{
+ const r=rig();const name="🎨"+"n".repeat(999);const history=withHistory(r,[{...three[0],name}]);const root=await r.open();
+ const cut="🎨nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…";
+ vi.mocked(history.remove).mockRejectedValueOnce({message:"The disk is full."});bin(root,name).click();await flush();
+ expect(removedLine(root).textContent).toBe(`Couldn't remove ${cut}: The disk is full.`);
+ bin(root,name).click();await flush();
+ expect(removedLine(root).textContent).toBe(`Removed ${cut}. You can undo this for a day. Undo`);
+});
 it("removes a past sketch, offers Undo for the last one removed, and Undo puts it back where it was",async()=>{
  const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
  expect(removedLine(root).hidden).toBe(true);

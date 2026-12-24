@@ -44,6 +44,11 @@ export interface SketchIO {
 /** The longer side of a history thumbnail, in pixels. */
 const THUMB = 240;
 const UNTITLED = "Untitled sketch";
+/** A sketch's name for the line about a removed one, cut so that a long one doesn't take the drawing's room. */
+const shortName = (name: string) => {
+  const letters = [...name];
+  return letters.length > 40 ? `${letters.slice(0, 39).join("").trimEnd()}…` : name || UNTITLED;
+};
 
 class Sketch {
   readonly host = h("div", { class: "inline-sketch-editor canvas-host" });
@@ -150,7 +155,14 @@ class Sketch {
       this.expand(false);
       this.expander.focus();
     });
+    new ResizeObserver(() => this.placeToast()).observe(this.host);
     void this.start();
+  }
+
+  /** Tell inlineSketch.css how far the drawing's bottom edge is from the window's, for the toast: what
+   *  is under it (the note, a footer that may wrap, kept sketches, a removed one) varies. */
+  private placeToast() {
+    if (this.expanded) document.body.style.setProperty("--sketch-floor", `${Math.round(innerHeight - this.host.getBoundingClientRect().bottom)}px`);
   }
 
   /** Same section and editor either way, so the drawing, note and draft carry over. */
@@ -326,7 +338,7 @@ class Sketch {
   /** Say why the last change failed, if it did, and which sketch was removed last, with its Undo. */
   private showRemoved() {
     const last = this.gone[0];
-    const said = [this.failure, last && `Removed ${last.name || UNTITLED}. You can undo this for a day.`].filter(Boolean).join(" ");
+    const said = [this.failure, last && `Removed ${shortName(last.name)}. You can undo this for a day.`].filter(Boolean).join(" ");
     this.removed.replaceChildren(said, ...(last ? [" ", button("Undo", () => void this.restore(last.id), "link sketch-history-undo")] : []));
     this.removed.hidden = !said;
   }
@@ -346,7 +358,7 @@ class Sketch {
       await history.remove(item.id);
       this.items = this.items.filter(kept => kept.id !== item.id);
       this.gone = [item, ...this.gone];
-    }, `Couldn't remove ${item.name || UNTITLED}`, () => {
+    }, `Couldn't remove ${shortName(item.name)}`, () => {
       const rows = this.rows();
       return (rows[Math.min(at, rows.length - 1)] ?? this.removed).querySelector<HTMLElement>(".sketch-history-remove, .sketch-history-undo");
     });
