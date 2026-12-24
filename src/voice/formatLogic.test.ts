@@ -418,7 +418,10 @@ describe("spaces beside a marker", () => {
     expect(sent("**ship it today |**")).toBe("**ship it today** ");
     expect(sent("***a |***")).toBe("***a*** ");
     expect(sent("**Urgent: |**@app check")).toBe("**Urgent:** @app check");
+    expect(sent("**Urgent: |**check this")).toBe("**Urgent:** check this");
     expect(sent("hello **|**")).toBe("hello ");
+    expect(sent("**ship it *|***")).toBe("**ship it** ");
+    expect(sent("**ship it ~~|~~**")).toBe("**ship it** ");
     // Marks away from the caret are the person's own.
     for (const as of ["rm *.ts *|", "*.ts |*.js", "2 * 3 |* 4", "**a|**", "`a |`", "```\n**a |**\n```"]) expect(sent(as), as).toBe(as.replace("|", ""));
   });

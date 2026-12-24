@@ -168,10 +168,10 @@ export function spaceAt(text: string, start: number, end: number): DraftEdit | n
 export function tidied(text: string, at: number): string {
   const { pairs, held } = atCaret(text, at);
   const pair = pairs[pairs.length - 1];
-  if (pair) return text.slice(0, pair.start) + text.slice(pair.end - 1);
+  if (pair) return tidied(text.slice(0, pair.start) + text.slice(pair.end - 1), pair.start);
   for (const s of held) {
-    // Before a word of its own the marker is likelier the word's first character (`*.ts *.js`).
-    const edit = s.kind === "code" || /^[^\s@]/.test(text.slice(s.end)) ? null : endAt(text, held, s, at);
+    // Right before a word a lone star is likelier the word's first character (`*.ts *.js`).
+    const edit = s.kind === "code" || (s.close === 1 && /^[^\s@]/.test(text.slice(s.end))) ? null : endAt(text, held, s, at);
     if (edit?.insert) return text.slice(0, edit.start) + edit.insert + text.slice(edit.end);
   }
   return text;
