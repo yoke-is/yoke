@@ -264,10 +264,13 @@ fn one_merged_as_or_after_the_branch_was_read_waits_for_the_next_read() {
         p
     };
     let gh = GitHub {
-        merged: vec![at(14, 0), at(13, 20), at(12, 30), at(11, 31)],
+        left: vec![(15, 0)],
+        merged: vec![at(15, 0), at(14, 0), at(13, 20), at(12, 30), at(11, 31)],
         ..GitHub::released("v1")
     };
     let b = gh.board();
+    // The comparison holds this one, so it hasn't shipped.
+    assert_eq!(column(&b, 15), (Column::Merged, false));
     for number in [14, 13, 12] {
         assert_eq!(column(&b, number), (Column::Merged, true), "{number}");
     }
@@ -781,6 +784,35 @@ fn nothing_is_read_while_everything_is_stopped() {
     });
     assert!(!said.unwrap_err().to_string().contains("stopped"));
     assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn reads_that_overlap_keep_each_others_saved_answers() {
+    let (_one, rig, id) = folder(&[("", "acme/overlap-one")]);
+    let (_two, other_rig, other_id) = folder(&[("", "acme/overlap-two")]);
+    let deployed = || GitHub {
+        environments: vec![("web", vec![deployment(5, 30, "SUCCESS")])],
+        ..GitHub::new()
+    };
+    let (gh, other_gh) = (deployed(), deployed());
+    let other = || {
+        let run = |args: &[String]| other_gh.answer(args);
+        read_with(&other_rig.bridge, &other_id, NOON, &|| true, &run).unwrap();
+    };
+    let nested = Cell::new(false);
+    let run = |args: &[String]| {
+        // The other read starts and ends while this one waits for GitHub.
+        if args.join(" ").contains("states:OPEN") && !nested.replace(true) {
+            other();
+        }
+        gh.answer(args)
+    };
+    read_with(&rig.bridge, &id, NOON, &|| true, &run).unwrap();
+    assert!(nested.get());
+    read_with(&rig.bridge, &id, NOON, &|| true, &run).unwrap();
+    other();
+    assert_eq!(gh.pages("/deployments/5"), 1);
+    assert_eq!(other_gh.pages("/deployments/5"), 1);
 }
 
 #[test]

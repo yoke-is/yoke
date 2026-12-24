@@ -811,7 +811,7 @@ fn open(repo: &str, gh: Gh) -> Result<Vec<Pull>, BridgeError> {
 
 /// Pull requests merged into the default branch, by last update, and the limit that cut them off
 /// if one did. `asked` is the earliest GitHub can have named the branch's newest commit: one merged
-/// from then on may not be in the comparison, so nothing is known of it yet.
+/// from then on may be missing from the comparison without having shipped.
 fn merged(
     repo: &str,
     base: &str,
@@ -825,14 +825,10 @@ fn merged(
     let shipped = |p: &Pull| -> Option<bool> {
         let left = left?;
         let sha = p.merge.as_ref()?;
-        if p.merged_at? >= asked? {
-            return None;
+        if left.shas.contains(sha) {
+            return Some(false);
         }
-        match (left.shas.contains(sha), left.all) {
-            (true, _) => Some(false),
-            (false, true) => Some(true),
-            (false, false) => None,
-        }
+        (p.merged_at? < asked? && left.all).then_some(true)
     };
     let mut out: Vec<Pull> = vec![];
     let mut had = HashSet::new();
