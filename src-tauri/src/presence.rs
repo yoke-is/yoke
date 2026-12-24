@@ -793,9 +793,13 @@ fn in_brief(text: &str, asks: bool, pictures: bool) -> String {
     if let Some(body) = text.strip_suffix(DISPUTED) {
         return format!("{} {DISPUTED}", in_brief(body, asks, pictures));
     }
-    static REQUEST: OnceLock<Regex> = OnceLock::new();
-    let request = REQUEST.get_or_init(|| Regex::new(r"(?i)\bplease\b|^reply\b").expect("valid"));
-    let requests = |s: &str| request.is_match(s) || asks_unmarked(s);
+    static RE: OnceLock<[Regex; 3]> = OnceLock::new();
+    let [please, note, reply] = RE.get_or_init(|| {
+        [r"(?i)\bplease\b", r"(?i)\bplease note\b", r"(?i)^reply\b"]
+            .map(|p| Regex::new(p).expect("valid"))
+    });
+    let wants = |s: &str| please.is_match(&note.replace_all(s, "")) || asks_unmarked(s);
+    let requests = |s: &str| reply.is_match(s) || wants(s);
     let said = sentences(text);
     let Some(first) = said.first() else {
         return if pictures {
@@ -814,13 +818,23 @@ fn in_brief(text: &str, asks: bool, pictures: bool) -> String {
         }
     }
     let line = clip(&about, BRIEF_CHARS);
-    // Judged on what is left after the cut, so an ask that was cut off is still said.
-    if !asks || requests(&line) {
+    if !asks {
         return line;
     }
-    match rest.iter().find(|s| requests(s)) {
-        Some(ask) => format!("{line} {}", clip(ask, BRIEF_CHARS)),
-        None => format!("{line} It needs you: open Yoke."),
+    // Judged on what is left after the cut, so an ask that was cut off is still said.
+    let (line, after) = if requests(&line) {
+        (line, rest)
+    } else if let Some(i) = rest.iter().position(|s| requests(s)) {
+        let ask = clip(&rest[i], BRIEF_CHARS);
+        (format!("{line} {ask}"), &rest[i + 1..])
+    } else {
+        return format!("{line} It needs you: open Yoke.");
+    };
+    // "Reply A to approve" says how to answer what was asked, not something more.
+    if after.iter().any(|s| wants(s)) {
+        format!("{line} It asks more: open Yoke.")
+    } else {
+        line
     }
 }
 
@@ -2309,6 +2323,18 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             ),
             ("F. Revoke the link you sent. Then stop.", true, "F. Revoke the link you sent. Then stop. It needs you: open Yoke."),
             ("## Status\n\n> quoted?\n\n`snake_case_name` and *that* moved to [the docs](https://example.com/a?b).", false, "Status. snake_case_name and that moved to the docs."),
+            (
+                "Two things need you today. May I delete the old site? May I pay the $400 invoice?",
+                true,
+                "Two things need you today. May I delete the old site? It asks more: open Yoke.",
+            ),
+            ("1. Merge #12?\n2. Merge #13?", true, "Merge #12? It asks more: open Yoke."),
+            ("May I delete the old site today? Reply \"yes\" to delete it.", true, "May I delete the old site today?"),
+            (
+                "Please note the deploy finished. Approve the $400 invoice in Yoke.",
+                true,
+                "Please note the deploy finished. Approve the $400 invoice in Yoke. It needs you: open Yoke.",
+            ),
             ("公開しますか？はい、と思います。", true, "公開しますか？"),
             ("The release “Dusk” is “ready.” Ship it?", true, "The release “Dusk” is “ready.” Ship it?"),
             ("```\nls\n```", false, "Open Yoke to read this message."),
