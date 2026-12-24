@@ -57,7 +57,7 @@ const LOCAL = new Set(`
   bead_activity bead_blocked_comments beads_list channels_list chat_history chat_outbox chat_poll
   chat_send claude_pointer_offer dm_conversations ensure_project_swarms front_desks get_settings
   hands_list hands_refresh has_beads host_name item_shares_made_before jobs_list jobs_status
-  kitchen_status last_project_action library_list list_projects memories_list node_agents
+  kitchen_status last_project_action library_list list_projects memories_list message_timing_read node_agents
   plugin:event|listen plugin:event|unlisten presence_state project_accountable request_cap
   session_members set_allocation set_badge set_title stop_state take_join_link team_shared_choice
   update_schedule voice_status voice_talk_key

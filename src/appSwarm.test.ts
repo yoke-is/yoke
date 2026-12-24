@@ -29,7 +29,12 @@ it("shows projects while their first swarm setup is pending and blocks premature
  const loading=loadProjects();
  await vi.waitFor(()=>expect(state.preparingSwarms).toBe(true));
  expect(state.projects[0].name).toBe("Pending"); expect(state.loaded).toBe(true);
- try { await expect((await import("./app")).call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"}); }
+ try {
+  const {call}=await import("./app");
+  await expect(call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"});
+  // Read from this Mac's files, so it needs no swarm.
+  await expect(call("message_timing_read",{id:"pending"})).resolves.toEqual({});
+ }
  finally {finish(pendingProjects);}
  await loading; expect(state.preparingSwarms).toBe(false);
 });
