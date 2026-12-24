@@ -604,8 +604,10 @@ const GUEST_SAFE: &[&str] = &[
     "guest_links",
     "guest_members",
     // An Owner guest's own agents, offered to the host's project from this Mac.
+    "guest_answer_agent_ask",
     "guest_offer_agent",
     "guest_withdraw_agent",
+    "owner_agent_ask",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
@@ -1776,6 +1778,46 @@ async fn guest_offer_agent(
 ) -> R<Vec<crate::guest::OfferView>> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.offer_agent(&id, &name))).await
+}
+
+/// Send `text` to the own agent `agent` of the Owner `member`, in `channel` of project `id`: its
+/// person's Yoke runs it or waits for their Approve, and the answer comes back to the thread.
+#[tauri::command]
+async fn owner_agent_ask(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    member: String,
+    agent: String,
+    text: String,
+    channel: Option<String>,
+) -> R<()> {
+    let to = room::OwnerAgentRef {
+        member,
+        name: agent,
+    };
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.ask_owner_agent(&id, &to, &text, channel.as_deref())
+        } else {
+            g.ask_owner_agent(&id, &to, &text, channel.as_deref())
+        }
+    })
+    .await
+}
+
+/// This person's Approve (`yes`) or Deny of message `ask` to one of their own agents, from the
+/// joined project `id`.
+#[tauri::command]
+async fn guest_answer_agent_ask(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    ask: String,
+    yes: bool,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.answer_agent_ask(&id, &ask, yes))).await
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
@@ -8185,7 +8227,8 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
-/// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`, or
+/// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`,
+/// `stop_agent` what the project's messages have one doing, or
 /// `close` the room.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -8228,6 +8271,12 @@ async fn room_act(
                 h.remove_agent(&m, agent.as_deref().unwrap_or_default()),
                 Vec::new(),
             ),
+            "stop_agent" => {
+                match h.stop_owner_agent(&m, agent.as_deref().unwrap_or_default(), sous) {
+                    Ok(frames) => (Ok(()), frames),
+                    Err(e) => (Err(e), Vec::new()),
+                }
+            }
             other => (Err(format!("unknown room action {other:?}")), Vec::new()),
         })?;
         Ok(r.view(&id))
@@ -10614,7 +10663,9 @@ pub fn run() {
             guest_members,
             guest_channel_join,
             guest_hire,
+            guest_answer_agent_ask,
             guest_offer_agent,
+            owner_agent_ask,
             guest_withdraw_agent,
             own_agents_here,
             guest_link,

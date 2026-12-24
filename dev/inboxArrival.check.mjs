@@ -52,7 +52,7 @@ try {
       return { shown: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), size: parseFloat(getComputedStyle(el).fontSize) };
     });
     assert.deepEqual(seen, { shown: true, size: 20 }, 'the name is on top, in large type');
-    await page.getByRole('button', { name: 'Chat', exact: true }).click();
+    await page.getByRole('button', { name: 'Discuss', exact: true }).click();
     await page.locator('main.chat').waitFor();
     assert.equal(await bar.locator('strong').textContent(), 'DROdio', 'it stays over the chat');
     await page.screenshot({ path: `${out}/${width}-3-chat${tag}.png` });
@@ -109,9 +109,12 @@ try {
       const at = await page.evaluate(() => {
         const box = (s) => document.querySelector(s).getBoundingClientRect();
         const [strip, tools, main, back] = [box('.inbox-arrival'), box('.app-bar'), box('.window > main'), box('.inbox-arrival-back')];
-        return { left: strip.left - tools.left, right: strip.right - tools.right, above: strip.top - tools.bottom, height: strip.height, below: main.top - strip.bottom, bottom: main.bottom - innerHeight, backInside: back.right < strip.right };
+        const side = box('.window > .side');
+        const agents = document.querySelector('.window > .panel')?.getBoundingClientRect();
+        return { side: [side.top, side.bottom - innerHeight], agents: agents ? [agents.top - strip.bottom, agents.bottom - innerHeight, agents.right - innerWidth] : null, left: strip.left - tools.left, right: strip.right - tools.right, above: strip.top - tools.bottom, height: strip.height, below: main.top - strip.bottom, bottom: main.bottom - innerHeight, backInside: back.right < strip.right };
       });
-      assert.deepEqual(at, { left: 0, right: 0, above: 0, height: 48, below: 0, bottom: 0, backInside: true }, `${width}px ${view}`);
+      // The agents panel is beside the chat only.
+      assert.deepEqual(at, { side: [0, 0], agents: view === 'chat' ? [0, 0, 0] : null, left: 0, right: 0, above: 0, height: 48, below: 0, bottom: 0, backInside: true }, `${width}px ${view}`);
     }
 
     // A task under Only you can do, whose row opens it by its pill.

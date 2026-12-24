@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { boardFilters, boardView, openBead, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
-import { beads, room } from "./boardTestFixtures";
+import { beads, cardBox, room, typeInCard } from "./boardTestFixtures";
 
 const proj: Project = { id: "p-add", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
 
@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 /** A host's Board whose `bead_create` answers as `create` does, adding what it makes to the list. */
-async function board(create: () => Promise<string>, project = proj) {
+async function board(create: () => Promise<string>, project = proj, links?: Parameters<typeof boardView>[5]) {
   const list: Bead[] = [{ ...beads[0] }];
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "beads_list") return [...list];
@@ -26,7 +26,7 @@ async function board(create: () => Promise<string>, project = proj) {
     }
     return cmd === "bead_write" ? "DROdio" : null;
   });
-  const el = boardView(project, call as never, false);
+  const el = boardView(project, call as never, false, undefined, undefined, links);
   const bar = boardFilters(project.id)!;
   document.body.append(bar, el);
   await vi.waitFor(() => expect(bar.querySelector(".filter-btn")).not.toBeNull());
@@ -127,6 +127,20 @@ it.each(["closed the form", "opened another task"])("doesn't open the new item o
   await vi.waitFor(() => expect(b.el.querySelector(".board-toast")?.textContent).toContain("Added task-new1."));
   await new Promise((r) => setTimeout(r));
   expect(b.call.mock.calls.filter(([cmd, args]) => cmd === "bead_show" && args!.bead === "yoke-new1")).toEqual([]);
+});
+
+it("keeps a message half written on the open card when the new item opens over it", async () => {
+  const b = await board(async () => "yoke-new1", proj, { mentions: () => [], show: vi.fn(), refer: vi.fn(), discuss: vi.fn(async () => null) });
+  openBead("demo-1");
+  await vi.waitFor(() => expect(cardBox(b.el)).not.toBeNull());
+  typeInCard(b.el, "Half a message");
+  b.press("task");
+  b.type("Water");
+  b.submit();
+  await vi.waitFor(() => expect(b.el.querySelector<HTMLElement>(".drawer")!.dataset.card).toBe("yoke-new1"));
+  await vi.waitFor(() => expect(cardBox(b.el)?.value).toBe(""));
+  openBead("demo-1");
+  await vi.waitFor(() => expect(cardBox(b.el)?.value).toBe("Half a message"));
 });
 
 it("offers no button where Yoke can't add: tasks kept in Linear or Postgres, or a guest's copy of a host's Board", async () => {

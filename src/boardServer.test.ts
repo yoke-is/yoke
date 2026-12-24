@@ -37,7 +37,7 @@ it("lets someone who may work add a task, hand it over and write about it", asyn
   status.value = "done";
   status.dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: room.id, bead: beads[0].id, write: { kind: "status", status: "closed" } }));
-  expect(el.querySelector(".drawer .discussion-box")).not.toBeNull();
+  expect(el.querySelector(".drawer .task-compose .vc-text")).not.toBeNull();
   expect(el.textContent).not.toMatch(/Concierge|project owner/);
 });
 
@@ -45,5 +45,5 @@ it("gives a viewer the comments and nothing that changes a task or writes about 
   const { el } = await board(false);
   expect(boardFilters(room.id)!.querySelector(".filter-btn")).not.toBeNull();
   expect(boardFilters(room.id)!.querySelector(".add-item")).toBeNull();
-  expect(el.querySelector(".discussion-box, .server-task-status, .server-task-holder, [data-drag], input.task-title")).toBeNull();
+  expect(el.querySelector(".task-compose, .server-task-status, .server-task-holder, [data-drag], input.task-title")).toBeNull();
 });
