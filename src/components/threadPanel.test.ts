@@ -112,6 +112,26 @@ describe("the thread panel", () => {
     expect(target(birch, answer("a", 2, "This one."), asks, { ...post, id: "g", at: 7 }), "past what came after it").toBe("posted|f");
   });
 
+  it("sends the answer to a question posted in an agent's thread to the Concierge, past another agent's newer one", async () => {
+    const { chat, to } = await start();
+    const now = Date.now();
+    const own = (name: string) => ({ cook: name, label: name });
+    app.state.status.set("p", { agents: ["birch", "hazel"].map((name) => ({ name, role: "eng", state: "idle", backend: "claude" })) });
+    chat.threads.set("p", [
+      sent("a", now - 9000, "Which logo?", own("birch")), answer("a", now - 8000, "This one."), sent("h", now - 7000, "Fix it", own("hazel")),
+      { type: "posted", id: "f", at: now - 6000, file: "f.md", text: "<!-- yoke:needs-answer -->\nShip it?", answers: "a" },
+      answer("h", now - 5000, "Which branch?"),
+    ] as never);
+    await to("a");
+    write("yes");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    app.state.status.clear();
+    expect(sends()).toHaveLength(1);
+    expect(decodeReply(sends()[0].context)).toMatchObject({ source: "posted|f" });
+    expect((sends()[0] as { cook?: string }).cook ?? null).toBeNull();
+  });
+
   it("never makes a post the target in a channel the Concierge isn't in", async () => {
     const view = { channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1, agents: ["birch"] }], placed: { a: "bugs", f: "bugs" } };
     const usual = call.getMockImplementation()!;

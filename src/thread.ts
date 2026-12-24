@@ -664,10 +664,12 @@ export const ANSWER_WINDOW_MS = 10 * 60_000;
 /**
  * The cook in `here` whose message `viewer`'s next message answers: the one a chosen Reply quotes,
  * else the one whose final reply, ending in a question asked in the last `ANSWER_WINDOW_MS`, is the
- * newest thing in the thread and answers a message `viewer` sent it.
+ * newest thing in the thread and answers a message `viewer` sent it. None for a Reply to what was
+ * posted unasked, which is the Concierge's.
  */
 export function answeredCook(thread: Turn[], here: string, viewer: Author, reply: { id: string; source: string } | null | undefined, now: number): string | undefined {
   if (reply) {
+    if (reply.source.startsWith("posted|")) return undefined;
     const quoted = thread.find((t) => t.id === reply.id);
     if (quoted?.cook && quoted.to === here && !reply.source.startsWith("message|")) return quoted.cook;
   }
