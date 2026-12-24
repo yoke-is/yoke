@@ -53,6 +53,17 @@ fresh
 out=$(CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 bash "$script" test 2>/dev/null)
 expect "settings the caller chose are kept" "jobs: 2 threads: 1" "$(echo "$out" | sed -n 2p)"
 
+# With every slot held and the disk full, fmt still runs at once.
+fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
+sleep 30 & live=$!
+printf '%s\n%s\ncargo build (somewhere)\n' "$live" "$(ps -o lstart= -p $live)" > "$YOKE_CARGO_SLOT_DIR/0/owner"
+for cmd in "fmt --check" "+stable fmt"; do
+  # shellcheck disable=SC2086 # one word per argument
+  out=$(YOKE_CARGO_SLOTS=1 YOKE_SLOT_TIMEOUT=2 YOKE_CARGO_FREE_KIB=1 STUB_EXIT=1 bash "$script" $cmd 2>&1); st=$?
+  expect "'$cmd' takes no slot, and its exit status is cargo's" "args: $cmd|jobs: unset threads: unset|1" "$(echo "$out" | paste -sd'|' -)|$st"
+done
+kill $live 2>/dev/null; wait $live 2>/dev/null
+
 # Which global git config cargo sees, for each command.
 gitconfig() { STUB_GIT=1 bash "$script" "$@" 2>/dev/null | sed -n 's/^git config: //p'; }
 fresh
