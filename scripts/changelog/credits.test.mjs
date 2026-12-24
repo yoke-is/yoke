@@ -93,6 +93,8 @@ describe("lookup", () => {
     expect(await looks([commit(person), commit(other)], commit(person))).toEqual([2, ["gh-11", "gh-12"]]);
     expect(await looks([commit(person), commit(agent, [other])], commit(person))).toEqual([2, ["gh-11", "gh-12"]]);
     expect(await looks([commit(other)], commit(person)), "someone else opened it").toEqual([2, ["gh-12"]]);
+    expect(await looks([commit(person), commit(person, [other])], null), "main's commit is gone").toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(person), commit(person, [other])], commit(person)), "main's commit dropped the co-author: missed").toEqual([1, ["gh-11"]]);
   });
   const before = "2026-12-09T00:00:00Z", after = "2026-12-11T00:00:00Z";
   it("doesn't credit the squash of a PR that landed before this one", async () => {

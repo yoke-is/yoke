@@ -97,11 +97,13 @@ export async function lookup(asked, token, fetcher = fetch, { shared, agents } =
   const written = entries.map((_, i) => (landed[i] ? writtenIn(first(`p${i}`)) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
   // Where that, or the commit on main, names anyone but the shared accounts and agents, the PR's commits are read
   // closely: the commit on main names co-authors and people who only merged or were carried in, all alike. When
-  // one person wrote every commit and nobody else is named, a closer look can't change the answer.
+  // one person wrote every commit and the commit on main names nobody else, the first look stands, to stay inside
+  // GitHub's limit. It misses a co-author whose line the commit on main dropped, and commits carried from a PR
+  // that landed earlier.
   const close = entries.flatMap((_, i) => {
     if (!landed[i]) return [];
     const named = new Set(usersOf([first(`c${i}`), ...written[i]].filter(Boolean)).map((u) => u.databaseId).filter((id) => ![shared, agents].some((l) => l.has(id))));
-    const alone = named.size === 1 && written[i].length > 0 && written[i].every((c) => named.has(c.authors.nodes[0]?.user?.databaseId));
+    const alone = named.size === 1 && first(`c${i}`) && written[i].every((c) => named.has(c.authors.nodes[0]?.user?.databaseId));
     return named.size && !alone ? [i] : [];
   });
   for (let at = 0; at < close.length; at += 5) {
