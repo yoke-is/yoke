@@ -447,14 +447,20 @@ class ProjectReader(Reader):
         for key in snapshot["issues"]:
             for name in (key, *(f"{kind}-{key.rpartition('-')[2]}" for kind in KINDS)):
                 ids.setdefault(name.lower(), set()).add(key)
-        prefixes = sorted({key.rpartition("-")[0] for key in ids} - {""} | set(KINDS), key=len, reverse=True)
-        shaped = r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9][\w-]*(?:\.\d+)*"
+        projects = {key.rpartition("-")[0].lower() for key in snapshot["issues"]} - {""}
+        prefixes = sorted(projects | set(KINDS), key=len, reverse=True)
+        shaped = r"(?<![a-z0-9])(" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9][\w-]*(?:\.\d+)*"
         cited, words, at = set(), re.sub("[\u2010-\u2015\u2212]", "-", text.lower()), 0
         while match := re.compile(shaped).search(words, at):
             word = match.group()
             known = next((word[:end] for end in range(len(word), 0, -1)
                           if word[:end] in ids and not re.match(r"[a-z0-9]|\.\d", word[end:])), None)
-            # Anything shaped like a task counts as one: it may be open where this Mac can't look.
+            # People write feature-flag and bug-free too: with no digit, and in no tracker here, it's a word.
+            # A task can follow in it: feature-flag-app-a1.
+            if known is None and match[1] not in projects and not re.match(r"\w*[\d.]", words[match.end(1) + 1:match.end()]):
+                at = match.end(1) + 1
+                continue
+            # Anything else shaped like a task counts as one: it may be open where this Mac can't look.
             if known is None:
                 raise Kept("its commits cite a task no tracker here has")
             cited.update(ids[known])

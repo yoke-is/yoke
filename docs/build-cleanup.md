@@ -50,8 +50,9 @@ only when all of this holds:
 - its latest commit is exactly the head of a merged GitHub PR;
 - the commits it adds to that PR's base branch cite at least one task, and every task they cite is
   closed, in the project's tracker or one in a folder beside it (if one of those can't be read, nothing
-  goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
-  isn't recognised);
+  goes; a word that looks like a task they don't have keeps the worktree, but `feature-flag` or `bug-free`,
+  with no digit after `task-`, `epic-`, `bug-`, `feature-` or `chore-`, is only a word; a task from any
+  other tracker isn't recognised);
 - it has no uncommitted or untracked files and isn't locked;
 - no process of yours works in it or has a file in it open, no swarm open on that Mac has an agent or a
   scheduled command with its folder in it, and none of their waiting tickets or schedules names it, its branch
