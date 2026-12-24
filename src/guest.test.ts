@@ -292,6 +292,46 @@ describe("the sidebar's Leave", () => {
   });
 });
 
+describe("a project waiting to let this person in", () => {
+  const rocket = { id: "r", name: "Rocket" } as never;
+  const said = async (over: object, where: "chat" | "board" | "library" = "chat") => {
+    const { waitingRoom } = await import("./components/waitingRoom");
+    app.state.joined = view({ host_online: true, access: "viewer", ...over });
+    return waitingRoom(rocket, where)?.textContent ?? null;
+  };
+  const words = "Waiting to be let inYou've joined Rocket. The person who shared it still has to let you in. Its chat and Board show here once they do. There's nothing more for you to do.";
+
+  it("says so in the chat, Board and Library instead of looking empty, and once in the chat", async () => {
+    for (const where of ["chat", "board", "library"] as const) expect([where, await said({}, where)]).toEqual([where, words]);
+    expect(guestBanner(rocket)).toBeNull();
+  });
+  it("tells someone who may write that a message can wait, only where the message box is", async () => {
+    expect(await said({ access: "collaborator" })).toBe("Waiting to be let inYou've joined Rocket. The person who shared it still has to let you in. Its chat and Board show here once they do. You can write a message now: it goes once they let you in.");
+    expect(await said({ access: "collaborator" }, "board")).toBe(words);
+  });
+  it("leaves what they already have, with the notice above it", async () => {
+    const { chat } = await import("./chat");
+    chat.threads.set("r", [{ type: "sent", id: "a", at: 1, text: "Hi", to: "r", label: "" }] as never);
+    expect(await said({})).toBeNull();
+    // A Viewer has no messages to wait.
+    expect(guestBanner(rocket)?.querySelector("span")?.textContent).toBe("Waiting for the host to let you in.");
+    chat.threads.delete("r");
+  });
+  it("keeps a lost connection's own notice", async () => {
+    expect(await said({ connected: false })).toBe(words);
+    expect(guestBanner(rocket)?.querySelector("span")?.textContent).toBe("Can't reach the project right now. Messages you send wait here and go when it's back.");
+  });
+  it.each([{ admitted: true }, { removed: true }, { deleted: true }, { left_org: true }, { other_account: true }, { not_let_in: true }, { problem: "This invite has expired." }])("isn't shown for %o", async (over) => {
+    expect(await said(over, "board")).toBeNull();
+  });
+  it("says the chat is loading once they are let in, until the project's first word", async () => {
+    expect(await said({ admitted: true })).toBe("Loading the chat…");
+    expect(await said({ admitted: true, host_online: false })).toBeNull();
+    app.state.status.set("r", { kitchen_id: "k", agents: [] } as never);
+    expect(await said({ admitted: true })).toBeNull();
+  });
+});
+
 describe("guest banner", () => {
   it("tells a guest whose host deleted the room that it is gone, not that they were removed", () => {
     const said = () => guestBanner()?.querySelector("span")?.textContent;
