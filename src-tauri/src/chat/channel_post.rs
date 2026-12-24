@@ -49,7 +49,9 @@ fn speaks_of_one(text: &str) -> bool {
 
 /// Where a post goes, and the post without the marker that says so. Only the marker as written
 /// down for agents counts; a start that speaks of a channel any other way is never taken for a
-/// post that names none, which General would show to everyone.
+/// post that names none, which General would show to everyone. The marker stands alone on its line:
+/// it ends at the first `-->`, so a channel's name that holds one, as people see it or as its #tag,
+/// is cut short there, and always leaves the rest of itself on that line.
 pub(super) fn split(text: &str) -> (Goes, String) {
     let (mut head, body) = markers(text);
     let mut goes = Goes::General;
@@ -62,6 +64,10 @@ pub(super) fn split(text: &str) -> (Goes, String) {
             .map(|m| m.trim_end_matches(CLOSE).trim());
         match name {
             Some(name) if goes == Goes::General && !name.is_empty() => {
+                let past = &text[text.len() - body.len() - after.len()..];
+                if !past.lines().next().unwrap_or_default().trim().is_empty() {
+                    return (Goes::Unreadable, text.to_string());
+                }
                 goes = Goes::To(name.to_string());
             }
             _ => rest.push_str(marker),
@@ -96,16 +102,6 @@ fn tag(name: &str) -> String {
         .split_whitespace()
         .collect();
     words.join("-").to_lowercase()
-}
-
-/// Whether `name`, read from a marker, may be only the start of a channel's name: the marker ends
-/// at the first `-->`, and a name can hold one.
-pub(super) fn cut_short(view: &View, name: &str) -> bool {
-    view.channels.iter().any(|c| {
-        c.name
-            .split_once(CLOSE)
-            .is_some_and(|(start, _)| tag(start) == tag(name))
-    })
 }
 
 /// The id of the channel a post by `cook` (the project's lead when None) that names `name` goes

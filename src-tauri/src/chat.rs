@@ -2440,16 +2440,11 @@ impl Threads {
                         },
                     };
                     let found = match &goes {
-                        channel_post::Goes::To(name)
-                            if in_text && channel_post::cut_short(view, name) =>
-                        {
-                            Err(format!("\"{name}\" may be only part of a channel's name: name the channel in an agent-chat request instead"))
-                        }
                         channel_post::Goes::To(name) => {
                             channel_post::find(view, name, from.as_deref())
                         }
                         _ if !in_text => Err("its text names a channel too: name it only in the request's \"channel\"".into()),
-                        _ => Err("Yoke can't read the channel it names, which goes on its first line as <!-- yoke:channel NAME -->".into()),
+                        _ => Err("Yoke can't read the channel it names, which goes alone on its first line as <!-- yoke:channel NAME -->; a name with --> in it goes in an agent-chat request's \"channel\" instead".into()),
                     };
                     match found {
                         Ok(channel) => named.insert(post.file.clone(), channel.to_string()),
@@ -5313,7 +5308,7 @@ exit 5
         let ask = |channel: &str| serde_json::json!({"from": chief, "text": "From a request.", "channel": channel});
         for (text, channel, shown) in [
             (
-                "\n<!-- yoke:channel Plans--> On one line.".to_string(),
+                "\n<!-- yoke:channel Plans-->\nOn one line.".to_string(),
                 "Plans",
                 "On one line.",
             ),
@@ -5396,6 +5391,7 @@ exit 5
             "<!-- a note -->\n<!--yoke:channel plans-->",
             "<!-- yoke:needs-answer ->\n<!-- yoke:channel plans -->",
             "<!-- yoke:channel product -->\n<!-- yoke:channel plans -->",
+            "<!-- yoke:channel plans --> On one line.",
         ] {
             let why = poll(&format!("{unreadable}\nThe secret."), true).unwrap();
             assert!(
@@ -5526,47 +5522,61 @@ exit 5
     }
 
     #[test]
-    fn a_private_channel_whose_name_ends_a_marker_never_has_its_post_shown_in_general() {
-        let (rig, p, outbox, t) = channel_rig();
-        let dir = rig.bridge.store().dir();
-        let name = "General --> Finance";
-        let people = Some(vec!["m1".to_string()]);
-        let (made, _) = crate::channels::add(dir, &p.id, name, None, people, "Ana").unwrap();
-        let id = made.id;
-        let poll = |post: String| {
-            fs::write(outbox.join("post.md"), post).unwrap();
-            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
-                .unwrap();
-            posted(&rig, &p, &t)
-        };
-        let ask = |channel: &str, text: &str| {
-            let request =
-                serde_json::json!({"from": agent::chief(&p), "text": text, "channel": channel});
-            format!("{}\n{request}", agent::MARKER)
-        };
-        // Written as a marker the name reads as General's, so it goes nowhere.
-        assert_eq!(
-            poll(format!("<!-- yoke:channel {name} -->\nThe secret.")),
-            []
-        );
-        let why = fs::read_to_string(outbox.join("sent/post.md.why")).unwrap();
-        assert!(
-            why.contains("may be only part of a channel's name"),
-            "{why}"
-        );
-        // Nor does a request whose text names another channel.
-        assert_eq!(
-            poll(ask(&id, "<!-- yoke:channel general -->\nThe secret.")),
-            []
-        );
-        let why = fs::read_to_string(outbox.join("sent/post.md.why")).unwrap();
-        assert!(why.contains("its text names a channel too"), "{why}");
-        let there = |text: &str| (name.to_string(), text.to_string());
-        assert_eq!(poll(ask(&id, "By id.")), [there("By id.")]);
-        assert_eq!(
-            poll(ask(name, "By name.")),
-            [there("By id."), there("By name.")]
-        );
+    fn a_post_for_a_private_channel_never_shows_in_general_whatever_its_name() {
+        for name in [
+            "General -> Finance",
+            "General --> Finance",
+            "General -- Finance",
+            "General > Finance",
+            "General->",
+            "General -->",
+            "General--",
+            "--> General",
+            "> General",
+            "General --> -->",
+            "General --> <!-- yoke:needs-answer",
+            "General --> <!-- yoke:channel General",
+            "General --><!-- yoke:channel",
+        ] {
+            let (rig, p, outbox, t) = channel_rig();
+            let dir = rig.bridge.store().dir();
+            let people = Some(vec!["m1".to_string()]);
+            let (made, _) = crate::channels::add(dir, &p.id, name, None, people, "Ana").unwrap();
+            let mut shown = Vec::new();
+            let mut poll = |post: String, there: bool, text: &str| {
+                fs::write(outbox.join("post.md"), &post).unwrap();
+                t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                    .unwrap();
+                if there {
+                    shown.push((made.name.clone(), text.to_string()));
+                }
+                assert_eq!(posted(&rig, &p, &t), shown, "{post}");
+                assert_eq!(outbox.join("sent/post.md.why").exists(), !there, "{post}");
+                let _ = fs::remove_file(outbox.join("sent/post.md.why"));
+            };
+            // As people see it, and as its #tag.
+            let tag = format!("#{}", name.split_whitespace().collect::<Vec<_>>().join("-"));
+            for (n, written) in [name, &tag].into_iter().enumerate() {
+                for (m, close) in [" -->", "-->"].into_iter().enumerate() {
+                    let text = format!("The secret, {n}{m}.");
+                    let whole = !written.contains("-->");
+                    let post = format!("<!-- yoke:channel {written}{close}\n{text}");
+                    poll(post, whole, &text);
+                }
+            }
+            // A request has no marker to end, so it always gets there.
+            for channel in [&made.id, name, &tag] {
+                let text = format!("Asked of {channel}.");
+                let ask =
+                    serde_json::json!({"from": agent::chief(&p), "text": text, "channel": channel});
+                poll(format!("{}\n{ask}", agent::MARKER), true, &text);
+            }
+            // One whose text names another channel is refused.
+            let text = "<!-- yoke:channel general -->\nThe secret.";
+            let ask =
+                serde_json::json!({"from": agent::chief(&p), "text": text, "channel": made.id});
+            poll(format!("{}\n{ask}", agent::MARKER), false, text);
+        }
     }
 
     fn plow_rig() -> (crate::bridge::tests::Rig, Project, PathBuf, PathBuf) {
