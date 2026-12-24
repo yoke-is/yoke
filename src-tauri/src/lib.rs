@@ -545,6 +545,11 @@ const GUEST_SAFE: &[&str] = &[
     "dm_resend",
     "dm_send",
     "dm_unforget",
+    // A person's notes to themselves: a file on this Mac.
+    "self_dm_add",
+    "self_dm_delete",
+    "self_dm_list",
+    "self_dm_undelete",
     // Messages with Yoke's customer success group: the person's own account, in no project.
     "support_dm_block",
     "support_dm_list",
@@ -7085,6 +7090,61 @@ async fn dm_unforget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: Str
     .await
 }
 
+/// The notes `expected_user` writes to themselves, refused once someone else is signed in: two
+/// people sharing this Mac never read each other's.
+async fn on_self_dms<T: Send + 'static>(
+    b: State<'_, Bridge>,
+    expected_user: String,
+    f: impl FnOnce(&dm::Store, &str) -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    let dir = b.store().dir().to_path_buf();
+    on_auth(move || {
+        auth::is_signed_in(&expected_user)?;
+        f(&dm::Store::to_self(&dir), &expected_user).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// The person's notes to themselves on this Mac, oldest first.
+#[tauri::command]
+async fn self_dm_list(b: State<'_, Bridge>, expected_user: String) -> R<Vec<dm::Shown>> {
+    on_self_dms(b, expected_user, |s, me| {
+        s.conversation(me, me).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Keep `text` as a note to themselves. It stays on this Mac; nothing is sent.
+#[tauri::command]
+async fn self_dm_add(b: State<'_, Bridge>, expected_user: String, text: String) -> R<()> {
+    on_self_dms(b, expected_user, move |s, me| {
+        s.keep_note(me, &text, chat::now_ms())
+    })
+    .await
+}
+
+/// Delete the person's notes to themselves, kept a day for `self_dm_undelete`.
+#[tauri::command]
+async fn self_dm_delete(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    on_self_dms(b, expected_user, |s, me| {
+        match s.forget(me, chat::now_ms()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("There are no notes to delete.".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+}
+
+/// Undo: bring back the notes deleted within the day. False when there is nothing left to bring back.
+#[tauri::command]
+async fn self_dm_undelete(b: State<'_, Bridge>, expected_user: String) -> R<bool> {
+    on_self_dms(b, expected_user, |s, me| {
+        s.unforget(me, chat::now_ms()).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| Ok(r.view(&id))).await
@@ -10178,6 +10238,10 @@ pub fn run() {
             dm_resend,
             dm_forget,
             dm_unforget,
+            self_dm_list,
+            self_dm_add,
+            self_dm_delete,
+            self_dm_undelete,
             deploy_inspect,
             deploy_note_read,
             deploy_note_save,

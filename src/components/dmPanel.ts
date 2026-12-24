@@ -7,12 +7,17 @@ import { settingsInFront } from "../settingsFront";
 import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, openThread, resendDm, sendDm, unforgetDm } from "../dm";
 import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
+import { toPerson } from "../sendDm";
+import { signedInPerson } from "../signin";
 import { sidePanel } from "./sidePanel";
+import { syncTo } from "./toRow";
 
 export const NO_RECALL = "Only you two see this conversation, and no agent does. A message you send can't be recalled.";
 
 interface Drawn {
   key: string;
+  /** Whose words the box holds, for `unsent`. */
+  draft: string;
   panel: HTMLElement;
   title: HTMLElement;
   list: HTMLElement;
@@ -39,6 +44,27 @@ interface Drawn {
 
 let drawn: Drawn | null = null;
 const RETRY_MS = 5000;
+
+/** Words typed and not sent in a conversation no longer drawn, by account and conversation, with why
+ *  their send failed if it did: they are back in the box when it opens again. */
+const unsent = new Map<string, { words: string; error: string | null }>();
+const draftOf = (key: string) => `${signedInPerson()?.user_id ?? ""}|${key}`;
+
+/** Keep what `d`'s box holds, unless it is on its way: then once it is known to have failed. */
+function keepWords(d: Drawn, error: string | null = null) {
+  if (d.sending || !d.box.value.trim()) return;
+  const had = unsent.get(d.draft);
+  unsent.set(d.draft, { words: had ? `${d.box.value}\n\n${had.words}` : d.box.value, error: error ?? had?.error ?? null });
+}
+
+/** Put kept words back in `d`'s box, before any typed there since. */
+function restoreWords(d: Drawn) {
+  const kept = unsent.get(d.draft);
+  if (!kept || d.sending) return;
+  unsent.delete(d.draft);
+  d.box.value = d.box.value.trim() ? `${kept.words}\n\n${d.box.value}` : kept.words;
+  if (kept.error) showError(d, kept.error);
+}
 
 function time(at: number): string {
   return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -78,7 +104,8 @@ function make(p: Project, other: string, name: string): Drawn {
   const notice = h("p", { class: "note dm-notice" }, NO_RECALL);
   const error = h("p", { class: "dm-error", role: "alert" });
   error.hidden = true;
-  const d: Drawn = { key: `${p.id}|${other}`, panel: null as unknown as HTMLElement, title: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, forget: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, retryAt: 0, sending: false, count: -1, name, readError: false };
+  const key = `${p.id}|${other}`;
+  const d: Drawn = { key, draft: draftOf(key), panel: null as unknown as HTMLElement, title: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, forget: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, retryAt: 0, sending: false, count: -1, name, readError: false };
   const go = () => {
     const text = box.value.trim();
     if (!text || d.sending) return;
@@ -88,7 +115,12 @@ function make(p: Project, other: string, name: string): Drawn {
       d.sending = false;
       d.send.disabled = false;
       showError(d, e);
-      if (!e) box.value = "";
+      // Words typed while it was on its way stay.
+      if (!e && box.value.trim() === text) box.value = "";
+      if (drawn !== d) {
+        keepWords(d, e);
+        render();
+      }
     });
   };
   d.send = button("Send", go, "btn primary dm-send");
@@ -113,12 +145,20 @@ export function dmPanel(p: Project): HTMLElement | null {
   if (settingsInFront(p.id)) return null;
   const other = dmOpen(p.id);
   if (!other) {
+    if (drawn) keepWords(drawn);
     drawn = null;
     return null;
   }
   const name = dmName(p.id, other);
-  if (drawn?.key !== `${p.id}|${other}`) drawn = make(p, other, name);
+  const key = `${p.id}|${other}`;
+  // One drawn before anyone was known is the signed-in person's own once they are.
+  if (drawn?.draft === `|${drawn?.key}`) drawn.draft = draftOf(drawn.key);
+  if (drawn?.key !== key || drawn.draft !== draftOf(key)) {
+    if (drawn) keepWords(drawn);
+    drawn = make(p, other, name);
+  }
   const d = drawn;
+  restoreWords(d);
   nameIt(d, name);
   const t = openThread();
   const me = t?.got?.me ?? null;
@@ -127,6 +167,7 @@ export function dmPanel(p: Project): HTMLElement | null {
   // A failed read shows until a read works; a send's error stays until the next send.
   if (t?.error && !t.got) showError(d, t.error, true);
   else if (d.readError) showError(d, null);
+  syncTo(d.panel, toPerson(p.id, other));
   d.forget.hidden = !messages.length;
   const gone = dmDeleted(p.id, other)
     ? h("li", { class: "note dm-deleted", role: "status" }, `Deleted your copy of this conversation. ${name} still has theirs. `,

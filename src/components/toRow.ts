@@ -1,0 +1,99 @@
+// The To at the head of a conversation Help's Send DM opened: Yoke's team, the people let in to the
+// person's projects, and themselves. Picking one opens that conversation in its place.
+import { render, select, setMode, state } from "../app";
+import { threadTurns } from "../chat";
+import { closeDm, dmLists, dmName, openDm } from "../dm";
+import { h } from "../dom";
+import type { Project } from "../logic";
+import { isGuestIn } from "../role";
+import { admittedMembers } from "../room";
+import { choosesTo, FINDING, founderWords, sendDmAt, TO_SELF, toPerson, toTeam } from "../sendDm";
+import { founderOf } from "../supportDmLogic";
+import { openSupportTo, supportAccount, supportTeammates, writeToSelf } from "../supportDm";
+import { HOST, type Author } from "../thread";
+import { factsIn } from "./personPanel";
+import { messageTarget } from "./personPill";
+
+interface Choice {
+  key: string;
+  label: string;
+  open: () => void;
+}
+interface Group {
+  label: string;
+  choices: Choice[];
+}
+
+/** Who this person may write to in `p`, by member id: whoever their Message button would write to.
+ *  An invited person's Yoke knows the others by their messages and conversations. */
+function peopleIn(p: Project): string[] {
+  const guest = (id: string): Author => ({ id, name: "", role: "guest" });
+  const who: Author[] = isGuestIn(p.id)
+    ? [
+      HOST,
+      ...(state.joined?.server?.people ?? []).filter((m) => m.admitted).map((m) => guest(m.id)),
+      ...(dmLists.get(p.id)?.conversations ?? []).map((c) => guest(c.with)),
+      ...threadTurns(p.id).flatMap((t) => (t.author?.role === "guest" && t.author.id ? [t.author] : [])),
+    ]
+    : admittedMembers(p).map((m) => guest(m.id));
+  return [...new Set(who.flatMap((w) => messageTarget(p, w, factsIn(p, w).note) ?? []))];
+}
+
+function openPerson(p: Project, member: string): void {
+  // A project's conversation shows beside that project.
+  if (state.selected !== p.id) select(p.id);
+  else if (state.mode.kind !== "view") setMode({ kind: "view" });
+  openDm(p.id, member);
+}
+
+function groups(): Group[] {
+  const team = supportTeammates();
+  const founder = founderOf(team);
+  const people = state.projects.flatMap((p) => peopleIn(p).map((id) => ({
+    key: toPerson(p.id, id),
+    label: `${dmName(p.id, id)} · ${p.name}`,
+    open: () => openPerson(p, id),
+  }))).sort((a, b) => a.label.localeCompare(b.label));
+  return [
+    { label: "Yoke team", choices: team.map((m) => ({ key: toTeam(m.handle), label: m.name, open: () => { closeDm(); openSupportTo(m, m === founder ? founderWords() : ""); } })) },
+    { label: "People in your projects", choices: people },
+    { label: "Only on this Mac", choices: supportAccount() ? [{ key: TO_SELF, label: "Yourself", open: () => { closeDm(); writeToSelf(); } }] : [] },
+  ].filter((g) => g.choices.length);
+}
+
+function pick(key: string): void {
+  const to = groups().flatMap((g) => g.choices).find((c) => c.key === key);
+  // Gone since the list was drawn: the redraw puts the list right.
+  if (to) {
+    sendDmAt(key);
+    to.open();
+  }
+  render();
+  if (to) document.querySelector<HTMLTextAreaElement>(".dm-panel textarea")?.focus();
+}
+
+/** Show To at the head of `panel`, the conversation `key`, when Send DM opened it, and take it away
+ *  when not. The same control stays across redraws, so an open list isn't closed by one. */
+export function syncTo(panel: HTMLElement, key: string): void {
+  const body = panel.querySelector(".side-panel-body");
+  let row = panel.querySelector<HTMLElement>(".dm-to");
+  if (!choosesTo(key)) {
+    row?.remove();
+    return;
+  }
+  if (!row) {
+    const list = h("select", { class: "dm-to-list", "aria-label": "To" }) as HTMLSelectElement;
+    list.addEventListener("change", () => pick(list.value));
+    row = h("label", { class: "dm-to" }, h("span", { class: "muted" }, "To"), list);
+    body?.prepend(row);
+  }
+  const list = row.querySelector("select")!;
+  const all = groups();
+  const of = JSON.stringify([key, all]);
+  if (list.dataset.of === of) return;
+  list.dataset.of = of;
+  const known = all.some((g) => g.choices.some((c) => c.key === key));
+  const nobody = h("option", { value: "", disabled: "" }, key === FINDING ? "Choose who to write to" : "Someone no longer listed");
+  list.replaceChildren(...(known ? [] : [nobody]), ...all.map((g) => h("optgroup", { label: g.label }, ...g.choices.map((c) => h("option", { value: c.key }, c.label)))));
+  list.value = known ? key : "";
+}

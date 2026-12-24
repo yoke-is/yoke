@@ -10,7 +10,10 @@ import { hideAgentChatLog } from "./agentChatLogPanel";
 import { closeAgentPanel } from "./agentPanel";
 import { closePersonPanel } from "./personPanel";
 import type { SupportConversation, SupportMessage } from "../supportDmLogic";
+import { FINDING, toTeam } from "../sendDm";
+import { selfDmPanel } from "./selfDmPanel";
 import { sidePanel } from "./sidePanel";
+import { syncTo } from "./toRow";
 
 export const SITE_READS = "yoke.is keeps this conversation and can read it: unlike messages in a shared project, it isn't sealed. No agent sees it, and a message you send can't be recalled.";
 
@@ -126,15 +129,15 @@ export function clearForSupport(): void {
   closeAgentPanel();
 }
 
-/** The open conversation with the Yoke team, beside whichever project is on screen. Under a channel's
- *  settings it isn't drawn: drawing it marks it read. */
+/** The open conversation with the Yoke team, or the person's notes to themselves, beside whichever
+ *  project is on screen. Under a channel's settings it isn't drawn: drawing it marks it read. */
 export function supportDmPanel(): HTMLElement | null {
   if (state.selected && settingsInFront(state.selected)) return null;
   const o = supportOpen();
   if (!o) {
     if (drawn) keepWords(drawn);
     drawn = null;
-    return null;
+    return selfDmPanel(supportAccount());
   }
   const c = openConversation();
   // Tied to the account, so one person's unsent words never show for the next.
@@ -182,6 +185,7 @@ export function supportDmPanel(): HTMLElement | null {
   d.lines = lines;
   for (const li of [...d.list.children]) if (![...lines.values()].includes(li as HTMLElement)) li.remove();
   [...lines.values()].forEach((li, at) => { if (d.list.children[at] !== li) d.list.insertBefore(li, d.list.children[at] ?? null); });
+  syncTo(d.panel, to ? toTeam(to) : name ? "" : FINDING);
   const error = o.error ?? supportReadError();
   d.error.textContent = error ?? "";
   d.error.hidden = !error;

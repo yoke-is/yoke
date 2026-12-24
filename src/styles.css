@@ -655,6 +655,8 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .person-message { margin-top: 4px; }
 /* A two-person conversation (dmPanel.ts): the messages scroll, the box stays at the bottom. */
 .dm-panel .side-panel-body { display: flex; flex-direction: column; padding-bottom: 0; }
+.dm-to { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.dm-to-list { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
 .dm-lines { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
 .dm-line { display: flex; flex-direction: column; gap: 3px; max-width: 85%; }
 .dm-line.mine { align-self: flex-end; text-align: right; }

@@ -315,6 +315,8 @@ function supportAsked(a: Record<string, unknown> | undefined) {
   if (!a?.expectedUser) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
 }
 
+/** Notes to oneself (self_dm_*). */
+const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: { id: string; text: string; when: number }[] | null } = { notes: [], deleted: null };
 /** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
 const mockSupport: {
   ids: number;
@@ -2850,6 +2852,28 @@ mockIPC(async (cmd, args) => {
     case "support_dm_block":
       supportAsked(a);
       return { ok: true, blocked: Boolean(a?.on) };
+    case "self_dm_list":
+      supportAsked(a);
+      return mockSelf.notes;
+    case "self_dm_add": {
+      supportAsked(a);
+      const text = String(a?.text ?? "").trim();
+      if (!text) throw { kind: "account", message: "Type a message first" };
+      mockSelf.notes = [...mockSelf.notes, { id: `dm-self-${mockSelf.notes.length}`, text, when: Date.now() }];
+      return null;
+    }
+    case "self_dm_delete":
+      supportAsked(a);
+      mockSelf.deleted = mockSelf.notes;
+      mockSelf.notes = [];
+      return null;
+    case "self_dm_undelete": {
+      supportAsked(a);
+      const back = mockSelf.deleted;
+      mockSelf.deleted = null;
+      if (back) mockSelf.notes = [...back, ...mockSelf.notes];
+      return back !== null;
+    }
     case "dm_conversations":
     case "dm_conversation":
     case "dm_read":

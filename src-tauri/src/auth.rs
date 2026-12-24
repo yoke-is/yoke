@@ -1116,6 +1116,15 @@ pub fn known_person() -> Option<Person> {
     with(|a| Ok(a.person.clone())).ok().flatten()
 }
 
+/// Refused unless `expected` is who this Mac knows is signed in, without a network call.
+pub fn is_signed_in(expected: &str) -> Result<(), AuthError> {
+    match local_user() {
+        LocalUser::Known(id) if id == expected => Ok(()),
+        LocalUser::SignedOut => Err(AuthError::SignedOut),
+        _ => Err(AuthError::Account(ACCOUNT_CHANGED.into())),
+    }
+}
+
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
 /// sign-in is signed out, and an unreadable Keychain is unresolved rather than a guess.
 pub fn local_user() -> LocalUser {
