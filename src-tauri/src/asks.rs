@@ -356,7 +356,7 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
 
 /// A stable digest of `parts` (ids are kept on disk and on the phone, so
 /// they must not change with the toolchain).
-fn hash(parts: &[&str]) -> String {
+pub(crate) fn hash(parts: &[&str]) -> String {
     let mut h = Sha256::new();
     for p in parts {
         h.update((p.len() as u64).to_le_bytes());
