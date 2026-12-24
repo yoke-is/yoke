@@ -130,6 +130,21 @@ fn own_setting<'a>(saved: &'a Saved, project: &str, cook: &str) -> Option<&'a Se
     saved.get(project)?.get(cook).filter(|_| cook != "sous")
 }
 
+/// `cook`'s own level in `project`, if it has one.
+pub(crate) fn own_level(dir: &Path, project: &str, cook: &str) -> Result<Option<Autonomy>> {
+    Ok(own_setting(&read(dir)?, project, cook).and_then(|s| s.level))
+}
+
+/// Each agent in `project` with a level of its own.
+pub(crate) fn own_levels(dir: &Path, project: &str) -> Result<Vec<(String, Autonomy)>> {
+    let agents = read(dir)?.remove(project).unwrap_or_default();
+    Ok(agents
+        .into_iter()
+        .filter(|(cook, _)| cook != "sous")
+        .filter_map(|(cook, s)| Some((cook, s.level?)))
+        .collect())
+}
+
 /// The level an agent with `own` setting is at, under the host's `defs`.
 fn level(own: Option<&Setting>, defs: &Definitions) -> Autonomy {
     own.and_then(|s| s.level).unwrap_or_else(|| followed(defs))

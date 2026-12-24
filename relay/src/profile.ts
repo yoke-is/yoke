@@ -1,6 +1,7 @@
 import { ringChoice } from "../../src/ringChoice";
 import { photoOf, ringOf, secretFor, verifyToken, type Verified } from "./clerk";
 import type { Env } from "./index";
+import { personName } from "./text";
 
 /** The longest name the app shows (`NAME_MAX` in src-tauri/src/chat.rs). */
 const NAME_MAX = 40;
@@ -20,6 +21,8 @@ interface Profile {
   photo: string | null;
   /** The colour they chose, or null. */
   ring: string | null;
+  /** Others see them as someone with no name, so the app should ask them for one. */
+  needs_name?: true;
 }
 
 const answer = (body: object, status = 200) =>
@@ -68,7 +71,7 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
     }
     const name = typeof sent?.name === "string" ? sent.name.trim().replace(/\s+/g, " ") : "";
     const words = name.split(" ");
-    if (!words.every((w) => VISIBLE.test(w)) || [...name].length > NAME_MAX || INVISIBLE.test(name)) return refuse("bad_name", 400);
+    if (!words.every((w) => VISIBLE.test(w)) || [...name].length > NAME_MAX || INVISIBLE.test(name) || !personName(name)) return refuse("bad_name", 400);
     // Clerk has two fields where the app has one; `ask` joins them back with the space.
     const [first_name, ...rest] = words;
     kept = await ask(env, person, "", { method, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }) }, "name_refused");
@@ -105,5 +108,7 @@ async function ask(env: Env, person: Verified, path: string, init: RequestInit, 
   if (res && refused && [400, 413, 422].includes(res.status)) return refuse(refused, 422);
   const held = res?.ok ? await res.json<Record<string, unknown> | null>().catch(() => null) : null;
   if (held?.id !== person.user) return unavailable;
-  return { name: [held.first_name, held.last_name].filter(Boolean).join(" "), photo: photoOf(held), ring: ringOf(held) };
+  const name = [held.first_name, held.last_name].filter(Boolean).join(" ");
+  const shown = personName(name) || personName(typeof held.username === "string" ? held.username : "");
+  return { name, photo: photoOf(held), ring: ringOf(held), ...(!shown && { needs_name: true as const }) };
 }
