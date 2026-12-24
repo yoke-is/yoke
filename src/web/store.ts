@@ -1,3 +1,4 @@
+import { cleanTicketLink } from './helpTickets';
 /** Browser ownership and room writes share a transaction, so a purge fences stale tabs. */
 export interface BrowserRecord { sub: string; name: string; signedIn: boolean }
 export interface RoomRecord {
@@ -62,7 +63,14 @@ export class BrowserStore {
   }
   async snapshot() { return this.transaction(async (record, rooms) => ({ record, rooms, fingerprint: fingerprint(record, rooms), unsent: unsent(rooms) })); }
   async valid(sub: string) { return this.transaction(async r => !!sub && r?.sub === sub && r.signedIn); }
-  async rooms(sub: string) { return this.transaction(async (r, rooms) => sub && r?.sub === sub && r.signedIn ? rooms : []); }
+  async rooms(sub: string) {
+    return this.transaction(async (r, rooms, tx) => {
+      if (!sub || r?.sub !== sub || !r.signedIn) return [];
+      // Lines saved before the host's app kept ticket links to itself.
+      for (const room of rooms) if (Object.values(room.events ?? {}).filter(cleanTicketLink).length) tx.objectStore('rooms').put(room);
+      return rooms;
+    });
+  }
   async signIn(person: BrowserRecord, expected?: string) {
     return this.transaction(async (old, rooms, tx) => {
       const current = fingerprint(old, rooms);

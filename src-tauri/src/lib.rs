@@ -54,6 +54,7 @@ pub mod fleet;
 pub mod front_facts;
 pub mod guest;
 pub mod hands;
+mod help_tickets;
 pub mod hired_on;
 pub mod ideas;
 pub mod instruction_scan;
@@ -215,6 +216,7 @@ const HOST_ONLY: &[&str] = &[
     "hands_list",
     "hands_refresh",
     "hands_set_done",
+    "help_tickets",
     "idea_create",
     "idea_reopen",
     "idea_set_aside",
@@ -335,6 +337,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_move_back",
     "agent_move_paused",
     "agent_move_plan",
+    "agent_owner_claim",
     "agent_paste_image",
     "agent_peek",
     "agent_press",
@@ -8404,6 +8407,18 @@ async fn agent_keep_paused(
     .await
 }
 
+/// The person's answer to whether the agents recorded under account `was` are theirs, or with no
+/// `yours`, that answer taken back; see `owners::claim`.
+#[tauri::command]
+async fn agent_owner_claim(
+    b: State<'_, Bridge>,
+    me: String,
+    was: String,
+    yours: Option<bool>,
+) -> R<()> {
+    blocking(&b, move |b| Ok(owners::claim(b.store(), &me, &was, yours)?)).await
+}
+
 /// Move back: undo the latest move, if it is still the one the window showed.
 #[tauri::command]
 async fn agent_move_back(
@@ -10508,6 +10523,7 @@ pub fn run() {
             agent_sessions,
             set_agent_sessions,
             updater::app_version,
+            report::help_tickets,
             report::report_preview,
             log_copy_text,
             log_link_delete,
@@ -10557,6 +10573,7 @@ pub fn run() {
             agent_move_plan,
             agent_move_back,
             agent_keep_paused,
+            agent_owner_claim,
             agent_instructions,
             agent_instructions_set,
             agent_autonomy,
