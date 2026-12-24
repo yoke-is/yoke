@@ -113,6 +113,45 @@ describe("the composer's attachments", () => {
       Object.assign(app.state, { role: "host", joined: undefined });
     }
   });
+
+  it.each(["success", "failure"])("a double Send leaves a later file in the box after %s", async (outcome) => {
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const usual = call.getMockImplementation()!;
+    let settle = () => {};
+    call.mockClear();
+    call.mockImplementation(async (cmd, args) => {
+      if (cmd === "chat_send") return new Promise((resolve, reject) => {
+        settle = () => outcome === "success"
+          ? resolve({ type: "sent", id: "m-double", at: Date.now(), text: args!.text, to: "p", label: "AD" })
+          : reject({ kind: "send", message: "offline" });
+      });
+      return usual(cmd, args);
+    });
+    try {
+      const { composer } = await import("./composer");
+      const draw = () => document.body.replaceChildren(composer(p as never));
+      app.render.mockImplementation(draw);
+      draw();
+      const attach = async (name: string) => {
+        open.mockResolvedValue([`/Users/me/${name}`]);
+        document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+        await flush();
+      };
+      await attach("first.png");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1);
+      await attach("later.png");
+      settle();
+      await flush();
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1);
+      expect(document.querySelector('.attach-strip [aria-label="Remove later.png"]')).not.toBeNull();
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
 });
 
 describe("a screenshot from the clipboard or Finder", () => {

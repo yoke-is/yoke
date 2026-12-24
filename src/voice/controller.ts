@@ -254,7 +254,7 @@ export class VoiceController {
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
   private heldTexts: { text: string; unchecked?: Unchecked; places: string[] }[] = [];
-  /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
+  /** A send is in flight. Another one asked for with new words runs when it settles (if it
    *  succeeded), sending the draft as it stands then, as pressing Send would. */
   private sending = false;
   private sendQueued = false;
@@ -999,7 +999,7 @@ export class VoiceController {
   private async doSend(): Promise<void> {
     if (this.handingOff) return;
     if (this.sending) {
-      this.sendQueued = true;
+      if (this.s.draft.trim()) this.sendQueued = true;
       return;
     }
     const text = this.s.draft.trim();

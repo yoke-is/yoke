@@ -457,7 +457,7 @@ describe("hands-free sends (yoke-07q)", () => {
     }
   });
 
-  it("a send queued behind one in flight doesn't go empty once the attachment has gone", async () => {
+  it("a second empty press doesn't send again once the attachment has gone", async () => {
     const fb = fakeBackend();
     let attached = true;
     let finish: () => void = () => {};
@@ -480,6 +480,34 @@ describe("hands-free sends (yoke-07q)", () => {
     await flush();
     expect(c.view().draft).toBe("");
     expect(c.view().problem?.kind).toBe("send");
+  });
+
+  it("a second press for an attachment doesn't send the next file attached", async () => {
+    const fb = fakeBackend();
+    const attached = ["first.png"];
+    const sent: string[] = [];
+    let finish = () => {};
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: () => {
+        sent.push(attached.shift()!);
+        if (sent.length === 1) return new Promise<void>((done) => { finish = done; });
+      },
+      canSendEmpty: () => attached.length > 0,
+      prefs: prefs("send"),
+    });
+    await c.init();
+    c.sendNow();
+    c.sendNow();
+    expect(sent).toEqual(["first.png"]);
+    attached.push("later.png");
+    finish();
+    await flush();
+    expect(sent).toEqual(["first.png"]);
+    expect(attached).toEqual(["later.png"]);
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["first.png", "later.png"]);
   });
 
   it("says press Send for words a failed send handed back", async () => {
