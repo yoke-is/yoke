@@ -29,7 +29,12 @@ it("shows projects while their first swarm setup is pending and blocks premature
  const loading=loadProjects();
  await vi.waitFor(()=>expect(state.preparingSwarms).toBe(true));
  expect(state.projects[0].name).toBe("Pending"); expect(state.loaded).toBe(true);
- try { await expect((await import("./app")).call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"}); }
+ try {
+  const {call}=await import("./app");
+  await expect(call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"});
+  // Read from this Mac's files, so it needs no swarm.
+  await expect(call("message_timing_read",{id:"pending"})).resolves.toEqual({});
+ }
  finally {finish(pendingProjects);}
  await loading; expect(state.preparingSwarms).toBe(false);
 });
@@ -79,7 +84,7 @@ it("lets a project on a Mac that answered work while another Mac is still being 
 });
 
 it("works in the project this Mac joined whatever its own swarms are doing, and never checks that one",async()=>{
- const mine={...projects[0],id:"mine",folder:""}, room={...projects[0],id:"room",folder:"",kitchen:{host:"the host's Mac",name:"kitchen"}};
+ const mine={...projects[0],id:"mine",folder:""}, room={...projects[0],id:"room",folder:"",kitchen:{host:"the owner's Mac",name:"kitchen"}};
  const report={projects:[mine],ready:[],failed:["mine"],blocked:["mine"],message:"Choose P's folder"};
  let finish!: (value:unknown)=>void;
  invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"?[mine,room]:cmd==="ensure_project_swarms"?new Promise(resolve=>{finish=resolve;}):{agents:[]});

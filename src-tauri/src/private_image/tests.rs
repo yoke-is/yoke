@@ -43,7 +43,7 @@ struct FakeDisk {
     reopens: Cell<bool>,
     /// Whether that line could be written.
     wrote: Cell<Option<bool>>,
-    /// Set: such a program writes a line just before the image covers the folder.
+    /// Set: such a program tries to write a line just before the image covers the folder.
     early: Cell<bool>,
     /// What closing an image does instead of closing it and saying so.
     closing: Cell<FakeClosing>,
@@ -82,7 +82,7 @@ impl Disk for FakeDisk {
             return Err("Authentication error".into());
         }
         if self.early.get() {
-            append(at).unwrap();
+            self.wrote.set(Some(append(at).is_ok()));
         }
         self.attached.borrow_mut().insert(bundle.into());
         std::fs::rename(at, covered(at)).unwrap();
@@ -144,7 +144,7 @@ fn append(at: &Path) -> std::io::Result<()> {
         .write_all(b"private words\n")
 }
 
-const EVERY: [Step; 8] = [
+const EVERY: [Step; 9] = [
     Step::KeySaved,
     Step::Created,
     Step::Opened,
@@ -152,6 +152,7 @@ const EVERY: [Step; 8] = [
     Step::Reopened,
     Step::Checked,
     Step::KeyKept,
+    Step::Noted,
     Step::Named,
 ];
 
@@ -164,6 +165,15 @@ fn stand_ins() -> (tempfile::TempDir, FakeKeys, FakeDisk, Place) {
     let d = tempfile::tempdir().unwrap();
     let p = place(d.path());
     (d, FakeKeys::default(), FakeDisk::default(), p)
+}
+
+/// Leaves the folder an image opens at writable, as an older build could, killed partway.
+fn unlock(at: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if !at.exists() {
+        std::fs::create_dir(at).unwrap();
+    }
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 fn killed_at(at: Step) -> impl Fn(Step) -> Result<(), String> {
@@ -420,7 +430,7 @@ fn another_projects_image_is_closed_again_and_refused() {
     assert!(!disk.mounted(&p.at));
     assert!(std::fs::write(p.at.join("leak.txt"), "x").is_err());
     // One already open isn't taken for this project's either.
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     disk.attach(&p.bundle, &p.at, &key).unwrap();
     assert_eq!(open(&p, &keys, &disk), refused);
     assert!(!disk.mounted(&p.at));
@@ -465,6 +475,7 @@ fn a_data_folders_id_isnt_made_anew_while_it_has_images() {
     let (d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
     std::fs::remove_file(d.path().join("private/id")).unwrap();
+    std::fs::remove_file(d.path().join("private/made")).unwrap();
     let gone = open(&p, &keys, &disk).unwrap_err();
     assert!(gone.contains("names the keys"), "{gone}");
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
@@ -474,6 +485,112 @@ fn a_data_folders_id_isnt_made_anew_while_it_has_images() {
     assert!(bad.contains("can't be read as an id"), "{bad}");
     assert!(p.bundle.is_dir());
     assert_eq!(keys.items.borrow().len(), 1);
+}
+
+#[test]
+fn with_the_id_and_the_only_image_gone_the_same_id_comes_back_and_no_image_is_made() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    open(&p, &keys, &disk).unwrap();
+    append(&p.at).unwrap();
+    close(&p, &disk, false).unwrap();
+    let (id, away) = (d.path().join("private/id"), d.path().join("away"));
+    let was = std::fs::read(&id).unwrap();
+    std::fs::remove_file(&id).unwrap();
+    std::fs::rename(&p.bundle, &away).unwrap();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::ImageMissing));
+    assert!(!p.bundle.exists() && !p.making().exists());
+    assert_eq!(std::fs::read(&id).unwrap(), was);
+    assert_eq!(keys.items.borrow().len(), 1);
+    // The account's other images can still be made.
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    assert_eq!(make(&direct, &keys, &disk), Ok(State::Closed));
+    std::fs::rename(&away, &p.bundle).unwrap();
+    open(&p, &keys, &disk).unwrap();
+    let words = std::fs::read_to_string(p.at.join("thread.jsonl")).unwrap();
+    assert_eq!(words, "private words\n");
+}
+
+#[test]
+fn an_image_is_never_named_before_the_id_has_its_copy() {
+    for at in EVERY {
+        let (d, keys, disk, p) = stand_ins();
+        settle(&p, &keys, &disk).unwrap();
+        steps(&p, &keys, &disk, &killed_at(at)).unwrap_err();
+        let copied = d.path().join("private/made").exists();
+        assert_eq!(copied, matches!(at, Step::Noted | Step::Named), "{at:?}");
+        assert_eq!(p.bundle.exists(), at == Step::Named, "{at:?}");
+        // An id lost then stops nobody.
+        std::fs::remove_file(d.path().join("private/id")).unwrap();
+        assert_eq!(make(&p, &keys, &disk), Ok(State::Closed), "{at:?}");
+        open(&p, &keys, &disk).unwrap();
+    }
+}
+
+#[test]
+fn an_id_and_a_copy_that_disagree_are_both_left_as_they_are() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
+    let first = std::fs::read(&id).unwrap();
+    // Another data folder's, from a backup say.
+    let other = "0123456789abcdef0123456789abcdef";
+    std::fs::write(&id, other).unwrap();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    let why = make(&direct, &keys, &disk).unwrap_err();
+    assert!(why.contains("names different keys"), "{why}");
+    assert!(!direct.bundle.exists());
+    assert_eq!(std::fs::read_to_string(&id).unwrap(), other);
+    assert_eq!(std::fs::read(&copy).unwrap(), first);
+    // The copy still leads to the first image's key.
+    std::fs::remove_file(&id).unwrap();
+    open(&p, &keys, &disk).unwrap();
+}
+
+#[test]
+fn a_damaged_copy_is_never_taken_for_an_id_and_is_mended_from_a_good_one() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
+    let good = std::fs::read(&id).unwrap();
+    std::fs::write(&copy, "cut sh").unwrap();
+    std::fs::remove_file(&id).unwrap();
+    let why = open(&p, &keys, &disk).unwrap_err();
+    assert!(why.contains("can't be read as an id"), "{why}");
+    assert!(!id.exists());
+    std::fs::write(&id, &good).unwrap();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    make(&direct, &keys, &disk).unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), good);
+}
+
+#[test]
+fn an_id_lost_while_an_image_is_made_doesnt_part_it_from_its_key() {
+    for at in EVERY {
+        let (d, keys, disk, p) = stand_ins();
+        let lost = |s: Step| {
+            if s == at {
+                std::fs::remove_file(d.path().join("private/id")).unwrap();
+            }
+            Ok(())
+        };
+        let _ = make_until(&p, &keys, &disk, &lost);
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap_or_else(|e| panic!("{at:?}: {e}"));
+    }
+}
+
+#[test]
+fn a_link_in_place_of_the_ids_copy_is_replaced_not_written_through() {
+    let (d, keys, disk, p) = stand_ins();
+    settle(&p, &keys, &disk).unwrap();
+    let theirs = d.path().join("theirs.txt");
+    std::fs::write(&theirs, "theirs").unwrap();
+    let copy = d.path().join("private/made");
+    std::os::unix::fs::symlink(&theirs, &copy).unwrap();
+    make(&p, &keys, &disk).unwrap();
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    assert!(copy.symlink_metadata().unwrap().is_file());
 }
 
 #[test]
@@ -534,7 +651,7 @@ fn an_image_from_a_newer_yoke_is_left_alone() {
     );
     assert!(!disk.mounted(&p.at) && p.bundle.is_dir());
     // One already open is its own, and may be in use: it stays open.
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     let key = keys.items.borrow()[&p.id().unwrap()].clone();
     disk.attach(&p.bundle, &p.at, &key).unwrap();
     assert_eq!(
@@ -568,20 +685,20 @@ fn nothing_can_be_written_where_a_closed_image_opens() {
     };
     make(&p, &keys, &disk).unwrap();
     refused();
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     close(&p, &disk, false).unwrap();
     refused();
     // The Mac died between unlocking the folder and opening the image: the next look locks it,
     // with the key there or gone.
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     settle(&p, &keys, &disk).unwrap();
     refused();
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     keys.delete(&p.id().unwrap()).unwrap();
     settle(&p, &keys, &disk).unwrap();
     refused();
-    open_at(&p.at).unwrap();
-    std::fs::remove_file(p.private.join("id")).unwrap();
+    unlock(&p.at);
+    std::fs::write(p.private.join("id"), "").unwrap();
     settle(&p, &keys, &disk).unwrap_err();
     refused();
 }
@@ -686,19 +803,46 @@ fn an_image_that_opens_after_its_opening_was_given_up_on_still_covers_a_locked_f
 }
 
 #[test]
-fn a_line_written_as_an_image_opens_is_never_hidden_under_it() {
+fn nothing_can_be_written_where_an_image_opens_before_during_or_after() {
+    let (_d, keys, disk, p) = stand_ins();
+    disk.early.set(true);
+    disk.reopens.set(true);
+    // Making opens it twice; the last write tried is the one as it closes.
+    let opening = Cell::new(0);
+    let each = |s: Step| {
+        if matches!(s, Step::Opened | Step::Reopened) {
+            assert_eq!(disk.wrote.take(), Some(false), "{s:?}");
+            opening.set(opening.get() + 1);
+        }
+        Ok(())
+    };
+    assert_eq!(make_until(&p, &keys, &disk, &each), Ok(State::Closed));
+    assert_eq!(opening.get(), 2);
+    for _ in 0..2 {
+        assert!(append(&p.at).is_err());
+        open(&p, &keys, &disk).unwrap();
+        assert_eq!(disk.wrote.take(), Some(false));
+        append(&p.at).unwrap();
+        close(&p, &disk, false).unwrap();
+        assert_eq!(disk.wrote.take(), Some(false));
+        assert!(append(&p.at).is_err());
+    }
+}
+
+#[test]
+fn a_file_left_where_an_image_opens_is_never_hidden_under_it() {
     let (_d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
-    disk.early.set(true);
+    unlock(&p.at);
+    append(&p.at).unwrap();
+    std::fs::write(p.at.join(".DS_Store"), "Finder's").unwrap();
     let why = open(&p, &keys, &disk).unwrap_err();
     assert!(why.contains("thread.jsonl"), "{why}");
     assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
     // It may be the only copy: it is left there, and nothing opens over it until it is moved.
     let words = std::fs::read_to_string(p.at.join("thread.jsonl")).unwrap();
     assert_eq!(words, "private words\n");
-    disk.early.set(false);
-    open(&p, &keys, &disk).unwrap_err();
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     std::fs::remove_file(p.at.join("thread.jsonl")).unwrap();
     open(&p, &keys, &disk).unwrap();
 }
@@ -961,14 +1105,13 @@ mod real {
 
     #[test]
     #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
-    fn hdiutil_leaves_nothing_a_writer_that_reopens_its_file_can_write_to() {
+    fn hdiutil_opens_over_a_locked_folder_and_leaves_a_writer_nothing_to_write_to_outside() {
         asked();
         let d = tempfile::tempdir().unwrap();
         let (keys, p) = (FakeKeys::default(), place(d.path()));
         let _guard = Opened(&p);
         make(&p, &keys, &Hdiutil).unwrap();
         for _ in 0..3 {
-            open(&p, &keys, &Hdiutil).unwrap();
             let at = p.at.clone();
             let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stop = std::sync::Arc::clone(&done);
@@ -983,6 +1126,9 @@ mod real {
                 }
                 wrote
             });
+            // It has tried before the image opens: the folder it opens at is locked the whole time.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            open(&p, &keys, &Hdiutil).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(200));
             let closed = close(&p, &Hdiutil, true);
             std::thread::sleep(std::time::Duration::from_millis(100));

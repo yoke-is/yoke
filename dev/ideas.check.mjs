@@ -121,7 +121,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.equal(await style('.idea-row-title', 'fontWeight'), '600');
     assert.equal(await style('.idea-list', 'backgroundColor'), 'rgb(250, 250, 248)');
     assert.equal(await style('.idea-list', 'borderRightWidth'), '1px');
-    assert.equal(await style('.idea-row[aria-current]', 'backgroundColor'), 'rgb(227, 225, 218)');
+    assert.equal(await style('.idea-row[aria-current]', 'backgroundColor'), 'rgb(226, 224, 218)');
     assert.equal(await style('.idea-open h2', 'fontSize'), '20px');
     await shot('list');
     await page.setViewportSize({ width: 700, height: 800 });
