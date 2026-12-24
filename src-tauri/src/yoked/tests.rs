@@ -5456,12 +5456,14 @@ fn an_agent_stopped_while_it_starts_is_ended_though_a_listing_left_it_out() {
         unsafe { libc::getsid(child) == child }
     });
     n.shared.lock().agents.set_listing(only_this_process);
-    wait_for("a Stop that finds nothing", &|| {
-        life_saved(&n) == Some(Life::Exited)
+    // A Stop then takes it as ended, or reads its own process again and ends it.
+    // SAFETY: signal 0 only checks that the process exists.
+    let ended = || unsafe { libc::kill(root, 0) } != 0;
+    wait_for("a Stop with that listing", &|| {
+        ended() || life_saved(&n) == Some(Life::Exited)
     });
     n.shared.lock().agents.set_listing(super::tree::listed);
-    // SAFETY: signal 0 only checks that the process exists.
-    wait_for("it to end", &|| unsafe { libc::kill(root, 0) } != 0);
+    wait_for("it to end", &ended);
     assert!(!super::tree::running(child), "its child outlived the Stop");
 }
 
