@@ -93,6 +93,7 @@ class ScanTests(unittest.TestCase):
         body = argv[4]
         self.assertIn('your own web search tool', body)
         self.assertIn('Search query: Latest useful best practices for AGENTS.md and CLAUDE.md', body)
+        self.assertIn('Use the search query below verbatim and run no other search.', body)
         self.assertIn('Research date: 2026-12-14', body)
         self.assertIn('Apply nothing', body)
         self.assertNotIn('Exa', body)

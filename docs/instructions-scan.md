@@ -2,7 +2,7 @@
 
 Once a week the scheduled helper tickets the project's Concierge to look up current best
 practice for AGENTS.md and CLAUDE.md files. The agent searches with the web search tool its
-own runtime already has, starting from one fixed public query. No search key is needed, and
+own runtime already has, using one fixed public query. No search key is needed, and
 the helper itself contacts no web service and calls no model API. An agent without a web
 search tool stops and says so. Nothing is ever applied automatically.
 
@@ -10,8 +10,8 @@ search tool stops and says so. Nothing is ever applied automatically.
 [instructions-scan-ticket.md](../scripts/instructions-scan-ticket.md), the query, the
 research file to write and the exact publish command. The agent records the pages it
 read (title, address, date and a short excerpt) in `instruction-research/DATE.json` in
-Yoke's support folder. It is told never to put text from an instructions file, a project
-or a message in a search.
+Yoke's support folder. It is told to use the query verbatim and run no other search; no
+code enforces that.
 
 `publish --research FILE --proposals FILE --outbox DIRECTORY` validates at most seven
 proposals: each must name a page in the research file as its source and an
