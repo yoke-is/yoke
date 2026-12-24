@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+// @ts-expect-error: a plain script, with no types
+import { noNetwork } from "./webBuild.mjs";
 
 const checks = readdirSync("dev").filter((file) => file.endsWith(".check.mjs") && readFileSync(join("dev", file), "utf8").includes("webBuild()"));
 
@@ -24,6 +27,19 @@ function run(...args: string[]) {
   return { status: result.status, output: result.stdout + result.stderr };
 }
 const helper = ["--input-type=module", "-e", `import { webBuild } from ${JSON.stringify(resolve("dev/webBuild.mjs"))}; console.log(webBuild());`];
+
+describe("noNetwork", () => {
+  it("refuses a browser's connection to another host, and says which", async () => {
+    const hosts: string[] = [];
+    const { server, bypass } = await noNetwork((host: string) => hosts.push(host));
+    const answer = await new Promise<string>((done, fail) => {
+      const socket = connect(Number(new URL(server).port), "127.0.0.1", () => socket.write("CONNECT app.yoke.is:443 HTTP/1.1\r\nHost: app.yoke.is\r\n\r\n"));
+      let said = "";
+      socket.on("data", (part) => (said += part)).on("end", () => done(said)).on("error", fail);
+    });
+    expect([answer.split("\r\n")[0], hosts, bypass]).toEqual(["HTTP/1.1 502 Refused", ["app.yoke.is:443"], "127.0.0.1,localhost"]);
+  });
+});
 
 describe("the web app's browser checks", () => {
   it("covers the six that read the build", () => {

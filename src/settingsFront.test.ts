@@ -268,6 +268,22 @@ it.each(["person", "agent-chat-log"] as const)("marks a conversation's row only 
   expect(conversation()).toEqual(["true", true]);
 });
 
+it("marks the list of threads, and not the conversation another panel covers beside it", async () => {
+  await dm.refreshDms();
+  others.dm();
+  const { listThreads, closeThreadList } = await import("./threadOpen");
+  listThreads("p");
+  try {
+    others.person();
+    expect(draw()).toBe("person");
+    expect(conversation()).toEqual([null, false]);
+    const row = document.querySelector(".threads-row")!;
+    expect([row.getAttribute("aria-current"), row.classList.contains("current")]).toEqual(["true", true]);
+  } finally {
+    closeThreadList();
+  }
+});
+
 it("brings a conversation back at its newest message once the settings over it close", async () => {
   others.dm();
   await flush();
