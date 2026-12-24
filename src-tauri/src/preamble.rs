@@ -548,7 +548,7 @@ pub(crate) const LIGHT: &str = "disk:light";
 pub(crate) const LIGHT_GIB: f64 = 14.0;
 
 /// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`,
-/// each line led by what the task needs, `light` or `build`, for `fits!` to read and take off.
+/// each line led by what the task needs, `light` or `build`, for `FITS` to read and take off.
 pub(crate) fn pull_order() -> String {
     WORK_ORDER
         .replacen(
