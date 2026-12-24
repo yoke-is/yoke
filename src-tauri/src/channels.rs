@@ -15,7 +15,7 @@
 //! A channel can also be for chosen people of the project's room, by member id, instead of
 //! everyone in it (`set_people`, whose Undo sets the earlier list back). The room seals such a
 //! private channel's messages with that channel's own key, which only its people are handed
-//! (`HostRoom::broadcast` in `room.rs`): everyone else invited still receives them, and can't
+//! (`HostRoom::share_thread` in `room.rs`): everyone else invited still receives them, and can't
 //! open them. What was written while it was private stays its people's once it is opened to
 //! everyone (`Private`), however late the room sends it: those it was for when that was written,
 //! and those added since. Someone taken out before the room sent it gets it once they may read the

@@ -4199,6 +4199,12 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
     }
 
+    /// Someone who can still be owed what they missed: in the room and not removed, also while they
+    /// wait for Admit again, as they do after a link that gives them more.
+    fn owed(&self, id: &str) -> bool {
+        self.member(id).is_some() && !self.room.revoked.iter().any(|r| r == id)
+    }
+
     /// The people let in whose Yoke has said it can read private channels; `None` until the relay
     /// is known to carry both that and those channels, as silence says nothing before.
     pub fn channel_readers(&self) -> Option<Vec<String>> {
@@ -6101,12 +6107,20 @@ impl HostRoom {
         }
     }
 
+    /// `share_thread` with every line ready to go again.
+    #[cfg(test)]
+    pub(crate) fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
+        self.share_thread(events, None)
+    }
+
     /// Thread events not yet broadcast, as `event` frames, and a private channel's as `channel`
     /// frames sealed with that channel's key, after handing its people the keys they lack
     /// (`channel_keys`). An `event` says which channel it is in (`Placed`). Runs with the room
     /// locked (from `apply`), which holds up the relay connection: keep it fast, and do slow work
     /// in `Gathered::shrink`.
-    pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
+    ///
+    /// Of the lines to go again, only those in `ready` go (all of them for `None`).
+    fn share_thread(&mut self, events: &[Event], ready: Option<&BTreeSet<usize>>) -> Vec<Frame> {
         // Nothing seals while the room is frozen (`frozen`); what was held goes once it isn't,
         // as `shown` hasn't moved.
         if self.frozen() {
@@ -6155,7 +6169,8 @@ impl HostRoom {
         // Channels open to everyone now, with lines from when they were private still to go, and
         // who those lines are for.
         let mut waiting: BTreeMap<String, BTreeSet<BTreeSet<String>>> = BTreeMap::new();
-        let again = self.missed_now(events, &view, &written);
+        let mut again = self.missed_now(events, &view, &written);
+        again.retain(|at| ready.is_none_or(|r| r.contains(at)));
         let lines = (events.iter().enumerate()).filter(|(at, _)| *at >= from || again.contains(at));
         for (at, e) in lines {
             if crate::chat::stays_on_this_mac(e) {
@@ -6224,7 +6239,7 @@ impl HostRoom {
                     }
                     let meant = crate::channels::meant_for(&written, channel, from + i, &e);
                     let missed: BTreeSet<String> = (meant.into_iter())
-                        .filter(|m| self.let_in(m) && !readers.contains(*m))
+                        .filter(|m| self.owed(m) && !readers.contains(*m))
                         .map(String::from)
                         .collect();
                     if !missed.is_empty() {
@@ -6277,7 +6292,8 @@ impl HostRoom {
     }
 
     /// The lines in `missed` that someone who missed them may read now, once the relay is known to
-    /// carry them. Someone no longer let in is owed none, and none is owed in a channel that is gone.
+    /// carry them. Someone who left or was removed is owed none, and none is owed in a channel that
+    /// is gone.
     fn missed_now(
         &mut self,
         events: &[Event],
@@ -6290,7 +6306,7 @@ impl HostRoom {
         let mut missed = std::mem::take(&mut self.room.missed);
         let mut now = BTreeSet::new();
         missed.retain(|at, who| {
-            who.retain(|m| self.let_in(m));
+            who.retain(|m| self.owed(m));
             let line = events
                 .get(*at)
                 .and_then(|e| Some((e, crate::channels::private_at(view, written, *at, e)?)));
@@ -6362,7 +6378,9 @@ impl HostRoom {
         }
         for (id, k) in &mut self.room.channel_keys {
             if !waiting.contains_key(id) {
-                k.wider.clear();
+                // The channel's people can go on opening those lines, those added from now on too.
+                let done = std::mem::take(&mut k.wider);
+                k.keys.splice(0..0, done.into_iter().map(|(_, key)| key));
             }
         }
         for (id, people) in &private {
@@ -6609,7 +6627,7 @@ impl HostRoom {
         }
         // A thread read before a slow look at the tasks can be behind one already broadcast.
         let news = (g.events.as_ref()).filter(|e| !g.looked || e.len() >= self.room.shown);
-        let mut out = news.map_or_else(Vec::new, |e| self.broadcast(e));
+        let mut out = news.map_or_else(Vec::new, |e| self.share_thread(e, Some(&g.again)));
         out.extend(self.hired());
         for (kind, v) in g.snapshots {
             if kind == "registry"
@@ -6659,6 +6677,8 @@ impl HostRoom {
 /// the beads and agents. Slow (kitchen, ssh, bd), so it runs without the room locked.
 pub struct Gathered {
     events: Option<Vec<Event>>,
+    /// The places of the lines to go again that `shrink` is done with.
+    again: BTreeSet<usize>,
     /// Whether it read the snapshots too.
     looked: bool,
     snapshots: Vec<(&'static str, serde_json::Value)>,
@@ -6676,12 +6696,20 @@ impl Gathered {
 
     /// Make the images in events from `from` on, and at `again`, smaller where one is too big for a frame
     /// (`chat::shrink_images`). Slow, so it runs without the room locked; once `give_up` says
-    /// so it stops, and what is still too big gets `fit_event`'s notice.
+    /// so it stops. What is still too big gets `fit_event`'s notice, except that a line to go again
+    /// waits for the next look.
     pub fn shrink(&mut self, from: usize, again: &BTreeSet<usize>, give_up: &dyn Fn() -> bool) {
+        let mut tried = false;
         let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
         let events = self.events.iter_mut().flatten().enumerate();
-        for (_, e) in events.filter(|(at, _)| *at >= from || again.contains(at)) {
+        let (new, sent): (Vec<_>, Vec<_>) = events
+            .filter(|(at, _)| *at >= from || again.contains(at))
+            .partition(|(at, _)| *at >= from);
+        for (at, e) in new.into_iter().chain(sent) {
             let excess = size(e).saturating_sub(MAX_PLAIN);
+            if at < from && excess > 0 && give_up() {
+                continue;
+            }
             if let Event::Sent { text, .. }
             | Event::Reply { text, .. }
             | Event::Posted { text, .. }
@@ -6689,7 +6717,15 @@ impl Gathered {
             {
                 if excess > 0 && !give_up() {
                     *text = crate::chat::shrink_images(text, excess, give_up);
+                    // A line that can wait does, unless it had all the time there is.
+                    if at < from && tried && give_up() {
+                        continue;
+                    }
+                    tried = true;
                 }
+            }
+            if at < from {
+                self.again.insert(at);
             }
         }
     }
@@ -6750,6 +6786,7 @@ pub fn gather(
         }
     }
     Gathered {
+        again: BTreeSet::new(),
         events,
         looked: snapshots,
         snapshots: snaps,
@@ -13479,6 +13516,7 @@ pub(crate) mod tests {
     /// `events` after `Gathered::shrink` from the first.
     fn shrunk(events: Vec<Event>, give_up: &dyn Fn() -> bool) -> Vec<Event> {
         let mut g = Gathered {
+            again: BTreeSet::new(),
             looked: false,
             events: Some(events),
             snapshots: Vec::new(),
@@ -13502,6 +13540,7 @@ pub(crate) mod tests {
             by_concierge: false,
         };
         let read = |looked, n| Gathered {
+            again: BTreeSet::new(),
             looked,
             events: Some((0..n).map(posted).collect()),
             snapshots: Vec::new(),

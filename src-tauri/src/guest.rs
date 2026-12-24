@@ -12287,6 +12287,70 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn someone_waiting_for_admit_again_is_still_owed_what_they_missed() {
+        // Waiting when the line is shared, or only after.
+        for waits_first in [true, false] {
+            let mut t = Trio::new(&["m1"]);
+            let admit = |t: &mut Trio, yes| {
+                let sam = t.h.room.members.iter_mut().find(|m| m.id == "m1");
+                sam.unwrap().admitted = yes;
+            };
+            t.placed("first");
+            t.make_for(&[&["m2"]]);
+            t.arrives("first");
+            if waits_first {
+                admit(&mut t, false);
+            }
+            t.round();
+            admit(&mut t, false);
+            t.round();
+            t.make_for(&[&[]]);
+            t.round();
+            assert_eq!(t.readers("first"), ["m2"], "not while they wait");
+            admit(&mut t, true);
+            t.round();
+            assert_eq!(
+                t.readers("first"),
+                ["m1", "m2"],
+                "waits first: {waits_first}"
+            );
+        }
+        // Removed, they are owed nothing, also if they come back.
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.make_for(&[&["m2"]]);
+        t.arrives("first");
+        t.round();
+        t.h.room.revoked.push("m1".into());
+        t.round();
+        t.h.room.revoked.clear();
+        t.make_for(&[&[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m2"]);
+    }
+
+    #[test]
+    fn someone_added_later_can_open_a_line_that_went_with_a_key_of_its_own() {
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2"], &[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+        t.round();
+        t.make_for(&[&["m2", "m3"]]);
+        t.round();
+        // Sam's window no longer shows a channel that isn't theirs.
+        assert_eq!(t.readers("first"), ["m2", "m3"]);
+        // What is said there now is sealed with a key Sam was never handed.
+        t.placed("next");
+        t.arrives("next");
+        t.round();
+        assert_eq!(t.readers("next"), ["m2", "m3"]);
+        assert!(t.guests[0].1.j.channel_keys.is_empty());
+    }
+
+    #[test]
     fn a_line_sent_again_keeps_its_picture() {
         use base64::Engine;
         let png = include_bytes!("../../test-fixtures/room-screenshot.png");
@@ -12302,10 +12366,26 @@ pub(crate) mod tests {
         t.make_for(&[&[]]);
         let sous = FakeSous::default();
         *sous.events.borrow_mut() = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+        // Out of time before its picture is smaller, it waits.
         let mut found = crate::room::gather(&sous, false, &|_| Vec::new());
         let again = t.h.going_again(found.events().unwrap());
         assert_eq!(again.len(), 1);
-        found.shrink(t.h.shown(), &again, &|| false);
+        found.shrink(t.h.shown(), &again, &|| true);
+        assert!(t
+            .h
+            .apply(found)
+            .iter()
+            .all(|f| f.kind != crate::room::CHANNEL));
+        // Nor does it go unlooked at, as when the channel is opened in the middle of a look.
+        let found = crate::room::gather(&sous, false, &|_| Vec::new());
+        assert!(t
+            .h
+            .apply(found)
+            .iter()
+            .all(|f| f.kind != crate::room::CHANNEL));
+        let room = Mutex::new(t.h);
+        let found = crate::relay::look(&room, &sous, false, &AtomicBool::new(false));
+        t.h = room.into_inner().unwrap();
         let out = t.h.apply(found);
         t.give(out);
         let sams = texts(&t.guests[0].1);

@@ -1548,7 +1548,12 @@ impl Read<'_> {
 }
 
 /// One look at the project for the room, without the room locked.
-fn look(room: &Mutex<HostRoom>, sous: &dyn Sous, snapshots: bool, stop: &AtomicBool) -> Gathered {
+pub(crate) fn look(
+    room: &Mutex<HostRoom>,
+    sous: &dyn Sous,
+    snapshots: bool,
+    stop: &AtomicBool,
+) -> Gathered {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let mut found = crate::room::gather(sous, snapshots, &|beads| lock().due(beads));
     let deadline = Instant::now() + SHRINK_FOR;
