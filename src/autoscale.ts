@@ -31,14 +31,16 @@ export function autoscaleSection(call: Call): HTMLElement {
       const reason = typeof error === "string" ? error : error && typeof error === "object" && "message" in error ? String(error.message) : "";
       const last = saved?.last;
       const name = last && typeof last === "object" && "name" in last && typeof last.name === "string" ? last.name : "That agent";
-      note.textContent = /(?:This|That) agent is kept/i.test(reason) ? (confirmed ? `${name} is kept. Turn off Keep before Undo.` : "An agent is kept. Refresh staffing status before changing Keep or retrying Undo.") : "Staffing settings could not be updated. Check the swarm and try again.";
+      note.textContent = /(?:This|That) agent is kept/i.test(reason) ? (confirmed ? `${name} is kept. Turn off Keep before Undo.` : "An agent is kept. Refresh staffing status before changing Keep or retrying Undo.")
+        : /message may still wait/i.test(reason) ? (confirmed ? `${name} may still have a message to answer. Try Undo again once it is answered or cancelled.` : "The agent may still have a message to answer. Once it is answered or cancelled, refresh staffing status, then try Undo again.")
+        : "Staffing settings could not be updated. Check the swarm and try again.";
     }
     finally { refresh.disabled = false; }
   };
   enabled.addEventListener("change", () => { void run("autoscale_set", { enabled: enabled.checked }); });
   undo.addEventListener("click", () => { void run("autoscale_undo"); });
   refresh.addEventListener("click", () => { void run("autoscale_state"); });
-  section.append(title, label, settingsHelp("On by default. Across your Macs, Yoke mixes signed-in Codex and Claude agents within each Mac's CPU and memory budget. It changes one agent at a time, waits ten idle minutes before retiring its own agents, and leaves your other agents alone. Stop pauses staffing. Autonomy must allow medium-risk actions. Undo switches staffing off; a busy or kept agent cannot be retired."), note, undo, refresh);
+  section.append(title, label, settingsHelp("On by default. Across your Macs, Yoke mixes signed-in Codex and Claude agents within each Mac's CPU and memory budget. It changes one agent at a time, waits ten idle minutes before retiring its own agents, and leaves your other agents alone. Stop pauses staffing. Autonomy must allow medium-risk actions. Undo switches staffing off; an agent that is busy, kept or has a follow-up message Yoke may still have to send again cannot be retired."), note, undo, refresh);
   void run("autoscale_state");
   return section;
 }

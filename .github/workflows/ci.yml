@@ -503,6 +503,7 @@ jobs:
           bash scripts/tests/ios-check-signing.test.sh
           bash scripts/tests/ios-xcode.test.sh
           bash scripts/tests/ios-project.test.sh
+          bash scripts/tests/ios-check-icon.test.sh
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh
