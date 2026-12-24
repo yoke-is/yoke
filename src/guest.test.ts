@@ -270,7 +270,7 @@ describe("the sidebar's Leave", () => {
       const b = guestLeaveButton(rocket as never)!;
       document.body.replaceChildren(b);
       b.click();
-      expect(document.querySelector("dialog")!.textContent!.includes("The agents you started for it on this Mac stop; your folder stays.")).toBe(!!folder);
+      expect(document.querySelector("dialog")!.textContent!.includes("Any agents you started for it on this Mac stop; your folder stays.")).toBe(!!folder);
     }
   });
 
@@ -1133,7 +1133,7 @@ describe("a guest the host shut out leaves on their own", () => {
     const { shutOutNote } = await import("./guest");
     const gone = { removed: true, revoked: true, host: { name: "DROdio" } };
     expect(shutOutNote(view(gone) as never, "Hooli")).toBe("DROdio removed you from Hooli.");
-    expect(shutOutNote(view({ ...gone, folder: "/Users/me/Projects/Hooli" }) as never, "Hooli")).toBe("DROdio removed you from Hooli. The agents you started for it on this Mac were stopped.");
+    expect(shutOutNote(view({ ...gone, folder: "/Users/me/Projects/Hooli" }) as never, "Hooli")).toBe("DROdio removed you from Hooli. Any agents you started for it on this Mac have stopped.");
   });
 
   it("leaves a project the host removed them from, and says who removed them from what", async () => {

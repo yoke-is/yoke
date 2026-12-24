@@ -3659,15 +3659,24 @@ impl Guest {
         home: &Path,
         end: &dyn Fn(&str, &str) -> Result<(), String>,
     ) -> Result<(), String> {
-        let started = self.with("", |r| r.j.folder.is_some().then(|| r.j.room.clone()));
-        let Ok(Some(room)) = started else {
+        let Ok((room, started)) = self.with("", |r| (r.j.room.clone(), r.j.folder.is_some()))
+        else {
             return Ok(());
         };
-        let running = crate::node_local::running_in(home, &room).map_err(|e| {
-            format!("Yoke couldn't check your agents on this Mac, so you haven't left: {e}")
-        })?;
+        let sentence = |e: String| format!("{}.", e.trim_end_matches('.'));
+        let running = match crate::node_local::running_in(home, &room) {
+            Ok(running) => running,
+            // Someone who started none here isn't held by a node that doesn't answer.
+            Err(_) if !started => return Ok(()),
+            Err(e) => {
+                return Err(sentence(format!(
+                    "Yoke couldn't check your agents on this Mac, so you haven't left: {e}"
+                )))
+            }
+        };
         for (id, name) in running {
-            end(&room, &id).map_err(|e| format!("{name} didn't stop, so you haven't left: {e}"))?;
+            end(&room, &id)
+                .map_err(|e| sentence(format!("{name} didn't stop, so you haven't left: {e}")))?;
         }
         Ok(())
     }
@@ -8264,17 +8273,25 @@ pub(crate) mod tests {
         };
         let a = |id: &str, name: &str, project: &str| serde_json::json!({"id": id, "name": name, "life": "running", "project": project});
         let all = serde_json::json!([a("a1", "scout", ROOM), a("b1", "own", "mine")]);
-        // None was ever started for it here, so the node isn't asked.
-        g.end_own_agents(home(all.clone()).path(), &end).unwrap();
-        assert!(ended.borrow().is_empty());
-        g.with(ROOM, |r| r.j.folder = Some("/tmp/x".into()))
-            .unwrap();
+        // Joined anew, the project's file doesn't know of a folder, but its agents still end.
         g.end_own_agents(home(all).path(), &end).unwrap();
         assert_eq!(ended.take(), [(ROOM.to_string(), "a1".to_string())]);
         // One that doesn't end says so by name, and its person stays in the project.
         let stuck = serde_json::json!([a("a2", "probe", ROOM)]);
         let e = g.end_own_agents(home(stuck).path(), &end).unwrap_err();
-        assert_eq!(e, "probe didn't stop, so you haven't left: still running");
+        assert_eq!(e, "probe didn't stop, so you haven't left: still running.");
+        // A node that can't say holds only someone who started an agent here.
+        let broken = tempfile::tempdir().unwrap();
+        crate::node_local::stand_in_refusing(broken.path());
+        g.end_own_agents(broken.path(), &end).unwrap();
+        g.with(ROOM, |r| r.j.folder = Some("/tmp/x".into()))
+            .unwrap();
+        crate::node_local::stand_in_refusing(broken.path());
+        let e = g.end_own_agents(broken.path(), &end).unwrap_err();
+        assert!(
+            e.starts_with("Yoke couldn't check your agents on this Mac, so you haven't left: "),
+            "{e}"
+        );
         assert_eq!(g.view().unwrap().room, ROOM);
     }
 

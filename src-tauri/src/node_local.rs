@@ -1098,6 +1098,15 @@ fn follow(
     }
 }
 
+/// A stand-in node in `home` that refuses what one caller asks.
+#[cfg(test)]
+pub(crate) fn stand_in_refusing(home: &Path) {
+    let dir = contract::dir(home);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _ = std::fs::remove_file(dir.join(contract::CALL_SOCKET));
+    tests::stand_in(&dir, |id| Message::error(id, "not now"));
+}
+
 /// A stand-in node in `home` that lists `agents` to one caller.
 #[cfg(test)]
 pub(crate) fn stand_in_listing(home: &Path, agents: Value) {

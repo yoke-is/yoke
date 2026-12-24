@@ -722,7 +722,7 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
 export const COME_BACK = "To come back, you'd need a secret link the host hasn't revoked, or a new invite.";
 
 /** What leaving does, before it is confirmed. */
-const leaveDetail = () => state.joined?.folder ? `The agents you started for it on this Mac stop; your folder stays. ${COME_BACK}` : COME_BACK;
+const leaveDetail = () => state.joined?.folder ? `Any agents you started for it on this Mac stop; your folder stays. ${COME_BACK}` : COME_BACK;
 
 let leaving = false;
 let leavePending = false;
@@ -790,7 +790,7 @@ let autoLeaving: string | null = null;
 export function shutOutNote(v: GuestView, project: string): string {
   const host = v.host?.name?.trim() || "The host";
   if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
-  const agents = v.folder ? " The agents you started for it on this Mac were stopped." : "";
+  const agents = v.folder ? " Any agents you started for it on this Mac have stopped." : "";
   return (v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`) + agents;
 }
 

@@ -1628,9 +1628,17 @@ async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
     blocking(&b, move |b| {
         let _held = g.own_agents();
         if let Ok(me) = g.with("", own_actor) {
-            from_room(g.end_own_agents(&store::home(), &|room, agent| {
-                (stop_on_node(b, room, agent, me.clone()).map(|_| ())).map_err(|e| e.message)
-            }))?;
+            from_room(
+                g.end_own_agents(&store::home(), &|room, agent| match stop_on_node(
+                    b,
+                    room,
+                    agent,
+                    me.clone(),
+                ) {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(e.message.trim_start_matches("command failed: ").to_string()),
+                }),
+            )?;
         }
         from_room(g.leave())
     })
