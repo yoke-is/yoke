@@ -231,8 +231,8 @@ describe("Ask again", () => {
     // Five tries in; one reminder waiting two hours behind a busy agent's work; one that joined a queued message.
     for (const [n, after, want] of [
       [5, 1000, ["Still trying: retry 5 of 13 at 2:07 PM", "Dragon has it and is busy, 1 s"]],
-      [1, 120 * MINUTE, ["Still trying: retry 1 of 13 at 2:07 PM", "Dragon has it and is busy, 2 h 0 min"]],
-      [0, 120 * MINUTE, ["Dragon has it and is busy, 2 h 0 min"]],
+      [1, 120 * MINUTE, ["Still trying: retry 1 of 13 at 2:07 PM", "Waiting for Dragon, who is busy, 2 h 0 min"]],
+      [0, 120 * MINUTE, ["Waiting for Dragon, who is busy, 2 h 0 min"]],
     ] as const) {
       const m = await retried(n, after);
       if (!n) m.chat.threads.set("p", m.chat.threads.get("p")!.slice(0, 1));
@@ -255,7 +255,7 @@ describe("Ask again", () => {
   it("doesn't say that no answer came before Yoke has said whether it goes on asking", async () => {
     for (const [n, after, want] of [
       [5, 1000, ["Retry 5 of 13 at 2:07 PM", "Dragon has it and is busy, 1 s"]],
-      [0, 120 * MINUTE, ["Dragon has it and is busy, 2 h 0 min"]],
+      [0, 120 * MINUTE, ["Waiting for Dragon, who is busy, 2 h 0 min"]],
     ] as const) {
       const m = await retried(n, after);
       if (!n) m.chat.threads.set("p", m.chat.threads.get("p")!.slice(0, 1));
@@ -279,7 +279,7 @@ describe("Ask again", () => {
     m.chat.atPrompt.set("p", new Set(["m1"]));
     expect(lines(m.draw(), "m1")).toEqual(["Still trying: retry 5 of 13 at 2:07 PM", "Waiting for Dragon, who is stopped at a prompt, 20 min 0 s"]);
     m.chat.atPrompt.set("p", new Set());
-    expect(lines(m.draw(), "m1")[1]).toBe("Dragon has it and is busy, 20 min 0 s");
+    expect(lines(m.draw(), "m1")[1]).toBe("Waiting for Dragon, who is busy, 20 min 0 s");
     vi.useRealTimers();
   });
 

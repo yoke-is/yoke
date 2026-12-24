@@ -235,11 +235,14 @@ impl Threads {
             return;
         };
         for (id, to, retry) in left {
-            // One that joined a person's queued message is answered in that one's ticket.
+            // One that joined a person's queued message is answered in that one's ticket. Cut off by a
+            // pause, that ticket is neither run again nor taken as over, so nothing goes on its own.
             let seen = if let Some(ticket) = crate::waiting::ticket_of(bridge.store().dir(), &id) {
                 (bridge.store().get_project(&to).map_err(BridgeError::from)).map(|project| {
                     let holding = pickup::holding(bridge, &project, &ticket);
-                    self.set_stuck(thread, &id, holding == pickup::Holding::Unknown, now);
+                    let stuck =
+                        matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff);
+                    self.set_stuck(thread, &id, stuck, now);
                 })
             } else {
                 let retry = Some(retry);
@@ -1078,6 +1081,8 @@ mod tests {
                     at: s.sent,
                     body: "Fix the login page".into(),
                     resent: false,
+                    first: false,
+                    copy: crate::waiting::Copied::No,
                 },
             )
             .unwrap();

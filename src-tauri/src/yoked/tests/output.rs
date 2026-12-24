@@ -520,6 +520,94 @@ fn another_account_gets_nothing_until_followed_and_nothing_from_before() {
     d.sent("b", &[(&a, 27, "the second's")]);
 }
 
+#[test]
+fn what_is_written_while_the_apps_project_list_cant_be_read_goes_once_it_can() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    let app = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::new(app.path().to_path_buf());
+    let kitchen = crate::store::KitchenRef {
+        host: "local".into(),
+        name: "alpha".into(),
+    };
+    let id = store.add_project("Demo", "/f", kitchen).unwrap().id;
+    let saved = crate::room::path(app.path(), &id);
+    fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    let server = "https://yoke.is";
+    fs::write(&saved, json!({"room": a, "relay": server}).to_string()).unwrap();
+    // As the app tells the node, from its own files. `z` has a project apart from the list.
+    let mut asked = 0;
+    let mut tell = |d: &mut Sender| {
+        let mut rooms = crate::node_server::hosted_rooms(app.path(), server);
+        assert_eq!(rooms, [a.as_str()], "followed all along");
+        let mut ids = crate::node_server::project_ids(app.path(), &rooms);
+        rooms.push(SEEN.1.into());
+        ids.insert(SEEN.1.into(), SEEN.0.into());
+        asked += 1;
+        let r = d.c.ask(
+            &format!("t{asked}"),
+            "node.follow",
+            json!({"projects": rooms, "project_ids": ids}),
+        );
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+    };
+    d.agent("b", &id);
+    d.write("b", "before,");
+    tell(&mut d);
+    d.write("b", "one,");
+    d.arrives("b", &a, 7, "one,");
+
+    let list = app.path().join("projects.json");
+    let whole = fs::read(&list).unwrap();
+    fs::remove_file(&list).unwrap();
+    tell(&mut d);
+    d.write("b", "two,");
+    d.agent("c", &id);
+    d.write("c", "began meanwhile");
+    d.looked();
+    // Cut short, and told again: still nothing goes, and no place is lost.
+    fs::write(&list, &whole[..whole.len() / 2]).unwrap();
+    tell(&mut d);
+    d.looked();
+    d.sent("b", &[(&a, 7, "one,")]);
+    d.sent("c", &[]);
+    // A node that restarts now has it saved.
+    let kept = super::super::uplink::Follow::read(&d.n.dir);
+    assert_eq!(kept, d.n.shared.lock().follow);
+
+    fs::write(&list, &whole).unwrap();
+    tell(&mut d);
+    d.arrives("b", &a, 11, "two,");
+    d.arrives("c", &a, 0, "began meanwhile");
+    d.sent("b", &[(&a, 7, "one,"), (&a, 11, "two,")]);
+}
+
+#[test]
+fn a_room_that_comes_back_as_another_project_sends_only_what_is_written_since() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.agent("c", "01OTHER");
+    d.write("c", "before,");
+    let r = d.c.ask(
+        "unnamed",
+        "node.follow",
+        json!({"projects": [&a, SEEN.1], "project_ids": {SEEN.1: SEEN.0}}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    d.write("b", "stays,");
+    d.write("c", "meanwhile,");
+    d.follow(&[("01OTHER", &a)]);
+    d.looked();
+    d.sent("c", &[]);
+    d.write("c", "after");
+    d.arrives("c", &a, 17, "after");
+    d.sent("b", &[]);
+}
+
 /// Agent `b`, as the node lists it before reading its output.
 fn listed(shared: &Shared, p: &super::super::pairing::Paired) -> super::super::data::Sending {
     let mut all = super::super::data::sending(shared, p);

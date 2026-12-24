@@ -27,7 +27,7 @@ import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, r
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
-import { STILL, whenStill } from "../scrollStill";
+import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
@@ -36,7 +36,7 @@ import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handle
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
-import { peopleMentions } from "../people";
+import { accountHandles, peopleMentions } from "../people";
 import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
@@ -53,13 +53,14 @@ import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
-import { agentReviewBadge, reviewBadge } from "./reviewBadge";
+import { reviewBadge } from "./reviewBadge";
 import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
+import { waitingRoom } from "./waitingRoom";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, repliesLabel, summarize, threadsIn, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -70,7 +71,7 @@ import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { openChatScreenshot } from "./chatScreenshot";
-import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
@@ -78,6 +79,8 @@ import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
+import { channelsFrom } from "../attention";
+import { mentionChannels } from "./channelsPanel";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
 import { listenButton, redrawListen } from "./listenButton";
 import { chatShown, readNewReply } from "./readAloudSwitch";
@@ -115,8 +118,8 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
 // Only the newest turns are drawn (see `listWindow`): a redraw costs about as much as the rows it draws.
 /** `pinned`: the scrollTop of the latest jump to the end, while the view follows the end (until
  *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
- *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
- *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor.
+ *  further up, until they scroll. `grown` watches the drawn thread's size and the view's, so the view follows
+ *  growth the redraw didn't cause (an image's size arriving, a line more in the message box), at the end or at the anchor.
  *  `seen`: the messages (turns and replies, by id) of the channel on screen at the last draw, drawn
  *  or beyond the window. `unseen`: one not among them came while the reader wasn't at the end,
  *  which the `pill` offers to go to. `main` and `box` hold the thread on the page across redraws
@@ -150,9 +153,6 @@ const scrollers = new Map<string, Scroller>();
 const AT_END_PX = 1;
 /** How long the thread is still before the reader's place is read again after a scroll. */
 const SETTLED_MS = 150;
-/** How long after the reader's last wheel step, touch or scroll key the thread counts as theirs:
- *  a trackpad glide keeps sending wheel steps, and a scroll key's animation runs about this long. */
-const READER_MS = 250;
 /** Whether the reader is scrolling the thread now. Nothing here writes the scroll position then: a
  *  write would stop a glide. The browser's own scroll anchoring stays off (`overflow-anchor: none` in styles.css):
  *  WebKit's moves the reader by the height of what is added below them. */
@@ -168,7 +168,7 @@ export const CHAT_PAGE = 100;
 export const CHAT_OPENING = 30;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
-let jump: { project: string; key: string; until: number } | null = null;
+let jump: { project: string; key: string; until: number; thread?: boolean } | null = null;
 /** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
 export const JUMP_MS = 3000;
 /** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
@@ -176,9 +176,9 @@ let shown: { project: string; key: string; until: number } | null = null;
 /** How long a message shown from elsewhere stays highlighted. */
 export const SHOWN_MS = 2000;
 
-/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. */
-export function showInChat(project: string, key: string, onMissing?: () => void) {
-  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS };
+/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too. */
+export function showInChat(project: string, key: string, onMissing?: () => void, thread = false) {
+  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread };
   jump = requested;
   if (onMissing) setTimeout(() => {
     if (jump !== requested) return;
@@ -225,10 +225,15 @@ agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reach
 
 // The viewer's own handles, as the chat marks them: none where an agent has the name. @all and
 // @all-people mention every person, the viewer included.
-export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPersonMention(m) && m.person.self) || (isGroupMention(m) && reachesPeople(m.group))).map((m) => m.handle);
+export const ownHandles = (p: Project) => handlesOf(p, (m) => (isPersonMention(m) && !!m.person.self) || (isGroupMention(m) && reachesPeople(m.group)));
 /** The viewer's own name's handles alone: what makes their own message a reminder to themself. */
-export const selfHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
+export const selfHandles = (p: Project) => handlesOf(p, (m) => isPersonMention(m) && !!m.person.self);
+function handlesOf(p: Project, own: (m: Mentionable) => boolean): string[] {
+  const known = knownMentions(p);
+  return [...known.filter(own).map((m) => m.handle), ...accountHandles(p, known.map((m) => m.handle))];
+}
 mentionHandlesFrom(ownHandles);
+channelsFrom(mentionChannels);
 showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
@@ -327,12 +332,13 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
-  const held = reviewLine();
   const s = scroller(p.id);
   const began = performance.now();
   const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
+  // Read here, before anything changes, so it lays nothing out.
+  const wasAt = s.el.scrollTop;
   const left = pendingRestore ?? placeNow(s);
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
@@ -359,7 +365,8 @@ export function chatView(p: Project): HTMLElement {
     if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
       setThread(p.id, root, jump.key);
       jump.key = topKey(turns, root);
-    } else if (t && openThread(p.id)?.root !== root) dropThread();
+    } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
+    else if (t && openThread(p.id)?.root !== root) dropThread();
   }
   const reading = openThread(p.id);
   if (reading && chat.threads.has(p.id) && !groups.some(([first]) => first.id === reading.root)) dropThread();
@@ -414,6 +421,8 @@ export function chatView(p: Project): HTMLElement {
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
     s.grown?.disconnect();
     s.grown?.observe(col);
+    // The view too: a message box that grows takes its room.
+    s.grown?.observe(s.el);
     noteUnseen(s, seen);
     s.seen = seen;
     const rail = s.rail;
@@ -481,6 +490,10 @@ export function chatView(p: Project): HTMLElement {
     s.next = { show, refocus: refocus || !!s.next?.refocus };
     // After the rest of the window is drawn, so the time that takes counts as this redraw's.
     queueMicrotask(() => {
+      // WebKit's layout after a redraw of the message box can move a reader near the end up. Left so,
+      // it would read as their own scroll.
+      const lost = wasAt - s.el.scrollTop;
+      if (lost >= 1 && !readerScrolling(s)) s.el.scrollBy({ top: lost, behavior: "instant" });
       if (tookLong(s, began) || !asked) waitToStep(s);
       else step(s);
     });
@@ -498,7 +511,7 @@ export function chatView(p: Project): HTMLElement {
   // there, and Chromium drops a smooth scroll under way when it does.
   for (const name of main.getAttributeNames()) if (name !== "class") main.removeAttribute(name);
   main.className = main.classList.contains("narrow") ? "chat narrow" : "chat";
-  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, composer(p), terminalDrawer(p)]);
   return main;
 }
 
@@ -666,6 +679,43 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
     notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine)],
     sum: summarize(first, replies, (t) => isMine(t, viewer)),
   };
+}
+
+/** The words of a sent message, with its files by name. */
+function sentWithFiles(text: string): string {
+  const files = sentAttachments(text);
+  if (!files) return text;
+  const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
+  return [files.body, ...names].filter(Boolean).join("\n\n");
+}
+
+/** Who answers `t`: the bot, else that project's Concierge (the label, if its project is gone). */
+function answererOf(p: Project, t: Turn): string {
+  const target = t.posted ? p : state.projects.find((x) => x.id === t.to);
+  return isHelpTurn(t) ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
+}
+
+const mayShare = (p: Project, id: string) => !privateIds(chat.threads.get(p.id) ?? []).has(id);
+
+/** The secret link to the whole thread under `root`, as it is when pressed, without what only the
+ *  host may see. None for a thread that hangs from such a message. */
+export function threadSecretLink(p: Project, root: string): HTMLButtonElement | null {
+  return mayShare(p, root) ? secretLinkButton(p.id, () => {
+    const { groups, threads } = channelThreads(p);
+    const rows: { who: string; at: number; text: string }[] = [];
+    for (const group of [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])]) {
+      const [first] = group;
+      if (!group.every((t) => mayShare(p, t.id)) || first.interrupted) continue;
+      if (!first.posted) rows.push({ who: authorName(first.author), at: first.at, text: stripMarkers(sentWithFiles(first.text)) });
+      for (const t of group) for (const r of t.steered ? [] : t.replies) {
+        if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)) });
+      }
+    }
+    // The first stays first, whatever the clocks of those who answered it say.
+    const [top, ...rest] = rows;
+    if (!top) return { kind: "message", id: threadLinkId(root), title: "Thread", text: "" };
+    return { kind: "message", id: threadLinkId(root), title: `Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]) };
+  }) : null;
 }
 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */
@@ -849,7 +899,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
-      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), agentReviewBadge(e.text), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
+      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
@@ -874,7 +924,6 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       lead,
       where && h("span", { class: "agent-chat-mac", title: where }, where),
       h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
-      agentReviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
   } else repaintAgentPills(p, [summary], rosterOf(p), projectRoster);
@@ -1224,15 +1273,7 @@ function scroller(id: string): Scroller {
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
     const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE, CHAT_OPENING), places: new Map(), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
     let still: ReturnType<typeof setTimeout> | undefined;
-    const reading = () => { made.inputAt = performance.now(); };
-    el.addEventListener("wheel", reading, { passive: true });
-    el.addEventListener("touchmove", reading, { passive: true });
-    el.addEventListener("keydown", (e) => {
-      // In a field these keys type or move the caret, and Space presses a button.
-      const on = e.target as Element | null;
-      if (on?.closest?.("input, textarea, select, [contenteditable]") || (e.key === " " && on?.closest?.("button, summary"))) return;
-      if (/^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key)) reading();
-    });
+    onReaderScroll(el, () => { made.inputAt = performance.now(); });
     el.addEventListener("click", () => pressing(made), true);
     el.addEventListener("scroll", () => {
       if (made.restore) return;
@@ -1285,6 +1326,7 @@ export function time(at: number, hour: "numeric" | "2-digit" = "numeric"): strin
 }
 
 function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
+  if (!mayShare(p, id.split("#")[0])) return null;
   const share = secretLinkButton(p.id, () => ({
     kind: "message",
     id,
@@ -1363,11 +1405,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // Each other person's message carries their photo, or their initials.
     const face = mine ? null : factsIn(p, t.author);
     const copySent = () => withImages(p.id, t.text);
-    const sentText = () => {
-      if (!files) return body;
-      const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
-      return [body, ...names].filter(Boolean).join("\n\n");
-    };
+    const sentText = () => sentWithFiles(t.text);
     // The message as the thread has it now: a kept row outlives the turns it was drawn from.
     const sends = () => {
       const ids = new Set(group.map((x) => x.id));
@@ -1408,9 +1446,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     f.append(steeredNote(p, t));
     return f;
   }
-  // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
   const help = isHelpTurn(t);
-  const label = help ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
+  const label = answererOf(p, t);
   const sharedName = grouped && group.some((other) => other !== t && other.label === t.label);
   const name = sharedName ? `${label} (${t.cook ? `@${t.cook}` : target?.name ?? t.to})` : label;
   const replyNodes = (n: number, r: ReplyPart): Node[] => {
@@ -1432,7 +1469,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         who === HELP ? helpName() : h("b", {}, who),
         r.isFinal && !help ? answerRole(agentFor(target ?? p, t, r.from)) : null,
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
-        reviewBadge(r.text, r.review),
+        reviewBadge(r.review),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
         reactionAdd(p, replyKey),
         copyButton(copyReply, "Copy message"),
@@ -1851,10 +1888,12 @@ export function memoryChip(key: string, project: string): HTMLElement {
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
-/** A new project's empty chat: what to ask, and the host's way to invite people. */
+/** A new project's empty chat: what to ask, and the host's way to invite people. In someone else's
+ *  project, what it waits for. */
 function startHere(p: Project): HTMLElement | null {
   const events = chat.threads.get(p.id);
-  if (isGuestIn(p.id) || !events || stillSending(p).length) return null;
+  if (isGuestIn(p.id)) return waitingRoom(p, "chat");
+  if (!events || stillSending(p).length) return null;
   // Questions asked about a selection stay in their Ask window, so they leave the chat empty.
   const asked = askWindowOnly(p);
   if (events.some((e) => !asked.has((e as { id?: string }).id ?? ""))) return null;
@@ -1898,7 +1937,7 @@ export function tickClocks() {
     el.textContent = retireText(left, el.dataset.show === "ring");
     // The ring beside the count drains with it, without a whole-window redraw.
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
-    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / autoRetire.delayMs));
+    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / Number(el.dataset.wait ?? autoRetire.delayMs)));
   }
 }
 
@@ -1970,8 +2009,11 @@ function facts(p: Project): HTMLElement {
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
   // Opened by the person (a redraw that rebuilds it open fires toggle too, so not on toggle): the
-  // limit is read again, so one changed elsewhere shows as it is now.
-  details.querySelector("summary")?.addEventListener("click", () => {
+  // limit is read again, so one changed elsewhere shows as it is now. The press is kept at once, as
+  // updatesFold does: a redraw held during it comes before the toggle event and rebuilds this.
+  details.querySelector("summary")?.addEventListener("click", (e) => {
+    if (e.defaultPrevented) return;
+    saved.factsOpen = !details.open;
     const cap = requestCaps.get(p.id);
     if (!details.open && cap) refreshRequestCap(cap);
   });

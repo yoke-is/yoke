@@ -11,7 +11,7 @@ try {
   page.setDefaultTimeout(10_000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto(`${process.env.YOKE_MOCK_URL}?members=3&demochannels&calm&silent&relay=up`);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?members=3&demochannels&calm&silent&relay=up&signedin=1&supportdm`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('.channel-row[data-channel="c-launch"]').click();
   const gear = page.locator('.channel-settings');
@@ -41,6 +41,22 @@ try {
   await panel('channel-settings').locator('.side-panel-close').click();
   await panel('channel-settings').waitFor({ state: 'detached' });
   assert.equal(await page.locator('.side-panel').count(), 0);
+
+  // The same with a conversation with the Yoke team, which belongs to no project.
+  await gear.click();
+  await only('channel-settings');
+  await page.evaluate(async () => {
+    const { clearForSupport } = await import('/src/components/supportDmPanel.ts');
+    const { refreshSupport, writeToFounder } = await import('/src/supportDm.ts');
+    await refreshSupport();
+    clearForSupport();
+    await writeToFounder('');
+  });
+  await only('support-dm');
+  await gear.click();
+  await only('channel-settings');
+  await page.keyboard.press('Escape');
+  await only('support-dm');
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {
