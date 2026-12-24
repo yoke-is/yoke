@@ -34,6 +34,15 @@ pub struct Item {
     /// Why Yoke marked this item handled on its own, until someone marks it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<String>,
+    /// What the last scheduled recheck said is left for the person to do, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo: Option<String>,
+    /// When a scheduled recheck last answered for this item; 0 while none has.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub checked: u64,
+}
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
@@ -151,6 +160,8 @@ pub(crate) fn collect(
             active: true,
             task: None,
             settled: None,
+            todo: None,
+            checked: 0,
         },
     );
     store::write_json(&path(bridge), &saved)?;
@@ -498,10 +509,109 @@ mod tests {
             active: true,
             task: None,
             settled: None,
+            todo: None,
+            checked: 0,
         };
         assert_eq!(task_of(&item("task/p/yoke-760w.1")), Some("760w.1"));
         assert_eq!(task_of(&item("task/p/my-proj-7gx9l")), Some("7gx9l"));
         assert_eq!(task_of(&item("outbox/r.md")), None);
+    }
+
+    #[test]
+    fn a_recheck_clears_settled_and_decided_items_and_keeps_what_needs_the_person() {
+        let rig = crate::bridge::tests::Rig::new();
+        for id in ["merged", "choice", "sign-in", "unanswered", "undone"] {
+            ask(&rig, id, &format!("{id}.md"));
+        }
+        collect(&rig.bridge, "t", "p", "task/p/yoke-1", need("Approve it.")).unwrap();
+        collect(&rig.bridge, "q", "other", "outbox/q.md", need("Look.")).unwrap();
+        set_done(&rig.bridge, "undone", true).unwrap();
+        set_done(&rig.bridge, "undone", false).unwrap();
+        let ids = || -> Vec<String> {
+            let asks = to_recheck(&rig.bridge, "p").unwrap();
+            asks.into_iter().map(|a| a.id).collect()
+        };
+        assert_eq!(ids(), ["choice", "merged", "sign-in", "unanswered"]);
+
+        let reply = r#"Checked [all] of them.
+```json
+[{"id":"merged","verdict":"settled","line":"The pull request merged."},
+ {"id":"choice","verdict":"decided","line":"Kept the default."},
+ {"id":"sign-in","verdict":"person","line":"Sign in to\nthe registrar."},
+ {"id":"unanswered","verdict":"settled","line":" "},
+ {"id":"undone","verdict":"settled","line":"Done."},
+ {"id":"t","verdict":"settled","line":"Done."},
+ {"id":"q","verdict":"settled","line":"Done."},
+ {"id":"merged"}]
+```"#;
+        apply_rechecks(&rig.bridge, "p", &answers_in(reply), true).unwrap();
+        assert_eq!(
+            state(&rig, "merged"),
+            (true, Some("The pull request merged.".into()))
+        );
+        assert_eq!(
+            state(&rig, "choice"),
+            (
+                true,
+                Some("The Concierge decided it: Kept the default.".into())
+            )
+        );
+        for id in ["sign-in", "unanswered", "undone", "t", "q"] {
+            assert_eq!(state(&rig, id), (false, None), "{id}");
+        }
+        let items = read(&rig.bridge).unwrap().items;
+        let sign_in = items.iter().find(|i| i.id == "sign-in").unwrap();
+        assert_eq!(sign_in.todo.as_deref(), Some("Sign in to the registrar."));
+        assert_eq!(ids(), ["unanswered", "sign-in"], "longest unchecked first");
+
+        // Undo puts it back, and no later recheck takes it away again.
+        set_done(&rig.bridge, "merged", false).unwrap();
+        apply_rechecks(&rig.bridge, "p", &answers_in(reply), true).unwrap();
+        assert_eq!(state(&rig, "merged"), (false, None));
+    }
+
+    #[test]
+    fn a_question_waits_until_the_host_writes_or_the_concierge_resolves_it() {
+        let ask = "<!-- yoke:needs-answer -->\nShip it?";
+        let post = |id: &str, text: &str| {
+            let mut e = posted(id, "a.md", text);
+            e["by_concierge"] = true.into();
+            e
+        };
+        let to_agent = serde_json::json!({"type": "sent", "id": "S", "at": 2, "text": "Look", "to": "p", "label": "fern", "cook": "fern"});
+        let reply = |id: &str| serde_json::json!({"type": "reply", "id": id, "at": 3, "file": "r.md", "seq": null, "is_final": true, "text": ask});
+        let open = |events: Vec<serde_json::Value>| {
+            let events: Vec<crate::chat::Event> = events
+                .into_iter()
+                .map(|e| serde_json::from_value(e).unwrap())
+                .collect();
+            open_questions(&events)
+        };
+        assert_eq!(
+            open(vec![
+                post("A", ask),
+                sent("H", ""),
+                post("B", ask),
+                post("C", ask),
+                post("D", "<!-- yoke:resolved msg-B -->\nIt shipped."),
+                posted("yoke", "n.md", ask),
+                to_agent,
+                reply("S"),
+                reply("before these"),
+                reply("H"),
+            ]),
+            ["C", "H"]
+        );
+    }
+
+    #[test]
+    fn a_decided_item_stays_while_autonomy_leaves_agents_nothing_to_decide() {
+        let rig = crate::bridge::tests::Rig::new();
+        ask(&rig, "one", "a.md");
+        let answers = answers_in(r#"[{"id":"one","verdict":"decided","line":"Kept it."}]"#);
+        assert_eq!(answers.len(), 1);
+        apply_rechecks(&rig.bridge, "p", &answers, false).unwrap();
+        assert_eq!(state(&rig, "one"), (false, None));
     }
 
     #[test]
@@ -848,6 +958,200 @@ fn settle_answered_replies(bridge: &KitchenBridge) -> Result<()> {
         });
     }
     store::write_json(&path(bridge), &current)?;
+    Ok(())
+}
+
+/// The most items one scheduled review rechecks, and how much of each one's steps it carries. The
+/// rest go in the next review, those not rechecked for longest first.
+const MAX_ASKS: usize = 60;
+const MAX_ASK_STEPS: usize = 600;
+
+/// An open checklist item for the project's scheduled review to recheck.
+#[derive(Clone, Serialize)]
+pub(crate) struct Ask {
+    pub id: String,
+    title: String,
+    steps: String,
+    /// The reply or post it came from.
+    from: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task: Option<String>,
+}
+
+/// The project's open items that came from a reply or a post. A task's own item follows its task,
+/// which the same review reads on the Board. One a person put back with Undo is theirs to close.
+pub(crate) fn to_recheck(bridge: &KitchenBridge, project: &str) -> Result<Vec<Ask>> {
+    let saved = load(bridge)?;
+    let mut open: Vec<_> = saved
+        .items
+        .values()
+        .filter(|i| i.project == project && rechecks(&saved, i))
+        .collect();
+    open.sort_by(|a, b| (a.checked, &a.id).cmp(&(b.checked, &b.id)));
+    Ok(open
+        .into_iter()
+        .take(MAX_ASKS)
+        .map(|i| Ask {
+            id: i.id.clone(),
+            title: i.need.title.clone(),
+            steps: i
+                .need
+                .steps
+                .join("\n")
+                .chars()
+                .take(MAX_ASK_STEPS)
+                .collect(),
+            from: i.source.clone(),
+            task: i.task.clone(),
+        })
+        .collect())
+}
+
+fn rechecks(saved: &Saved, item: &Item) -> bool {
+    item.active
+        && !item.done
+        && !item.source.starts_with("task/")
+        && crate::reply_review::held_reply_file(&item.source).is_none()
+        && !saved.changes.iter().any(|c| c.id == item.id)
+}
+
+/// The messages in which the project's Concierge asked the host something that still waits: the
+/// host hasn't written to it since, and it hasn't marked them resolved. `events` may start
+/// partway through the chat. Another agent's question is left out, as only that agent can mark it,
+/// and so is an answer to a message from before `events`, which may be another agent's.
+pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<String> {
+    use crate::chat::{Event, Role};
+    let mut to_concierge = BTreeSet::new();
+    let mut open: Vec<&str> = Vec::new();
+    for event in events {
+        let (id, text) = match event {
+            Event::Sent { cook: Some(_), .. } => continue,
+            Event::Sent {
+                id,
+                author,
+                unwatched,
+                ..
+            } => {
+                to_concierge.insert(id.as_str());
+                if author.role == Role::Host && !unwatched {
+                    open.clear();
+                }
+                continue;
+            }
+            Event::Posted {
+                id,
+                text,
+                by_concierge: true,
+                ..
+            } => (id, text),
+            Event::Reply {
+                id,
+                text,
+                is_final: true,
+                ..
+            } if to_concierge.contains(id.as_str()) => (id, text),
+            _ => continue,
+        };
+        let lines = || text.lines().map(str::trim);
+        open.retain(|asked| {
+            let resolved = format!("<!-- yoke:resolved msg-{asked} -->");
+            !lines().any(|line| line == resolved)
+        });
+        if lines().any(|line| line == "<!-- yoke:needs-answer -->") {
+            open.push(id);
+        }
+    }
+    open.into_iter().map(Into::into).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Found {
+    /// What it asked for is done, answered, replaced or withdrawn.
+    Settled,
+    /// The Autonomy setting leaves it to the agents, and they decided it.
+    Decided,
+    /// Only the person can do it.
+    Person,
+}
+
+/// A scheduled review's answer for one item: why it needs no one now, or what the person is to do.
+#[derive(Debug, PartialEq, Deserialize)]
+pub(crate) struct Recheck {
+    id: String,
+    verdict: Found,
+    line: String,
+}
+
+/// The answers in a review's reply: its first JSON array that holds any. One that can't be read
+/// doesn't lose the others.
+pub(crate) fn answers_in(reply: &str) -> Vec<Recheck> {
+    reply
+        .match_indices('[')
+        .filter_map(|(at, _)| {
+            serde_json::Deserializer::from_str(&reply[at..])
+                .into_iter::<Vec<serde_json::Value>>()
+                .next()?
+                .ok()
+        })
+        .map(|all| {
+            all.into_iter()
+                .filter_map(|one| serde_json::from_value(one).ok())
+                .collect::<Vec<_>>()
+        })
+        .find(|answers| !answers.is_empty())
+        .unwrap_or_default()
+}
+
+/// Marks handled each item the review found settled or decided, as Yoke's change with the reason,
+/// so Undo puts it back for good; the rest keep the line that says what to do. An answer with no
+/// line, or for an item that isn't up for a recheck any more, changes nothing. Without
+/// `may_decide` (Autonomy leaves agents nothing to decide) a decided item stays.
+pub(crate) fn apply_rechecks(
+    bridge: &KitchenBridge,
+    project: &str,
+    answers: &[Recheck],
+    may_decide: bool,
+) -> Result<()> {
+    let _lock = bridge.store().lock();
+    let mut saved = load(bridge)?;
+    let at = crate::chat::now_ms();
+    let mut changed = false;
+    for answer in answers {
+        let line = answer.line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line: String = line.chars().take(MAX_TITLE).collect();
+        let open = (saved.items.get(&answer.id))
+            .is_some_and(|i| i.project == project && rechecks(&saved, i));
+        if !open || line.is_empty() {
+            continue;
+        }
+        let Some(item) = saved.items.get_mut(&answer.id) else {
+            continue;
+        };
+        item.checked = at;
+        changed = true;
+        let reason = match answer.verdict {
+            Found::Settled => line,
+            Found::Decided if may_decide => format!("The Concierge decided it: {line}"),
+            Found::Decided => continue,
+            Found::Person => {
+                item.todo = Some(line);
+                continue;
+            }
+        };
+        item.done = true;
+        item.settled = Some(reason.clone());
+        saved.changes.push(Change {
+            id: answer.id.clone(),
+            done: true,
+            at,
+            who: YOKE.into(),
+            reason: Some(reason),
+        });
+    }
+    if changed {
+        store::write_json(&path(bridge), &saved)?;
+    }
     Ok(())
 }
 

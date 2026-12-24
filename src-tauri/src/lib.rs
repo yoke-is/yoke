@@ -10021,8 +10021,8 @@ pub fn run() {
             ) {
                 Ok(reviews) => {
                     let reviews = Arc::new(reviews);
-                    app.manage(Arc::clone(&reviews));
-                    stop.govern(reviews);
+                    reviews.begin(&stop);
+                    app.manage(reviews);
                 }
                 Err(e) => eprintln!("yoke: automatic unblock reviews disabled: {e}"),
             }

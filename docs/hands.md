@@ -30,6 +30,11 @@ Enabled off pause them. `no_reply_review: true` in config.json turns them off.
 Earlier versions could hold a reply until a reviewer answered, and asked the person
 here to restore the reviewer. Yoke publishes each such reply and clears its item.
 
+Items that came from a reply or a post are rechecked on a schedule by the review in
+[automatic-unblocking.md](automatic-unblocking.md#the-hosts-inbox). One it finds settled, or that
+the agents decided, is marked handled with the reason and an Undo; one that still needs the host
+says what to do in one line.
+
 ## Which agent posts notify the host
 
 A message an agent posts unasked raises a Mac banner, counts on the dock badge and is copied
