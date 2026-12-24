@@ -136,7 +136,7 @@ impl Private {
     }
 
     /// Who may read `e`, line `at` of the thread, once the channel is open: everyone it was for
-    /// from when `e` was written until it was opened. Those added after `e` could read it then.
+    /// from when `e` was written until then. Those added after `e` could read it then.
     fn readers(&self, at: usize, e: &crate::chat::Event) -> BTreeSet<&str> {
         let list = (says(e).and_then(|m| self.late.get(m)).copied())
             .unwrap_or_else(|| self.before.iter().filter(|(to, _)| *to <= at).count());
@@ -982,11 +982,21 @@ pub fn readers<'a>(
     at: usize,
     e: &crate::chat::Event,
 ) -> BTreeSet<&'a str> {
-    match (&c.people, written.0.get(&c.id)) {
-        (Some(people), _) => people.iter().map(String::as_str).collect(),
-        (None, Some(p)) => p.readers(at, e),
-        (None, None) => BTreeSet::new(),
+    match &c.people {
+        Some(people) => people.iter().map(String::as_str).collect(),
+        None => meant_for(written, c, at, e),
     }
+}
+
+/// Everyone channel `c` was for from when `e`, line `at` of the thread, was written in private in
+/// it until it was opened, or until now: some may have been taken out since.
+pub fn meant_for<'a>(
+    written: &'a Written,
+    c: &Channel,
+    at: usize,
+    e: &crate::chat::Event,
+) -> BTreeSet<&'a str> {
+    (written.0.get(&c.id)).map_or_else(BTreeSet::new, |p| p.readers(at, e))
 }
 
 /// Who channel `c` is for, or was for last. None when it never was private.

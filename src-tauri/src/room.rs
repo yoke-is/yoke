@@ -618,6 +618,10 @@ pub struct Room {
     /// Each private channel's keys, by channel id (`HostRoom::channel_keys`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_keys: BTreeMap<String, ChannelKeys>,
+    /// Lines of the thread shared while their private channel was no longer for some of those they
+    /// were written for, by place, and who those are: each goes again once they may read it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    missed: BTreeMap<usize, BTreeSet<String>>,
     /// What each member was last handed of those keys and of the channels, and when.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_told: BTreeMap<String, Told>,
@@ -6049,7 +6053,7 @@ impl HostRoom {
             self.room.placed_before = Some(before);
         }
         // Which of the new events were written in private; the channels' people are in `view`.
-        let written = match from < events.len() {
+        let written = match from < events.len() || !self.room.missed.is_empty() {
             true => crate::channels::written(&self.store_dir, &self.room.project),
             false => Ok(Default::default()),
         };
@@ -6063,7 +6067,9 @@ impl HostRoom {
         // Channels open to everyone now, with lines from when they were private still to go, and
         // who those lines are for.
         let mut waiting: BTreeMap<String, BTreeSet<BTreeSet<String>>> = BTreeMap::new();
-        for (at, e) in events.iter().enumerate().skip(from) {
+        let again = self.missed_now(events, &view, &written);
+        let lines = (events.iter().enumerate()).filter(|(at, _)| *at >= from || again.contains(at));
+        for (at, e) in lines {
             if crate::chat::stays_on_this_mac(e) {
                 continue;
             }
@@ -6074,6 +6080,24 @@ impl HostRoom {
             }
         }
         let mut out = self.channel_keys(&view, &written, &waiting);
+        for at in again {
+            let e = fit_event(events[at].clone());
+            let Some((e, c)) = e
+                .as_ref()
+                .and_then(|e| Some((e, crate::channels::private_at(&view, &written, at, e)?)))
+            else {
+                continue;
+            };
+            let readers = self.readers(&written, c, at, e);
+            let Some(key) = self.channel_key(&c.id, &readers) else {
+                continue;
+            };
+            out.push(self.out_with(&key, CHANNEL, &format!("e{at}"), e));
+            if let Some(who) = self.room.missed.get_mut(&at) {
+                who.retain(|m| !readers.contains(m));
+            }
+        }
+        self.room.missed.retain(|_, who| !who.is_empty());
         let mut shown = events.len();
         for (i, e) in events[from..].iter().enumerate() {
             if crate::chat::stays_on_this_mac(e) {
@@ -6095,9 +6119,18 @@ impl HostRoom {
                 break;
             }
             // Without a relay that carries both the keys and the frames, it stays on this Mac.
-            match self.channel_key(&channel.id, &self.readers(&written, channel, from + i, &e)) {
+            let readers = self.readers(&written, channel, from + i, &e);
+            match self.channel_key(&channel.id, &readers) {
                 Some(key) if self.channel_relay && self.dm_relay => {
-                    out.push(self.out_with(&key, CHANNEL, &id, &e))
+                    out.push(self.out_with(&key, CHANNEL, &id, &e));
+                    let meant = crate::channels::meant_for(&written, channel, from + i, &e);
+                    let missed: BTreeSet<String> = (meant.into_iter())
+                        .filter(|m| self.let_in(m) && !readers.contains(*m))
+                        .map(String::from)
+                        .collect();
+                    if !missed.is_empty() {
+                        self.room.missed.insert(from + i, missed);
+                    }
                 }
                 _ => eprintln!(
                     "yoke: a message in a private channel stays on this Mac: the project's server can't carry it yet"
@@ -6142,6 +6175,36 @@ impl HostRoom {
             .filter_map(|(_, e)| crate::channels::message_of(e));
         hidden.extend(private.map(String::from));
         Ok(hidden)
+    }
+
+    /// The lines in `missed` that someone who missed them may read now, once the relay is known to
+    /// carry them. Someone no longer let in is owed none, and none is owed in a channel that is gone.
+    fn missed_now(
+        &mut self,
+        events: &[Event],
+        view: &crate::channels::View,
+        written: &crate::channels::Written,
+    ) -> BTreeSet<usize> {
+        if self.me.is_none() || !self.channel_relay || !self.dm_relay {
+            return BTreeSet::new();
+        }
+        let mut missed = std::mem::take(&mut self.room.missed);
+        let mut now = BTreeSet::new();
+        missed.retain(|at, who| {
+            who.retain(|m| self.let_in(m));
+            let line = events
+                .get(*at)
+                .and_then(|e| Some((e, crate::channels::private_at(view, written, *at, e)?)));
+            let Some((e, c)) = line else {
+                return false;
+            };
+            if !self.readers(written, c, *at, e).is_disjoint(who) {
+                now.insert(*at);
+            }
+            !who.is_empty()
+        });
+        self.room.missed = missed;
+        now
     }
 
     /// Who of those let in may read `e`, line `at` of the thread, written in private in `c`.
@@ -7305,6 +7368,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         moved_from: None,
         name_sent: None,
         channel_keys: BTreeMap::new(),
+        missed: BTreeMap::new(),
         channel_told: BTreeMap::new(),
         channel_readers: BTreeSet::new(),
         placed_before: Some(BTreeMap::new()),

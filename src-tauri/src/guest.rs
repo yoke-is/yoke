@@ -12140,6 +12140,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_line_shared_while_the_channel_is_for_others_reaches_its_writer_once_they_may_read_it() {
+        let turns: [&[&str]; 3] = [&[], &["m1"], &["m1", "m3"]];
+        for back in turns {
+            let mut t = Trio::new(&["m1"]);
+            t.placed("first");
+            t.make_for(&[&["m2"]]);
+            t.arrives("first");
+            t.round();
+            assert_eq!(t.readers("first"), ["m2"]);
+            t.round();
+            let sams = &t.guests[0].1.j;
+            assert!(sams.channel_keys.is_empty(), "taken out: handed no key");
+            assert!(sams.events.is_empty(), "nor the line");
+            t.placed("second");
+            t.arrives("second");
+            t.round();
+            t.make_for(&[back]);
+            t.round();
+            // Opened, those it was for since it was written; private, its people now.
+            let who = if back.is_empty() { &["m1", "m2"] } else { back };
+            assert_eq!(t.readers("first"), who, "now for {back:?}");
+            if back.is_empty() {
+                assert_eq!(t.readers("second"), ["m2"], "written after Sam was out");
+            }
+            // It goes again once, not at every round.
+            let all = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+            let more = t.h.broadcast(&all);
+            assert!(more.iter().all(|f| f.kind != crate::room::CHANNEL));
+        }
+    }
+
+    #[test]
+    fn someone_taken_out_is_handed_no_key_once_the_channel_is_private_again() {
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2"], &[]]);
+        t.round();
+        assert!(!t.guests[0].1.j.channel_keys.is_empty(), "for that line");
+        t.make_for(&[&["m2"]]);
+        t.round();
+        assert!(t.guests[0].1.j.channel_keys.is_empty());
+    }
+
+    #[test]
     fn a_waiting_line_reaches_someone_taken_out_before_the_channel_was_opened() {
         let mut t = Trio::new(&["m1", "m2"]);
         t.placed("first");
