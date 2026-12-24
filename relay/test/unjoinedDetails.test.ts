@@ -252,6 +252,17 @@ it("someone on the team who hasn't joined is asked about once in 5 minutes howev
   expect(clerk.asked - before).toBe(2);
 });
 
+it("someone who gives a name after opening the shared item asks to join under it", async () => {
+  const p = await team();
+  const ann = await onTeam("ann");
+  nameless(ann);
+  expect((await stands(p, ann)).status).toBe(200);
+  named.set(ann.user, { first_name: "Ann" });
+  // From a page that doesn't say `asks_name`, so no second lookup finds the name.
+  expect((await ask(p, ann)).status).toBe(201);
+  expect(await sql(p, "SELECT name FROM join_requests")).toEqual([{ name: "Ann" }]);
+});
+
 it("a member's previews ask Clerk about them once in 5 minutes", async () => {
   const p = await team();
   const ann = await onTeam("ann");
