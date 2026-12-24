@@ -36,7 +36,7 @@ import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handle
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
-import { peopleMentions } from "../people";
+import { accountHandles, peopleMentions } from "../people";
 import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
@@ -53,9 +53,10 @@ import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
-import { agentReviewBadge, reviewBadge } from "./reviewBadge";
+import { reviewBadge } from "./reviewBadge";
 import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
+import { waitingRoom } from "./waitingRoom";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
@@ -70,7 +71,7 @@ import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { openChatScreenshot } from "./chatScreenshot";
-import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
@@ -78,6 +79,8 @@ import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
+import { channelsFrom } from "../attention";
+import { mentionChannels } from "./channelsPanel";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
 import { listenButton, redrawListen } from "./listenButton";
 import { chatShown, readNewReply } from "./readAloudSwitch";
@@ -222,10 +225,15 @@ agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reach
 
 // The viewer's own handles, as the chat marks them: none where an agent has the name. @all and
 // @all-people mention every person, the viewer included.
-export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPersonMention(m) && m.person.self) || (isGroupMention(m) && reachesPeople(m.group))).map((m) => m.handle);
+export const ownHandles = (p: Project) => handlesOf(p, (m) => (isPersonMention(m) && !!m.person.self) || (isGroupMention(m) && reachesPeople(m.group)));
 /** The viewer's own name's handles alone: what makes their own message a reminder to themself. */
-export const selfHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
+export const selfHandles = (p: Project) => handlesOf(p, (m) => isPersonMention(m) && !!m.person.self);
+function handlesOf(p: Project, own: (m: Mentionable) => boolean): string[] {
+  const known = knownMentions(p);
+  return [...known.filter(own).map((m) => m.handle), ...accountHandles(p, known.map((m) => m.handle))];
+}
 mentionHandlesFrom(ownHandles);
+channelsFrom(mentionChannels);
 showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
@@ -324,7 +332,6 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
-  const held = reviewLine();
   const s = scroller(p.id);
   const began = performance.now();
   const pendingRestore = s.restore;
@@ -504,7 +511,7 @@ export function chatView(p: Project): HTMLElement {
   // there, and Chromium drops a smooth scroll under way when it does.
   for (const name of main.getAttributeNames()) if (name !== "class") main.removeAttribute(name);
   main.className = main.classList.contains("narrow") ? "chat narrow" : "chat";
-  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, composer(p), terminalDrawer(p)]);
   return main;
 }
 
@@ -892,7 +899,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
-      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), agentReviewBadge(e.text), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
+      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
@@ -917,7 +924,6 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       lead,
       where && h("span", { class: "agent-chat-mac", title: where }, where),
       h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
-      agentReviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
   } else repaintAgentPills(p, [summary], rosterOf(p), projectRoster);
@@ -1463,7 +1469,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         who === HELP ? helpName() : h("b", {}, who),
         r.isFinal && !help ? answerRole(agentFor(target ?? p, t, r.from)) : null,
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
-        reviewBadge(r.text, r.review),
+        reviewBadge(r.review),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
         reactionAdd(p, replyKey),
         copyButton(copyReply, "Copy message"),
@@ -1868,10 +1874,12 @@ export function memoryChip(key: string, project: string): HTMLElement {
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
-/** A new project's empty chat: what to ask, and the host's way to invite people. */
+/** A new project's empty chat: what to ask, and the host's way to invite people. In someone else's
+ *  project, what it waits for. */
 function startHere(p: Project): HTMLElement | null {
   const events = chat.threads.get(p.id);
-  if (isGuestIn(p.id) || !events || stillSending(p).length) return null;
+  if (isGuestIn(p.id)) return waitingRoom(p, "chat");
+  if (!events || stillSending(p).length) return null;
   // Questions asked about a selection stay in their Ask window, so they leave the chat empty.
   const asked = askWindowOnly(p);
   if (events.some((e) => !asked.has((e as { id?: string }).id ?? ""))) return null;
@@ -1915,7 +1923,7 @@ export function tickClocks() {
     el.textContent = retireText(left, el.dataset.show === "ring");
     // The ring beside the count drains with it, without a whole-window redraw.
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
-    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / autoRetire.delayMs));
+    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / Number(el.dataset.wait ?? autoRetire.delayMs)));
   }
 }
 
@@ -1987,8 +1995,11 @@ function facts(p: Project): HTMLElement {
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
   // Opened by the person (a redraw that rebuilds it open fires toggle too, so not on toggle): the
-  // limit is read again, so one changed elsewhere shows as it is now.
-  details.querySelector("summary")?.addEventListener("click", () => {
+  // limit is read again, so one changed elsewhere shows as it is now. The press is kept at once, as
+  // updatesFold does: a redraw held during it comes before the toggle event and rebuilds this.
+  details.querySelector("summary")?.addEventListener("click", (e) => {
+    if (e.defaultPrevented) return;
+    saved.factsOpen = !details.open;
     const cap = requestCaps.get(p.id);
     if (!details.open && cap) refreshRequestCap(cap);
   });
