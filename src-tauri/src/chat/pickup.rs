@@ -681,24 +681,6 @@ impl Threads {
         }
     }
 
-    /// Records that message `id` went again from the waiting list as `ticket`. The list forgets it
-    /// once that ticket is over, and whoever asks again then has to know which ticket that was.
-    fn sent_from_list(&self, thread: &str, id: &str, ticket: &str, now: u64) -> Result<()> {
-        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        self.append(
-            thread,
-            &[Event::AskedAgain {
-                id: id.into(),
-                at: now,
-                resent: true,
-                ticket: Some(ticket.into()),
-                retry: Some(FROM_LIST),
-                author: ask_again::yoke(),
-            }],
-        )?;
-        Ok(())
-    }
-
     /// Adds the note that message `m` isn't known to be picked up, for the person to act on.
     fn not_picked_up(
         &self,
@@ -733,6 +715,24 @@ impl Threads {
             };
             format!("{NEEDS_ANSWER}\n{text}")
         })
+    }
+
+    /// Records that message `id` went again from the waiting list as `ticket`. The list forgets it
+    /// once that ticket is over, and whoever asks again then has to know which ticket that was.
+    fn sent_from_list(&self, thread: &str, id: &str, ticket: &str, now: u64) -> Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(
+            thread,
+            &[Event::AskedAgain {
+                id: id.into(),
+                at: now,
+                resent: true,
+                ticket: Some(ticket.into()),
+                retry: Some(FROM_LIST),
+                author: ask_again::yoke(),
+            }],
+        )?;
+        Ok(())
     }
 
     /// Adds Yoke's line about message `m`, in the words `say` gives for its agent and the message.
@@ -2177,6 +2177,8 @@ pub(crate) mod tests {
         assert_eq!(sent.len(), 3, "the message, its own ticket, and the retry");
         assert!(sent[2].contains("Fix the login page"), "{}", sent[2]);
         assert!(!sent[2].contains("Reminder:"), "{}", sent[2]);
+        // The agent may have read the file it joined with, also from before the restart.
+        assert!(sent[2].contains("this message may have reached you before"));
         // The retry is Yoke's first: sending it again from the list used none up.
         let asked = threads.load(&s.project.id).unwrap();
         let retries: Vec<_> = (asked.iter())
