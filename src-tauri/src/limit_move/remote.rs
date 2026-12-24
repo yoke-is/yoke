@@ -81,7 +81,7 @@ pub fn remote_accounts(
 /// One account of the other Mac as the planner sees it. `dir` is empty only for its own login,
 /// which is how [`accounts::kitchen_meter`] tells its agents' readings apart. Whether it is
 /// signed in is asked just before a move ([`Mover::signed_in`]).
-fn view(
+pub(super) fn view(
     id: &str,
     label: &str,
     dir: &str,
