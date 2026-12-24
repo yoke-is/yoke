@@ -1017,6 +1017,39 @@ describe("pending turns", () => {
     expect(el.textContent).not.toContain("Selected:");
   });
 
+  const here = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } } as never;
+  const drawn = () => pendingTurns(here).map((el) => [el.querySelector(".working")!.textContent, el.classList.contains("saved")]);
+  const AWAY = (what: string) => `Saved. It goes to the host when they're back. You can keep sending, or close ${what}. If they're away more than a day, open Yoke again so it still goes.`;
+  const CUT = (where: string) => `Saved ${where}. It goes once Yoke is open and can reach the project. You can keep sending.`;
+
+  it.each([
+    ["Yoke for Mac", false, "Yoke", "on this Mac"],
+    ["the web app", true, "this tab", "in this browser"],
+  ])("says in %s that a message waiting for the host or the project is saved, in full under the newest only", (_, browser, what, where) => {
+    platform.browser = browser;
+    app.state.role = "guest";
+    const outbox = [{ id: "o1", at: 1, text: "First" }, { id: "o2", at: 2, text: "Second", ack: null }];
+    app.state.joined = view({ admitted: true, host_online: false, outbox });
+    expect(drawn()).toEqual([["Saved", true], [AWAY(what), true]]);
+    app.state.joined = view({ admitted: true, host_online: true, connected: false, outbox });
+    expect(drawn()).toEqual([["Saved", true], [CUT(where), true]]);
+    // One the host refused stays marked as not sent, and the newest that waits still says it all.
+    app.state.joined = view({ admitted: true, host_online: false, outbox: [...outbox, { id: "o3", at: 3, text: "Third", ack: { status: "refused", error: "no" } }] });
+    expect(drawn()).toEqual([["Saved", true], [AWAY(what), true], ["Not sent: no · Dismiss", false]]);
+    platform.browser = false;
+  });
+
+  it("doesn't call a message saved while it is being sent, waits for Admit, or on Yoke's server, which keeps none", () => {
+    app.state.role = "guest";
+    const outbox = [{ id: "o1", at: 1, text: "First" }];
+    app.state.joined = view({ admitted: true, host_online: true, outbox });
+    expect(drawn()).toEqual([["Sending…", false]]);
+    app.state.joined = view({ admitted: false, host_online: false, outbox });
+    expect(drawn()).toEqual([["Waiting for the host to let you in", false]]);
+    app.state.joined = view({ admitted: true, connected: false, host_online: false, server: { requests: [], mine: false, people: [], at: null }, outbox });
+    expect(drawn()).toEqual([["Not sent yet: it goes when the project is reachable", false]]);
+  });
+
   it("names the channel a message was written for once that channel is gone", () => {
     app.state.role = "guest";
     const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });

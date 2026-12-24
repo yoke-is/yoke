@@ -912,7 +912,12 @@ function forgetBrowserRoom(room: string) {
   render();
 }
 
-function ackLine(p: Pending, v: GuestView): string {
+/** Whether `m` waits here for the host's app or the project to be back, kept until it goes. A project on
+ *  Yoke's server keeps what waits only while the page is open. */
+const waitsHere = (m: Pending, v: GuestView) => !m.ack && !v.server && (!v.connected || (v.admitted && !v.host_online));
+
+/** Where `p` stands. `full`: a message waiting here also says what the person can do meanwhile. */
+function ackLine(p: Pending, v: GuestView, full: boolean): string {
   switch (p.ack?.status) {
     case "waiting":
       return "Waiting for the host to let you in";
@@ -925,9 +930,14 @@ function ackLine(p: Pending, v: GuestView): string {
     case "sent":
       return "Sent";
     default:
+      if (waitsHere(p, v)) {
+        if (!full) return "Saved";
+        if (!v.connected) return `Saved ${browserGuest ? "in this browser" : "on this Mac"}. It goes once Yoke is open and can reach the project. You can keep sending.`;
+        // The relay holds it for a day; after that it goes again from here.
+        return `Saved. It goes to the host when they're back. You can keep sending, or close ${browserGuest ? "this tab" : "Yoke"}. If they're away more than a day, open Yoke again so it still goes.`;
+      }
       if (!v.connected) return "Not sent yet: it goes when the project is reachable";
-      if (!v.admitted) return "Waiting for the host to let you in";
-      return v.host_online ? "Sending…" : "Not sent yet: it goes when the host is back";
+      return v.admitted ? "Sending…" : "Waiting for the host to let you in";
   }
 }
 
@@ -939,7 +949,10 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
   const v = state.joined;
   if (!v || !isGuestIn(p.id)) return [];
   // One that didn't go shows in its channel, which the Channels panel marks.
-  return channelTurns(p.id, v.outbox).filter((m) => here(m.context)).map((m) => {
+  const shown = channelTurns(p.id, v.outbox).filter((m) => here(m.context));
+  // Said in full once, under the newest of them.
+  const newest = shown.filter((m) => waitsHere(m, v)).at(-1);
+  return shown.map((m) => {
     const done = notSent(m);
     // Its channel is gone, so it shows in General: say it wasn't written, or sent, there.
     const was = m.channel && channelGone(p.id, m.channel) ? `Written for ${channelName(p.id, m.channel)}, not for this channel. ` : null;
@@ -950,7 +963,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
     if (cancel && isCancelling(m.id)) (cancel as HTMLButtonElement).disabled = true;
     return h(
       "div",
-      { class: "msg me pending" },
+      { class: `msg me pending${waitsHere(m, v) ? " saved" : ""}` },
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
@@ -959,7 +972,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
         "div",
         { class: "working note" },
         was,
-        ackLine(m, v),
+        ackLine(m, v, m === newest),
         done || cancel ? " · " : null,
         cancel,
         done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." }))), "link") : null,
