@@ -375,7 +375,6 @@ it("a deleted member's other addresses are asked of the Clerk instance that knew
   await p.join(ann, "viewer");
   await sql(p, "UPDATE people SET addresses = '[]', issuer = 'https://next.clerk.test' WHERE id = ?", ann.user);
   expect((await p.invite("ann@work.test")).status).toBe(201);
-  await directory(ann).markDeleted();
   await runInDurableObject(directory(ann), (_, ctx) => ctx.storage.put("account_deleted", true));
   const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
