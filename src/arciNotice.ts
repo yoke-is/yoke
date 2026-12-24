@@ -121,3 +121,27 @@ export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], acco
   ].filter(Boolean);
   return parts.length ? parts.join(" ") : null;
 }
+
+/** Someone the host put on a task's or epic's Consulted or Informed list, as the host's app sends
+ *  it (`Added` in src-tauri/src/task_changes.rs). */
+export interface AddedToList {
+  at: number;
+  id: string;
+  title: string;
+  epic?: boolean;
+  list: "consulted" | "informed";
+  /** Who put them there: the host. */
+  by: string;
+  /** Member ids. */
+  to: string[];
+}
+
+/** What someone put on a list is told, before the task's pill: "Dan is consulting you about". */
+export function addedLead(a: Pick<AddedToList, "by" | "list">): string {
+  return a.list === "consulted" ? `${a.by} is consulting you about` : `${a.by} is keeping you informed about`;
+}
+
+/** The same in one line, for a banner: "Dan is consulting you about task-abc Ship it". */
+export function addedLine(a: Pick<AddedToList, "by" | "list" | "id" | "title" | "epic">): string {
+  return `${addedLead(a)} ${beadLabel(a.id, !!a.epic)} ${a.title}`;
+}

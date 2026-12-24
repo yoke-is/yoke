@@ -9,6 +9,7 @@ import * as Y from "yjs";
 import { SaveQueue } from "./canvasLogic";
 import { pieces } from "./updatePieces";
 import { fromBase64, toBase64 } from "../base64";
+import { refusalWords, toUiError } from "../logic";
 import { MAX_BYTES, PART_CHARS } from "./wire";
 
 export { MAX_BYTES, PART_CHARS } from "./wire";
@@ -497,7 +498,7 @@ export class CanvasRoom {
           e.saved++;
         }
       }, (s) => {
-        if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${doc.split("/")[0]}: ${s.message}`);
+        if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${doc.split("/")[0]}: ${refusalWords(toUiError(s.error), { from: "the project folder", failed: "something went wrong." })}`);
       });
       e.saver.push({ text: e.canvas.text(), empty: e.canvas.empty() });
     }

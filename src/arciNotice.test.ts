@@ -170,3 +170,11 @@ describe("informedNote", () => {
     expect(informedNote("", [], "", [])).toBeNull();
   });
 });
+
+describe("being put on a list", () => {
+  it("says who is consulting them, or keeping them informed, about which task or epic", async () => {
+    const { addedLine } = await import("./arciNotice");
+    expect(addedLine({ by: "DROdio", list: "consulted", id: "yoke-ab1", title: "Ship it" })).toBe("DROdio is consulting you about task-ab1 Ship it");
+    expect(addedLine({ by: "DROdio", list: "informed", id: "yoke-ep2", title: "Launch", epic: true })).toBe("DROdio is keeping you informed about epic-ep2 Launch");
+  });
+});

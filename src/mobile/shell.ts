@@ -128,7 +128,7 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
       ? h("p", { class: "hint" }, "On your Mac, open Yoke, then Settings, Your phone, Pair iPhone, and scan the code it shows.")
       : null,
     s.pairError ? h("p", { class: "error", role: "alert" }, s.pairError) : null,
-    unpaired ? button("Scan the code", act.scan, "action") : button("Unpair", act.unpair, "action"),
+    unpaired ? button("Scan the code", act.scan, "action") : button("Unpair", act.unpair, "action danger"),
     ...accountSection(s, act),
     h("h2", {}, "This phone"),
     s.version ? h("p", { class: "version" }, `Yoke ${s.version}`) : null,

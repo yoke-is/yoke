@@ -144,8 +144,8 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     pairButton.disabled = pairingNow || unpairing;
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Your phone"),
-      h("p", { class: "help" }, "Sealed relay; phones can act on your projects."),
-      settingsHelp("Follow your projects from Yoke on your iPhone: chats, the board, and an alert when an agent is waiting on you. The phone talks to this Mac through Yoke's relay, sealed so the relay can't read it."),
+      h("p", { class: "help" }, "Sealed through Yoke's server; phones can act on your projects."),
+      settingsHelp("Follow your projects from Yoke on your iPhone: chats, the board, and an alert when an agent is waiting on you. The phone talks to this Mac through Yoke's server, sealed so the server can't read it."),
       testServer && !pairing
         ? h("p", { class: "notice" }, "Your phones are paired through Yoke's test server. To move them to the live server, pair again: it cuts off every paired phone until you scan the new code with Yoke on each one.")
         : null,
@@ -184,7 +184,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   }
 
   function unpairButton() {
-    const b = button(unpairing ? "Unpairing…" : "Unpair all phones", () => void unpair());
+    const b = button(unpairing ? "Unpairing…" : "Unpair all phones", () => void unpair(), "danger");
     b.setAttribute("aria-describedby", "phone-unpair-help");
     b.disabled = unpairing || pairingNow;
     return h("div", { class: "row" }, b);

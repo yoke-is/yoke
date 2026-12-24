@@ -136,13 +136,14 @@ describe("the task page's audit log", () => {
   const made = (after: string) => ({ at: Date.parse("2026-12-16T06:00:00Z"), by: "DROdio", before: null, after });
   const audit = () => document.querySelector<HTMLDetailsElement>(".drawer .task-audit")!;
   const title = () => audit().querySelector("summary")!.textContent;
-  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn(), room = false, bead: object = {}, fields: () => Promise<unknown[]> = async () => []) {
+  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn(), room = false, bead: object = {}, fields: () => Promise<unknown[]> = async () => [], members: object[] = []) {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "beads_list") return [{ ...hostTask, ...bead }];
       if (cmd === "bead_show") return { bead: { ...hostTask, ...bead }, comments };
       if (cmd === "host_name" || cmd === "accountable_set") return "DROdio";
       if (cmd === "accountable_history") return history();
       if (cmd === "bead_field_changes") return fields();
+      if (cmd === "room_view" && members.length) return { online: true, members, held: [] };
       return null;
     });
     document.body.append(boardView({ id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } }, call as never, room, undefined, undefined, { mentions: () => [], show }));
@@ -165,6 +166,14 @@ describe("the task page's audit log", () => {
     pickBehindX(pick, "DROdio");
     await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
     expect(audit().querySelector(".audit-list li:last-child")!.textContent).toContain("Made DROdio Accountable");
+  });
+
+  it("names a Team lead's role in full where it tells two people apart", async () => {
+    const change = { at: Date.parse("2026-12-16T06:00:00Z"), by: "DROdio", before: "Sam", after: "Sam", before_id: "user_2x2222", after_id: "user_2x1111" };
+    await openTask([], async () => [change], undefined, false, {}, undefined, [
+      { id: "user_2x1111", name: "Sam", admitted: true, role: "lead" }, { id: "user_2x2222", name: "Sam", admitted: true, role: "viewer" },
+    ]);
+    await vi.waitFor(() => expect(audit().querySelector(".audit-list .text")!.textContent).toBe("Made Sam (Team lead) Accountable (was Sam (Viewer))"));
   });
 
   it("never looks a person's name up on GitHub, and keeps a note's message reference clickable", async () => {

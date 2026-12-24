@@ -8,6 +8,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { jsonWithin } from "./body";
+import { senderAddress } from "./senderAddress";
 import type { Room } from "./room";
 import type { Answer, NodeWork, Page } from "./projectLog";
 import { leaseMs, type Lease, type LeaseEnv } from "./leases";
@@ -157,11 +158,27 @@ export class NodeHub extends DurableObject<NodeEnv> {
   private pulling = new Map<string, Promise<void>>();
   private dirty = new Set<string>();
 
-  /** A project of the person's changed. Answers whether any of their nodes follows it. */
+  /** A project of the person's changed. Answers whether any of their nodes follows it. One that only
+   *  has work left there is told too, and asking for it keeps the project telling this hub, as a poke that fails does. */
   async poke(project: string): Promise<boolean> {
-    if (!this.followers(project).length) return false;
-    await this.pull(project);
-    return true;
+    const took = this.sql.exec<{ node: string }>("SELECT node FROM work WHERE project = ? AND tell IS NULL", project).toArray();
+    const follow = this.followers(project).length > 0;
+    await Promise.all([...took.map(({ node }) => this.tellStops(node, project)), follow && this.pull(project)]);
+    return follow;
+  }
+
+  /** Sends `node`, when it no longer follows `project`, the Stops it hasn't answered there: only it can
+   *  say how work it took ended. One that follows the project is sent them with its events. Once it has
+   *  nothing left there, the project is forgotten. */
+  private async tellStops(node: string, project: string) {
+    const rooms = this.env.ROOMS;
+    const user = this.sql.exec<{ user: string }>("SELECT user FROM work WHERE node = ? AND project = ? AND tell IS NULL", node, project).toArray()[0]?.user;
+    if (!rooms || !user || this.cursorOf(node, project)) return;
+    const { stops, holding } = await rooms.get(rooms.idFromName(project)).nodeLeft(user, node);
+    const ws = this.sockets(node)[0];
+    if (ws && stops.length) post(ws, { type: "leases", project, lost: [], stops });
+    // Followed again meanwhile, it may have asked for work.
+    if (!holding && !this.cursorOf(node, project)) this.sql.exec("DELETE FROM work WHERE node = ? AND project = ? AND tell IS NULL", node, project);
   }
 
   /** The cursors on `project` of nodes connected now, each with its socket. */
@@ -209,7 +226,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
         // Only this project is dropped, so the node's other projects, and their Stops, go on.
         console.error("reading a project for a node failed:", e);
         // Re-attached, detached or reconnected meanwhile: the cursor isn't this read's, so read again for it.
-        if (this.stale(node, project, cursor.since, ws)) {
+        if (this.stale(node, project, cursor, ws)) {
           if (this.cursorOf(node, project)) continue;
           return;
         }
@@ -217,7 +234,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
         return post(ws, { type: "detached", project, reason: "unread" });
       }
       // Re-attached, detached or disconnected meanwhile: this read is stale.
-      if (this.stale(node, project, cursor.since, ws)) {
+      if (this.stale(node, project, cursor, ws)) {
         if (this.cursorOf(node, project)) continue;
         return;
       }
@@ -241,10 +258,12 @@ export class NodeHub extends DurableObject<NodeEnv> {
     return this.sql.exec<{ since: number; live: number }>("SELECT since, live FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
   }
 
-  /** Whether a read from `since` for `ws` no longer answers the node's cursor: it attached again from
-   *  another number, detached, or reconnected while the read was out. */
-  private stale(node: string, project: string, since: number, ws: WebSocket): boolean {
-    return this.cursorOf(node, project)?.since !== since || this.sockets(node)[0] !== ws;
+  /** Whether a read from `was` for `ws` no longer answers the node's cursor: it attached again,
+   *  detached, or reconnected while the read was out. Attaching again from the same number shows in
+   *  `live`, which the node is waiting to hear again. */
+  private stale(node: string, project: string, was: { since: number; live: number }, ws: WebSocket): boolean {
+    const now = this.cursorOf(node, project);
+    return now?.since !== was.since || now.live !== was.live || this.sockets(node)[0] !== ws;
   }
 
   /** The node asks to follow `project` from `since`, the last number it has: it is sent what came
@@ -281,6 +300,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
       // It may have been stored: the same id sent again gets its answer.
       answer = { status: 503, body: { error: "unavailable" } };
     }
+    // Noted again, in case the project was forgotten while the take was out.
+    if (type === "take" && answer.status === 200 && this.accepts(node)) this.sql.exec("INSERT INTO work (node, project, user) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", node, project, user);
     if (type === "take" && !this.accepts(node)) {
       // Revoked while the take was out, which may have landed after the project was told.
       this.sql.exec("INSERT OR REPLACE INTO work (node, project, user, tell) VALUES (?, ?, ?, ?)", node, project, user, Date.now());
@@ -290,8 +311,9 @@ export class NodeHub extends DurableObject<NodeEnv> {
   }
 
   /** Renews the leases a ping names, and answers for each project which of them the node lost and
-   *  what was stopped. A project that can't be asked isn't answered for: the next ping asks again. */
-  private async renew(ws: WebSocket, user: string, node: string, held: unknown) {
+   *  what was stopped, with the ping's `id` when it has one, since the same message also comes unasked.
+   *  A project that can't be asked isn't answered for: the next ping asks again. */
+  private async renew(ws: WebSocket, user: string, node: string, held: unknown, id: unknown) {
     const rooms = this.env.ROOMS;
     const ok = Array.isArray(held) && held.length <= HELD_MAX && held.every((h) => h && typeof h === "object" && typeof h.project === "string" && PROJECT.test(h.project) && typeof h.task === "string" && Number.isSafeInteger(h.fence));
     if (!rooms || !ok) return post(ws, { type: "refused", error: "bad_held" });
@@ -300,7 +322,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
     await Promise.all([...by].map(async ([project, tasks]) => {
       try {
         const { lost, stops } = await rooms.get(rooms.idFromName(project)).nodeRenew(user, node, tasks);
-        post(ws, { type: "leases", project, lost, stops });
+        post(ws, { type: "leases", project, lost, stops, ...(Number.isSafeInteger(id) && { ping: id }) });
       } catch (e) {
         console.error("renewing a node's leases failed:", e);
       }
@@ -501,7 +523,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
     this.sql.exec("UPDATE nodes SET seen = ? WHERE id = ?", now, att.node);
     if (msg.type === "ping") post(ws, { type: "pong", at: now });
     await this.schedule();
-    if (msg.type === "ping" && msg.held !== undefined) await this.renew(ws, att.user, att.node, msg.held);
+    if (msg.type === "ping" && msg.held !== undefined) await this.renew(ws, att.user, att.node, msg.held, msg.id);
     else if (msg.type === "take" || msg.type === "finish" || msg.type === "stopped") await this.work(ws, att.user, att.node, msg.type, msg);
     else if (msg.type === "attach") await this.attach(ws, att.node, msg);
     else if (msg.type === "detach" && typeof msg.project === "string") this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", att.node, msg.project);
@@ -525,6 +547,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
     const { ping, offline } = timing(this.env);
     post(ws, { type: "hello", node: id, ping_ms: ping, offline_ms: offline, lease_ms: leaseMs(this.env) });
     await this.schedule();
+    const took = this.sql.exec<{ project: string }>("SELECT project FROM work WHERE node = ? AND tell IS NULL", id).toArray();
+    await Promise.all(took.map(({ project }) => this.tellStops(id, project).catch((e) => console.error("reading a node's Stops failed:", e))));
   }
 
   /** Wakes for the earliest auth deadline, node falling silent or project to tell of a revoked node. */
@@ -598,13 +622,13 @@ export async function nodes(request: Request, env: NodeRoutesEnv, path: string):
     const params = new URL(request.url).searchParams;
     const [user, node] = [params.get("user") ?? "", params.get("node") ?? ""];
     if (!USER.test(user) || !/^n-[0-9a-f]{16}$/.test(node) || !env.NODE_DATA) return json({ error: "bad_node" }, 400);
-    if (await limited(`node-data:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
+    if (await limited(`node-data:${senderAddress(request)}`)) return json({ error: "rate_limited" }, 429);
     return env.NODE_DATA.get(env.NODE_DATA.idFromName(dataName(env, user, node))).fetch(request);
   }
   if (path === "/connect") {
     const user = new URL(request.url).searchParams.get("user") ?? "";
     if (!USER.test(user)) return json({ error: "bad_user" }, 400);
-    if (await limited(`node-connect:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
+    if (await limited(`node-connect:${senderAddress(request)}`)) return json({ error: "rate_limited" }, 429);
     return env.NODES.get(env.NODES.idFromName(user)).fetch(request);
   }
   const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);

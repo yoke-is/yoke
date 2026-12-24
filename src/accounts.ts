@@ -1,6 +1,7 @@
 // Settings > Accounts: the Claude and Codex subscriptions on this Mac, each with its plan usage as
 // the CLI last reported it: through kitchen for agents, or an opt-in status line for Claude
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
+import { plainSentence, plainWords } from "./logic";
 import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 import { agentTypeIcon } from "./components/agentTypeIcon";
@@ -332,7 +333,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       { class: "row" },
       a.sign_in === "out" && !a.pending && !a.keychain ? btn("Sign in again", () => act("account_sign_in_again", { id: a.id }, `Sign in to ${a.label} in the Terminal window that opened, then come back here.`), "sign-in-again") : null,
       offersToken(a) ? btn(a.keychain ? "Renew token" : "Use a one-year token", () => tokens.start(a), "use-token") : null,
-      offersStopToken(a) ? btn("Stop using token", () => act("account_stop_token", { id: a.id }, stoppedTokenText(a)), "stop-token") : null,
+      offersStopToken(a) ? btn("Stop using token", () => act("account_stop_token", { id: a.id }, stoppedTokenText(a)), "stop-token danger") : null,
       tapUseful(tap) ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: tap.id }, `Added a status line to ${settingsPath(tap)}.`)) : null,
       a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
@@ -394,7 +395,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
         // A refresh sent before the rename may still land with the old name; this one can't.
         void load();
       } catch (e) {
-        status = (e as { message?: string })?.message ?? String(e);
+        status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't rename that account." });
         stale = true;
       }
       rename.end();
@@ -414,7 +415,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       unpublished = read;
     } catch (e) {
       if (read !== readNumber) return;
-      status = `Can't read accounts: ${(e as { message?: string })?.message ?? e}`;
+      status = `Can't read accounts: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;
     }
     redraw();
     watchSignIn();
@@ -436,7 +437,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       await call(cmd, args);
       status = done;
     } catch (e) {
-      status = (e as { message?: string })?.message ?? String(e);
+      status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't change that account." });
     }
     await load();
   };

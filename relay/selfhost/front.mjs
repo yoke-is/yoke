@@ -5,15 +5,16 @@
 import { isIP } from "node:net";
 import { createServer as createHttp, request } from "node:http";
 import { createServer as createHttps } from "node:https";
+import { clientKey } from "./clientKey.mjs";
 
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade"]);
 
 /** The headers workerd gets for a request from `remote`: a client's own address and protocol claims replaced. */
 export function frontHeaders(headers, remote, { proxied, tls }) {
   const out = { ...headers };
-  const address = String(remote ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
+  const claimed = String(out["cf-connecting-ip"] ?? "").trim();
   // A proxy's address counts only as one IP literal: a list or any other text would be a fresh bucket each time.
-  if (!proxied || !isIP(String(out["cf-connecting-ip"] ?? "").trim())) out["cf-connecting-ip"] = address;
+  out["cf-connecting-ip"] = clientKey(proxied && isIP(claimed) ? claimed : remote);
   if (!proxied || !out["x-forwarded-proto"]) out["x-forwarded-proto"] = tls ? "https" : "http";
   return out;
 }

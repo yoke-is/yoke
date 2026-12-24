@@ -22,7 +22,7 @@ const ROW: &[u8] = b"yoke-key-row-v1\0";
 const ANNOUNCE: &[u8] = b"yoke-epoch-announcement-v1\0";
 
 /// What a device shows while it knows of a newer epoch whose key it hasn't opened.
-pub const WAITING: &str = "Waiting for the new room key";
+pub const WAITING: &str = "Waiting for the project's new key";
 
 /// `HKDF(epoch key, "yoke-epoch-id")`: names a key in an announcement without giving it away.
 pub fn fingerprint(key: &RoomKey) -> String {
@@ -419,6 +419,22 @@ impl DeviceKeys {
         }
         self.keys.insert(b.epoch, key.encode());
         Ok(b.epoch)
+    }
+
+    /// Each key this device holds whose epoch the host announced, with that announcement, oldest
+    /// first: what a K3 hand-over passes on. Epoch 0 without an announcement (a room not yet
+    /// migrated) isn't among them, since another device couldn't check it.
+    pub(super) fn announced_keys(&self) -> Vec<(RoomKey, Announcement)> {
+        self.keys
+            .keys()
+            .filter_map(|&e| Some((self.key(e)?, self.announced.get(&e)?.clone())))
+            .collect()
+    }
+
+    /// Every announcement this device kept, oldest first, whether or not it holds that epoch's
+    /// key yet: a device told of a newer epoch stops sealing under the older one (K6a).
+    pub(super) fn announcements(&self) -> Vec<Announcement> {
+        self.announced.values().cloned().collect()
     }
 
     fn key(&self, epoch: u64) -> Option<RoomKey> {

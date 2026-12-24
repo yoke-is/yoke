@@ -8,13 +8,14 @@ import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
-import { channelOfMessage, choose, forChosenPeople } from "./channelsPanel";
+import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
 import { GENERAL } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
+import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
-import { kitchenLabel, type Project, type UiError } from "../logic";
+import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logic";
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
@@ -226,8 +227,10 @@ export async function approve(source: CardSource): Promise<boolean> {
       if (reached) untold.delete(key);
       if (!reached) note = "Approved on the task, but the Concierge wasn't told. Discuss it on the Board so its agent sees it.";
     }
-  } catch {
-    note = "The approval wasn't saved. Try again.";
+  } catch (e) {
+    note = isUnconfirmed(e)
+      ? "Yoke can't tell whether the approval was saved. Look at the task's comments before approving again."
+      : "The approval wasn't saved. Try again.";
   }
   posting = null;
   // Until the agent can know, the item stays listed: a failure on a card since closed shows there.
@@ -297,7 +300,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   closeInboxCard();
   setMode({ kind: "view" });
   select(p.id);
-  choose(p.id, channel || GENERAL);
+  showChannel(p.id, channel || GENERAL);
   setView("chat");
   return true;
 }
@@ -352,7 +355,7 @@ function drawTalk(source: CardSource) {
     title: moved && !unmoved ? "Everything said here is in the main chat already" : "Posts what was said here to the project's chat, where everyone in it can read it",
   });
   foot.replaceChildren(
-    ...(talk.problem ? [h("p", { class: "notice", role: "status" }, talk.problem)] : []),
+    ...(talk.problem ? [h("p", { class: "notice", role: "status" }, ...withSettingsLinks(talk.problem))] : []),
     ...(moved ? [h("p", { class: "muted" }, "Taken to the main chat.")] : []),
     move,
   );
