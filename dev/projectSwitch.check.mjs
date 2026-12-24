@@ -18,8 +18,9 @@ const QUIET_MS = 300;
 const LAST = 'The last thing said in the large project.';
 const task = (i) => `yoke-big${i}`;
 const events = Array.from({ length: 1500 }, (_, i) => [
-  { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}: where is ${task(i % 600)}, and who has it?` },
-  { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: i === 1499 ? LAST : `**${task(i % 600)}** is under way, after ${task((i + 7) % 600)}.\n\n- The first part is done.\n- The second waits on \`${task((i + 11) % 600)}\`.\n\nMore when it lands.` },
+  // Replies are drawn in their threads, so the last thing the chat shows is the last question.
+  { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}: where is ${task(i % 600)}, and who has it?${i === 1499 ? ` ${LAST}` : ''}` },
+  { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `**${task(i % 600)}** is under way, after ${task((i + 7) % 600)}.\n\n- The first part is done.\n- The second waits on \`${task((i + 11) % 600)}\`.\n\nMore when it lands.` },
 ]).flat();
 const tasks = Array.from({ length: 600 }, (_, i) => ({ id: task(i), title: `Task number ${i}`, status: ['open', 'in_progress', 'closed'][i % 3], issue_type: 'task', priority: i % 4, labels: [], dependencies: [], created_at: '2026-12-01T10:00:00Z' }));
 
@@ -34,13 +35,14 @@ const browser = process.env.ENGINE === 'webkit'
   : await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 const errors = [];
 
-/** The app, launched in a profile of its own on `projects` (the mock's, unless given). */
-async function launch(projects) {
+/** The app, launched in a profile of its own on `projects` (the mock's, unless given). Without
+ *  `read`, the task lists it asks for never come. */
+async function launch(projects, read = true) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   page.setDefaultTimeout(60_000);
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.route('**/dev/beads.local.json*', (r) => r.fulfill({ json: tasks, headers: { etag: '"large"' } }));
+  await page.route('**/dev/beads.local.json*', (r) => read && r.fulfill({ json: tasks, headers: { etag: '"large"' } }));
   await page.addInitScript(([key, events, projects]) => {
     localStorage.setItem(key, JSON.stringify(events));
     if (projects) localStorage.setItem('yoke-mock-projects', JSON.stringify(projects));
@@ -130,19 +132,16 @@ try {
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${process.env.SHOT_TAG ?? 'after'}.png` });
   await page.context().close();
 
-  // The launch asks for every project's tasks while their swarms are being prepared, which refuses
-  // it; the status lights ask again a minute later. So a first switch within that minute shows the
-  // messages before their task pills, and a later one draws both.
+  // The launch reads every project's tasks once their swarms are ready. A first switch before that
+  // shows the messages before their task pills, and a later one draws both.
   for (const read of [false, true]) {
     const first = [];
     for (let i = 0; i < runs; i++) {
-      const page = await launch(SITE_FIRST);
+      const page = await launch(SITE_FIRST, read);
       // Every project's chat is read at launch, whichever one is on screen.
       await page.waitForFunction(([id, n]) => window.__chat.threads.get(id)?.length === n, [ID, events.length]);
-      if (read) {
-        await page.evaluate(async (id) => (await import('/src/chat.ts')).loadBeadIds(id), ID);
-        await tasksRead(page);
-      } else assert.ok(!(await page.evaluate((id) => window.__chat.beadIds.has(id), ID)), 'the large project was not shown before');
+      if (read) await tasksRead(page);
+      else assert.ok(!(await page.evaluate((id) => window.__chat.beadIds.has(id), ID)), 'the large project was not shown before');
       first.push(await timeSwitch(page, '2'));
       await page.context().close();
     }
