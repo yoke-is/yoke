@@ -21,8 +21,9 @@ export type SecretShareLink = Readonly<{
   sending?: boolean;
   /** A live stream's end, when its server ends it by itself, in ms since the epoch. */
   ends_at?: number;
-  /** A live stream its server holds paused while everything is stopped. */
-  paused?: boolean;
+  /** A live stream its server holds paused: while everything is stopped, or `held` by something a
+   *  Resume here doesn't undo. */
+  paused?: boolean | "held";
   /** A live stream on a server this Yoke doesn't use: it can only be forgotten on this Mac. */
   other_server?: boolean;
 }>;
@@ -33,6 +34,8 @@ export type SecretShareItem = {
   textBlock?: string;
   headers?: string;
   link?: SecretShareLink;
+  /** A whole reply thread, which goes on after its link is made. */
+  thread?: boolean;
   /** The project's links live in a room only its owner is in (its own room is on another relay,
    *  such as the test server), so a members-only link opens for the owner alone. */
   membersApart?: boolean;
@@ -178,7 +181,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   });
   const send = h("button", { type: "submit", class: "btn" }, "Send link");
   const form = h("form", { class: "secret-share-field-row" }, email, send);
-  const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : "Opens at this section");
+  const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : item.thread ? "Holds the messages in the thread when the link was made. To include later ones, revoke it and make a new link. Changing who can view it can include them too." : "Opens at this section");
   const revoke = button(item.stream ? "Stop live stream" : "Revoke link", () => {
     if (!link || busy || !dialog.open) return;
     const forgets = !!link.other_server;
@@ -344,7 +347,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       opens.textContent = elsewhere
         ? `Opens a read-only view of the whole project${ends}`
         : link?.paused && pending !== "revoke"
-        ? `Paused: viewers get nothing new. Yoke sets it live again once everything is resumed${ends}`
+        ? `Paused: viewers get nothing new. ${link.paused === "held" ? "To set it live again, stop everything, then resume" : "Yoke sets it live again once everything is resumed"}${ends}`
         : `Opens a read-only view of the whole project, live${ends}`;
     }
     address.value = pending ? "" : link?.url ?? "";
