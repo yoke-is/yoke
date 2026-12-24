@@ -381,6 +381,8 @@ describe("lists", () => {
     ["**ask |@app to check**", "**ask**\n|@app **to check**"],
     ["- **ask| @app, @sam to check**", "- **ask**\n- |@app, @sam **to check**"],
     ["- **ask |@app**", "- **ask**\n- |@app"],
+    ["***ask |@app* to check**", "***ask***\n|@app **to check**"],
+    ["`npm i |@types/node --save`", "`npm i`\n`|@types/node --save`"],
     ["**one|**", "**one**\n|"],
     ["**one|two**", "**one**\n**|two**"],
     ["**one\n|two**", "**one**\n\n**|two**"],

@@ -445,7 +445,8 @@ export function nextItem(text: string, start: number, end: number): DraftEdit | 
   let [from, to, close, open] = [a, b, "", ""];
   const inner = Math.min(...held.map((s) => s.end - s.close));
   let names = b;
-  if (held.length) {
+  // In code an @word names no one.
+  if (held.length && !held.some((s) => s.kind === "code")) {
     while (names < inner && /\s/.test(text[names])) names++;
     to = pastNames(text, names, inner);
     if (to === names) names = to = b;
@@ -473,10 +474,10 @@ export function nextItem(text: string, start: number, end: number): DraftEdit | 
   if (!inItem && from === start && to === start && !close && !open) return null;
   if (inItem && from === item + marker.length && to === line.end && !close && !open) return { start: item, end: line.end, insert: "", from: item, to: item };
   const next = `\n${inItem ? lead + marker.replace(/^\d+/, (n) => String(Number(n) + 1)) : ""}`;
-  // Line breaks already there, before and after the caret, stay.
+  // Line breaks already there, before and after the caret, stay, and the space after a name.
   const breaks = (part: string) => part.replace(/[^\n]/g, "");
   const above = close + (from < a ? breaks(text.slice(from, a)) : "") + next;
-  const below = breaks(text.slice(b, names)) + text.slice(names, past) + (to > past ? breaks(text.slice(past, to)) : "");
+  const below = breaks(text.slice(b, names)) + text.slice(names, past) + (to > past ? text.slice(past, to).replace(past > names ? /\S/g : /[^\n]/g, "") : "");
   const caret = from + above.length + (below ? 0 : open.length);
   return { start: from, end: to, insert: above + below + open, from: caret, to: caret };
 }
