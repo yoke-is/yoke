@@ -11,9 +11,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The longest a video runs: Stop comes by itself here. One constant until the limits are
-/// settled (the screen-video design, epic-1o68j).
-pub const MAX_SECS: u64 = 180;
+/// The longest a video runs, 10 minutes: Stop comes by itself here, so one left recording doesn't
+/// fill the disk.
+pub const MAX_SECS: u64 = 600;
 
 /// How long Stop waits for the watcher: longer than stopping the stream and finishing the file,
 /// so a slow save is never reported as failed while it still goes on.
