@@ -79,6 +79,8 @@ pub struct Target {
     pub elsewhere: Vec<String>,
     /// Those of projects that may be on that Mac but can't be asked about: theirs can't be checked.
     pub unsure: Vec<String>,
+    /// Those of every other project there: a build folder in one can be a link into this one's.
+    pub beside: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -378,7 +380,11 @@ fn script(t: &Target, only: Option<Removal>) -> String {
             args.push_str(&format!(" --swarm {}", sh_quote(s)));
         }
     }
-    for (flag, folders) in [("--elsewhere", &t.elsewhere), ("--unsure", &t.unsure)] {
+    for (flag, folders) in [
+        ("--elsewhere", &t.elsewhere),
+        ("--unsure", &t.unsure),
+        ("--beside", &t.beside),
+    ] {
         for f in folders {
             args.push_str(&format!(" {flag} {}", sh_quote(f)));
         }
@@ -648,9 +654,10 @@ fn sort_out(
     // A run looks in every checkout the project's agents work in, where other projects may be too. The
     // script counts the swarms on its Mac itself; what only Yoke knows of those projects it is told.
     let others = |first: &Saved| {
-        let (mut elsewhere, mut unsure) = (BTreeSet::new(), BTreeSet::new());
+        let (mut elsewhere, mut unsure, mut beside) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let Ok(here) = mac(first) else {
-            return (elsewhere, unsure);
+            return (elsewhere, unsure, beside);
         };
         for s in saved {
             let (its_mac, asked) = match mac(s) {
@@ -664,12 +671,14 @@ fn sort_out(
                 elsewhere.insert(s.folder.clone());
             } else if !asked {
                 unsure.insert(s.folder.clone());
+            } else if at(s) != at(first) {
+                beside.insert(s.folder.clone());
             }
         }
-        (elsewhere, unsure)
+        (elsewhere, unsure, beside)
     };
     let group = |g: Vec<&Saved>| {
-        let (elsewhere, unsure) = others(g[0]);
+        let (elsewhere, unsure, beside) = others(g[0]);
         let mut one = Group {
             target: Target {
                 project: g[0].project.clone(),
@@ -678,6 +687,7 @@ fn sort_out(
                 swarms: Vec::new(),
                 elsewhere: elsewhere.into_iter().collect(),
                 unsure: unsure.into_iter().collect(),
+                beside: beside.into_iter().collect(),
             },
             names: Vec::new(),
             also: Vec::new(),
@@ -1101,6 +1111,7 @@ mod tests {
             swarms: vec![String::new()],
             elsewhere: Vec::new(),
             unsure: Vec::new(),
+            beside: Vec::new(),
         }
     }
 
@@ -1983,6 +1994,7 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
             one.unsure,
             ["/asleep", "/asleep linear", "/login", "/not here"]
         );
+        assert_eq!(one.beside, ["/bd"]);
         // The removal is told as the look is.
         let removal = Removal {
             worktree: "/p/wt/a",
@@ -1993,7 +2005,7 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
             let said = script(one, only);
             let said = said.split("<<").next().unwrap();
             let told =
-                " --elsewhere /gone --elsewhere /linear --unsure /asleep --unsure '/asleep linear' --unsure /login --unsure '/not here' ";
+                " --elsewhere /gone --elsewhere /linear --unsure /asleep --unsure '/asleep linear' --unsure /login --unsure '/not here' --beside /bd ";
             assert!(said.contains(told), "{said}");
         }
     }

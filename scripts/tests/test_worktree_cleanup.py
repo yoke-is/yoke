@@ -1612,6 +1612,36 @@ class ProjectTest(unittest.TestCase):
                 report = self.look()
             self.assertEqual((report["items"], len(report["failed"])), ([], 1), said)
 
+    def test_a_link_from_a_project_with_no_open_swarm_counts(self):
+        path = self.worktree("done", "app-a1b")
+        user = self.home / "user"
+        subprocess.run(["git", "init", "-q", str(user)], check=True)
+        (user / "src-tauri").mkdir()
+        (user / "src-tauri" / "target").symlink_to(path / "src-tauri" / "target")
+        self.others = {"k1": (user / "src-tauri", False, None)}
+        self.assertEqual(self.reasons()["done"], "another worktree uses it")
+        self.others = {}
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        for told in ("beside", "elsewhere", "unsure"):
+            self.assertEqual(self.reasons(cleanup.project(self.folder, **{told: [str(user)]}))["done"], "another worktree uses it", told)
+        # One git can't read, or that is gone, holds up nothing else.
+        (user / ".git" / "HEAD").unlink()
+        self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(user), str(self.home / "gone")]))["done"], "another worktree uses it")
+
+    def test_a_ticket_that_names_the_branch_of_a_detached_or_rebasing_worktree_counts(self):
+        path = self.worktree("done", "app-a1b")
+        self.prs[0]["headRefName"] = "fix-login"
+        self.git("checkout", "-q", "--detach", at=path)
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.waiting = [{"status": "queued", "text": "finish branch fix-login"}]
+        self.assertEqual(self.reasons()["done"], "a waiting ticket or scheduled command names it")
+        self.waiting = []
+        for name in ("rebase-merge", "rebase-apply"):
+            state = Path(self.git("rev-parse", "--absolute-git-dir", at=path)) / name
+            state.mkdir()
+            self.assertEqual(self.reasons()["done"], "a rebase is under way in it")
+            state.rmdir()
+
     def test_a_ticket_that_names_it_in_code_or_a_link_counts(self):
         path = self.worktree("d&ne", "app-a1b")
         for text, reason in ((r"see\nd&ne now", "names"), (r"see\\td&ne", "names"), ("wt%2Fd%2526ne", "names"), ("x/d&amp;ne", "names"), ("x%2Fd%26amp%3Bne", "names"), ("see and one", "")):
@@ -1786,13 +1816,13 @@ class ProjectTest(unittest.TestCase):
         for one in (signal.SIGTERM, signal.SIGHUP):
             self.addCleanup(signal.signal, one, signal.getsignal(one))
         stop = self.home / "stop"
-        for flags, swarms, more_folders in (([], [""], []), (["--swarm", "", "--swarm", "blue", "--elsewhere", "/a", "--unsure", "/b"], ["", "blue"], ["/a", "/b"])):
+        for flags, swarms, more_folders in (([], [""], []), (["--swarm", "", "--swarm", "blue", "--elsewhere", "/a", "--unsure", "/b", "--beside", "/c"], ["", "blue"], ["/a", "/b", "/c"])):
             for more, code in (({}, 0), ({"ended": True}, 1)):
                 argv = ["cleanup", "--project", str(self.folder), "--stop-file", str(stop), *flags]
                 with self.subTest(flags=flags, code=code), patch.object(cleanup.sys, "argv", argv), \
                         patch.object(cleanup, "project", return_value={"items": [], **more}) as asked, contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(cleanup.main(), code)
-                self.assertEqual((asked.call_args.args[1], *asked.call_args.args[-3:]), (swarms, stop, more_folders[:1], more_folders[1:]))
+                self.assertEqual((asked.call_args.args[1], *asked.call_args.args[-4:]), (swarms, stop, more_folders[:1], more_folders[1:2], more_folders[2:]))
 
     def test_every_swarm_that_shares_the_folder_is_asked(self):
         path = self.worktree("done", "app-a1b")

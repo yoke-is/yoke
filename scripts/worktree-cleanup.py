@@ -386,9 +386,9 @@ class ProjectReader(Reader):
     """Worktrees of a checkout a project's agents work in. Agents name those as they like, so the
     tasks one belongs to are the ones the commits it adds to its base branch cite."""
 
-    def __init__(self, folder, repo, github_repo, swarms=("",), unsure=()):
+    def __init__(self, folder, repo, github_repo, swarms=("",), unsure=(), beside=()):
         super().__init__(folder, repo, github_repo)
-        self.managed, self.disk, self.own, self.unsure = (repo, folder), repo, by_name(swarms), unsure
+        self.managed, self.disk, self.own, self.unsure, self.beside = (repo, folder), repo, by_name(swarms), unsure, beside
 
     def issues(self):
         # A Mac's agents can work on tasks whose tracker sits beside their own project's folder. One
@@ -419,6 +419,11 @@ class ProjectReader(Reader):
                 sharing += [folder, *(tree["path"] for tree in listed(folder, self.root))]
             except subprocess.SubprocessError as error:
                 raise ValueError(f"git can't list the worktrees of an agent's folder: {folder}") from error
+        # Nor need a project have a swarm open now for a link of its own to lead here.
+        for folder in dict.fromkeys([*closed, *self.beside, *self.unsure]):
+            sharing.append(folder)
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                sharing += [tree["path"] for tree in listed(folder, self.root)]
         return {**seen, "agents": [*folders, *map(one_name, folders)], "waiting": waiting, "sharing": list(dict.fromkeys(sharing))}
 
     def cited(self, snapshot, tree):
@@ -458,8 +463,12 @@ class ProjectReader(Reader):
         if not cited:
             raise Kept("its commits cite no task")
         path = tree["path"]
+        # git lists a worktree in a rebase, or detached, with no branch: the PR's is the one it had.
+        if any(there(Path(path, at)) for name in ("rebase-merge", "rebase-apply")
+               for at in [run(["git", "-C", path, "rev-parse", "--git-path", name], self.root).rstrip("\n")]):
+            raise Kept("a rebase is under way in it")
         # Whatever stands before it, what follows the prefix is enough.
-        names = {Path(path).name, *(key.rpartition("-")[2] for key in cited), *([tree["branch"]] if tree["branch"] else [])}
+        names = {Path(path).name, *(key.rpartition("-")[2] for key in cited), *filter(None, (tree["branch"], pr.get("headRefName")))}
         if snapshot["waiting"] and not all(map(str.isascii, names)):
             raise Kept("a waiting ticket or scheduled command may name it")  # it can be written in more ways than one
         if any(re.search(r"(?<![a-z0-9])" + plain(name) + r"(?![a-z0-9])", words) for name in names for words in snapshot["waiting"]):
@@ -1005,7 +1014,7 @@ def put_back(repo, manifest):
                 record(manifest, {"worktree": tree["path"], "artifact": name, "action": "put-back", "at": int(time.time())})
 
 
-def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=None, artifacts=ARTIFACTS, stop=None, elsewhere=(), unsure=()):
+def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=None, artifacts=ARTIFACTS, stop=None, elsewhere=(), unsure=(), beside=()):
     """One report for every checkout a project's agents work in. Removing takes one worktree at a
     time, and one told to end still reports what it had removed, with "ended"."""
     if apply and (only is None or manifest is None):
@@ -1024,7 +1033,7 @@ def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=No
                 before = len(report["items"])
                 try:
                     put_back(repo, manifest)
-                    part = clean(ProjectReader(folder, repo, name, swarms, unsure), apply, most=most, manifest=manifest, only=only, artifacts=artifacts, stop=stop, items=report["items"])
+                    part = clean(ProjectReader(folder, repo, name, swarms, unsure, [*beside, *elsewhere]), apply, most=most, manifest=manifest, only=only, artifacts=artifacts, stop=stop, items=report["items"])
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     report["failed"].append(f"{name}: {error}")
                     continue
@@ -1054,6 +1063,7 @@ def main():
     where.add_argument("--root", type=Path, help="managed worktree parent; also the Beads/Kitchen context")
     parser.add_argument("--swarm", action="append", help="with --project: the name of a swarm that works in the folder (repeatable; '' or none: the folder's own)")
     parser.add_argument("--elsewhere", action="append", default=[], metavar="FOLDER", help="with --project: a folder of a project whose tasks aren't in bd, whose checkout is left alone (repeatable)")
+    parser.add_argument("--beside", action="append", default=[], metavar="FOLDER", help="with --project: the folder of another project on this Mac, whose build folders may be links into this one's (repeatable)")
     parser.add_argument("--unsure", action="append", default=[], metavar="FOLDER", help="with --project: a folder that a project nobody can ask about may use, whose checkout can't be checked (repeatable)")
     parser.add_argument("--only", help="with --project: the one worktree to look at, which --apply needs")
     parser.add_argument("--artifact", choices=ARTIFACTS, action="append", help="with --only: a folder in it to look at (repeatable; default: each)")
@@ -1072,8 +1082,8 @@ def main():
         parser.error("invalid GitHub repository")
     if args.places and args.apply:
         parser.error("--places removes nothing")
-    if args.project is None and (args.swarm or args.elsewhere or args.unsure or args.only or args.stop_file):
-        parser.error("--swarm, --elsewhere, --unsure, --only and --stop-file go with --project")
+    if args.project is None and (args.swarm or args.elsewhere or args.unsure or args.beside or args.only or args.stop_file):
+        parser.error("--swarm, --elsewhere, --unsure, --beside, --only and --stop-file go with --project")
     if args.artifact and not args.only:
         parser.error("--artifact goes with --only")
     if args.project is not None and (args.repo or args.retired_worktree):
@@ -1085,7 +1095,7 @@ def main():
         if args.project is not None:
             end_cleanly()
             with stoppable(args.stop_file):
-                report = project(args.project.resolve(), args.swarm or [""], args.apply, args.only, args.most, args.manifest, args.artifact or ARTIFACTS, args.stop_file, args.elsewhere, args.unsure)
+                report = project(args.project.resolve(), args.swarm or [""], args.apply, args.only, args.most, args.manifest, args.artifact or ARTIFACTS, args.stop_file, args.elsewhere, args.unsure, args.beside)
         else:
             repo = args.repo or Path(__file__).resolve().parent.parent
             with alone() if args.apply else contextlib.nullcontext():
