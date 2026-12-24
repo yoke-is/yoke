@@ -315,8 +315,6 @@ function supportAsked(a: Record<string, unknown> | undefined) {
   if (!a?.expectedUser) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
 }
 
-/** Notes to oneself (self_dm_*). */
-const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: { id: string; text: string; when: number }[] | null } = { notes: [], deleted: null };
 /** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
 const mockSupport: {
   ids: number;
@@ -338,6 +336,8 @@ if (params.has("members")) {
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
+/** Notes to oneself (self_dm_*). */
+const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: { id: string; text: string; when: number }[] | null } = { notes: [], deleted: null };
 /** Direct messages: project → the other member → the messages, oldest first; and what was read. */
 type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number };
 const mockDms = new Map<string, Map<string, MockDm[]>>();

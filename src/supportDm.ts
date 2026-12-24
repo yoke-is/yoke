@@ -1,12 +1,12 @@
 // Messages with Yoke's customer success group in the window: read now and then from yoke.is, the
 // conversation open in the side panel, and Help's Send DM, which opens it. The Rust side
 // (support_dm.rs) makes each request with the person's own sign-in.
+import { closeSelf, openSelf } from "./selfDm";
+import { sendDmAt, startSendDm, TO_SELF, toTeam } from "./sendDm";
 import { call, render } from "./app";
 import { provideHelpOffer } from "./help";
 import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
-import { closeSelf, openSelf } from "./selfDm";
-import { sendDmAt, startSendDm, TO_SELF, toTeam } from "./sendDm";
 import { founderOf, mergePage, unreadSupport, type SupportConversation, type SupportInboxItem, type SupportMember, type SupportPage } from "./supportDmLogic";
 
 const POLL_MS = 30_000;
