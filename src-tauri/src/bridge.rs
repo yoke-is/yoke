@@ -2023,7 +2023,7 @@ impl KitchenBridge {
             })?;
         }
         let joined = person
-            .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
+            .then(|| self.join_waiting(&k, project, agent, id, &body, thread, author))
             .flatten();
         let sent = match joined {
             Some(sent) => sent,
@@ -2040,7 +2040,7 @@ impl KitchenBridge {
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));
                     }
-                    self.wait_first(project, agent, id, &body, thread, &ticket);
+                    self.wait_first(project, agent, id, &body, thread, &ticket, author);
                 }
                 sent
             }
@@ -2180,6 +2180,7 @@ impl KitchenBridge {
     /// A person's message that joins their last one to `agent`, while that is still a queued
     /// ticket, in the agent's waiting folder ([`crate::waiting`]): kept here first, then written
     /// there. `None` when there is no such ticket, or anything fails: it goes as its own ticket.
+    #[allow(clippy::too_many_arguments)]
     fn join_waiting(
         &self,
         k: &KitchenRef,
@@ -2188,6 +2189,7 @@ impl KitchenBridge {
         id: &str,
         body: &str,
         thread: &str,
+        author: &Author,
     ) -> Option<Sent> {
         let dir = self.store.dir();
         let ahead = crate::waiting::last_ticket(dir, &project.id, agent)?;
@@ -2205,6 +2207,7 @@ impl KitchenBridge {
             resent: false,
             first: false,
             copy: crate::waiting::Copied::No,
+            guest: (author.role == Role::Guest).then(|| author.id.clone()),
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2224,6 +2227,7 @@ impl KitchenBridge {
     /// Keeps message `id`, just sent as `ticket`, so that while it waits behind others the chat's
     /// poll puts a copy in `agent`'s waiting folder ([`Self::copy_waiting`]), which the tickets
     /// Yoke sends say to answer first.
+    #[allow(clippy::too_many_arguments)]
     fn wait_first(
         &self,
         project: &Project,
@@ -2232,6 +2236,7 @@ impl KitchenBridge {
         body: &str,
         thread: &str,
         ticket: &str,
+        author: &Author,
     ) {
         let dir = self.store.dir();
         let kept = crate::waiting::keep(
@@ -2247,6 +2252,7 @@ impl KitchenBridge {
                 resent: false,
                 first: true,
                 copy: crate::waiting::Copied::No,
+                guest: (author.role == Role::Guest).then(|| author.id.clone()),
             },
         );
         if let Err(e) = kept {
@@ -2378,7 +2384,18 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         crate::remote_recovery::running(self)
             .map_err(|err| BridgeError::NotDelivered(err.to_string()))?;
-        let sent = self.queue_message(&k, &e.agent, &e.id, &e.body)?;
+        let body = match &e.guest {
+            None => e.body.clone(),
+            Some(id) => {
+                let standing = self.guest_standing(project, &e.agent, &Author::guest(id, ""));
+                let risks =
+                    crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::NotDelivered)?;
+                // Under the line that names the message, which stays first.
+                let (top, rest) = e.body.split_once('\n').unwrap_or((&e.body, ""));
+                format!("{top}\n{}{rest}", preamble::sent_again(standing, &risks))
+            }
+        };
+        let sent = self.queue_message(&k, &e.agent, &e.id, &body)?;
         let ticket = sent.ticket_id();
         if let Some(t) = &ticket {
             let _ = crate::waiting::set_last_ticket(self.store.dir(), &project.id, &e.agent, t);

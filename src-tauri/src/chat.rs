@@ -4405,6 +4405,33 @@ mod tests {
         assert_eq!(told("owner"), works("Very high", "Very high", true));
         assert_eq!(told("lead"), works("High", "Very high", false));
         assert_eq!(told("collab"), works("Medium", "High", false));
+        // An agent's own level lowers what it is told.
+        let own = crate::agent_autonomy::Setting {
+            level: Some(Autonomy::Teammate),
+            approves: vec![],
+        };
+        let risks = crate::risk::load(&dir).unwrap();
+        crate::agent_autonomy::set(&dir, &risks, &p.id, "eng1", own, "Dan", false, 0).unwrap();
+        t.steer_cook_as(
+            &rig.bridge,
+            &p.id,
+            &p,
+            "eng1",
+            "Go",
+            &Author::guest("owner", "Sam"),
+            None,
+        )
+        .unwrap();
+        let calls = rig.calls();
+        let line = calls
+            .iter()
+            .rfind(|x| x[0] == "type")
+            .unwrap()
+            .last()
+            .unwrap();
+        assert!(line.contains("a merge at Medium risk or higher"), "{line}");
+        let own = Default::default();
+        crate::agent_autonomy::set(&dir, &risks, &p.id, "eng1", own, "Dan", false, 1).unwrap();
         for id in ["waiting", "removed", "viewer", "nobody", ""] {
             assert_eq!(told(id), answers(), "{id}");
         }

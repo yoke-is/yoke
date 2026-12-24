@@ -5018,7 +5018,11 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             };
         let mut agents_held_from_yolo = Vec::new();
         let mut people_invited = false;
-        for p in b.store().load_projects()?.unwrap_or_default() {
+        let projects = b.store().load_projects().unwrap_or_else(|e| {
+            eprintln!("yoke: projects whose agents wait for the host: {e}");
+            None
+        });
+        for p in projects.unwrap_or_default() {
             match autonomy_policy::held_from_yolo(b.store().dir(), &p.id, &c.user_name) {
                 Ok(agents) => agents_held_from_yolo
                     .extend(agents.into_iter().map(|a| format!("{a} ({})", p.name))),

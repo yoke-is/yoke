@@ -57,6 +57,9 @@ pub struct Entry {
     /// Its copy in the folder, while its own ticket waits.
     #[serde(default)]
     pub copy: Copied,
+    /// Its author, when an invited person's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest: Option<String>,
 }
 
 /// Whether a message that is a ticket of its own has a copy in the folder.
@@ -313,6 +316,7 @@ mod tests {
             resent: false,
             first: false,
             copy: Copied::No,
+            guest: None,
         }
     }
 

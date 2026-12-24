@@ -2171,6 +2171,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_invited_persons_message_sent_again_says_what_their_role_allows_then() {
+        use crate::room::{HostRoom, Member, RoomRole};
+        let s = Swarm::on("box");
+        let dir = s.rig.bridge.store().dir().to_path_buf();
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(&dir, &yolo).unwrap();
+        let mut room =
+            crate::room::new_room(&s.project.id, "https://relay.invalid", "r1", "org", 0);
+        room.members.push(Member {
+            id: "ana".into(),
+            name: "Ana".into(),
+            admitted: true,
+            role: RoomRole::Owner,
+            ..Default::default()
+        });
+        let mut room = HostRoom::new(&dir, room).unwrap();
+        let listed = room.room.members.clone();
+        room.merge(listed);
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        let (bridge, host) = (&s.rig.bridge, s.rig.bridge.host_author());
+        bridge
+            .send_to_sous_with(&s.project, "first", None, &host)
+            .unwrap();
+        let ana = Author::guest("ana", "Ana");
+        bridge
+            .send_ticket_with_id(&s.project, "sous", "second", None, &ana, "m2")
+            .unwrap();
+        s.message("m2", "t1");
+        room.lost_track();
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
+        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        let (now, nobody) = (now_ms(), HashSet::new());
+        for at in [now, now + 2 * MINUTE] {
+            s.threads.settle_waiting(bridge, &s.project.id, &nobody, at);
+        }
+        let sent = tickets_sent(&s);
+        assert_eq!(sent.len(), 2);
+        let (again, first) = sent[1]
+            .split_once("The ticket as it was first written:")
+            .unwrap();
+        assert!(first.contains("Ask before merging at: Very high."));
+        assert!(
+            again.contains("Yoke can't tell now that this person's role"),
+            "{again}"
+        );
+        assert!(again.contains("Ask before merging at: Low."), "{again}");
+        // The line that names the message still comes first.
+        assert!(again.lines().next().unwrap().contains("m2"), "{again}");
+    }
+
+    #[test]
     fn polls_seconds_apart_ask_once_about_the_ticket_a_joined_message_waits_on() {
         let s = Swarm::on("box");
         two_sent(&s);

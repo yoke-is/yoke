@@ -834,6 +834,7 @@ mod tests {
                 resent: false,
                 first: false,
                 copy: crate::waiting::Copied::No,
+                guest: None,
             },
         )
         .unwrap();
@@ -859,6 +860,7 @@ mod tests {
                         resent: false,
                         first: true,
                         copy: crate::waiting::Copied::No,
+                        guest: None,
                     },
                 )
                 .unwrap();

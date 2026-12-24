@@ -1554,6 +1554,9 @@ const DENIAL_NOT_LOGGED: &str =
 /// Why a sender's cancel of their waiting message did nothing.
 const CANCEL_NOT_LOGGED: &str =
     "Yoke couldn't write your cancel to this project's audit log, so the message is still waiting. Try again";
+/// Why a Send to agents didn't go once the window drew it.
+const CANVAS_HELD: &str =
+    "Their Send to agents waits for your Approve now: what they may do here changed while it was drawn";
 /// Why Approve sends nothing yet while its sender's place in the project can't be told.
 pub const PLACE_UNREAD: &str =
     "Yoke is checking who is in this project, so it hasn't gone yet. Press Approve again in a few seconds.";
@@ -2327,7 +2330,23 @@ impl HostRoom {
                     frames
                 }
                 (Some(id), Some(name)) => {
-                    let role = f.role.unwrap_or_default();
+                    let mut role = f.role.unwrap_or_default();
+                    // The frame may be older than the member list read on this connection, so one
+                    // that raises someone it names, or brings back someone it left out, is checked.
+                    let raises = (self.member(id)).is_some_and(|m| role.rank() > m.role.rank());
+                    if self.unlisted.is_some()
+                        && (raises || self.member(id).is_some() && self.doubted(id))
+                    {
+                        if let Err(e) = self.refresh(members) {
+                            eprintln!("yoke: checking a member's role: {e}");
+                            // No one's request goes until a list is read.
+                            self.unlisted = None;
+                        } else if self.doubted(id) {
+                            return Vec::new();
+                        } else if let Some(m) = self.member(id) {
+                            role = m.role;
+                        }
+                    }
                     self.room.left_domain.retain(|l| l.id != *id);
                     self.joined(id, name, f.photo.clone(), role);
                     // An email invite or a sharing domain is made only by the project's creator,
@@ -2681,7 +2700,9 @@ impl HostRoom {
             capped: None,
             approved: None,
         };
-        if self.member(member).is_none() || self.doubted(member) {
+        // With no list read on this connection, the relay's own retry reads it, not each message.
+        let unsure = self.unlisted.is_some() && self.doubted(member);
+        if self.member(member).is_none() || unsure {
             if let Err(e) = self.refresh(members) {
                 eprintln!("yoke: listing room members: {e}");
             }
@@ -2720,7 +2741,7 @@ impl HostRoom {
         if let Some(error) = self.channel_refusal(&m.id, &held) {
             return vec![self.finish(&m.id, &id, Ack::Refused { error })];
         }
-        let passes = self.passes(&m.id, held.cook.as_deref(), sous);
+        let passes = self.gate(&held, sous);
         let (spent, capped) = match passes.as_ref().map(|_| self.cap(&held, sous)) {
             Some(Err(why)) => (None, Some(why)),
             Some(Ok(spent)) => (spent, None),
@@ -4123,6 +4144,22 @@ impl HostRoom {
                 Err(error),
             ),
             (Ok(_), None) => (Vec::new(), Err("they're no longer in the project".into())),
+            // What its sender may do can have changed while the window drew it.
+            (Ok(_), Some(m)) if m.role != RoomRole::Viewer && !self.may_go(&h, sous) => {
+                self.refund(Some(Spent {
+                    cook: cap_cook(&h, sous),
+                    day: sous.today(),
+                }));
+                let mut h = h;
+                h.logged = self.enter(&h, &Approval::Pending).is_ok();
+                let ack = match m.admitted {
+                    true => Ack::Held { error: None },
+                    false => Ack::Waiting,
+                };
+                let frames = vec![self.ack(id, &ack)];
+                self.room.held.push(h);
+                (frames, Err(CANVAS_HELD.into()))
+            }
             (Ok((dir, picture)), Some(m)) => {
                 let bead = h.canvas.as_ref().map_or("", |c| c.bead.as_str());
                 let ticket = Held {
@@ -4151,6 +4188,13 @@ impl HostRoom {
         };
         self.persist();
         (frames, result)
+    }
+
+    /// Whether `h` may go to its agent now: its sender's place here is certain, and the host
+    /// approved it or the gate lets it through.
+    fn may_go(&self, h: &Held, sous: &dyn Sous) -> bool {
+        self.current_role(&h.member).is_some()
+            && (h.approved.is_some() || self.gate(h, sous).is_some())
     }
 
     /// The host's own cursor, sealed for every guest.
@@ -5276,6 +5320,11 @@ impl HostRoom {
         (frames, result)
     }
 
+    /// [`Self::passes`] for `h` and the agent it goes to.
+    fn gate(&self, h: &Held, sous: &dyn Sous) -> Option<Approval> {
+        self.passes(&h.member, Some(&cap_cook(h, sous)), sous)
+    }
+
     /// Why a member's message to `cook` (when None, whoever `send` goes to: the Front
     /// desk agent, or the Concierge when there is none) goes to it without
     /// the host's Approve, or None when it waits. No one's goes while their role can't be told
@@ -5290,6 +5339,15 @@ impl HostRoom {
             .unwrap_or_else(|| "sous".into());
         let cook = cook.as_str();
         let (dir, project) = (&self.store_dir, &self.room.project);
+        if (self.current_role(member)).is_none_or(|role| role == RoomRole::Viewer) {
+            return None;
+        }
+        if self.room.auto_approve {
+            return Some(Approval::Rule {
+                by: host,
+                rule: "everyone's requests in this project".into(),
+            });
+        }
         let owner = crate::owners::of(dir, project, cook, &host)
             .map_err(|e| eprintln!("yoke: whose agent {cook} is: {e}; asking the host"))
             .ok()?;
@@ -5305,14 +5363,8 @@ impl HostRoom {
         if verdict == Verdict::AnswerOnly {
             return None;
         }
-        if self.room.auto_approve {
-            return Some(Approval::Rule {
-                by: host,
-                rule: "everyone's requests in this project".into(),
-            });
-        }
         if verdict == Verdict::Allowed {
-            return Some(Approval::Yolo { by: owner.name });
+            return Some(Approval::Yolo { by: host });
         }
         let lets = crate::agent_autonomy::lets_through(dir, project, cook, member)
             .inspect_err(|e| eprintln!("yoke: agent autonomy: {e}; asking the owner"));
@@ -5581,6 +5633,11 @@ impl HostRoom {
                 frames.extend(self.release_offer(&m, &h, x));
                 continue;
             }
+            let mut h = h;
+            // Kept with a Send to agents, which goes only once the window has drawn it.
+            if matches!(approval, Approval::ApprovedBy { .. }) {
+                h.approved = Some(approval);
+            }
             match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
@@ -5626,7 +5683,7 @@ impl HostRoom {
         let stale: Vec<Held> = (self.room.held.iter())
             .filter(|h| h.capped.is_some() && !self.still_capped(h, sous))
             .filter(|h| h.approved.is_none())
-            .filter(|h| self.passes(&h.member, h.cook.as_deref(), sous).is_none())
+            .filter(|h| self.gate(h, sous).is_none())
             .cloned()
             .collect();
         for h in &stale {
@@ -5642,8 +5699,7 @@ impl HostRoom {
             .filter(|h| (self.current_role(&h.member)).is_some_and(|r| r != RoomRole::Viewer))
             .filter(|h| !self.still_capped(h, sous))
             .filter_map(|h| {
-                let approval = (h.approved.clone())
-                    .or_else(|| self.passes(&h.member, h.cook.as_deref(), sous))?;
+                let approval = (h.approved.clone()).or_else(|| self.gate(h, sous))?;
                 Some(((h.member.clone(), h.id.clone()), approval))
             })
             .collect();
@@ -8846,6 +8902,202 @@ pub(crate) mod tests {
 
     fn held_ids(h: &HostRoom) -> Vec<&str> {
         h.room.held.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    fn canvas_ask(h: &HostRoom, seq: u64, who: &str, id: &str, cook: Option<&str>) -> Frame {
+        let mut body = serde_json::json!({"text": "Send the canvas", "canvas": {"bead": "b-1", "canvas": "c1"}});
+        if let Some(cook) = cook {
+            body["cook"] = cook.into();
+        }
+        send(h, seq, who, id, body)
+    }
+
+    #[test]
+    fn a_canvas_the_window_drew_is_judged_by_its_senders_role_as_it_goes() {
+        let drawn = || Ok(("sends/S-1".to_string(), false));
+        for way in ["demoted", "lost", "approved, then lost"] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let (mut h, mut all) = one_of_each(d.path(), &sous);
+            h.beads = Some(["b-1".to_string()].into_iter().collect());
+            let who = if way == "approved, then lost" {
+                "cal"
+            } else {
+                "ana"
+            };
+            host_at(d.path(), crate::risk::Autonomy::Yolo);
+            h.on_frame(canvas_ask(&h, 1, who, "a1", None), &sous, &all);
+            if who == "cal" {
+                assert_eq!(held_ids(&h), ["a1"]);
+                h.approve("cal", "a1", &sous).1.unwrap();
+            }
+            assert_eq!(h.room.asking.len(), 1, "{way}");
+            match way {
+                "demoted" => {
+                    all.0[0].role = RoomRole::Collaborator;
+                    h.refresh(&all).unwrap();
+                }
+                _ => h.lost_track(),
+            }
+            let (out, done) = h.canvas_answered(who, "a1", drawn(), &sous);
+            assert!(done.is_err(), "{way}");
+            assert_eq!(acks(&h, &out), [Ack::Held { error: None }], "{way}");
+            assert_eq!(held_ids(&h), ["a1"], "{way}");
+            assert!(sous.sent.borrow().is_empty(), "{way}");
+            // The list read, only what was let through already is drawn again and goes.
+            h.refresh(&all).unwrap();
+            h.release_passing(&sous);
+            assert_eq!(h.room.asking.is_empty(), way == "demoted", "{way}");
+            if way != "demoted" {
+                h.canvas_answered(who, "a1", drawn(), &sous).1.unwrap();
+                assert_eq!(sous.sent.borrow().len(), 1, "{way}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_canvas_is_judged_for_the_concierge_it_goes_to_whatever_agent_it_names() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, all) = one_of_each(d.path(), &sous);
+        h.beads = Some(["b-1".to_string()].into_iter().collect());
+        let lets_cal = crate::agent_autonomy::Setting {
+            level: None,
+            approves: vec![crate::agent_autonomy::Person {
+                id: "cal".into(),
+                name: "cal".into(),
+            }],
+        };
+        let risks = Default::default();
+        crate::agent_autonomy::set(d.path(), &risks, "P", "app", lets_cal, "Dan", false, 0)
+            .unwrap();
+        h.on_frame(canvas_ask(&h, 1, "cal", "a1", Some("app")), &sous, &all);
+        assert_eq!(held_ids(&h), ["a1"]);
+        assert!(h.room.asking.is_empty());
+    }
+
+    #[test]
+    fn an_older_member_frame_doesnt_raise_someone_above_the_list_read_since() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.room.auto_approve = false;
+        host_at(d.path(), crate::risk::Autonomy::Yolo);
+        let (link, _) = h.link(RoomRole::Owner, &FakeLinks::default()).unwrap();
+        let joined = |seq| {
+            relay_frame(&format!(
+                r#"{{"v":1,"seq":{seq},"from":"relay","type":"member","body":"","member":"m1","name":"Sam","role":"owner","invite":"{}","admitted":true,"by":"reusable"}}"#,
+                link.id
+            ))
+        };
+        let hi = || serde_json::json!({"text": "hi", "cook": "app"});
+        let mut list = sam_owner();
+        list.0[0].role = RoomRole::Collaborator;
+        h.refresh(&list).unwrap();
+        h.on_frame(joined(1), &sous, &list);
+        assert_ne!(h.current_role("m1"), Some(RoomRole::Owner));
+        h.on_frame(send(&h, 2, "m1", "c1", hi()), &sous, &list);
+        assert_eq!(held_ids(&h), ["c1"]);
+        // The list can't be read: no one's request goes until it is.
+        h.on_frame(joined(3), &sous, &FakeMembers(vec![]));
+        assert_eq!(h.current_role("m1"), None);
+        assert!(h.list_due());
+        assert!(sous.to_cook.borrow().is_empty());
+        // The relay does say Owner.
+        h.on_frame(joined(4), &sous, &sam_owner());
+        h.refresh(&sam_owner()).unwrap();
+        h.release_passing(&sous);
+        assert_eq!(h.current_role("m1"), Some(RoomRole::Owner));
+        assert_eq!(sous.to_cook.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_backlog_doesnt_read_an_unread_member_list_once_a_message() {
+        struct Down(std::cell::Cell<u32>);
+        impl Members for Down {
+            fn list(&self) -> Result<Vec<Member>, String> {
+                self.0.set(self.0.get() + 1);
+                Err("timed out".into())
+            }
+            fn admit(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn revoke(&self, _: &str) -> Result<bool, String> {
+                Ok(true)
+            }
+            fn drop_invite(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
+                Err("timed out".into())
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, _) = one_of_each(d.path(), &sous);
+        h.lost_track();
+        let down = Down(Default::default());
+        for seq in 1..=5 {
+            let hi = serde_json::json!({"text": "hi"});
+            h.on_frame(send(&h, seq, "ana", &format!("c{seq}"), hi), &sous, &down);
+        }
+        assert_eq!(h.room.held.len(), 5);
+        assert_eq!(down.0.get(), 0);
+    }
+
+    #[test]
+    fn the_audit_log_names_the_host_whose_yolo_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, all) = one_of_each(d.path(), &sous);
+        let owners = serde_json::json!({"projects": {"P": {"app": {"name": "Bea", "how": "hired", "since": 1}}}});
+        crate::store::write_json(&d.path().join("owners.json"), &owners).unwrap();
+        host_at(d.path(), crate::risk::Autonomy::Yolo);
+        let hi = serde_json::json!({"text": "hi", "cook": "app"});
+        h.on_frame(send(&h, 1, "ana", "c1", hi), &sous, &all);
+        assert_eq!(
+            h.passes("ana", Some("app"), &sous),
+            Some(Approval::Yolo { by: "Dan".into() })
+        );
+        assert_eq!(sous.to_cook.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_room_that_lets_everyone_through_does_whatever_file_cant_be_read() {
+        for file in ["owners.json", "agent-autonomy.json", "risk-levels.json"] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let (mut h, all) = one_of_each(d.path(), &sous);
+            h.room.auto_approve = true;
+            std::fs::write(d.path().join(file), "{bad").unwrap();
+            let hi = serde_json::json!({"text": "hi", "cook": "app"});
+            let out = h.on_frame(send(&h, 1, "cal", "c1", hi), &sous, &all);
+            assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_role_read_while_the_room_is_saved_is_never_missing() {
+        use crate::autonomy_policy::Roster;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (h, _) = one_of_each(d.path(), &sous);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let dir = d.path();
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                let mut missing = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    missing += u32::from(OpenRooms(dir).role_now("P", "ana").is_none());
+                }
+                missing
+            });
+            for _ in 0..300 {
+                h.save().unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(reader.join().unwrap(), 0);
+        });
     }
 
     #[test]
