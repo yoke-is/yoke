@@ -29,6 +29,8 @@ export interface Chat {
   update(s: ChatState): void;
   /** Show message `id` of the open project, now or once the Mac has sent it. */
   reveal(id: string): void;
+  /** Taken off the page: what a link asked for there is over. */
+  left(): void;
   /** Just put on the page: its sizes can be read now. */
   shown(): void;
   /** The app core reported on a command. */
@@ -41,7 +43,7 @@ export interface Chat {
 
 /** How close to the end the list still follows new messages, in pixels. */
 const NEAR_END = 80;
-/** How long a linked message may take to come from the Mac before the chat says it isn't here. */
+/** How long a linked message may take to come from a connected Mac before the chat says it isn't here. */
 const LOOK_MS = 5000;
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -151,7 +153,13 @@ export function createChat(deps: ChatDeps): Chat {
   function stopLooking() {
     wanted = null;
     note.hidden = true;
+    lookAgain();
+  }
+  /** Not found yet is all the chat can say until it has waited for a Mac that is there. */
+  function lookAgain() {
     clearTimeout(giveUp);
+    giveUp = undefined;
+    note.textContent = "Looking for that message…";
   }
   function moveOn() {
     stopLooking();
@@ -165,6 +173,10 @@ export function createChat(deps: ChatDeps): Chat {
     if (!s || !wanted) return;
     const key = lineOf(s.events, wanted);
     note.hidden = !!key;
+    if (s.link.kind !== "connected") lookAgain();
+    else if (!key) giveUp ??= setTimeout(() => {
+      note.textContent = "That message isn't on this phone. It has only the latest ones, so open the link on your Mac to see it.";
+    }, LOOK_MS);
     const line = key ? drawn.get(key)?.el : undefined;
     // Before the chat is on the page there is nothing to scroll: `shown` looks again.
     if (!key || !line || !el.isConnected) return;
@@ -229,14 +241,10 @@ export function createChat(deps: ChatDeps): Chat {
       toEnd();
       find();
     },
+    left: moveOn,
     reveal(id) {
       moveOn();
       wanted = id;
-      // The Mac's messages can still be coming in.
-      note.textContent = "Looking for that message…";
-      giveUp = setTimeout(() => {
-        note.textContent = "That message isn't on this phone. It has only the latest ones, so open the link on your Mac to see it.";
-      }, LOOK_MS);
       find();
     },
     command,
@@ -249,7 +257,7 @@ export function createChat(deps: ChatDeps): Chat {
       const opened = s?.project.id !== next.project.id;
       s = next;
       head.replaceChildren(
-        h("div", { class: "head-row" }, button("Projects", () => { moveOn(); deps.back(); }, "chat-back"), h("h1", {}, next.project.name), ...next.stop.button),
+        h("div", { class: "head-row" }, button("Projects", deps.back, "chat-back"), h("h1", {}, next.project.name), ...next.stop.button),
         h("p", { class: `link ${next.link.kind}` }, linkLine(next.link)),
         ...(next.stop.bar ? [next.stop.bar] : []),
       );

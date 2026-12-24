@@ -37,6 +37,12 @@ function core(start) {
       full.threads.p9 = [{ type: 'posted', id: 'm1', at: Date.now(), file: 'm1.md', text: 'Prune in March?' }];
       emit('control', structuredClone(full));
     },
+    link: (l) => emit('link', l),
+    more: (id) => {
+      full.version++;
+      full.projects.push({ id, name: `Plot ${id}`, agents: [] });
+      emit('control', structuredClone(full));
+    },
     answer: () => emit('control', structuredClone(full)),
   };
   const answers = {
@@ -101,6 +107,24 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await page.getByText('No messages yet').waitFor();
   await page.getByRole('button', { name: 'Projects' }).tap();
   assert.equal(await page.locator('.opening').count(), 0, 'the note goes once they open something else');
+
+  // Told the project isn't there, they go to another tab: a list that has it later doesn't pull them back.
+  await page.evaluate(() => window.core.tap({ project: 'p7', message: 'm1' }));
+  await page.getByText("That message is in a project that isn't in Yoke on studio.").waitFor();
+  await page.evaluate(() => window.core.link({ kind: 'offline', mac: 'studio' }));
+  await page.getByRole('button', { name: 'Settings' }).tap();
+  await page.evaluate(() => { window.core.link({ kind: 'connected', mac: 'studio' }); window.core.more('p7'); });
+  await page.getByRole('heading', { name: 'Your Mac' }).waitFor();
+  assert.equal(await page.locator('.chat').count(), 0, 'still on Settings');
+
+  // A search left behind by another link doesn't come back with the chat.
+  await page.evaluate(() => window.core.tap({ project: 'p1', message: 'gone' }));
+  await page.locator('.chat-note').getByText('message').waitFor();
+  await page.evaluate(() => window.core.tap({ project: 'p8', message: 'm1' }));
+  await page.locator('.opening').waitFor();
+  await page.getByRole('button', { name: 'Garden plan' }).tap();
+  await page.getByText('Rain, day 6.').waitFor();
+  assert.ok(await page.locator('.chat-note').isHidden(), 'no note about the earlier link');
   await page.close();
 
   page = await launch({ answered: false, link: { project: 'p1', message: 'm4' } });

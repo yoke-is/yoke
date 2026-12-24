@@ -44,12 +44,15 @@ let accountTurn = 0;
 
 /** The message link the app was opened with, until its chat is open or the person goes elsewhere. */
 let toOpen: MessageLink | null = null;
+/** It said the Mac doesn't have the project: the link lasts only while that shows. */
+let missed = false;
 
 /** Take a tapped message link as far as the phone can now. */
 function follow() {
   if (!toOpen || state.scanning) return;
   const step = nextStep(toOpen, state.link, state.control);
   state.opening = step.kind === "open" ? null : step.line;
+  if (step.kind === "missing") missed = true;
   // A project the Mac doesn't list yet can still be in its next list.
   if (step.kind !== "open") return;
   const { project, message } = toOpen;
@@ -65,6 +68,7 @@ function takeMessageLink() {
     (to) => {
       if (!to) return;
       toOpen = to;
+      missed = false;
       openProject = null;
       state.tab = "projects";
       render();
@@ -96,6 +100,7 @@ function render() {
     reveal = null;
     return;
   }
+  if (root.firstElementChild === chat.el) chat.left();
   root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
 }
 
@@ -120,7 +125,7 @@ function open(project: string) {
 
 function go(tab: Tab) {
   // A link that waits for a pairing or a sign-in sends them to Settings, so it goes on waiting.
-  if (toOpen && nextStep(toOpen, state.link, state.control).kind === "missing") {
+  if (missed) {
     toOpen = null;
     state.opening = null;
   }

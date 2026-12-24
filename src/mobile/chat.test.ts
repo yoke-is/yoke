@@ -126,6 +126,11 @@ describe("a tapped message link's message", () => {
     chat.reveal("m3");
     expect(note(chat.el).hidden).toBe(false);
     expect(note(chat.el).textContent).toBe("Looking for that message…");
+    // A Mac that isn't there yet can still have it.
+    chat.update(base({ events: events.slice(0, 1), link: { kind: "offline", mac: "imac" } }));
+    vi.advanceTimersByTime(60_000);
+    expect(note(chat.el).textContent).toBe("Looking for that message…");
+    chat.update(base({ events: events.slice(0, 1) }));
     vi.advanceTimersByTime(5000);
     expect(note(chat.el).textContent).toContain("open the link on your Mac");
     chat.update(base({ events }));
@@ -153,7 +158,7 @@ describe("a tapped message link's message", () => {
       if (leave === "write") {
         type("hi");
         tap("Send");
-      } else if (leave === "back") tap("Projects");
+      } else if (leave === "back") chat.left();
       else chat.update(base({ project: { id: "p2", name: "other" } }));
       expect(note(chat.el).hidden).toBe(true);
       chat.update(base({ events }));
