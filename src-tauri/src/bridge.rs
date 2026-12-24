@@ -2617,13 +2617,15 @@ impl KitchenBridge {
     }
 
     /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
-    /// message)` with a `<file>.msg` naming the message it came for.
+    /// message)` with a `<file>.msg` naming the message it came for and a `<file>.why` telling
+    /// its writer why it wasn't shown and how to say more.
     pub(crate) fn set_aside_late_replies(
         &self,
         project: &Project,
         files: &[(String, String, String)],
     ) -> Result<()> {
-        let mut args = Vec::new();
+        check_id(&project.id)?;
+        let mut args = vec![project.id.clone()];
         for (slot, file, message) in files {
             check_id(message)?;
             if parse_reply_name(slot, file).is_none() {
@@ -2633,7 +2635,7 @@ impl KitchenBridge {
             }
             args.push(format!("{file}:{message}"));
         }
-        if args.is_empty() {
+        if files.is_empty() {
             return Ok(());
         }
         let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
@@ -3397,15 +3399,17 @@ for slot; do
 done
 "#;
 
-/// Each argument is `<file>:<message id>`: the file moves to `late/`, with a `<file>.msg` naming
-/// the message. One already gone is skipped.
-const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+/// `$1` is the project id and each argument after it `<file>:<message id>`: the file moves to
+/// `late/`, with a `<file>.msg` naming the message and a `<file>.why` saying why it wasn't shown.
+/// One already gone is skipped.
+const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; p=$1; shift
 mkdir -p "$d/late" || exit 1
 for pair; do
   n=${pair%%:*}; id=${pair#*:}
   [ -e "$d/$n" ] || continue
   mv -f "$d/$n" "$d/late/$n" || exit 1
   printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
+  printf 'Yoke did not show this: msg-%s already had its final answer or was cancelled. To say more, write a new file to ~/.yoke/outbox/%s/.\n' "$id" "$p" > "$d/late/$n.why" || exit 1
 done
 "#;
 
@@ -4421,6 +4425,33 @@ pub(crate) mod tests {
             parse_files(&out.stdout),
             [("a.md".into(), "from the rig".into())]
         );
+    }
+
+    #[test]
+    fn a_late_reply_is_set_aside_with_why_and_where_to_say_more() {
+        let rig = Rig::new();
+        let project = rig.project("box", "chef", "/work/chef");
+        let d = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&d).unwrap();
+        let file = format!("{ID}.3.md");
+        fs::write(d.join(&file), "One more thing.").unwrap();
+        let gone = format!("{ID}.4.md");
+        let late = [&file, &gone].map(|f| (ID.to_string(), f.clone(), ID.to_string()));
+        rig.bridge.set_aside_late_replies(&project, &late).unwrap();
+        assert!(!d.join(&file).exists());
+        let read = |name: String| fs::read_to_string(d.join("late").join(name)).unwrap();
+        assert_eq!(read(file.clone()), "One more thing.");
+        assert_eq!(read(format!("{file}.msg")), format!("msg-{ID}\n"));
+        let why = read(format!("{file}.why"));
+        assert!(
+            why.contains(&format!("msg-{ID} already had its final answer")),
+            "{why}"
+        );
+        assert!(
+            why.contains(&format!("~/.yoke/outbox/{}/", project.id)),
+            "{why}"
+        );
+        assert!(!d.join("late").join(format!("{gone}.why")).exists());
     }
 
     #[test]
