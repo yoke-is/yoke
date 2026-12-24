@@ -671,7 +671,8 @@ fn sort_out(
                 elsewhere.insert(s.folder.clone());
             } else if !asked {
                 unsure.insert(s.folder.clone());
-            } else if at(s) != at(first) {
+            } else if s.folder != first.folder && (at(s).is_none() || at(s) != at(first)) {
+                // Two folders that had no answer may be two places by the time of the look.
                 beside.insert(s.folder.clone());
             }
         }
@@ -2052,6 +2053,40 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
                 " --elsewhere /gone --elsewhere /linear --unsure /asleep --unsure '/asleep linear' --unsure /login --unsure '/not here' --beside /bd ";
             assert!(said.contains(told), "{said}");
         }
+    }
+
+    #[test]
+    fn folders_missing_when_the_macs_are_asked_are_each_told_to_the_others() {
+        let mut w = fake(&[]);
+        w.targets = vec![
+            target("local", "/disk/p"),
+            target("local", "/disk/bd"),
+            target("this-mac", "/disk/p"),
+            target("local", "/locked"),
+        ];
+        w.here = Some(|_| {
+            Ok(places(
+                "m1",
+                501,
+                &[("/disk/p", None), ("/disk/bd", None)],
+                &["/locked"],
+            ))
+        });
+        let groups = sort_out(&w, &saved(&w.targets), &|| false).unwrap();
+        let told: Vec<_> = groups
+            .iter()
+            .map(|g| (g.target.folder.as_str(), g.target.beside.join(" ")))
+            .collect();
+        // Never the folder itself, though that Mac goes by two names.
+        assert_eq!(
+            told,
+            [
+                ("/disk/p", "/disk/bd /locked".to_string()),
+                ("/disk/bd", "/disk/p /locked".to_string()),
+                ("/disk/p", "/disk/bd /locked".to_string()),
+                ("/locked", "/disk/bd /disk/p".to_string()),
+            ]
+        );
     }
 
     /// Two names of one folder on this Mac.
