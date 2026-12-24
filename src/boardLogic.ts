@@ -767,6 +767,9 @@ export function beadLabel(id: string, epic?: boolean): string {
   return `${epic ? "epic" : "task"}-${suffix}`;
 }
 
+/** An idea's human-facing label. */
+export const ideaLabel = (id: string) => `idea-${id.slice(id.lastIndexOf("-") + 1)}`;
+
 /** A comment bd took from this window, with how many like it the task listed when it was
  *  posted: it is bd's own once a read lists more than that. */
 export interface Posted {

@@ -6,6 +6,8 @@ const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi
 vi.mock("../app", () => app);
 const openBead = vi.fn();
 vi.mock("../board", () => ({ openBead }));
+const openIdea = vi.fn();
+vi.mock("./ideasView", () => ({ openIdea }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
@@ -46,6 +48,28 @@ describe("bead pills in a reply", () => {
     bubble.querySelector<HTMLButtonElement>(".bead-pill")!.click();
     expect(chatTask(p.id)).toBe("yoke-1v8");
     clearChatTask();
+  });
+
+  it("shows an idea named in the chat as an idea that opens in Ideas, read when the chat names one", async () => {
+    const { chat, namedIds, noteIdeas } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    app.state.projects = [p];
+    chat.beadIds.set("p", new Set(["yoke-1v8"]));
+    chat.threads.set("p", [{ type: "sent", id: "m9", at: 1, text: "re: idea-i1 who joins first? See task-1v8", to: "p", label: "Concierge" }] as never);
+    const pills = () => [...chatView(p as never).querySelectorAll<HTMLElement>('[data-msg="m9"] .bubble .bead-pill')];
+    expect(pills().map((b) => b.textContent)).toEqual(["task-1v8"]);
+    expect(noteIdeas("p", [{ id: "yoke-i1", title: "Video calls" }])).toBe(true);
+    expect(noteIdeas("p", [{ id: "yoke-i1", title: "Video calls" }])).toBe(false);
+    expect(namedIds("p")).toBe(namedIds("p"));
+    const [idea, task] = pills();
+    expect([idea.textContent, task.textContent]).toEqual(["idea-i1", "task-1v8"]);
+    expect(idea.querySelector("button")!.getAttribute("aria-label")).toBe("idea-i1 · Open in Ideas · Video calls");
+    expect(idea.querySelector(".dot")).toBeNull();
+    // Nothing that counts tasks sees it.
+    expect(chat.beadIds.get("p")).toEqual(new Set(["yoke-1v8"]));
+    idea.querySelector("button")!.click();
+    await vi.waitFor(() => expect(openIdea).toHaveBeenCalledWith("p", "yoke-i1"));
+    chat.ideas.delete("p");
   });
 
   it("uses the selected Remix glyph for saved-memory pills", async () => {

@@ -91,7 +91,7 @@ function boardArgs(p: Project, presentation?: DetailPresentation): Parameters<ty
     cardFilesKey: (id) => cardFilesKey(p, id),
     cardTiles: (id) => cardTiles(p, id),
     discuss: async (id, words, epic, holder) => {
-      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
+      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder, !!presentation?.idea);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
       return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId())) ? null : (chat.sendError.get(p.id) ?? "Not sent.");

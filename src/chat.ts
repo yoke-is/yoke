@@ -23,7 +23,9 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { ideasIn, isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { beadReferences, referenceTokens } from "./beadReferenceLogic";
+import type { Idea } from "./ideasLogic";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
@@ -55,6 +57,9 @@ export const chat = {
   onRoomConversation: null as ((project: string) => void) | null,
   /** Each project's bead ids, so replies can show them as chips. */
   beadIds: new Map<string, Set<string>>(),
+  /** Each project's ideas as last read, by id with their titles. They aren't tasks, so nothing that
+   *  counts or lists tasks reads them. */
+  ideas: new Map<string, Map<string, string>>(),
   /** A reply verdict waits for its read; failure leaves absence unknown until a retry succeeds. */
   beadReadPending: new Set<string>(),
   /** By project, each message with a reply newer than the last read of the tasks, and its newest
@@ -155,6 +160,58 @@ export function ensureBeadIds(projectId: string) {
   void loadBeadIds(projectId);
 }
 
+/** Take a fresh list of the project's ideas; true if it changed. */
+export function noteIdeas(projectId: string, ideas: readonly { id: string; title: string }[]): boolean {
+  const old = chat.ideas.get(projectId);
+  if (old?.size === ideas.length && ideas.every((i) => old.get(i.id) === i.title)) return false;
+  chat.ideas.set(projectId, new Map(ideas.map((i) => [i.id, i.title])));
+  return true;
+}
+
+/** The last answer of `namedIds` for a project, kept while what it was made from is the same. */
+const namedKept = new Map<string, { beads?: Set<string>; ideas: Map<string, string>; both: Set<string> }>();
+
+/** What a message in the project's chat can name with a pill: its beads and its ideas. */
+export function namedIds(projectId: string): Set<string> {
+  const beads = chat.beadIds.get(projectId);
+  const ideas = chat.ideas.get(projectId);
+  if (!ideas?.size) return beads ?? new Set();
+  const kept = namedKept.get(projectId);
+  if (kept?.beads === beads && kept?.ideas === ideas) return kept.both;
+  const both = new Set([...(beads ?? []), ...ideas.keys()]);
+  namedKept.set(projectId, { beads, ideas, both });
+  return both;
+}
+
+const loadingIdeas = new Set<string>();
+/** The `idea-…` words each project's ideas were already read for: prose such as "idea-list" names none. */
+const ideasLookedUp = new Map<string, Set<string>>();
+
+/** Read the project's ideas when its chat names one that isn't known. A failed read is tried again
+ *  when the chat grows, and every STATUS_MS while it is on screen. */
+async function readNamedIdeas(projectId: string) {
+  if (!ideasIn(projectId) || loadingIdeas.has(projectId)) return;
+  const known = namedIds(projectId);
+  const looked = ideasLookedUp.get(projectId) ?? new Set<string>();
+  const words = (chat.threads.get(projectId) ?? []).flatMap((e) => ("text" in e && e.text?.includes("idea-") ? referenceTokens(e.text) : []))
+    .map((t) => t.text).filter((t) => t.startsWith("idea-") && !looked.has(t) && !beadReferences(t, known).length);
+  if (!words.length) return;
+  const revision = trackerRevision.get(projectId);
+  loadingIdeas.add(projectId);
+  try {
+    const ideas = await call<Idea[]>("ideas_list", { id: projectId });
+    if (revision !== trackerRevision.get(projectId)) return;
+    ideasLookedUp.set(projectId, new Set([...looked, ...words]));
+    if (noteIdeas(projectId, ideas)) render(SOON);
+  } catch {
+    return; // Its words stay as written.
+  } finally {
+    loadingIdeas.delete(projectId);
+  }
+  // One named while the read ran may be newer than it.
+  void readNamedIdeas(projectId);
+}
+
 const loadingBeads = new Set<string>();
 
 /** Asked for while a load ran (which may predate a new bead): load once more after. */
@@ -199,6 +256,8 @@ export function resetTracker(p: Project) {
   noted.delete(p.id);
   noteBeads(p.id, []);
   noted.delete(p.id);
+  chat.ideas.delete(p.id);
+  ideasLookedUp.delete(p.id);
   void loadBeadIds(p.id);
 }
 
@@ -367,6 +426,7 @@ export async function loadThreads(projects: Project[]) {
           baseline(p.id, events);
           savedCopies.set(p.id, events);
           chat.threads.set(p.id, events);
+          void readNamedIdeas(p.id);
           noteThread(p.id, events, viewerIn(p.id));
           if (events.some(e => e.type === "agent_chat" && e.request_hash)) void poll(p.id);
           if (savedEarly.delete(p.id)) void readSaved(p.id);
@@ -1029,7 +1089,10 @@ function showCopy(id: string, events: ChatEvent[]): boolean {
   placeSending(id, thread);
   chat.threads.set(id, thread);
   noteThread(id, thread, viewerIn(id));
-  if (grew) readBeadsAfterGrowth(id, thread.filter((e) => !before.has(e)));
+  if (grew) {
+    readBeadsAfterGrowth(id, thread.filter((e) => !before.has(e)));
+    void readNamedIdeas(id);
+  }
   // The inbox reads the saved copy, so it changing is reason to redraw even when the screen's didn't.
   return grew || savedChanged;
 }
@@ -1158,6 +1221,9 @@ export function startPolling() {
     for (const id of chat.threads.keys()) for (const t of open(id)) targets.add(t.to);
     for (const id of targets) if (state.projects.some((p) => p.id === id)) refreshProject(id);
     // The board keeps its own beads fresh while shown; the chat's chips and the Board badge use these.
-    if (state.selected && state.view === "chat" && !document.hidden) void loadBeadIds(state.selected);
+    if (state.selected && state.view === "chat" && !document.hidden) {
+      void loadBeadIds(state.selected);
+      void readNamedIdeas(state.selected);
+    }
   }, STATUS_MS);
 }

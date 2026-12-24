@@ -35,7 +35,7 @@ function aliases(ids: ReadonlySet<string>): Map<string, string | null> {
   found = new Map();
   for (const id of ids) {
     const suffix = id.slice(id.lastIndexOf("-") + 1);
-    for (const kind of ["task", "epic", "bug", "feature", "chore"]) {
+    for (const kind of ["task", "epic", "idea", "bug", "feature", "chore"]) {
       const alias = `${kind}-${suffix}`;
       found.set(alias, found.has(alias) ? null : id);
     }
@@ -49,7 +49,7 @@ export function beadReferences(text: string, known: Iterable<string>): BeadRefer
   const ids = known instanceof Set ? known : new Set(known);
   return referenceTokens(text).flatMap(token => {
     if (ids.has(token.text)) return [{ ...token, id: token.text }];
-    if (!/^(?:task|epic|bug|feature|chore)-/.test(token.text)) return [];
+    if (!/^(?:task|epic|idea|bug|feature|chore)-/.test(token.text)) return [];
     const id = aliases(ids).get(token.text);
     return id ? [{ ...token, id }] : [];
   });

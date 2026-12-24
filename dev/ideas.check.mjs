@@ -1,7 +1,7 @@
 // python3 scripts/check-ui.py --timeout 400 -- node dev/ideas.check.mjs OUT_DIR
 // Ideas under Discuss, in Chromium and WebKit: the empty state, adding an idea, posting in its
 // Discussion and adding a sketch, all there after a reload; a half-written message and a drawing not
-// added yet kept over Chat and Sketch; Set aside and its Undo; and a narrow window.
+// added yet kept over Chat and Sketch; a post's pill in the chat opening the idea again; Set aside and its Undo; and a narrow window.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
@@ -78,6 +78,22 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.equal(await page.locator('.idea-board .card-discussion h3').textContent(), 'Discussion (1)');
     assert.deepEqual(await pressed(), ['Ideas']);
     await shot('reloaded');
+
+    // In the chat the post names an idea, before and after a reload that never showed Ideas.
+    const post = page.locator('.msg.me, .msg', { hasText: 'Small group calls first.' }).first();
+    for (const again of [false, true]) {
+      await tab('Chat').click();
+      if (again) await load();
+      const pill = post.locator('[data-idea-pill]');
+      await pill.waitFor();
+      assert.equal(await pill.textContent(), 'idea-i1');
+      assert.equal(await post.getByText('task-i1').count(), 0);
+      if (again) await shot('named-in-chat');
+      await pill.locator('button').click();
+      await page.locator('.idea-open h2', { hasText: 'Video calls inside a project' }).waitFor();
+      assert.deepEqual(await pressed(), ['Ideas']);
+      await page.locator('.idea-board .discussion-line', { hasText: 'Small group calls first.' }).waitFor();
+    }
 
     // Half a message, and a drawing not added yet, are there after Chat and Sketch.
     await box.fill('Half a thought');

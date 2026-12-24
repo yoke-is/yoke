@@ -19,7 +19,7 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, namedIds, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
@@ -820,7 +820,7 @@ function projectRoster(id: string): [Project, AgentState[]] | undefined {
 
 /** Everything outside the thread that a message's nodes are drawn from, other than agent colours. */
 function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
-  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadHeld, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
+  const beadMaps = [chat.beadIds, chat.ideas, chat.beadColumns, chat.beadNeedsYou, chat.beadHeld, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
   return JSON.stringify([
     viewerIn(p.id),
     roleIn(p.id),
@@ -915,7 +915,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   // Closed, a line is one stop for the Tab key; opened, its pills are stops too.
   const stops = () => { for (const b of summary.querySelectorAll("button")) b.tabIndex = row!.open ? 0 : -1; };
   if (fresh) {
-    const { task, text: said } = logRow(e, chat.beadIds.get(p.id) ?? new Set());
+    const { task, text: said } = logRow(e, namedIds(p.id));
     const label = e.activity === "ticket" ? "Ticket" : e.activity === "report" ? "Report" : null;
     const lead = task ? beadChip(task, p.id) : label ? h("span", { class: "agent-activity-label" }, label) : null;
     summary.replaceChildren(...[
@@ -1784,13 +1784,13 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
   );
 }
 
-/** The project's bead ids in `text` as chips that open the card; the rest stays text. */
+/** The project's bead and idea ids in `text` as chips that open the card or the idea; the rest stays text. */
 function beadRuns(p: Project, text: string): (Node | string)[] {
   return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
 }
 
 function beadRunsOnly(p: Project, text: string): (Node | string)[] {
-  const known = chat.beadIds.get(p.id) ?? new Set<string>();
+  const known = namedIds(p.id);
   return splitMemoryKeys(text, (key) => !!savedMemory(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }
 

@@ -4,11 +4,12 @@ import type { Idea } from "../ideasLogic";
 import type { Project } from "../logic";
 
 const p = { id: "p1", name: "Garden", folder: "/g", kitchen: { host: "local" } } as unknown as Project;
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { selected: "p1", view: "ideas" } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), select: vi.fn(), setView: vi.fn(), state: { selected: "p1", view: "ideas", mode: { kind: "view" }, projects: [] as Project[] } }));
 const board = vi.hoisted(() => ({ closeIdeaSketch: vi.fn(async () => true), pauseIdeaPages: vi.fn() }));
 vi.mock("../app", () => app);
 vi.mock("../board", () => board);
-vi.mock("../chat", () => ({ chat: { threads: new Map() }, threadTurns: () => [] }));
+const noteIdeas = vi.hoisted(() => vi.fn());
+vi.mock("../chat", () => ({ chat: { threads: new Map() }, noteIdeas, threadTurns: () => [] }));
 vi.mock("../role", () => ({ viewerIn: () => ({ name: "Ana Lee" }) }));
 vi.mock("./boardView", () => ({ ideaDetailsView: (_: Project, id: string) => Object.assign(document.createElement("div"), { className: "details", textContent: id }) }));
 vi.mock("./chatTaskPanel", () => ({ openChatTask: vi.fn() }));
@@ -43,6 +44,8 @@ beforeEach(async () => {
   stored = [idea("y-1", "Water less"), idea("y-2", "Grow figs", { created_at: "2026-12-19T09:00:00Z" })];
   change = async () => null;
   app.state.view = "ideas";
+  app.state.projects = [p];
+  app.setView.mockReset().mockImplementation((v: string) => { app.state.view = v; app.render(); });
   app.call.mockReset().mockImplementation((cmd: string, args: Record<string, string>) => (cmd === "ideas_list" ? Promise.resolve(structuredClone(stored)) : change(cmd, args)));
   board.closeIdeaSketch.mockReset().mockResolvedValue(true);
   ideas = await import("./ideasView");
@@ -81,6 +84,26 @@ it("opens the idea pressed, and that one again after a reload", async () => {
   app.render();
   await flush();
   expect(heading()).toBe("Grow figs");
+});
+
+it("opens an idea named in the chat, one added since the list was read included", async () => {
+  expect(noteIdeas).toHaveBeenLastCalledWith("p1", [expect.objectContaining({ id: "y-1", title: "Water less" }), expect.objectContaining({ id: "y-2", title: "Grow figs" })]);
+  ideas.leaveIdeas();
+  app.state.view = "chat";
+  ideas.openIdea("p1", "y-2");
+  await flush();
+  expect([app.state.view, heading()]).toEqual(["ideas", "Grow figs"]);
+
+  ideas.leaveIdeas();
+  app.state.view = "chat";
+  const list = deferred<Idea[]>();
+  app.call.mockImplementation(() => list.promise);
+  ideas.openIdea("p1", "y-3");
+  await flush();
+  expect(heading()).toBeUndefined();
+  list.resolve([...stored, idea("y-3", "Plant beans")]);
+  await flush();
+  expect([app.state.view, heading()]).toEqual(["ideas", "Plant beans"]);
 });
 
 it("stays on an idea whose drawing isn't kept yet", async () => {

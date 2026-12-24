@@ -2,9 +2,9 @@
 // Discussion are the ones a task's card has. Shown on the Mac that hosts the project.
 import "./ideas.css";
 import { Lightbulb, MessageSquare, Plus } from "lucide";
-import { call, render, state } from "../app";
+import { call, render, select, setView, state } from "../app";
 import { closeIdeaSketch, pauseIdeaPages } from "../board";
-import { chat, threadTurns } from "../chat";
+import { chat, noteIdeas, threadTurns } from "../chat";
 import { agentChatLog } from "../agentChatLogic";
 import { button, focusKeyed, h } from "../dom";
 import { discussionOf } from "../epicDiscussionLogic";
@@ -73,6 +73,7 @@ async function read(p: Project) {
       list = await call<Idea[]>("ideas_list", { id: p.id });
     } while (from !== at.changes);
     [at.list, at.error] = [list, null];
+    noteIdeas(p.id, list);
   } catch (e) {
     at.error = why(e);
   } finally {
@@ -120,6 +121,19 @@ async function show(p: Project, id: string): Promise<boolean> {
   localStorage.setItem(shownKey(p.id), id);
   redraw(p);
   return true;
+}
+
+/** Open idea `id` of `project` in Ideas, from wherever it is named. */
+export function openIdea(project: string, id: string) {
+  const p = state.projects.find((x) => x.id === project);
+  if (!p) return;
+  if (state.selected !== project || state.mode.kind !== "view") select(project);
+  const at = ideasOf(project);
+  at.said = null;
+  // A list from before it was added would open another idea in its place.
+  if (at.list && !at.list.some((i) => i.id === id)) at.list = null;
+  if (state.view !== "ideas") setView("ideas");
+  void show(p, id);
 }
 
 /** The New idea form. It is kept until its idea is added, so going elsewhere loses no words. */
