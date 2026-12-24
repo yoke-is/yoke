@@ -3728,7 +3728,7 @@ impl Guest {
         room: &str,
         name: &str,
         own: impl FnOnce() -> Vec<(String, String)>,
-        id: impl FnOnce() -> Option<String>,
+        id: impl FnOnce() -> Result<Option<String>, String>,
     ) -> Result<Vec<OfferView>, String> {
         // Read before the room is held: the node can take a while to answer.
         let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].chosen);
@@ -3737,7 +3737,7 @@ impl Guest {
         } else {
             own()
         };
-        let node = id();
+        let node = id()?;
         self.with(room, |r| {
             let pinned = (r.offer_at(name)).is_ok_and(|at| r.j.offers[at].node.is_some());
             // No message could reach it.

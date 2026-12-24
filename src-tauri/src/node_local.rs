@@ -797,16 +797,24 @@ fn first_id(a: &Value) -> Option<String> {
     Some(id.as_str()?.into())
 }
 
-/// The first id of this Mac's own agent `name`, as [`own_agents`] picks it.
-pub fn own_agent_id(home: &Path, name: &str) -> Option<String> {
-    let body = ask(&contract::dir(home), "agent.list", json!({})).ok()?;
-    let live = own_live(&body["agents"]);
-    let a = live.iter().find(|a| {
-        a["name"]
-            .as_str()
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-    });
-    a.and_then(|a| first_id(a))
+/// The first id of this Mac's own agent `name`, if one may still run. An error when more than one
+/// does: which of them its person means can't be told by name.
+pub fn own_agent_id(home: &Path, name: &str) -> Result<Option<String>, String> {
+    match ask(&contract::dir(home), "agent.list", json!({})) {
+        Ok(body) => own_id_of(&body["agents"], name),
+        Err(_) => Ok(None),
+    }
+}
+
+fn own_id_of(agents: &Value, name: &str) -> Result<Option<String>, String> {
+    let named = |a: &&Value| (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name));
+    let mut found = own_live(agents).into_iter().filter(named);
+    match (found.next(), found.next()) {
+        (_, Some(_)) => Err(format!(
+            "This Mac runs more than one agent named {name}. Stop the others, then add it."
+        )),
+        (one, None) => Ok(one.and_then(first_id)),
+    }
 }
 
 /// Start this Mac's node for a message, or replace an older one: whether one runs now.
@@ -1713,6 +1721,22 @@ mod tests {
         // It is remembered by its first id, which its node keeps.
         assert_eq!(first_id(&agents[0]).as_deref(), Some("a"));
         assert_eq!(first_id(&agents[1]).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn adding_an_agent_takes_the_running_one_of_that_name_and_refuses_when_two_run() {
+        let agents = json!([
+            {"id": "b", "was": ["a"], "name": "scout", "life": "running", "project": "one"},
+            {"id": "c", "name": "Scout", "life": "exited", "project": "two"},
+            {"id": "d", "name": "probe", "life": "running", "project": "one"},
+            {"id": "e", "name": "Probe", "life": "running", "project": "two"}
+        ]);
+        assert_eq!(own_id_of(&agents, "SCOUT"), Ok(Some("a".into())));
+        assert_eq!(own_id_of(&agents, "gone"), Ok(None));
+        assert_eq!(
+            own_id_of(&agents, "probe").unwrap_err(),
+            "This Mac runs more than one agent named probe. Stop the others, then add it."
+        );
     }
 
     #[test]

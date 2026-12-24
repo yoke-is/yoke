@@ -536,10 +536,10 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
     *app.live.lock().unwrap() = Some((Arc::clone(&g), Arc::default()));
     let own = || vec![("scout".to_string(), "claude".to_string())];
-    let offers = app.offer_from(ROOM, "scout", own, || Some("node-1".into()));
+    let offers = app.offer_from(ROOM, "scout", own, || Ok(Some("node-1".into())));
     assert_eq!(offers.unwrap()[0].state, OfferState::Approved);
     // Added already: what this Mac runs isn't read again.
-    app.offer_from(ROOM, "scout", || panic!("read again"), || None)
+    app.offer_from(ROOM, "scout", || panic!("read again"), || Ok(None))
         .unwrap();
     app.live.lock().unwrap().take();
     t.g = Arc::into_inner(g).unwrap();
@@ -571,12 +571,17 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
     let kept = GuestRoom::load(&t.d.path().join("guest")).unwrap().unwrap();
     let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
     *app.live.lock().unwrap() = Some((Arc::clone(&g), Arc::default()));
-    let add = |id: Option<&str>| app.offer_from(ROOM, "scout", Vec::new, || id.map(String::from));
+    let add = |id: Result<Option<&str>, &str>| {
+        app.offer_from(ROOM, "scout", Vec::new, || {
+            id.map(|i| i.map(String::from)).map_err(String::from)
+        })
+    };
     assert_eq!(
-        add(None).unwrap_err(),
+        add(Ok(None)).unwrap_err(),
         "That agent isn't running on this Mac."
     );
-    add(Some("node-1")).unwrap();
+    assert_eq!(add(Err("two of them")).unwrap_err(), "two of them");
+    add(Ok(Some("node-1"))).unwrap();
     app.live.lock().unwrap().take();
     t.g = Arc::into_inner(g).unwrap();
     t.kim_asks("two", None).unwrap();
