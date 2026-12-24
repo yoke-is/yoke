@@ -12,6 +12,8 @@ export interface ChatDeps {
   send(project: string, text: string): Promise<string>;
   /** Asks the Mac for a message older than the phone holds; the command's id, whose ack has it. */
   fetch(project: string, message: string): Promise<string>;
+  /** Nothing waits for that message any more: the app core forgets the ask and its answer. */
+  drop(id: string): void;
   /** Takes one back; false once it has left the phone. */
   withdraw(id: string): Promise<boolean>;
   read(id: string): Promise<CommandState | null>;
@@ -168,6 +170,7 @@ export function createChat(deps: ChatDeps): Chat {
 
   /** The person took over: a message that arrives late no longer moves the list under them. */
   function stopLooking() {
+    if (asked?.id) deps.drop(asked.id);
     wanted = null;
     asked = null;
     told = false;
@@ -191,7 +194,7 @@ export function createChat(deps: ChatDeps): Chat {
     const mine: { id: string | null } = (asked = { id: null });
     deps.fetch(project, message).then(
       (id) => {
-        if (asked !== mine) return;
+        if (asked !== mine) return deps.drop(id);
         mine.id = id;
         // The Mac may have answered before the id came back.
         refreshOne(id);
@@ -204,6 +207,8 @@ export function createChat(deps: ChatDeps): Chat {
 
   function answered(c: CommandState | null) {
     if (c?.state !== "acked" || told) return;
+    // The event only says the message came: the read hands it over, once.
+    if (c.ack.status === "found" && !c.ack.events) return refreshOne(asked!.id!);
     if (c.ack.status === "found" && c.ack.events) {
       older = c.ack.events;
       drawLines();
@@ -305,6 +310,7 @@ export function createChat(deps: ChatDeps): Chat {
     left() {
       moveOn();
       older = [];
+      drawLines();
     },
     reveal(id) {
       moveOn();

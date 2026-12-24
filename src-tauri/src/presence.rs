@@ -863,6 +863,24 @@ fn has_marker(text: &str, marker: &str) -> bool {
     prose(text).lines().any(|line| line.trim() == marker)
 }
 
+/// Whether the chat leaves a reply or post out: room conversation, or only markers for Yoke.
+pub(crate) fn unshown(text: &str) -> bool {
+    let words = copy_text(text);
+    // What a reviewer's edit hides, the reader decides: it needs the edit to replace the original.
+    !words.starts_with("_Reviewer edit: ")
+        && (words.trim().is_empty() || has_marker(edited(text), ROOM_MARKER))
+}
+
+/// `text` up to the original a reviewer's edit quotes after itself, as `EDITED` in src/thread.ts
+/// reads it.
+fn edited(text: &str) -> &str {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let quoted = RE.get_or_init(|| {
+        Regex::new(r"\n\n_Reviewer edit: [^\n]*_\n\n\*\*Original reply\*\*\n\n").expect("valid")
+    });
+    quoted.find(text).map_or(text, |m| &text[..m.start()])
+}
+
 /// `text` with each code block and span replaced by the word "code".
 fn prose(text: &str) -> String {
     let mut prose = String::with_capacity(text.len());

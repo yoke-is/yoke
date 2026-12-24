@@ -205,7 +205,8 @@ fn send_message(
 }
 
 /// Ask the paired Mac for a message older than this phone holds, with what surrounds it. Changes
-/// nothing there. Returns the command's id: its ack carries the events, or says they aren't there.
+/// nothing there. Returns the command's id: its ack carries the events, which `command_state` hands
+/// over once, or says they aren't there.
 #[tauri::command]
 fn read_message(
     project: String,
@@ -215,7 +216,13 @@ fn read_message(
 ) -> Result<String, String> {
     let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
     let op = serde_json::json!({"op": "message", "project": project, "message": message});
-    Ok(w.0.command(&t.room, op))
+    Ok(w.0.read(&t.room, op))
+}
+
+/// The page no longer waits for the message `read_message` asked for as `id`.
+#[tauri::command]
+fn drop_read(id: String, w: tauri::State<'_, Wire>) {
+    w.0.drop_read(&id)
 }
 
 /// The message link the app was opened with, once: the page asks when it starts and on each
@@ -502,6 +509,7 @@ pub fn run() {
             stop_mac,
             send_message,
             read_message,
+            drop_read,
             take_message_link,
             command_state,
             withdraw_command

@@ -24,6 +24,8 @@ function core(start) {
   const full = { version: 2, projects: [{ id: 'p1', name: 'Garden plan', agents: [{}] }, { id: 'p2', name: 'Kitchen', agents: [] }], boards: {}, threads: { p1: events }, asks: [] };
   const mirror = start.answered ? full : { version: 1, projects: null, boards: {}, threads: {}, asks: [] };
   let link = start.link;
+  /** The Mac's answer to the last ask, handed over once. */
+  let answer = null;
   const on = {};
   const callbacks = [];
   const emit = (event, payload) => (on[event] ?? []).forEach((id) => callbacks[id]({ event, id: 0, payload }));
@@ -54,9 +56,15 @@ function core(start) {
     control_state: () => structuredClone(mirror),
     read_message: ({ project, message }) => {
       const has = project === 'p1' && old.some((e) => e.id === message);
-      setTimeout(() => emit('control-command', { id: 'r1', state: { state: 'acked', ack: has ? { status: 'found', events: old } : { status: 'not_here' } } }), 50);
+      setTimeout(() => {
+        const ack = { status: has ? 'found' : 'not_here' };
+        answer = { state: 'acked', ack: has ? { ...ack, events: old } : ack };
+        emit('control-command', { id: 'r1', state: { state: 'acked', ack } });
+      }, 50);
       return 'r1';
     },
+    command_state: () => { const a = answer; answer = null; return a; },
+    drop_read: () => { answer = null; return null; },
     take_message_link: () => { const l = link; link = null; return l; },
     'plugin:app|version': () => '0.1.0',
     'plugin:event|listen': ({ event, handler }) => ((on[event] ??= []).push(handler), handler),

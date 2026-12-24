@@ -16,7 +16,7 @@ const base = (over: Partial<ChatState> = {}): ChatState => ({
 });
 
 function mount(send = vi.fn(async (_p: string, _t: string) => "c1")) {
-  const deps = { send, fetch: vi.fn(async (_p: string, _m: string) => "f1"), withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn() };
+  const deps = { send, fetch: vi.fn(async (_p: string, _m: string) => "f1"), drop: vi.fn(), withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn() };
   deps.read.mockResolvedValueOnce({ state: "queued" }).mockResolvedValueOnce(null);
   const chat = createChat(deps);
   document.body.replaceChildren(chat.el);
@@ -158,7 +158,10 @@ describe("a tapped message link's message", () => {
     m.chat.update(base({ events: latest }));
     m.chat.reveal(id);
     await flush();
-    m.chat.command("f1", { state: "acked", ack });
+    // The event says what came, and a read hands the messages over, once.
+    m.deps.read.mockReset().mockResolvedValue(null).mockResolvedValueOnce({ state: "acked", ack });
+    m.chat.command("f1", { state: "acked", ack: { ...ack, events: undefined } });
+    await flush();
     return { ...m, latest };
   };
   const rows = (el: HTMLElement) => [...el.querySelectorAll(".chat-lines > li")].map((l) => l.querySelector(".bubble")?.textContent ?? l.textContent);
@@ -177,6 +180,23 @@ describe("a tapped message link's message", () => {
     chat.update(base({ events: latest }));
     expect(rows(chat.el)).toEqual(["Say m9"]);
     expect(deps.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes from the page and the app core once the person leaves its chat", async () => {
+    const { chat } = await seek("m2", { status: "found", events });
+    expect(rows(chat.el)).toContain("Say m1");
+    chat.left();
+    expect(rows(chat.el)).toEqual(["Say m9"]);
+
+    // Left before the answer, and before the core even said what the ask is called.
+    for (const early of [false, true]) {
+      const { chat, deps } = mount();
+      chat.reveal("m2");
+      if (!early) await flush();
+      chat.left();
+      await flush();
+      expect(deps.drop.mock.calls).toEqual([["f1"]]);
+    }
   });
 
   it("shows no gap when what the Mac sent reaches the latest messages", async () => {

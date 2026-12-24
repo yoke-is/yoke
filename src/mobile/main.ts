@@ -109,6 +109,7 @@ let openProject: string | null = null;
 const chat = createChat({
   send: (project, text) => invoke<string>("send_message", { project, text }),
   fetch: (project, message) => invoke<string>("read_message", { project, message }),
+  drop: (id) => void invoke("drop_read", { id }).catch(() => {}),
   withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
   read: (id) => invoke<CommandState | null>("command_state", { id }),
   back: () => {
