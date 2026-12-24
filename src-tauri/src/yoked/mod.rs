@@ -675,8 +675,8 @@ fn run_agent(
     from: Option<Agent>,
 ) -> (State, String) {
     let place = match agents::real_folder(&start.folder) {
-        // A Concierge's folder was a real path when it started; one that is a link now isn't it.
-        Ok(f) if by.is_some() && f.path != start.folder => {
+        // A saved agent's folder was a real path when it started; one that is a link now isn't it.
+        Ok(f) if (by.is_some() || from.is_some()) && f.path != start.folder => {
             return (State::Failed, agents::FOLDER_MOVED.into())
         }
         Ok(f) => f,

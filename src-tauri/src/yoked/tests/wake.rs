@@ -429,3 +429,18 @@ fn a_folder_swapped_while_the_person_is_asked_about_a_message_wakes_nothing_ther
     assert!(!elsewhere.join("args.txt").exists(), "it was woken there");
     assert_eq!(m.list()[0]["id"], "a1");
 }
+
+#[test]
+fn a_message_doesnt_follow_a_link_put_at_an_ended_agents_folder() {
+    let mut m = ended_intern();
+    let elsewhere = m.work.with_file_name("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::rename(&m.work, m.work.with_file_name("moved")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &m.work).unwrap();
+    // At Intern, which asks nobody, so no prompt would name the other folder.
+    let said = json!({"agent": "a1", "text": "more", "autonomy": "intern"});
+    let r = body(&m.c.ask("m1", "agent.message", said));
+    assert_eq!(r["error"], agents::FOLDER_MOVED, "{r}");
+    assert_eq!(m.list()[0]["id"], "a1");
+    assert!(!elsewhere.join("args.txt").exists(), "it was woken there");
+}
