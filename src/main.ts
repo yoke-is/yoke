@@ -66,7 +66,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
-import { copyLogsModal } from "./components/copyLogs";
+import { copyLogsModal, offerCopyLogs } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
 import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
@@ -401,6 +401,7 @@ function start() {
   // The browser's web app can't reach these commands (src/web/tauri.ts), so it offers none.
   if (!browserGuest) {
     offerSupportDm(clearForSupport);
+    offerCopyLogs();
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();
