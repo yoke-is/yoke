@@ -116,31 +116,6 @@ try {
   assert.equal(await reopen.count(), 0, 'with the log open, the bar has no button for the agents panel');
   await host.page.keyboard.press('Escape');
   await reopen.waitFor();
-  // A support ticket takes the same place.
-  await host.page.evaluate(async () => {
-    const [{ startTicket }, { selectedProject }] = await Promise.all([import('/src/supportTicket.ts'), import('/src/app.ts')]);
-    startTicket(selectedProject(), 'I need support for...');
-  });
-  const ticket = host.page.locator('aside.ticket-panel');
-  await ticket.waitFor();
-  assert.equal(await reopen.count(), 0, 'with a ticket open, the bar has no button for the agents panel');
-  await host.page.screenshot({ path: `${out}/2-folded-ticket-${tag}.png` });
-  // A task opened after the ticket covers that place too, until it closes.
-  await host.page.evaluate(async () => {
-    const [{ openChatTask }, { selectedProject }] = await Promise.all([import('/src/components/chatTaskPanel.ts'), import('/src/app.ts')]);
-    openChatTask(selectedProject().id, 'yoke-7k2.4', null);
-  });
-  await host.page.locator('.window.with-task-panel').waitFor();
-  assert.equal(await reopen.count(), 0, 'with a task open, the bar has no button for the agents panel');
-  await host.page.screenshot({ path: `${out}/2-folded-task-${tag}.png` });
-  await host.page.evaluate(async () => {
-    const [{ clearChatTask }, { render }] = await Promise.all([import('/src/components/chatTaskPanel.ts'), import('/src/app.ts')]);
-    clearChatTask();
-    render();
-  });
-  await ticket.locator('.side-panel-close').click();
-  await ticket.waitFor({ state: 'detached' });
-  await reopen.waitFor();
   await reopen.click();
   await host.page.locator('aside.panel li.agent').first().waitFor();
   assert.equal(await reopen.count(), 0, 'open, the bar has no button for it');
@@ -159,32 +134,6 @@ try {
   await host.page.locator('.settings-nav [aria-current="location"]', { hasText: 'Autonomy' }).waitFor({ timeout: 5000 });
   assert.deepEqual(host.errors, []);
   await host.context.close();
-
-  // A reply thread is laid over that place too, until it closes.
-  {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
-    await context.addInitScript(() => localStorage.setItem('yoke.panes.main', JSON.stringify({ panelCollapsed: true })));
-    const page = await context.newPage();
-    await page.goto(`${process.env.YOKE_MOCK_URL}?update=none&silent=1&relay=up&people&personpanel`);
-    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    const opener = page.locator('header.app-bar button.agents-panel-open');
-    await opener.waitFor({ timeout: 15000 });
-    await page.locator('.thread [data-focus-key^="thread:"]').first().click();
-    const thread = page.locator('.window > .thread-panel');
-    await thread.waitFor();
-    assert.equal(await opener.count(), 0, 'with a thread open, the bar has no button for the agents panel');
-    await page.screenshot({ path: `${out}/2-folded-thread-${tag}.png` });
-    await thread.locator('.side-panel-close').click();
-    await opener.waitFor();
-    // Folded, a failed restart is still read out, though its note isn't drawn.
-    await page.evaluate(async () => {
-      const { state, render } = await import('/src/app.ts');
-      state.status.set(state.selected, { kind: 'restart_failed', message: 'exit 1' });
-      render();
-    });
-    await page.waitForFunction(() => /couldn't start this project's agents again/.test(document.querySelector('.restart-live')?.textContent ?? ''), null, { timeout: 3000, polling: 20 });
-    await context.close();
-  }
 
   // An admitted Owner may add agents; a Collaborator may not.
   for (const [query, add] of [['?mode=guest&access=owner&relay=up&update=none', true], ['?mode=guest&relay=up&update=none', false]]) {
@@ -214,6 +163,34 @@ try {
     await pane.click();
     await page.locator('aside.panel li.agent').first().waitFor();
     await page.screenshot({ path: `${out}/4-narrow-guest-${tag}.png` });
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+  // Folded, a failed restart is still read out, once, though its note isn't drawn.
+  {
+    const { page, errors, context } = await open('?update=none&silent=1');
+    await page.locator('aside.panel > .panel-head button.agents-collapse').click();
+    await page.locator('button.agents-panel-open').waitFor();
+    const says = "couldn't start this project's agents again";
+    const heard = () => page.locator('.restart-live p').filter({ hasText: says }).count();
+    assert.equal(await heard(), 0);
+    await page.evaluate(async () => {
+      const { state, render } = await import('/src/app.ts');
+      state.status.set(state.selected, { kind: 'restart_failed', message: 'exit 1' });
+      render();
+      render();
+    });
+    assert.equal(await heard(), 1, 'a failed restart is read out while the panel is folded');
+    assert.equal(await page.getByText(says).filter({ visible: true }).count(), 1, 'only the read-out line holds the words');
+    assert.equal(await page.locator('.restart-unseen').first().isVisible(), false, 'nothing of the note shows');
+    await page.screenshot({ path: `${out}/5-folded-restart-failed-${tag}.png` });
+    await page.evaluate(async () => {
+      const { state } = await import('/src/app.ts');
+      state.status.set(state.selected, { kind: 'restart_failed', message: 'exit 1' });
+      document.querySelector('button.agents-panel-open').click();
+    });
+    await page.locator('aside.panel .restart-failed').waitFor();
+    assert.equal(await heard(), 1, 'opening the panel does not read it again');
     assert.deepEqual(errors, []);
     await context.close();
   }

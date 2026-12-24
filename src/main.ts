@@ -306,11 +306,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     go();
     focusGuestPane("projects");
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
-  // The fold's button is part of the bar before it is compared with the last draw's. A task or a
-  // thread is laid over the panel's place and hides what it opens, or most of it.
+  // The fold's button is part of the bar before it is compared with the last draw's.
   const freshBar = toolbar();
-  if (folded && p && !taskPanel && !thread) (freshBar.querySelector(".bar-end") ?? freshBar).append(agentsPanelOpener(p));
-  if (folded && p) freshBar.append(...foldedRestarts(p));
+  if (folded && p) (freshBar.querySelector(".bar-end") ?? freshBar).append(agentsPanelOpener(p));
   const bar = compact ? freshBar : settled(parts, "toolbar", came, freshBar);
   if (compact) {
     const agents = side ? null : panel;
@@ -353,7 +351,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
   const frame = root.querySelector<HTMLElement>(":scope > div.window") ?? h("div", {});
   frame.className = className;
-  mount(frame, [...beforeDialog, dialog, ...afterDialog]);
+  // Folded away, the panel draws no note of a failed restart, so `announceRestarts` reads these.
+  const unseen = folded && p ? foldedRestarts(p) : [];
+  mount(frame, [...beforeDialog, dialog, ...afterDialog, ...unseen]);
   mount(root, [...top, frame]);
   drawn = { showing: showing(), main, parts };
   notePlace();
