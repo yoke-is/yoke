@@ -77,6 +77,24 @@ describe("a hosted page's visitor secret", () => {
     expect((await kept()).alarm).toBe(Date.now() + RENEW_RETRY_MS);
   });
 
+  it("goes when its day ends though a deploy replaced the alarm, before midnight or just after", async () => {
+    const paid = Date.now() + 20 * DAY;
+    await live(paid);
+    await check();
+    expect(await meter().beforeDeploy(owner, "site", name)).toEqual({ ok: true, was: "live" });
+    expect((await kept()).alarm).toBe(pacificDayEnd(Date.now()));
+    vi.useFakeTimers({ toFake: ["Date"], now: pacificDayEnd(Date.now()) + 1 });
+    await meter().beforeDeploy(owner, "site", name);
+    expect(await kept()).toEqual({ secret: undefined, alarm: paid });
+  });
+
+  it("goes when a new preview's upload fails", async () => {
+    await live(Date.now() + 20 * DAY);
+    await check();
+    await meter().uploadFailed("none");
+    expect(await kept()).toEqual({ secret: undefined, alarm: null });
+  });
+
   it("goes when the preview is taken down", async () => {
     await live(Date.now() + 20 * DAY);
     await check();

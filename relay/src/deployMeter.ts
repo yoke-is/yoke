@@ -130,10 +130,13 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     await this.ctx.storage.setAlarm(due === null ? end : Math.min(due, end));
     return made;
   }
-  /** Sets the one alarm for the renewal, or for the end of the day while there is a visitor secret to delete. */
+  /** Sets the one alarm for the renewal, or for the end of the day while there is a visitor secret to
+   * delete. It replaces an alarm that may be due, so a secret whose day is over goes now. */
   private async wakeFor(renewal: number): Promise<void> {
-    const day = await this.ctx.storage.get("visitor_day");
-    await this.ctx.storage.setAlarm(day ? Math.min(renewal, pacificDayEnd(Date.now())) : renewal);
+    const now = Date.now(), visitors = await this.ctx.storage.get<VisitorDay>("visitor_day");
+    const today = visitors?.day === pacificDay(now);
+    if (visitors && !today) await this.ctx.storage.delete("visitor_day");
+    await this.ctx.storage.setAlarm(today ? Math.min(renewal, pacificDayEnd(now)) : renewal);
   }
   /** Why someone was refused: the preview is paused (402) or nobody can open it (404), else it isn't open to them (403). */
   async refusal(): Promise<402 | 403 | 404> {
