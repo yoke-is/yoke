@@ -263,7 +263,8 @@ pub struct Row {
 pub struct View {
     pub rows: Vec<Row>,
     pub copied: usize,
-    /// A page of the list couldn't be read: "Couldn't get the whole list", with Try again.
+    /// "Couldn't get the whole list": a page of it couldn't be read, with Try again, or the link
+    /// ended before all of it was.
     pub list_failed: bool,
     /// The other Mac hasn't said anything for a while.
     pub waiting: bool,
@@ -273,7 +274,10 @@ pub struct View {
 impl View {
     /// Whether an ended link left something for another one to copy.
     pub fn link_again(&self) -> bool {
-        self.over.is_some() && (self.list_failed || self.rows.iter().any(|r| !r.state.settled()))
+        let too_many = self.over == Some(Over::TooManyProjects);
+        self.over.is_some()
+            && !too_many
+            && (self.list_failed || self.rows.iter().any(|r| !r.state.settled()))
     }
 }
 
@@ -438,10 +442,12 @@ impl Link {
     }
 
     /// A code nobody confirmed counts as a mismatch however its link ended, the other side's End
-    /// included: a relay that guessed wrong could otherwise end it unseen and guess again.
+    /// included: a relay that guessed wrong could otherwise end it unseen and guess again. One the
+    /// person confirmed doesn't, though it was refused.
     fn finish(&mut self, c: &mut Ctx, over: Over, send: Option<(String, u64)>) {
+        let refused = matches!(over, Over::Refused(_));
         let step = std::mem::replace(&mut self.step, Step::Over(over, send));
-        if let Step::Showing(shown, _) = step {
+        if let (Step::Showing(shown, _), false) = (step, refused) {
             // A count that couldn't be saved is kept, and closes every exchange until it can be.
             let _ = shown.mismatched(c.count, c.now);
         }
@@ -597,16 +603,17 @@ pub fn post_additions(wire: &dyn Wire, rooms: &LinkedRooms) {
 }
 
 pub(super) fn post_addition(wire: &dyn Wire, rooms: &LinkedRooms, room: &str) {
-    let Ok(Some(mut held)) = rooms.load(room) else {
+    let Ok(Some(held)) = rooms.load(room) else {
         return;
     };
-    let Some(row) = held.add.as_ref().and_then(super::rooms::addition_row) else {
+    let Some(add) = held.add else {
+        return;
+    };
+    let Some(row) = super::rooms::addition_row(&add) else {
         return;
     };
     if wire.post(&held.relay, room, row) {
-        held.add = None;
-        // Not saved, it is posted once more, which changes nothing there.
-        let _ = rooms.save(&held);
+        rooms.posted(&add);
     }
 }
 

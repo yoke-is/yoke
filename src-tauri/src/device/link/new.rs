@@ -91,6 +91,9 @@ impl NewMac {
         if let Some(s) = self.list.as_mut().and_then(|l| l.states.get_mut(project)) {
             if matches!(s, State::Failed | State::Unsaved) {
                 *s = State::Waiting;
+                if self.tries.0 == Want::Project(project) {
+                    self.tries.1 = 0;
+                }
             }
         }
     }
@@ -129,10 +132,9 @@ impl NewMac {
         View {
             copied: rows.iter().filter(|r| r.state == State::Copied).count(),
             rows,
-            list_failed: self
-                .list
-                .as_ref()
-                .is_some_and(|l| !l.failed.is_empty() || (over.is_some() && !l.unread.is_empty())),
+            list_failed: self.list.as_ref().map_or(over.is_some(), |l| {
+                !l.failed.is_empty() || (over.is_some() && !l.unread.is_empty())
+            }),
             waiting: over.is_none() && self.link.confirmed().is_some() && quiet,
             over,
         }

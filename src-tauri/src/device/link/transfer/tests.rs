@@ -374,8 +374,10 @@ impl<'a> Macs<'a> {
     fn run_until(&mut self, ms: u64, until: impl Fn(&Macs) -> bool) {
         let end = self.relay.now.get() + ms;
         while self.relay.now.get() < end {
-            let mut more = true;
+            let (mut more, mut rounds) = (true, 0);
             while more {
+                rounds += 1;
+                assert!(rounds < 2_000, "the Macs never rest");
                 more = self.on_old(|o, c| o.tick(c));
                 more |= self.on_new(|n, c| n.tick(c));
                 if until(self) {
@@ -631,6 +633,7 @@ fn more_projects_than_a_list_holds_are_refused() {
     }
     assert!(!m.on_old(|o, c| o.confirm(c, "Ann's iMac")));
     assert_eq!(m.old_view().over, Some(Over::TooManyProjects));
+    assert!(!m.old_view().link_again());
     std::fs::remove_file(dir.join("r0.json")).unwrap();
     m.relink();
     assert_eq!(m.old_view().rows.len(), 10_000);
@@ -785,6 +788,117 @@ fn a_whole_signed_hand_over_of_another_room_is_not_kept() {
     m.run_until(MIN, |m| m.state(0) != State::Copying);
     assert_eq!(m.state(0), State::AskHost);
     assert!(m.new_rooms.ids().unwrap().is_empty());
+}
+
+#[test]
+fn an_import_while_an_addition_is_posted_is_not_undone() {
+    /// Its post takes as long as an import does.
+    struct Slow<'a>(&'a LinkedRooms, LinkedRoom);
+    impl Wire for Slow<'_> {
+        fn stopped(&self) -> bool {
+            false
+        }
+        fn base(&self) -> String {
+            String::new()
+        }
+        fn read(&self, _: &str, _: u64, _: usize) -> Result<Held, Fail> {
+            Err(Fail::Later)
+        }
+        fn write(&self, _: &str, _: &str, _: Value) -> Result<(), Fail> {
+            Err(Fail::Later)
+        }
+        fn chain(&self, _: &str, _: &str) -> Result<Value, NoChain> {
+            Err(NoChain::Later)
+        }
+        fn post(&self, _: &str, _: &str, _: Value) -> bool {
+            self.0.save(&self.1).unwrap();
+            true
+        }
+    }
+    let relay = Relay::default();
+    let mut m = Macs::started(&relay, 1);
+    m.run(MIN);
+    let mut before = m.copied(0).unwrap();
+    before.add = Some(added_by(&m, &before));
+    m.new_rooms.save(&before).unwrap();
+    let mut old = m.old_held(0);
+    m.hosted["room000"].key_change(&m.old_key, &mut old, 2);
+    let mut newer = before.clone();
+    newer.keys.add_missing(&old.keys);
+    // The same addition is settled, and a later one still to post isn't.
+    let later = LinkedRoom {
+        add: Some(added_by(&m, &before)),
+        ..newer.clone()
+    };
+    let mut other = added_by(&m, &before);
+    other.sig = "another".into();
+    let unposted = LinkedRoom {
+        add: Some(other),
+        ..newer
+    };
+    for (import, settled) in [(later, true), (unposted, false)] {
+        m.new_rooms.save(&before).unwrap();
+        post_additions(&Slow(&m.new_rooms, import), &m.new_rooms);
+        let got = m.copied(0).unwrap();
+        assert_eq!(got.keys.current(), Some(2));
+        assert_eq!(got.add.is_none(), settled);
+    }
+}
+
+#[test]
+fn a_confirm_that_is_refused_is_not_a_mismatch() {
+    struct Unread(u32);
+    impl Count for Unread {
+        fn closed_until(&self, _: &str, _: u64) -> Result<Option<u64>, Refused> {
+            Err(Refused::Unreadable)
+        }
+        fn note(&mut self, _: &str, _: u64) -> Result<(), Refused> {
+            self.0 += 1;
+            Ok(())
+        }
+    }
+    let relay = Relay::default();
+    let mut m = Macs::new(&relay, 1);
+    let mut count = Unread(0);
+    let mut c = Ctx {
+        me: &m.new_key,
+        wire: &m.new_line,
+        rooms: &m.new_rooms,
+        count: &mut count,
+        now: START,
+    };
+    assert!(!m.new.confirm(&mut c));
+    let over = m.new.view(START).over;
+    assert_eq!(over, Some(Over::Refused(Refused::Unreadable)));
+    assert_eq!(count.0, 0);
+}
+
+#[test]
+fn a_link_that_ended_before_its_list_offers_another() {
+    let relay = Relay::default();
+    let mut m = Macs::new(&relay, 1);
+    assert!(!m.new_view().link_again() && !m.old_view().link_again());
+    m.on_new(|n, c| n.cancel(c));
+    m.run(2 * SEC);
+    assert!(m.new_view().link_again() && m.old_view().link_again());
+}
+
+#[test]
+fn try_again_allows_three_tries_whatever_failed_before() {
+    let relay = Relay::default();
+    let mut m = Macs::started(&relay, 1);
+    let dir = m.dir.path().join("new/linked-rooms").join(ANN);
+    std::fs::create_dir_all(dir.join("room000.tmp")).unwrap();
+    // Two tries fail, and the third can't be saved.
+    relay.unread.borrow_mut().insert(name(0), START + 15 * SEC);
+    m.run(MIN);
+    assert_eq!(m.state(0), State::Unsaved);
+    std::fs::remove_dir(dir.join("room000.tmp")).unwrap();
+    let now = relay.now.get();
+    relay.unread.borrow_mut().insert(name(0), now + 15 * SEC);
+    m.on_new(|n, _| n.try_again(0));
+    m.run(MIN);
+    assert_eq!(m.overs(), FINISHED);
 }
 
 #[test]

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 /// One room, as this Mac holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +100,13 @@ pub fn addition_row(s: &Statement) -> Option<Value> {
     }))
 }
 
+/// Held from a room's read to its write, so no change is made on an older copy and lost.
+static CHANGING: Mutex<()> = Mutex::new(());
+
+fn changing() -> MutexGuard<'static, ()> {
+    CHANGING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// One account's rooms on this Mac.
 pub struct LinkedRooms {
     dir: PathBuf,
@@ -164,6 +172,38 @@ impl LinkedRooms {
     }
 
     pub fn save(&self, held: &LinkedRoom) -> io::Result<()> {
+        let _changing = changing();
+        self.write(held)
+    }
+
+    /// The room once it has taken its chain as the relay has it ([`LinkedRoom::heard`]).
+    pub fn heard(&self, room: &str, rows: &Value) -> io::Result<Option<LinkedRoom>> {
+        let _changing = changing();
+        let Some(before) = self.load(room)? else {
+            return Ok(None);
+        };
+        let mut held = before.clone();
+        held.heard(rows);
+        if held != before {
+            // Not saved, it is read again before the next hand-over.
+            let _ = self.write(&held);
+        }
+        Ok(Some(held))
+    }
+
+    /// The room's relay has `s`, so it needn't be posted again.
+    pub fn posted(&self, s: &Statement) {
+        let _changing = changing();
+        if let Ok(Some(mut held)) = self.load(&s.body.room) {
+            if held.add.as_ref() == Some(s) {
+                held.add = None;
+                // Not saved, it is posted once more, which changes nothing there.
+                let _ = self.write(&held);
+            }
+        }
+    }
+
+    fn write(&self, held: &LinkedRoom) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let path = self.path(&held.view.room)?;
         let bytes = serde_json::to_vec(held).map_err(io::Error::other)?;
@@ -186,6 +226,7 @@ impl LinkedRooms {
     /// Keeps a hand-over this Mac has checked, in one write. A room already held keeps its chain
     /// id, host key and keys, and gains only what it lacks (K2a).
     pub fn keep(&self, relay: &str, o: Opened, old: &str, me: &str) -> Result<(), NotKept> {
+        let _changing = changing();
         let held = self.load(&o.view.room).map_err(|_| NotKept::Disk)?;
         let mut room = match held {
             None => LinkedRoom {
@@ -214,6 +255,6 @@ impl LinkedRooms {
         if !room.view.trusts(me) {
             room.add = Some(o.statement);
         }
-        self.save(&room).map_err(|_| NotKept::Disk)
+        self.write(&room).map_err(|_| NotKept::Disk)
     }
 }

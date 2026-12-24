@@ -120,7 +120,8 @@ impl OldMac {
         View {
             rows: rows.collect(),
             copied: self.states.iter().filter(|s| **s == State::Copied).count(),
-            list_failed: over.is_some() && self.states.contains(&State::Unlisted),
+            list_failed: over.is_some()
+                && (self.open.is_none() || self.states.contains(&State::Unlisted)),
             waiting: over.is_none() && self.link.confirmed().is_some() && quiet,
             over,
         }
@@ -274,24 +275,20 @@ impl OldMac {
     /// One project's hand-over as this Mac holds it now, once the room's relay has told it of
     /// every revocation it has.
     fn hand_over(&self, c: &mut Ctx, to: &Compared, e: &Entry) -> Result<String, Without> {
-        let mut held = match c.rooms.load(&e.room) {
+        let relay = match c.rooms.load(&e.room) {
+            Ok(Some(held)) => held.relay,
+            Ok(None) => return Err(Without::Host),
+            Err(_) => return Err(Without::Unchecked),
+        };
+        let rows = c.wire.chain(&relay, &e.room).map_err(|why| match why {
+            NoChain::NotMember => Without::NotMember,
+            NoChain::Later => Without::Unchecked,
+        })?;
+        let held = match c.rooms.heard(&e.room, &rows) {
             Ok(Some(held)) => held,
             Ok(None) => return Err(Without::Host),
             Err(_) => return Err(Without::Unchecked),
         };
-        let rows = c
-            .wire
-            .chain(&held.relay, &e.room)
-            .map_err(|why| match why {
-                NoChain::NotMember => Without::NotMember,
-                NoChain::Later => Without::Unchecked,
-            })?;
-        let before = held.clone();
-        held.heard(&rows);
-        if held != before {
-            // Not saved, it is read again before the next hand-over.
-            let _ = c.rooms.save(&held);
-        }
         let room = Room {
             view: &held.view,
             keys: &held.keys,
