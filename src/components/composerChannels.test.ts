@@ -1224,7 +1224,8 @@ describe("the host's words", () => {
     await go("general");
     await add();
     type("Our secret");
-    document.body.append(panel.channelsPanel(p as never, [], new Set()));
+    panel.openChannelSettings("p", panel.currentChannel("p"));
+    document.body.append(panel.channelSettingsPanel(p as never)!);
     document.querySelector<HTMLButtonElement>(".channel-undo")!.click();
     await flush();
     await enter();

@@ -9,9 +9,9 @@ import { extname, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { webBuild } from './webBuild.mjs';
+import { noNetwork, webBuild } from './webBuild.mjs';
 
-const dist = webBuild();
+const dist = webBuild(), proxy = await noNetwork();
 const out = process.argv[2] ?? 'evidence/web/arrival';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
@@ -539,7 +539,7 @@ async function check(name, browser, viewport) {
 await mkdir(out, { recursive: true });
 const failed = [];
 await Promise.all(Object.entries({ chromium, webkit }).map(async ([name, type]) => {
-  const browser = await type.launch();
+  const browser = await type.launch({ proxy });
   try {
     for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) await check(name, browser, viewport);
   } catch (error) { failed.push(`${name}: ${error.stack}`); } finally { await browser.close(); }
