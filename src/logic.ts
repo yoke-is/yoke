@@ -89,7 +89,7 @@ export function validateNewProject(f: NewProjectForm): string[] {
   if (!f.name.trim()) errs.push("Give the project a name.");
   if (!f.folder.trim() && isRemote(f.host)) errs.push("Pick the project's folder.");
   if (f.folder.trim() && !f.folder.trim().startsWith("/")) errs.push("The folder must be an absolute path.");
-  if (/\s/.test(f.host.trim())) errs.push("A host name has no spaces.");
+  if (/\s/.test(f.host.trim())) errs.push("A Mac's address has no spaces.");
   return errs;
 }
 
@@ -241,6 +241,12 @@ export function plainSentence(call: Parameters<typeof plainWords>[0], e: unknown
 
 export function isUnreachable(e: UiError): boolean {
   return e.kind === "unreachable" || e.kind === "timeout";
+}
+
+/** Yoke asked for the change and can't tell whether it was made: never said to have failed, and
+ *  what was there before isn't put back until a new read says so. */
+export function isUnconfirmed(e: unknown): boolean {
+  return toUiError(e).kind === "unconfirmed";
 }
 
 /** The error text without a leading "can't reach <host>:" the banner already says. */
