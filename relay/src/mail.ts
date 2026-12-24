@@ -181,11 +181,12 @@ export class Directory extends DurableObject<MailEnv> {
   }
 
   /** Set when this person deletes their account. Their rooms check it before serving or taking a
-   * shared item, so it holds in rooms this directory doesn't list. */
-  async markDeleted(): Promise<void> {
+   * shared item, so it holds in rooms this directory doesn't list. False, setting nothing, while a
+   * room that may hold something of theirs is still listed (`joinedRooms`). */
+  async markDeleted(): Promise<boolean> {
+    if (this.sql.exec("SELECT 1 FROM listed UNION ALL SELECT 1 FROM left_rooms LIMIT 1").toArray().length) return false;
     await this.ctx.storage.put("account_deleted", true);
-    this.sql.exec("DELETE FROM listed");
-    this.sql.exec("DELETE FROM left_rooms");
+    return true;
   }
 
   async accountDeleted(): Promise<boolean> {
@@ -234,6 +235,14 @@ export class Directory extends DurableObject<MailEnv> {
     });
   }
 
+  /** Remembers a room that holds this person's request to join, which deleting their account must reach
+   *  (`joinedRooms`); it isn't one of their projects. False once they deleted their account. */
+  async noteAsked(room: string): Promise<boolean> {
+    if (await this.accountDeleted()) return false;
+    this.sql.exec("INSERT OR IGNORE INTO left_rooms (room) VALUES (?)", room);
+    return true;
+  }
+
   /** Drops a project whatever its note says, as a room does when the invite it noted has ended. */
   async forgetProject(room: string): Promise<void> {
     this.sql.exec("DELETE FROM listed WHERE room = ?", room);
@@ -244,8 +253,8 @@ export class Directory extends DurableObject<MailEnv> {
     return this.sql.exec<{ room: string; at: number }>("SELECT room, at FROM listed ORDER BY at, rowid").toArray();
   }
 
-  /** Every room that may hold something of this person's as a member: those listed, and those they left
-   *  that keep their device chain. */
+  /** Every room that may hold something of this person's: those listed, those they left that keep their
+   *  device chain, and those they asked to join. */
   async joinedRooms(): Promise<string[]> {
     const left = this.sql.exec<{ room: string }>("SELECT room FROM left_rooms ORDER BY rowid").toArray();
     // Once each: one they came back to can be in both.
