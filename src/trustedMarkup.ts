@@ -67,7 +67,8 @@ const svgElement = (markup: string) => {
 };
 const bundled = new Map(
   [
-    canvas, chatBubble, exportIcon, lightBulb, memory, sketching, shareBox, swarm, helpSquare, antigravity, claude, codex, gemini, grok, hermes, muse, plow,
+    hermes,
+    canvas, chatBubble, exportIcon, lightBulb, memory, sketching, shareBox, swarm, helpSquare, antigravity, claude, codex, gemini, grok, muse, plow,
     DemoPointer, DemoPen, DemoDrawing, ...Object.values(BANNERS), ...Object.values(SKETCHES).map((s) => s.svg),
   ].map((markup) => [markup, svgElement(markup)]),
 );

@@ -4,6 +4,7 @@ import { BASE, addresses, call, clerk, gone, joinTeam, mockClerk, person, projec
 import { inviteAddress } from "../src/clerk";
 import { INVITE_KEEP_MS } from "../src/room";
 import { Directory } from "../src/mail";
+import worker, { type Env } from "../src/index";
 
 beforeEach(mockClerk);
 afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); });
@@ -231,6 +232,32 @@ it("keeps a member's device chain through a leave, and ends it at a removal", as
   expect((await p.api(ada, "POST", "/leave")).status).toBe(204);
   await p.rooms("DELETE", `/members/${ada.user}`);
   expect(await count()).toEqual([0, 0]);
+});
+
+it("deleting an account ends the device chain kept in a room the person left, once their list has dropped it", async () => {
+  const p = await project();
+  const row = (who: Someone) => ({ member: who.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null });
+  const held = (table: string) => runInDurableObject(p.stub, (_, state) =>
+    state.storage.sql.exec<{ member: string }>(`SELECT member FROM ${table} ORDER BY member`).toArray().map((r) => r.member));
+  const directory = (who: Someone) => env.DIRECTORY.get(env.DIRECTORY.idFromName(who.user));
+  const ada = await p.member("ada"), bo = await p.member("bo"), cy = await p.member("cy");
+  for (const who of [ada, bo]) {
+    expect((await p.rooms("PUT", "/chain", { rows: [row(who)] })).status).toBe(204);
+    expect((await call(who, "PUT", `/api/rooms/${p.room}/chain`, { rows: [{ ...row(who), revoked: "R".repeat(200) }] })).status).toBe(204);
+  }
+  for (const who of [ada, cy]) {
+    expect((await p.api(who, "POST", "/leave")).status).toBe(204);
+    expect((await list(who)).projects).toEqual([]);
+    expect(await directory(who).notedProjects(), "off the list, so it isn't asked again").toEqual([]);
+  }
+  expect(await held("device_chain")).toEqual([ada.user, bo.user]);
+  expect(await directory(cy).joinedRooms(), "nothing of Cy's is left there to delete").toEqual([]);
+  // Without a partner key: her Memory was never funded, so there is none to purge at Sparkle.
+  const deleted = await worker.fetch(new Request(`${BASE}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${ada.token}` } }), { ...env, SPARKLE_PARTNER_KEY: undefined } as Env);
+  expect(deleted.status).toBe(204);
+  expect(await held("device_chain")).toEqual([bo.user]);
+  expect(await held("chain_revocations")).toEqual([bo.user]);
+  expect(await directory(ada).joinedRooms()).toEqual([]);
 });
 
 it("lets a member leave, and the creator not", async () => {
