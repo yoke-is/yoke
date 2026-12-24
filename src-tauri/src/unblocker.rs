@@ -171,8 +171,8 @@ After checking blockers, read the authoritative ready list and live swarm status
 preamble's work order, allocation and Mac capacity check. Give work only to existing
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
 reviewers, the Concierge and the improver on their existing duties. Exclude epics, tasks with an
-open child, assigned work, retros, explicit blockers, needs-you, one-reading (on the task or any bead above it), discussion
-and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
+open child, assigned work, retros, explicit blockers, needs-you, one-reading (on the task or any bead above it), discussion,
+yoke:idea and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
 agent with bd --actor <cook> update <id> --claim.
 Before each claim, run bd dolt pull --remote origin if `bd dolt remote list` shows origin; while that fails, claim nothing.
 Queue one specific task, and record the assignment in
@@ -1603,7 +1603,7 @@ mod selection_tests {
             "Never remove one-reading or pick a reading for a task labelled one-reading: it waits for people to agree one reading."
         ));
         assert!(one_line.contains(
-            "needs-you, one-reading (on the task or any bead above it), discussion and risk:very-high"
+            "needs-you, one-reading (on the task or any bead above it), discussion, yoke:idea and risk:very-high"
         ));
         assert!(one_line.contains("Exclude epics, tasks with an open child, assigned work"));
     }
