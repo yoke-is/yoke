@@ -88,10 +88,9 @@ try {
     await page.waitForTimeout(300);
     assert.ok(!(await shot(beside)).equals(before), `${what}: the shortcut shows beside the rail`);
     const withPill = await shot(box);
-    const keys = await control.getAttribute('data-shortcut');
-    await control.evaluate((el) => el.removeAttribute('data-shortcut'));
+    const hidden = await page.addStyleTag({ content: '[data-shortcut]::after { display: none !important; }' });
     assert.ok((await shot(box)).equals(withPill), `${what}: the shortcut covers none of the icon`);
-    await control.evaluate((el, keys) => el.setAttribute('data-shortcut', keys), keys);
+    await hidden.evaluate((el) => el.remove());
   }
   await page.screenshot({ path: join(output, `sidebar-collapsed-shortcut${tag}.png`) });
   await page.mouse.move(640, 790);
