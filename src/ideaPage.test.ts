@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cardBox, cardSend, typeInCard } from "./boardTestFixtures";
 import { closeIdeaSketch, dropIdeaPages, ideaPage, pauseIdeaPages } from "./board";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
@@ -26,14 +27,15 @@ vi.mock("./canvas/panel", () => ({
 const project = (id: string) => ({ id, name: id, folder: `/${id}`, kitchen: { host: "local", name: id } });
 const call = vi.fn();
 const tell = vi.fn(async () => true);
+const discuss = vi.fn(async (): Promise<string | null> => null);
 const presentation = { close: vi.fn(), showLabel: vi.fn(), idea: { openTask: vi.fn() } };
 const page = (project_: string, id: string) => {
-  const el = ideaPage(id, project(project_) as never, call as never, false, tell, undefined, { mentions: () => [], show: vi.fn(), discuss: async () => null }, undefined, undefined, presentation);
+  const el = ideaPage(id, project(project_) as never, call as never, false, tell, undefined, { mentions: () => [], show: vi.fn(), discuss }, undefined, undefined, presentation);
   document.body.replaceChildren(el);
   return el;
 };
 const reads = (id: string) => call.mock.calls.filter(([cmd, args]) => cmd === "beads_list" && args.id === id).length;
-const box = (el: HTMLElement) => el.querySelector<HTMLTextAreaElement>("[name=discussion]")!;
+const box = (el: HTMLElement) => cardBox(el)!;
 
 beforeEach(() => {
   panels.made.length = 0;
@@ -58,18 +60,17 @@ afterEach(() => {
 it("draws an idea's words, sketches and discussion, and no task fields", async () => {
   const el = page("p", "y-1");
   await vi.waitFor(() => expect(el.querySelector(".desc")?.textContent).toBe("Words of y-1"));
-  expect([...el.querySelectorAll("h3")].map((x) => x.textContent)).toEqual(["Sketches (1)", "Discussion (1)"]);
+  expect([...el.querySelectorAll("h3")].map((x) => x.textContent)).toEqual(["Sketches (1)"]);
   expect([...el.querySelectorAll(".discussion-line .text")].map((x) => x.textContent)).toEqual(["I like it."]);
   expect(el.querySelector("dl, select, .title-edit, .task-people-add, .task-audit")).toBeNull();
-  expect(box(el).placeholder).toBe("Message about this idea…");
+  expect(box(el).placeholder).toBe("Message about this idea. @ an agent to ask it");
 });
 
 it("polls only while shown, and keeps a half-written message until then", async () => {
   vi.useFakeTimers();
   const el = page("p", "y-1");
   await vi.waitFor(() => expect(box(el)).not.toBeNull());
-  box(el).value = "Half a thought";
-  box(el).dispatchEvent(new Event("input"));
+  typeInCard(el, "Half a thought");
   const shown = reads("p");
   await vi.advanceTimersByTimeAsync(20_000);
   expect(reads("p")).toBeGreaterThan(shown);
@@ -86,6 +87,37 @@ it("polls only while shown, and keeps a half-written message until then", async 
   expect(box(el).value).toBe("Half a thought");
   await vi.advanceTimersByTimeAsync(20_000);
   expect(reads("p")).toBeGreaterThan(hidden + 1);
+});
+
+it("keeps each idea's half-written message while another one is open", async () => {
+  const el = page("p", "y-1");
+  await vi.waitFor(() => expect(box(el)).not.toBeNull());
+  typeInCard(el, "Half a thought");
+  page("p", "y-2");
+  await vi.waitFor(() => expect(el.querySelector(".desc")?.textContent).toBe("Words of y-2"));
+  expect(box(el).value).toBe("");
+  typeInCard(el, "Another");
+  page("p", "y-1");
+  await vi.waitFor(() => expect(box(el)?.value).toBe("Half a thought"));
+  page("p", "y-2");
+  await vi.waitFor(() => expect(box(el)?.value).toBe("Another"));
+});
+
+it("posts about the idea that is open, and redraws its page in place", async () => {
+  const el = page("p", "y-1");
+  await vi.waitFor(() => expect(box(el)).not.toBeNull());
+  const kept = box(el);
+  typeInCard(el, "Small calls first.");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("y-1", "Small calls first.", false, null));
+  call.mockImplementation(async (cmd: string) => cmd === "bead_show"
+    ? { bead: { id: "y-1", title: "Idea y-1", description: "New words", status: "open", issue_type: "task", assignee: null, labels: ["yoke:idea"], dependencies: [] }, comments: [] }
+    : [{ id: "y-1", title: "Idea y-1", status: "open", issue_type: "task", assignee: null, labels: ["yoke:idea"], dependencies: [], updated_at: "2026-12-21T09:00:00Z" }]);
+  pauseIdeaPages();
+  page("p", "y-1");
+  await vi.waitFor(() => expect(el.querySelector(".desc")?.textContent).toBe("New words"));
+  expect(box(el)).toBe(kept);
+  expect(el.querySelector(".task-panel-resize")).toBeNull();
 });
 
 it("opens a sketch with no Share or Send to agents, and keeps one not added yet", async () => {

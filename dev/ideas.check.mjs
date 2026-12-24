@@ -1,7 +1,8 @@
 // python3 scripts/check-ui.py --timeout 400 -- node dev/ideas.check.mjs OUT_DIR
 // Ideas under Discuss, in Chromium and WebKit: the empty state, adding an idea, posting in its
 // Discussion and adding a sketch, all there after a reload; a half-written message and a drawing not
-// added yet kept over Chat and Sketch; Set aside and its Undo; and a narrow window.
+// added yet kept over Chat and Sketch; Set aside and its Undo; a narrow window; and a message box that
+// hears only while it can be seen. The mic is the mock's (dev/voice-events.json); nothing records.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
@@ -24,7 +25,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     const seg = page.locator('.discuss-views');
     const tab = (word) => seg.getByRole('button', { name: word, exact: true });
     const pressed = () => seg.locator('button').evaluateAll((all) => all.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent));
-    const box = page.locator('.idea-board .discussion-box textarea');
+    const box = page.locator('.idea-board .task-compose .vc-text');
     const draw = async () => {
       const canvas = page.locator('.idea-board .canvas-host canvas.interactive');
       await canvas.waitFor({ timeout: 30_000 });
@@ -60,7 +61,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.locator('.idea-board .desc', { hasText: 'A call should live beside the work.' }).waitFor();
 
     await box.fill('Small group calls first.');
-    await page.locator('.idea-board .discussion-box button.post').click();
+    await page.locator('.idea-board .task-compose .vc-send').click();
     await page.locator('.idea-board .discussion-line', { hasText: 'Small group calls first.' }).locator('.msg-pill').waitFor();
     await page.getByRole('button', { name: 'Add a sketch' }).click();
     await draw();
@@ -75,7 +76,6 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.locator('.idea-board .discussion-line', { hasText: 'Small group calls first.' }).waitFor();
     await page.locator('.idea-board .canvas-thumb img').waitFor();
     assert.equal(await page.locator('.idea-board .task-section h3', { hasText: 'Sketches' }).textContent(), 'Sketches (1)');
-    assert.equal(await page.locator('.idea-board .card-discussion h3').textContent(), 'Discussion (1)');
     assert.deepEqual(await pressed(), ['Ideas']);
     await shot('reloaded');
 
@@ -103,7 +103,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.locator('.canvas-status', { hasText: 'Saved in the project folder.' }).waitFor();
     await page.locator('.idea-board .canvas-panel button.close').click();
     await page.locator('.idea-board .canvas-thumb').nth(1).waitFor();
-    assert.equal(await box.inputValue(), 'Half a thought');
+    assert.equal(await box.evaluate((b) => b.value), 'Half a thought');
 
     await page.getByRole('button', { name: 'Set aside' }).click();
     await page.getByRole('button', { name: 'Reopen' }).waitFor();
@@ -137,6 +137,47 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await shot('narrow-open');
     await page.getByRole('button', { name: '‹ Ideas' }).click();
     await page.locator('.idea-list').waitFor();
+
+    // Only the discussion scrolls: the message box stays at the foot of the page, in view.
+    await page.setViewportSize({ width: 1280, height: 640 });
+    const foot = await page.evaluate(() => {
+      const at = (sel) => document.querySelector('.idea-board ' + sel).getBoundingClientRect();
+      return { box: at('.task-compose').bottom, chat: at('.task-chat').bottom, top: at('.task-compose').top, page: at('.drawer').bottom, window: innerHeight, scrolls: getComputedStyle(document.querySelector('.idea-board .task-chat')).overflowY };
+    });
+    assert.ok(foot.box <= foot.window && Math.abs(foot.box - foot.page) <= 1 && foot.chat <= foot.top + 1, JSON.stringify(foot));
+    assert.equal(foot.scrolls, 'auto');
+    await shot('short');
+
+    // In Speak, the box hears once it is used, and only while it can be seen.
+    await page.setViewportSize({ width: 700, height: 800 });
+    await page.evaluate(() => localStorage.setItem('yoke.voice.mode', 'speak'));
+    await load('&ideas&voice=1');
+    await page.evaluate(() => {
+      const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke.bind(ipc);
+      window.__mic = false;
+      ipc.invoke = (cmd, ...rest) => {
+        if (cmd === 'voice_start') window.__mic = true;
+        if (cmd === 'voice_stop') window.__mic = false;
+        return invoke(cmd, ...rest);
+      };
+    });
+    const mic = (on) => page.waitForFunction((on) => window.__mic === on, on, { timeout: 20_000 });
+    const hears = () => page.locator('.idea-board .task-compose .vc-listen').evaluate((el) => !/Paused/.test(el.textContent));
+    const weekly = page.locator('.idea-row', { hasText: 'A weekly reel' });
+    if (await weekly.isVisible()) await weekly.click();
+    await page.locator('.idea-board .task-compose .vc-row button', { hasText: /^Speak$/ }).click();
+    await mic(true);
+    assert.equal(await hears(), true);
+    await page.getByRole('button', { name: '‹ Ideas' }).click();
+    await mic(false);
+    await weekly.click();
+    await mic(true);
+    assert.equal(await hears(), true, 'back on the idea, its box hears again');
+    // Build has no message box of its own to take the mic.
+    await page.locator('.view-toggle button', { hasText: 'Build' }).click();
+    await page.locator('main.board').waitFor();
+    await mic(false);
+    await page.evaluate(() => localStorage.removeItem('yoke.voice.mode'));
     assert.deepEqual(errors, []);
     console.log(`${name}: an idea, its message and its sketch are kept over a reload, and drafts over Chat and Sketch`);
   } finally {

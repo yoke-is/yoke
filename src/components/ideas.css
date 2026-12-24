@@ -44,7 +44,7 @@
 .board-view.idea-board { flex: 1; height: auto; margin: 0; background: var(--white); }
 .board-view.idea-board > div { flex: 1; min-height: 0; }
 .board-view.idea-board .drawer { position: static; width: auto; height: 100%; border: 0; box-shadow: none; }
-.board-view.idea-board .task-panel-content { padding: 14px 24px 24px; }
+.board-view.idea-board :is(.task-meta, .task-chat, .task-compose) { padding-inline: 24px; }
 .board-view.idea-board .drawer .desc { font-size: 14px; }
 .board-view.idea-board .drawer .task-section > h3 { color: var(--ink); font-size: 13.5px; }
 .board-view.idea-board .canvas-panel { width: 100%; border-left: 0; box-shadow: none; }
@@ -61,5 +61,5 @@
   .idea-open > header { grid-template-columns: minmax(0, 1fr); padding: 10px 14px 0; }
   .idea-open > header .btn { grid-row: 3; justify-self: start; }
   .idea-form { padding: 10px 14px; }
-  .board-view.idea-board .task-panel-content { padding: 12px 14px 20px; }
+  .board-view.idea-board :is(.task-meta, .task-chat, .task-compose) { padding-inline: 14px; }
 }
