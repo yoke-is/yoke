@@ -87,6 +87,7 @@
 //   erases              with signedin: Delete account lists three projects on the server that go with the account
 //   kwmode=MODE         a project's Knightwatch mode (default automatic)
 //   kwsetup             Knightwatch isn't installed yet
+//   kwfork=N            pull request N comes from a fork, so Knightwatch refuses it
 //   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
 //   library=demo        the Library starts with demo items
 //   lifecycle           history from a short-lived agent that is gone
@@ -199,6 +200,7 @@
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
+//   support=fail        Help's Create ticket fails: yoke.is support can't be reached
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
@@ -273,6 +275,7 @@ const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
+let mockTicket: { number: number; subject: string; url: string; status: string; messages: { role: string; body: string; created_at: string }[] } | null = null;
 const demoPreview = (project: string) => `${project}.786b15ecd0f3da6e`;
 const previewUrl = (id: string) => `https://ydp-${id.includes(".") ? id.toLowerCase().replace(".", "-") : "3f2a9c41d07be5a1c8e2"}.yoke-is.workers.dev`;
 function namedProducts(project: string) {
@@ -1147,6 +1150,10 @@ function headerSize(data: string): string {
   }
   return "";
 }
+/** Where an event is in the thread, for an image's reference: its index, or the `line` it was
+ *  seeded with. The app's own thread file only grows, so a place there never changes; a check that
+ *  puts an event in the middle seeds each with its line. */
+const lineOf = (e: ChatEvent, at: number) => (e as { line?: number }).line ?? at;
 /** The events at `from` on in thread `id` as the window gets them: each image a reference
  *  (`yoke-image:<thread>.<index>.<n>.<length>[.<width>.<height>]`), as chat.rs's
  *  `refer_images` sends them. */
@@ -1155,7 +1162,7 @@ function referImages(id: string, events: ChatEvent[], from = 0): ChatEvent[] {
     let n = 0;
     const refer = (text: string) => text.split("\n").map((line) => {
       const m = IMAGE_LINE.exec(line.trim());
-      return m ? `![${m[1]}](yoke-image:${id}.${from + i}.${n++}.${m[2].length}${headerSize(m[2])})` : line;
+      return m ? `![${m[1]}](yoke-image:${id}.${lineOf(e, from + i)}.${n++}.${m[2].length}${headerSize(m[2])})` : line;
     }).join("\n");
     const x = { ...e } as ChatEvent & { text?: string; context?: string };
     if (typeof x.text === "string") x.text = refer(x.text);
@@ -1166,7 +1173,7 @@ function referImages(id: string, events: ChatEvent[], from = 0): ChatEvent[] {
 /** The data URL a reference stands for. */
 function referredImage(reference: string): string {
   const [id, at, n] = reference.replace(/^yoke-image:/, "").split(".");
-  const e = thread(id)[Number(at)] as (ChatEvent & { text?: string; context?: string }) | undefined;
+  const e = thread(id).find((e, i) => lineOf(e, i) === Number(at)) as (ChatEvent & { text?: string; context?: string }) | undefined;
   const images = [e?.text, e?.context].flatMap((t) => (t ?? "").split("\n").map((l) => IMAGE_LINE.exec(l.trim())?.[2]).filter((d): d is string => !!d));
   const data = images[Number(n)];
   if (!data) throw { kind: "not_found", message: "That image is no longer in this thread." };
@@ -2638,6 +2645,35 @@ mockIPC(async (cmd, args) => {
     case "report_send":
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+    // Support on yoke.is: a ticket's number, link and conversation, and the customer success group.
+    // Each answer of yours gets support's reply on the next read.
+    case "support_ticket_create": {
+      await new Promise((r) => setTimeout(r, 400));
+      if (params.get("support") === "fail") throw { kind: "support", message: "Support on yoke.is can't be reached right now. Try again in a few minutes." };
+      const message = String(a.message).trim();
+      mockTicket = {
+        number: 42,
+        subject: message.split("\n")[0].slice(0, 80),
+        url: "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef",
+        status: "awaiting_support",
+        messages: [{ role: "user", body: message, created_at: new Date().toISOString() }],
+      };
+      return mockTicket;
+    }
+    case "support_ticket_read":
+      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "That ticket isn't on yoke.is any more." };
+      if (mockTicket.messages.at(-1)?.role === "user") {
+        mockTicket.messages.push({ role: "admin", body: "Thanks, we're looking into it. Which version of Yoke are you on?", created_at: new Date().toISOString() });
+        mockTicket.status = "awaiting_user";
+      }
+      return mockTicket;
+    case "support_ticket_send":
+      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "That ticket isn't on yoke.is any more." };
+      mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
+      mockTicket.status = "awaiting_support";
+      return mockTicket;
+    case "support_team":
+      return [{ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" }];
     case "whats_new":
       if (params.get("release") === releasedNotes.version) {
         const seen = localStorage.getItem("yoke-mock-release-seen");
@@ -3741,6 +3777,7 @@ mockIPC(async (cmd, args) => {
     case "knightwatch_pulls":
       return { mode: params.get("kwmode") ?? "automatic", pulls: mockOpenPulls.map(({ number, title, head }) => ({
         number, title, head, review: Date.now() - (mockReviews.get(number) ?? 0) < 20_000 ? "running" : null,
+        refused: params.get("kwfork") === String(number) ? "This pull request comes from a fork, so Knightwatch doesn't review it on this Mac." : null,
       })) };
     case "knightwatch_review":
       mockReviews.set(Number(a.pr), Date.now());

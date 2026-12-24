@@ -147,6 +147,7 @@ pub mod stop;
 mod storage;
 pub mod store;
 mod streams;
+pub mod support_api;
 pub mod task_changes;
 mod task_informed;
 pub mod team;
@@ -445,6 +446,7 @@ const HOST_ONLY: &[&str] = &[
     "library_preview",
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
+    "library_add_sketch",
     "library_download",
     // Whether this Mac's token use goes to the Builder Index is the host's choice.
     "forget_builder_index",
@@ -640,6 +642,11 @@ const GUEST_SAFE: &[&str] = &[
     "voice_voiceprint",
     "whats_new",
     "whats_new_seen",
+    // Help's support tickets and the customer success group, on yoke.is with this Mac's own sign-in.
+    "support_team",
+    "support_ticket_create",
+    "support_ticket_read",
+    "support_ticket_send",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
 ];
@@ -1259,6 +1266,76 @@ async fn auth_photo(expected_user: String) -> R<Option<String>> {
         shown.ok_or_else(|| auth::AuthError::Account(unread()))
     })
     .await
+}
+
+/// The signed-in person's access token for support on yoke.is: None when no one is signed in, an
+/// error in fixed words when the sign-in couldn't be checked.
+fn support_token() -> Result<Option<String>, String> {
+    match auth::access_token() {
+        Ok(t) => Ok(Some(t)),
+        Err(auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_)) => Ok(None),
+        Err(e) => {
+            eprintln!("yoke: support couldn't check the saved sign-in: {e}");
+            Err(SIGN_IN_UNCHECKED.into())
+        }
+    }
+}
+
+async fn on_support<T: Send + 'static>(
+    f: impl FnOnce(&std::path::Path) -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    let dir = store::Store::default_dir();
+    // one-shot: one request to yoke.is the person asked for
+    tauri::async_runtime::spawn_blocking(move || f(&dir))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(|message| UiError {
+            kind: "support".into(),
+            message,
+        })
+}
+
+/// Help's Create ticket: a ticket on yoke.is for the signed-in person, with `message` as its first
+/// words. Its secret link is kept on this Mac; the window gets it with the number and thread.
+#[tauri::command]
+async fn support_ticket_create<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    message: String,
+) -> R<support_api::Ticket> {
+    let version = app.package_info().version.to_string();
+    on_support(move |dir| {
+        let token = support_token()?;
+        support_api::create(
+            support_api::SITE,
+            dir,
+            token.as_deref(),
+            &message,
+            &version,
+            chat::now_ms(),
+        )
+    })
+    .await
+}
+
+/// A ticket this Mac made, as yoke.is has it now.
+#[tauri::command]
+async fn support_ticket_read(number: u64) -> R<support_api::Ticket> {
+    on_support(move |dir| support_api::read(support_api::SITE, dir, number)).await
+}
+
+/// The person's reply on a ticket this Mac made; None when it went but couldn't be read back.
+#[tauri::command]
+async fn support_ticket_send(number: u64, message: String) -> R<Option<support_api::Ticket>> {
+    on_support(move |dir| support_api::send(support_api::SITE, dir, number, &message)).await
+}
+
+/// The customer success group, by handle and name, for @mention and direct messages.
+#[tauri::command]
+async fn support_team() -> R<Vec<support_api::Member>> {
+    on_support(|_| support_api::team(support_api::SITE, support_token()?.as_deref())).await
 }
 
 /// Change `expected_user`'s own name in their Yoke account; who they are now.
@@ -3769,6 +3846,19 @@ async fn agent_thread_post(
     .await
 }
 
+/// `run`, then have the window read `id`'s channels again if that put a post in one: it read them
+/// before, and would show the post in General.
+fn placing<T>(app: &tauri::AppHandle, b: &KitchenBridge, id: &str, run: impl FnOnce() -> T) -> T {
+    use tauri::Emitter as _;
+    let placed = || channels::view(b.store().dir(), id).map_or(0, |v| v.placed.len());
+    let before = placed();
+    let done = run();
+    if placed() != before {
+        drop(app.emit("channels-changed", id));
+    }
+    done
+}
+
 /// Collect replies to the thread's open messages; returns what was recorded after cursor
 /// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
@@ -3826,30 +3916,24 @@ async fn chat_outbox(
     tauri::async_runtime::spawn_blocking(move || {
         reader.poll_every_activity(&bridge, &project, &|| halt.is_stopped())
     });
-    let (review_threads, review_bridge, review_thread) =
-        (Arc::clone(&t), Arc::clone(b.inner()), id.clone());
     let (sweep_bridge, sweep_stop) = (Arc::clone(b.inner()), Arc::clone(&stop));
     let result = blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
-        let mut polled = t
-            .outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
-            .refer_images(&id);
+        let deliver = || !stop.is_stopped() && may();
+        let mut polled = placing(&app, b, &id, || {
+            t.outbox_holding(b, &id, !may(), &deliver, since)
+        })?
+        .refer_images(&id);
         polled.errors.extend(t.activity_error(&id));
         Ok(polled)
     })
     .await;
-    // one-shot: one check of the replies published since the last poll.
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = review_threads.check_ready_replies(&review_bridge, &review_thread) {
-            crate::report::record(&format!("checking published replies: {error}"));
-        }
-    });
-    // Apart from the review queue's lock: its remote reads can wait on a slow Mac. At most hourly.
+    // Apart from the poll: its remote reads can wait on a slow Mac. At most hourly.
     // one-shot: one sweep, which does nothing while everything is stopped.
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = reply_review::sweep_if_due(&sweep_bridge, &|| sweep_stop.is_stopped()) {
-            crate::report::record(&format!("sweeping reply review records: {error}"));
+            crate::report::record(&format!("sweeping review records: {error}"));
         }
     });
     result
@@ -5559,6 +5643,27 @@ async fn library_add_attachment(
     .await
 }
 
+/// Keep the picture of `sketch`, one the composer just attached, in project `id`'s Library as
+/// `title`, under the host's name. None when the Library already took that sketch.
+#[tauri::command]
+async fn library_add_sketch(
+    b: State<'_, Bridge>,
+    id: String,
+    sketch: String,
+    title: String,
+) -> R<Option<library::Shown>> {
+    blocking(&b, move |b| {
+        let store = b.store();
+        let path = sketch::sent_pictures(store.dir(), &[sketch])
+            .pop()
+            .ok_or_else(|| BridgeError::Invalid("That sketch isn't saved on this Mac.".into()))?;
+        let by = b.host_author().name;
+        let kept = sketch::keep_in_library(store, &id, &path, &title, &by, chat::now_ms())?;
+        Ok(kept.map(|item| item.shown(true)))
+    })
+    .await
+}
+
 /// Open an item's saved file in its default app on this Mac.
 #[tauri::command]
 async fn library_open(b: State<'_, Bridge>, id: String, item: String) -> R<()> {
@@ -6049,20 +6154,7 @@ fn memory_read_for(
         });
         let ask_transcripts = config.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
-        let asking = |mut state: sparkle::MemoryState| {
-            if let sparkle::MemoryState::Ready {
-                ask_agents: a,
-                ask_transcripts: tr,
-                sessions_unkept,
-                ..
-            } = &mut state
-            {
-                *a = ask_agents;
-                *tr = ask_transcripts;
-                *sessions_unkept = unkept;
-            }
-            state
-        };
+        let asking = |state| memory_asking(state, ask_agents, ask_transcripts, unkept);
         let Some(seconds) = sparkle::needed_seconds(&dir, &id, &events, &host) else {
             return Ok(asking(sparkle::cached(&dir, &id)));
         };
@@ -6100,12 +6192,33 @@ fn memory_read_for(
     Ok(state)
 }
 
+/// `state` with what the host is still to allow, and whether the agents' sessions couldn't be kept.
+fn memory_asking(
+    mut state: sparkle::MemoryState,
+    agents: bool,
+    transcripts: bool,
+    unkept: bool,
+) -> sparkle::MemoryState {
+    if let sparkle::MemoryState::Ready {
+        ask_agents,
+        ask_transcripts,
+        sessions_unkept,
+        ..
+    } = &mut state
+    {
+        *ask_agents = agents;
+        *ask_transcripts = transcripts;
+        *sessions_unkept = unkept;
+    }
+    state
+}
+
 /// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
 /// host allowed them (`sparkle_transcripts_allowed`, asked of the live config `config` reads).
 /// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`)
 /// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
 /// the config still allows them then; the log's chunks are added in time order. True beside them
-/// when the host allowed the sessions but their log can't be read, so none are kept.
+/// when the host allowed the sessions but their log can't be read or written, so none are kept.
 fn memory_events(
     id: &str,
     mut events: Vec<chat::Event>,
@@ -6120,6 +6233,7 @@ fn memory_events(
         return (events, false);
     }
     let due = transcripts::due(dir, id, now);
+    let mut unkept = due.is_err();
     if due == Ok(true) {
         // A read that fails counts too, so an unreachable swarm isn't asked on every open.
         let (read, failed) = match screens() {
@@ -6134,7 +6248,9 @@ fn memory_events(
             if !allowed() {
                 return Ok(());
             }
-            transcripts::capture(dir, id, screens, now).map_err(|e| e.to_string())
+            // `capture` tells the app log why.
+            unkept = transcripts::capture(dir, id, screens, now).is_err();
+            Ok(())
         });
         if let Some(e) = failed.or(kept.err()) {
             applog::write(&format!(
@@ -6144,7 +6260,7 @@ fn memory_events(
     }
     events.extend(transcripts::events(dir, id));
     events.sort_by_key(chat::Event::at);
-    (events, due.is_err())
+    (events, unkept)
 }
 
 /// After this long, one Memory read starts no more screen reads; the rest wait for the next.
@@ -7431,7 +7547,8 @@ fn item_share_snapshot(
         .with_epics(refs.iter().filter(|r| r.epic).map(|r| r.id.as_str()));
     snapshot.preview = match target.kind {
         item_shares::Kind::Message => {
-            message_preview(bridge, words.author, &text, &words.who, names.clone(), &ids)
+            let text = item_share_preview::first_message(&target.id, &text);
+            message_preview(bridge, words.author, text, &words.who, names.clone(), &ids)
         }
         _ => None,
     };
@@ -7931,7 +8048,6 @@ async fn agent_retire_finished(
     s: State<'_, Arc<stop::Stop>>,
     id: String,
     cook: String,
-    waited: bool,
     idle: u64,
 ) -> R<retire_finished::Look> {
     let t = Arc::clone(&t);
@@ -7939,7 +8055,8 @@ async fn agent_retire_finished(
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         let stopped = || stop.is_stopped();
-        let look = retire_finished::look(b, &t, &project, &cook, waited, idle, &stopped)?;
+        let prs = &pull_requests::open_in;
+        let look = retire_finished::look(b, &t, &project, &cook, idle, &stopped, prs)?;
         if look == retire_finished::Look::Retired {
             forget_retired(b, &id, &cook);
         }
@@ -9954,6 +10071,7 @@ pub fn run() {
             library_preview,
             library_open,
             library_add_attachment,
+            library_add_sketch,
             library_download,
             library_edit,
             library_remove,
@@ -10001,6 +10119,10 @@ pub fn run() {
             updater::app_version,
             report::report_preview,
             report::report_send,
+            support_ticket_create,
+            support_ticket_read,
+            support_ticket_send,
+            support_team,
             log_ui,
             updater::update_schedule,
             updater::update_check,
@@ -10590,6 +10712,53 @@ mod tests {
             !d.path().join("memory/transcripts-p1.json").exists(),
             "the deleted log isn't written again"
         );
+    }
+
+    #[test]
+    fn sessions_that_cant_be_written_show_and_screens_are_read_again_only_a_minute_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let memory = d.path().join("memory");
+        std::fs::create_dir_all(&memory).unwrap();
+        let mode =
+            |m| std::fs::set_permissions(&memory, std::fs::Permissions::from_mode(m)).unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let reads = std::cell::Cell::new(0);
+        let look = |now, hold: crate::sparkle::Holder| {
+            let live = || config.clone();
+            super::memory_events("p1", Vec::new(), d.path(), now, hold, &live, || {
+                reads.set(reads.get() + 1);
+                Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
+            })
+            .1
+        };
+        mode(0o555);
+        // An account change mid-read writes nothing either, but the log is fine.
+        assert!(!look(1_000, &|_| Err("signed out".into())));
+        assert_eq!(reads.get(), 1);
+        assert!(look(1_001, &|c| c()), "the read that failed says so");
+        assert!(look(61_000, &|c| c()), "so does a look within the minute");
+        assert_eq!(reads.get(), 2);
+        assert!(look(61_001, &|c| c()));
+        assert_eq!(reads.get(), 3);
+        mode(0o755);
+        assert!(!look(121_001, &|c| c()), "kept again");
+        assert_eq!(reads.get(), 4);
+    }
+
+    #[test]
+    fn memory_tells_the_window_when_sessions_arent_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let sent = |agents, transcripts, unkept| {
+            let state = crate::sparkle::paused(d.path(), "p1", "Paused.");
+            let v = serde_json::to_value(super::memory_asking(state, agents, transcripts, unkept));
+            let v = v.unwrap();
+            ["ask_agents", "ask_transcripts", "sessions_unkept"].map(|k| v[k] == true)
+        };
+        assert_eq!(sent(false, false, true), [false, false, true]);
+        assert_eq!(sent(true, false, false), [true, false, false]);
+        assert_eq!(sent(false, true, false), [false, true, false]);
     }
 
     #[test]
@@ -12480,10 +12649,16 @@ async fn hands_list(b: State<'_, Bridge>) -> R<hands::Snapshot> {
     blocking(&b, |b| Ok(hands::read(b)?)).await
 }
 #[tauri::command]
-async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snapshot> {
-    let guest = Arc::clone(g.inner());
+async fn hands_refresh(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+) -> R<hands::Snapshot> {
+    let (threads, guest) = (Arc::clone(t.inner()), Arc::clone(g.inner()));
     blocking(&b, move |b| {
-        Ok(hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?)
+        Ok(hands::sync_tasks(b, &threads, &|| {
+            guest.mode() == guest::Mode::Host
+        })?)
     })
     .await
 }

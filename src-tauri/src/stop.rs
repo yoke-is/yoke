@@ -1276,6 +1276,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_add",
     "library_add_attachment",
+    "library_add_sketch",
     "library_content",
     "library_download",
     "library_edit",
@@ -1512,6 +1513,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voices_set",
     "whats_new",
     "whats_new_seen",
+    // The person's own support ticket and reply, as with report_send; reads only when asked.
+    "support_team",
+    "support_ticket_create",
+    "support_ticket_read",
+    "support_ticket_send",
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",

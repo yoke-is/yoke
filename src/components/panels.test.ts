@@ -12,6 +12,7 @@ const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 const app = {
   call,
   render: vi.fn(),
+  swarmPreparing: () => false,
   showNotice: vi.fn(),
   refreshProject: vi.fn(async () => {}),
   select: vi.fn(),
@@ -871,6 +872,7 @@ describe("agents panel", () => {
     const { readsSame } = await import("../arrivalRedraw");
     const start = Date.now();
     chat.threads.set("p", [{ type: "sent", id: "m1", at: start - 60_000, text: "m1", to: "p", label: "Concierge" }]);
+    autoRetire.projects = new Set(["p"]);
     autoRetire.idleSince.set("p:rev", { since: start - 60_000, seen: start });
     let step = 0, at = start;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += step));
@@ -893,6 +895,7 @@ describe("agents panel", () => {
     const list = (app.state.status.get("p") as { agents: unknown[] }).agents;
     list.push({ name: "improver", role: "eng", state: "idle", active: null });
     const since = { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() };
+    autoRetire.projects = new Set(["p"]);
     autoRetire.idleSince.set("p:improver", { ...since });
     expect(row(agentsPanel(p as never), "improver").querySelector(".retire-line [data-retires-at]")!.textContent).toBe("5 min until retired");
     autoRetire.idleSince.set("p:improver", { ...since });
@@ -905,6 +908,7 @@ describe("agents panel", () => {
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
     autoRetire.delayMs = 2 * 3600_000;
+    autoRetire.projects = new Set(["p"]);
     // Last read by the sweep long ago: rendering the cached status is no reading, and counts nothing down.
     autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() - 3 * 3600_000 });
     let el = await panel();
@@ -933,7 +937,7 @@ describe("agents panel", () => {
     expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 1 \/ 3;/);
     expect(css).toMatch(/\.agent \.mark \.count \{[^}]*display: none/);
     // Kept current each second between renders; seconds in the last minute.
-    const { tickClocks } = await import("./chatView");
+    const { tickClocks } = await import("./threadTestHelpers");
     const n = row(el, "rev").querySelector<HTMLElement>(".mark [data-retires-at]")!;
     const time = row(el, "rev").querySelector<HTMLElement>(".agent-menu [data-retires-at]")!;
     document.body.append(el);
@@ -1104,6 +1108,16 @@ describe("remote agents", () => {
     expect(row.querySelectorAll(".remote-action")).toHaveLength(1);
     expect(row.textContent).toContain("Check that Pool House iMac is awake and online.");
     expect(agentsPanel(ph as never).querySelector(".remote-problem")?.textContent).toContain("Mac unreachable");
+  });
+
+  it("says a joined project's agents haven't come yet, not that its Mac has a problem", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    app.state.role = "guest";
+    app.state.status.set("ph", { kind: "not_ready", message: "This project hasn't sent its list of agents to this browser yet." });
+    const panel = agentsPanel(ph as never);
+    expect(panel.querySelector(".remote-problem")).toBeNull();
+    expect(panel.querySelector(".note")?.textContent).toBe("This project hasn't sent its list of agents to this browser yet.");
+    expect(panel.textContent).not.toMatch(/unavailable|Not seen yet|Check Yoke/);
   });
 
   it("names the chat to write in when another Mac's agents' thread is paused", async () => {
@@ -1714,7 +1728,7 @@ describe("sidebar", () => {
 describe("chat", () => {
   it("never shows the room-conversation marker in an answer", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     const { ROOM_MARKER } = await import("../thread");
     app.state.projects = [p];
     Object.assign(app.state, { beads: new Map(), rooms: new Map() });

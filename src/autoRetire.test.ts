@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { clockKey, foundWaiting, loadAutoRetire, observe, retireCount, retireText, retiresIn, saveAutoRetire, setDelay, shortTime, standBy, type AutoRetire } from "./autoRetire";
+import { clockKey, foundWaiting, loadAutoRetire, observe, optIn, retireCount, retireText, retiresIn, saveAutoRetire, setDelay, shortTime, standBy, type AutoRetire } from "./autoRetire";
 import type { AgentState } from "./logic";
 
 const H = 3600_000;
 const M = 60_000;
-const fresh = (): AutoRetire => ({ on: true, delayMs: 2 * H, idleSince: new Map(), kept: new Set() });
+const fresh = (): AutoRetire => ({ on: true, delayMs: 2 * H, idleSince: new Map(), kept: new Set(), projects: new Set(["p", "a", "b"]) });
 const agent = (name: string, extra: Partial<AgentState> = {}): AgentState => ({ name, role: "eng", state: "idle", active: null, ...extra });
 /** Read the kitchen every minute from `from` to `to`, as the sweep does; what came due at the last reading. */
 function watch(s: AutoRetire, list: AgentState[], from: number, to: number, project = "p", improving = false) {
@@ -71,6 +71,32 @@ describe("auto-retire", () => {
     setDelay(s, H);
     expect(observe(s, "p", [agent("rev")], 91 * M)).toEqual([]);
     expect(retiresIn(s, "p", "rev", 91 * M)).toBe(H);
+  });
+
+  it("never retires from a project that hasn't opted in, and gives the whole delay once it does", () => {
+    const s = fresh();
+    s.projects = null;
+    expect(watch(s, [agent("rev")], 0, 9 * H)).toEqual([]);
+    s.projects = new Set(["a"]);
+    expect(watch(s, [agent("rev")], 9 * H + M, 18 * H)).toEqual([]);
+    expect([retiresIn(s, "p", "rev", 18 * H), foundWaiting(s, "p", "rev")]).toEqual([null, false]);
+    s.projects.add("p");
+    expect(watch(s, [agent("rev")], 18 * H + M, 20 * H - M)).toEqual([]);
+    expect(observe(s, "p", [agent("rev")], 20 * H)).toEqual(["rev"]);
+  });
+
+  it("opts in the projects already on this Mac once, and leaves another Mac's and later ones to the person", () => {
+    const store = new Map<string, string>();
+    const disk = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+    const here = { id: "here", kitchen: { host: "local" } }, away = { id: "away", kitchen: { host: "imac" } }, later = { id: "later", kitchen: { host: "local" } };
+    const s = loadAutoRetire(disk);
+    expect([...optIn(s, [here, away], disk)]).toEqual(["here"]);
+    const next = loadAutoRetire(disk);
+    expect([...optIn(next, [here, away, later], disk)]).toEqual(["here"]);
+    next.projects!.add("away");
+    next.projects!.delete("here");
+    saveAutoRetire(next, disk);
+    expect([...optIn(loadAutoRetire(disk), [here, away, later], disk)]).toEqual(["away"]);
   });
 
   it("keeps clocks per project", () => {

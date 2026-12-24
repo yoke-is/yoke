@@ -22,7 +22,7 @@ const MAX_RESEARCHERS: usize = 6;
 /// The researcher role file Yoke writes on a Mac whose roles folder has none.
 const RESEARCHER_ROLE: &str = "You are a researcher in this project. The project's lead hands you questions that need \
 more than a few seconds of looking into. Research each one, answer it, and report back to the lead with what \
-you found and how sure you are.\nNever claim tasks from the tracker, take reply checks or code reviews, or \
+you found and how sure you are.\nNever claim tasks from the tracker, take code reviews, or \
 change files unless a question asks you to. When nothing is asked, stay idle.\n";
 /// A Mac takes on more work only with more idle CPU than this, in percent: the room rule
 /// every agent runs before claiming a task (`crate::preamble::ROOM_OK`), CPU under 85% busy.
@@ -89,7 +89,8 @@ pub(crate) struct Pool {
     project: Project,
     ready: usize,
     work_known: bool,
-    reviews: Option<usize>,
+    /// Whether this pass may change the reviewer pool. Their work is the tickets queued on them.
+    reviews_known: bool,
     reviewer_staffing_enabled: bool,
     agents: Vec<AgentState>,
     owned: BTreeMap<String, u64>,
@@ -247,13 +248,9 @@ impl Pool {
     }
 
     fn review_load(&self) -> Option<ReviewLoad> {
-        // A failed queue read is unknown. Turning off AI explicitly stops new reply checks.
-        let pending = if self.reviewer_staffing_enabled {
-            self.reviews
-        } else {
-            Some(0)
-        };
-        pending.map(|waiting| ReviewLoad::read(&self.agents, waiting))
+        // Turning off AI explicitly stops new reviews.
+        (self.reviews_known || !self.reviewer_staffing_enabled)
+            .then(|| ReviewLoad::read(&self.agents))
     }
 }
 fn idle_for(a: &AgentState, reviewer: bool) -> bool {
@@ -397,11 +394,11 @@ struct ReviewLoad {
 }
 
 impl ReviewLoad {
-    fn read(agents: &[AgentState], waiting: usize) -> Self {
+    fn read(agents: &[AgentState]) -> Self {
         let mut load = Self {
             idle: 0,
             starting: 0,
-            waiting,
+            waiting: 0,
             live: 0,
         };
         for a in agents
@@ -1228,7 +1225,7 @@ impl Live<'_> {
     }
 
     /// What staffing reads of each Mac. Without `full` (staffing off: only researchers are
-    /// kept), no ready work or reply checks are read and no GitHub sign-in is checked.
+    /// kept), no ready work is read and no GitHub sign-in is checked.
     fn hosts(&self, only_host: Option<&str>, full: bool) -> Result<Vec<Host>> {
         let projects = self
             .b
@@ -1335,25 +1332,10 @@ impl Live<'_> {
                     } else {
                         None
                     };
-                    // Code reviews use the pool even when reply review is disabled.
                     let reviewer_staffing_enabled = !self.b.config().no_ai_enabled;
-                    let reviews = if !full || !reviewer_staffing_enabled || only_host.is_some() {
-                        None
-                    } else {
-                        match reply_review::queued(self.b, p) {
-                            Ok(waiting) => Some(waiting),
-                            Err(e) => {
-                                crate::applog::write(&format!(
-                                    "Automatic staffing could not read reply checks for {}: {e}",
-                                    p.name
-                                ));
-                                None
-                            }
-                        }
-                    };
+                    let reviews_known = full && reviewer_staffing_enabled && only_host.is_none();
                     let needs_runtime = work.is_some_and(|n| n > 0)
-                        || reviews
-                            .is_some_and(|n| ReviewLoad::read(&roster.agents, n).needs_reviewer())
+                        || (reviews_known && ReviewLoad::read(&roster.agents).needs_reviewer())
                         || needs_researcher(&roster.agents);
                     let reserved =
                         reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
@@ -1363,7 +1345,7 @@ impl Live<'_> {
                         project: p.clone(),
                         ready: work.unwrap_or(0),
                         work_known: work.is_some(),
-                        reviews,
+                        reviews_known,
                         reviewer_staffing_enabled,
                         agents: roster.agents,
                         owned: owners
@@ -1568,15 +1550,12 @@ impl Live<'_> {
         }
         // Undo switches staffing off before explicitly retiring a managed agent.
         if c.reviewer && latest.enabled {
-            let (floor, waiting) = if self.b.config().no_ai_enabled {
-                (0, 0)
+            let floor = if self.b.config().no_ai_enabled {
+                0
             } else {
-                (
-                    REVIEWER_FLOOR,
-                    reply_review::queued(self.b, p).map_err(|e| e.to_string())?,
-                )
+                REVIEWER_FLOOR
             };
-            let load = ReviewLoad::read(&roster.agents, waiting);
+            let load = ReviewLoad::read(&roster.agents);
             let extra = load.can_retire(floor)
                 && (floor == 0 || keeps_backend_coverage(&roster.agents, agent));
             if !extra {
@@ -1588,21 +1567,18 @@ impl Live<'_> {
                 }
             }
         }
-        if self.paused() {
-            return Err("Staffing is paused".into());
-        }
-        // Keep can change while the app reads the current review queue.
-        let current: State = store::read_json(&self.b.store().dir().join(FILE))
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
-        if current.kept.contains(&format!("{}:{}", p.id, c.name)) {
-            return Err("That agent is kept".into());
-        }
         if crate::chat::Threads::new(self.b.store().dir()).holds_message(self.b, p, &c.name) {
             return Err("A person's message still waits for that agent".into());
         }
         if self.paused() {
             return Err("Staffing is paused".into());
+        }
+        // Keep can change while the app reads the current review queue or asks another swarm.
+        let current: State = store::read_json(&self.b.store().dir().join(FILE))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        if current.kept.contains(&format!("{}:{}", p.id, c.name)) {
+            return Err("That agent is kept".into());
         }
         // Kitchen checks for active and queued work again immediately before the
         // command. A separate Kitchen client can still enqueue during that gap.
@@ -2118,6 +2094,67 @@ mod tests {
         assert!(rig.calls().iter().any(|args| args[0] == "clock-out"));
     }
     #[test]
+    fn a_stop_or_keep_while_another_swarm_is_asked_about_a_message_keeps_the_agent() {
+        for (keep, said) in [(false, "Staffing is paused"), (true, "That agent is kept")] {
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+            );
+            let p = rig.project("box", "chef", "/work/chef");
+            let other = rig.project("box", "other", "/work/other");
+            let dir = rig.bridge.store().dir();
+            let owner = crate::owners::current(&rig.bridge);
+            crate::owners::hired(rig.bridge.store(), &p.id, "Atlas", owner).unwrap();
+            let owners = crate::owners::load(rig.bridge.store()).unwrap();
+            let c = Change {
+                project: p.id.clone(),
+                host: "box".into(),
+                name: "Atlas".into(),
+                backend: "claude".into(),
+                hire: false,
+                work: false,
+                reviewer: false,
+                researcher: false,
+                owner_since: Some(owners.projects[&p.id]["Atlas"].since),
+                at: 1000,
+            };
+            let entry = serde_json::from_value(serde_json::json!({
+                "id": "m2", "thread": p.id, "project": other.id, "agent": "Atlas", "ticket": "t0",
+                "at": crate::chat::now_ms(), "body": "Fix the map"
+            }));
+            crate::waiting::keep(dir, entry.unwrap()).unwrap();
+            let kept = State {
+                kept: BTreeSet::from([format!("{}:Atlas", p.id)]),
+                ..State::default()
+            };
+            let asked = rig.dir.path().join("asked");
+            let press = if keep {
+                store::write_json(&rig.dir.path().join("kept.json"), &kept).unwrap();
+                format!(
+                    "cp \"$(dirname \"$0\")/kept.json\" '{}'; ",
+                    dir.join(FILE).display()
+                )
+            } else {
+                String::new()
+            };
+            rig.kitchen_cases(&format!(
+                r#"  status) case "$*" in
+    *other*) : > '{}'; {press}echo '{{"kitchen_id":"i2","agents":[]}}' ;;
+    *) exit 99 ;;
+  esac ;;"#,
+                asked.display()
+            ));
+            let paused = || !keep && asked.exists();
+            let live = Live {
+                b: &rig.bridge,
+                paused: &paused,
+            };
+            let refused = live.apply(&c);
+            assert!(asked.exists(), "the other swarm was asked");
+            assert!(matches!(refused, Err(ApplyError::Refused(ref why)) if why == said));
+            assert!(!rig.calls().iter().any(|args| args[0] == "clock-out"));
+        }
+    }
+    #[test]
     fn switching_off_does_not_wait_for_a_remote_snapshot() {
         struct Waiting {
             began: std::sync::mpsc::Sender<()>,
@@ -2624,7 +2661,7 @@ mod tests {
             },
             ready,
             work_known: true,
-            reviews: None,
+            reviews_known: false,
             reviewer_staffing_enabled: true,
             agents: vec![],
             owned: BTreeMap::new(),
@@ -2659,9 +2696,10 @@ mod tests {
         paused.queued = Some(10);
         let mut busy = reviewer("reviewer2", "claude");
         busy.state = "busy".into();
+        busy.queued = Some(5);
         let mut agents = vec![paused, busy, reviewer("reviewer3", "codex")];
         agents[2].state = "busy".into();
-        let load = ReviewLoad::read(&agents, 5);
+        let load = ReviewLoad::read(&agents);
         assert_eq!(load.waiting, 5);
         assert!(load.needs_reviewer());
 
@@ -2670,7 +2708,7 @@ mod tests {
             stalled.state = "blocked".into();
             agents.push(stalled);
         }
-        assert!(!ReviewLoad::read(&agents, 5).needs_reviewer());
+        assert!(!ReviewLoad::read(&agents).needs_reviewer());
     }
 
     #[test]
@@ -2679,7 +2717,7 @@ mod tests {
         let mut h = host();
         let p = &mut h.pools[0];
         p.ready = 0;
-        p.reviews = Some(0);
+        p.reviews_known = true;
         let first = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
         assert!(first.hire && first.reviewer && !first.work);
         assert_eq!(
@@ -2713,11 +2751,10 @@ mod tests {
         let mut manual = reviewer("manual-reviewer", "claude");
         manual.state = "busy".into();
         manual.active = Some("code-review".into());
-        manual.queued = Some(1);
+        manual.queued = Some(3);
         p.agents.push(manual);
-        p.reviews = Some(2);
         assert!(pick(&mut state, &[h.clone_for_test()], 2 * COOLDOWN).is_none());
-        h.pools[0].reviews = Some(3);
+        h.pools[0].agents.last_mut().unwrap().queued = Some(4);
         let budget = h.capacity;
         h.capacity = h.count;
         assert!(pick(&mut state, &[h.clone_for_test()], 2 * COOLDOWN).is_none());
@@ -2730,7 +2767,7 @@ mod tests {
         p.agents.pop();
         p.agents.push(reviewer(&extra.name, &extra.backend));
         p.owned.insert(extra.name.clone(), 42);
-        p.reviews = Some(0);
+        p.reviews_known = true;
         state.managed.push(Managed {
             change: extra.clone(),
             owner_since: 42,
@@ -3051,7 +3088,7 @@ mod tests {
             "+++\ndescription = \"Answers the research questions a project's lead hands it.\"\n+++\nYou are a researcher in this project."
         ), "{text}");
         assert!(
-            text.contains("Never claim tasks from the tracker, take reply checks or code reviews"),
+            text.contains("Never claim tasks from the tracker, take code reviews"),
             "{text}"
         );
         // A researcher role someone wrote on that Mac stays as they wrote it.
@@ -3072,7 +3109,7 @@ mod tests {
         h.capacity = h.count;
         let warm = hire_change(&h.pools[0], &h, "reviewer1".into(), true, 0);
         let p = &mut h.pools[0];
-        p.reviews = None;
+        p.reviews_known = false;
         p.agents.push(reviewer(&warm.name, &warm.backend));
         p.owned.insert(warm.name.clone(), 42);
         state.managed.push(Managed {
@@ -3143,7 +3180,7 @@ mod tests {
         let mut state = State::default();
         let mut h = host();
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(0);
+        h.pools[0].reviews_known = true;
 
         let warm = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
         assert!(warm.hire && warm.reviewer);
@@ -3167,7 +3204,7 @@ mod tests {
         let mut h = host();
         h.capacity = h.count + 2;
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(0);
+        h.pools[0].reviews_known = true;
 
         let warm = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
         assert!(warm.hire && warm.reviewer);
@@ -3194,13 +3231,13 @@ mod tests {
         let mut state = State::default();
         let mut h = host();
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(0);
+        h.pools[0].reviews_known = true;
         let first = pick(&mut state, &[h.clone_for_test()], 10).unwrap();
         assert!(first.hire && first.reviewer);
         state.changed.insert(first.host.clone(), first.at);
 
         let mut second = pool("second", 0);
-        second.reviews = Some(0);
+        second.reviews_known = true;
         h.pools.push(second);
         assert!(pick(&mut state, &[h.clone_for_test()], first.at + COOLDOWN - 1).is_none());
         assert!(
@@ -3215,7 +3252,7 @@ mod tests {
         let mut state = State::default();
         let mut h = host();
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(0);
+        h.pools[0].reviews_known = true;
         let warm = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
         h.pools[0].agents.push(reviewer(&warm.name, &warm.backend));
         h.pools[0].owned.insert(warm.name.clone(), 42);
@@ -3231,10 +3268,13 @@ mod tests {
         assert!(pick(&mut state, &[h.clone_for_test()], 0).is_none());
         assert!(pick(&mut state, &[h.clone_for_test()], IDLE).is_none());
         h.idle_reviewers += 1;
-        h.pools[0].reviews = Some(1);
+        let mut waiting = reviewer("waiting", "codex");
+        waiting.state = "busy".into();
+        waiting.queued = Some(1);
+        h.pools[0].agents.push(waiting);
         assert!(pick(&mut state, &[h.clone_for_test()], IDLE).is_none());
 
-        h.pools[0].reviews = Some(0);
+        h.pools[0].agents.pop();
         let busy_cpu = h.idle;
         h.idle = 15.0;
         assert!(
@@ -3252,13 +3292,17 @@ mod tests {
         let mut state = State::default();
         let mut h = host();
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(8);
+        h.pools[0].reviews_known = true;
+        let mut busy = reviewer("reviewer3", "codex");
+        busy.state = "busy".into();
+        busy.queued = Some(8);
         h.pools[0].agents = vec![
             reviewer("reviewer1", "codex"),
             reviewer("reviewer2", "claude"),
+            busy,
         ];
         let mut project = pool("second", 0);
-        project.reviews = Some(0);
+        project.reviews_known = true;
         h.pools.push(project);
         let review = pick(&mut state, &[h], 60).unwrap();
         assert!(review.hire && review.reviewer);
@@ -3274,7 +3318,7 @@ mod tests {
             h.count = reviewers;
             h.reviewers = reviewers;
             h.pools[0].ready = 0;
-            h.pools[0].reviews = Some(0);
+            h.pools[0].reviews_known = true;
             assert!(
                 pick(&mut state, &[h], 0).is_none(),
                 "capacity {capacity} leaves half its budget and its last slot to other roles"
@@ -3290,7 +3334,7 @@ mod tests {
         h.count = 4;
         h.reviewers = 4;
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(10);
+        h.pools[0].reviews_known = true;
         assert!(pick(&mut state, &[h.clone_for_test()], 0).is_none());
 
         h.reviewers -= 1;
