@@ -289,7 +289,7 @@ export function limitedChannel(project: string, current = currentChannel(project
 }
 
 /** The messages the chat shows for the channel on screen. */
-export function channelTurns<T extends { id: string; posted?: boolean }>(project: string, turns: readonly T[]): T[] {
+export function channelTurns<T extends { id: string }>(project: string, turns: readonly T[]): T[] {
   return inChannel(turns, channelsOf(project), currentChannel(project));
 }
 
@@ -302,6 +302,25 @@ export async function channelOfMessage(project: string, key: string): Promise<st
   if (!view || (view.placed[id] && channelGone(project, view.placed[id]))) return null;
   return channelOf({ id }, view);
 }
+
+/** What the notice of a mention asks of a project's channels (`noteThread`). */
+export const mentionChannels = {
+  of(project: string, id: string): string | undefined {
+    const view = known(project);
+    return view && id in view.placed ? channelOf({ id }, view) : undefined;
+  },
+  shown: (project: string): string | null => (hasChannels(project) ? currentChannel(project) : null),
+  name: channelName,
+  async refresh(project: string) {
+    if (!isGuestIn(project)) {
+      // A read already under way may have started before the message was placed.
+      if (loading.has(project)) again.add(project);
+      return loadChannels(project);
+    }
+    const joined = await call<GuestView | null>("guest_view");
+    if (joined?.room === project && state.joined?.room === project) state.joined = joined;
+  },
+};
 
 /** Whether channel `id`, as last read, is for chosen people: what is said there is theirs alone. */
 export function forChosenPeople(project: string, id: string): boolean {
@@ -453,7 +472,7 @@ async function undoChange(project: string, last: Change) {
  *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
  *  can be for. An invited person only reads it: adding a channel and changing one are the host's. */
-export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set()): HTMLElement {
+export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set()): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
@@ -468,8 +487,8 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
   if (settings?.project === p.id && !view.channels.some((c) => c.id === settings!.channel)) shutSettings();
   const rows = view.channels.map((c) => {
     const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
-    // The open channel's own mentions are marked on the chat's rail instead.
-    const m = c.id === current ? 0 : mentions.get(c.id) ?? 0;
+    // The open channel's too: with Yoke in the back, or scrolled away from them, they aren't read yet.
+    const m = mentions.get(c.id) ?? 0;
     const only = channelAgentsLine(c, cooks);
     const whom = channelPeopleLine(c, people);
     const row = button(
