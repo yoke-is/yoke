@@ -26,6 +26,8 @@ const files = new Map<string, DraftAttachment[]>();
 interface Note {
   kind: "error" | "denied";
   text: string;
+  /** What a restart took out of the box, by name. */
+  lost?: string[];
 }
 const notes = new Map<string, Note>();
 const why = (e: unknown) => plainWords(call, e, { from: "the project's Mac", failed: "something went wrong." });
@@ -70,8 +72,10 @@ export function sentWith(id: string, { sent, note }: Outgoing) {
 
 /** After a restart: what was attached in `id`'s box has to be attached again. */
 export function noteLost(id: string, names: string[]) {
-  notes.set(id, { kind: "error", text: `Yoke restarted, and attachments aren't kept. Attach again: ${names.join(", ")}` });
+  notes.set(id, { kind: "error", text: `Yoke restarted, and attachments aren't kept. Attach again: ${names.join(", ")}`, lost: names });
 }
+/** The names it still says so of. */
+export const lostIn = (id: string): readonly string[] => notes.get(id)?.lost ?? [];
 
 /** For the message box, which has attachments of its own in each channel and thread. */
 export function swapAttachments(swap: <T>(map: Map<string, T>) => void) {
@@ -503,7 +507,10 @@ export function attachmentNote(p: Project): HTMLElement | null {
   const note = notes.get(p.id);
   if (!note) return null;
   let noteEl: HTMLElement | null = null;
-  if (note?.kind === "error") noteEl = h("p", { class: "attach-note error", role: "status" }, note.text);
+  if (note?.kind === "error") {
+    const dismiss = note.lost ? iconButton(X, "Dismiss", () => (notes.delete(p.id), render()), "attach-x") : null;
+    noteEl = h("p", { class: "attach-note error", role: "status" }, note.text, dismiss);
+  }
   if (note?.kind === "denied") {
     noteEl = h(
       "div",

@@ -37,7 +37,9 @@ it("a removed project is kept no more until the window has let it go", () => {
   expect(store.size).toBe(0);
   expect(drafts.saveBox("p", { "#c1": { text: "Our secret" } })).toBe(false);
   expect(store.size).toBe(0);
-  drafts.boxGone("p");
+  drafts.dropBoxes((id) => id === "q");
+  expect(drafts.saveBox("p", { "#c1": { text: "Hello again" } })).toBe(false);
+  drafts.dropBoxes((id) => id === "p");
   expect(drafts.saveBox("p", { "#c1": { text: "Hello again" } })).toBe(true);
   expect(store.get("yoke.box-drafts.p")).toBe('{"#c1":{"text":"Hello again"}}');
 });

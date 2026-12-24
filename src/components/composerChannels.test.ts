@@ -1701,6 +1701,47 @@ describe("unsent words, after Yoke quits and opens again", () => {
     expect(document.querySelector(".attach-note-slot")!.textContent).toContain("Yoke restarted, and attachments aren't kept. Attach again: shot.png");
   });
 
+  it("a file attached with no words is still named after a second restart, until it is dismissed", async () => {
+    openFiles.mockResolvedValue(["/Users/dan/shot.png"]);
+    document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+    await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
+    await go("general");
+    await relaunch();
+    window.dispatchEvent(new Event("pagehide"));
+    await relaunch();
+    expect(composer.hasComposerDrafts()).toBe(false);
+    await go("c1");
+    const note = () => document.querySelector(".attach-note-slot")!;
+    expect(note().textContent).toContain("Attach again: shot.png");
+    note().querySelector<HTMLButtonElement>("button")!.click();
+    expect(note().textContent).toBe("");
+    await relaunch();
+    await go("c1");
+    expect(note().textContent).toBe("");
+  });
+
+  it("a task or quote picked while the box waits on a message from another channel is for the one on screen", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("Our secret");
+    await enter();
+    await go("general");
+    composer.referTo(p as never, "yoke-1");
+    composer.replyTo(p as never, quote);
+    composer.addLibraryRef(p as never, "lib-1");
+    take(null);
+    await flush();
+    await flush();
+    expect(went()).toEqual([["Our secret", "c1"]]);
+    expect(document.querySelector(".composer-wrap")!.textContent).toContain("yoke-1");
+    expect(document.querySelector(".composer-wrap")!.textContent).toContain("Ship it?");
+    expect(box().value).toContain("lib-1");
+    expect(asks()).toBe("");
+    await go("c1");
+    expect(document.querySelector(".ref-chip")).toBeNull();
+    expect(box().value).toBe("");
+  });
+
   it("go with a removed project, whatever is drawn or saved before the list is read again", async () => {
     type("Our secret");
     await vi.waitFor(() => expect(saved()).toContain("Our secret"));

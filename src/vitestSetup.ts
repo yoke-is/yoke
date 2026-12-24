@@ -57,4 +57,4 @@ afterAll(async () => {
 
 // Words left in one test's message box would be in the next one's: a module loaded again reads what
 // the one before saved. The tests of saving them take the real module back with vi.unmock.
-vi.mock("./boxDrafts", () => ({ onDisk: () => false, saveBox: () => false, savedBox: () => ({}), forgetBox: vi.fn(), boxGone: () => {} }));
+vi.mock("./boxDrafts", () => ({ onDisk: () => false, saveBox: () => false, savedBox: () => ({}), forgetBox: vi.fn(), dropBoxes: () => {} }));

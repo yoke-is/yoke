@@ -71,8 +71,8 @@ export function forgetBox(project: string) {
   try { localStorage.removeItem(key(project)); } catch { /* nothing kept */ }
 }
 
-/** The window lists `project` no more: one joined again is kept as any other. */
-export function boxGone(project: string) {
-  forgotten.delete(project);
-  stored.delete(project);
+/** The window lists the projects that are `gone` no more: one joined again is kept as any other. */
+export function dropBoxes(gone: (project: string) => boolean) {
+  for (const project of [...forgotten]) if (gone(project)) forgotten.delete(project);
+  for (const project of [...stored.keys()]) if (gone(project)) stored.delete(project);
 }

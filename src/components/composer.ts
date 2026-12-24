@@ -19,14 +19,14 @@ import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, noteLost, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, lostIn, messageFor, noteLost, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { X } from "lucide";
 import { isBareHelp } from "../help";
 import { chooseReply, clearReply, dropReplies, replyFor, swapReplies } from "../replyDrafts";
-import { boxGone, onDisk, saveBox, savedBox, type Kept } from "../boxDrafts";
+import { dropBoxes, onDisk, saveBox, savedBox, type Kept } from "../boxDrafts";
 import { channelSpot, dropThread, heldAt, heldIn, openThread, parked, placeOf, places, spotOf } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import type { DraftAttachment } from "../attachLogic";
@@ -313,11 +313,11 @@ function eachMap(f: <T>(map: Map<string, T>) => void) {
 /** Whether what is kept under `key` is more than an emptied box. */
 const holds = (key: string) => !!drafts.get(key)?.trim() || refs.has(key) || !!taskMentions.get(key)?.length || !!pastes.get(key)?.length || !!replyFor(key) || messageFor(key, "").sent.length > 0;
 
-/** The places in project `id`, other than the box's own, where something waits to be sent. */
+/** The places in project `id`, other than the box's own, where something waits to be sent or attached again. */
 function waitingSpots(id: string): string[] {
   const all = new Set<string>();
   eachMap((map) => {
-    for (const key of map.keys()) if (key.startsWith(parked(id, "")) && holds(key)) all.add(key.slice(id.length + 1));
+    for (const key of map.keys()) if (key.startsWith(parked(id, "")) && (holds(key) || lostIn(key).length)) all.add(key.slice(id.length + 1));
   });
   return [...all];
 }
@@ -395,7 +395,7 @@ function keptUnder(key: string): Kept | null {
     mentions: some(taskMentions.get(key)?.filter((x) => !mine?.mentions.includes(x))),
     pastes: some(pastes.get(key)?.filter((x) => !mine?.pasted.includes(x)).map((x) => x.text)),
     reply: reply === mine?.reply ? undefined : reply,
-    files: some(messageFor(key, "").sent.filter((x) => !mine?.sent.includes(x)).map((x) => x.name)),
+    files: some([...lostIn(key), ...messageFor(key, "").sent.filter((x) => !mine?.sent.includes(x)).map((x) => x.name)]),
   };
   if (Object.values(kept).every((x) => x === undefined)) return null;
   return { ...kept, written: some([...channelsWritten(key)]) };
@@ -421,17 +421,19 @@ const keepSoon = () => void (keeping ??= setTimeout(() => {
 }, KEEP_MS));
 addEventListener("pagehide", () => keepBoxes());
 
-/** Back to the channel's own words at once, for something that writes there. */
-function toChannel(p: Project) {
+/** Back to the channel's own words at once, for something that writes there. Gives where they are
+ *  kept: apart from the box while it waits elsewhere for a message on its way. */
+function toChannel(p: Project): string {
   restore(p.id);
   dropThread();
   const to = channelSpot(currentChannel(p.id));
   shownPlace = to;
-  if (spotOf(p.id) === to || going.has(p.id)) return;
+  if (spotOf(p.id) === to || going.has(p.id)) return heldAt(p.id, to);
   const live = built && current?.id === p.id ? built : null;
   if (live) drafts.set(p.id, live.text.value);
   swapPlace(p.id, to);
   if (live) take(live, p, to);
+  return p.id;
 }
 
 /** The one on its way from each project. */
@@ -810,10 +812,8 @@ export function dropComposers(keep: Set<string>) {
   for (const id of refs.keys()) if (gone(id)) refs.delete(id);
   for (const id of taskMentions.keys()) if (gone(id)) taskMentions.delete(id);
   for (const id of pastes.keys()) if (gone(id)) pastes.delete(id);
-  for (const id of restored) if (gone(id)) {
-    restored.delete(id);
-    boxGone(id);
-  }
+  for (const id of restored) if (gone(id)) restored.delete(id);
+  dropBoxes(gone);
   dropAttachments(keep);
   dropReplies(keep);
 }
@@ -824,23 +824,23 @@ export function dropComposers(keep: Set<string>) {
  * the start of the words.
  */
 export function referTo(p: Project, id: string) {
-  toChannel(p);
-  const live = built && current?.id === p.id ? built : null;
-  const before = live ? live.text.value : (drafts.get(p.id) ?? "");
+  const key = toChannel(p);
+  const live = built && current?.id === key ? built : null;
+  const before = live ? live.text.value : (drafts.get(key) ?? "");
   // "re: <one of the project's tasks> " typed at the start gives way to the pill.
   const earlier = /^re: (\S+) /.exec(before);
   const task = earlier && (earlier[1] === id || chat.beadIds.get(p.id)?.has(earlier[1]));
   const text = (task ? before.slice(earlier[0].length) : before).trimStart();
-  refs.set(p.id, id);
-  applyDraft(p, text);
+  refs.set(key, id);
+  applyDraft(p, key, text);
 }
 
 /** Puts a reference to a Library item at the end of `p`'s draft and shows the chat, caret after it. */
 export function addLibraryRef(p: Project, ref: string) {
-  toChannel(p);
-  const live = built && current?.id === p.id ? built : null;
-  const text = withLibraryRef(live ? live.text.value : (drafts.get(p.id) ?? ""), ref);
-  applyDraft(p, text, text.length);
+  const key = toChannel(p);
+  const live = built && current?.id === key ? built : null;
+  const text = withLibraryRef(live ? live.text.value : (drafts.get(key) ?? ""), ref);
+  applyDraft(p, key, text, text.length);
 }
 
 /** Words chosen from a message, as a Markdown quote: one `>` line for each of their lines. */
@@ -867,10 +867,10 @@ function draftFor(p: Project, id: string, edit: (draft: string) => string) {
     if (built) aimBox(built);
     return;
   }
-  if (!root) toChannel(p);
-  const live = built && current?.id === p.id ? built : null;
-  const text = edit(live ? live.text.value : drafts.get(p.id) ?? "");
-  applyDraft(p, text, text.length);
+  const key = root ? p.id : toChannel(p);
+  const live = built && current?.id === key ? built : null;
+  const text = edit(live ? live.text.value : drafts.get(key) ?? "");
+  applyDraft(p, key, text, text.length);
 }
 
 /** Stage an editable correction; the person still chooses when to send it. */
@@ -878,15 +878,16 @@ export function writeDecisionChange(p: Project, key: string, summary: string) {
   draftFor(p, key.split("#")[0], (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
 }
 
-function applyDraft(p: Project, text: string, at = 0) {
-  const live = built && current?.id === p.id ? built : null;
+/** Make `text` the draft kept under `key`, on screen or not, and go to it. */
+function applyDraft(p: Project, key: string, text: string, at = 0) {
+  const live = built && current?.id === key ? built : null;
   if (live) {
     setDraft(live, text);
-    wroteIn(p.id);
+    wroteIn(key);
     showRef(live);
   } else {
-    drafts.set(p.id, text);
-    wroteIn(p.id);
+    drafts.set(key, text);
+    wroteIn(key, currentChannel(p.id));
   }
   aim = { project: p.id, at };
   setView("chat");
@@ -912,11 +913,11 @@ export function replyTo(p: Project, ref: ReplyReference, channel = currentChanne
     if (built) aimBox(built);
     return;
   }
-  toChannel(p);
-  chooseReply(p.id, ref);
-  wroteIn(p.id, channel);
-  const end = built && current?.id === p.id ? built.text.value.length : (drafts.get(p.id)?.length ?? 0);
-  if (built && current?.id === p.id) showRef(built);
+  const key = toChannel(p);
+  chooseReply(key, ref);
+  wroteIn(key, channel);
+  const end = built && current?.id === key ? built.text.value.length : (drafts.get(key)?.length ?? 0);
+  if (built && current?.id === key) showRef(built);
   aim = { project: p.id, at: end };
   setView("chat");
   if (built) aimBox(built);
