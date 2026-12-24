@@ -36,7 +36,7 @@ try {
   await dialog.locator(".hire-status", { hasText: "Saved." }).waitFor();
   const now = await dialog.locator(".help").first().innerText();
   console.log("after:", now);
-  if (!now.includes("without asking you")) throw new Error("YOLO wasn't saved");
+  if (!now.includes("while Settings is below YOLO")) throw new Error("YOLO wasn't saved, or claims more than Settings allows");
   await page.screenshot({ path: `${out}/autonomy-2-yolo-on.png` });
   await dialog.locator("button", { hasText: "Undo last change" }).click();
   await dialog.locator(".hire-status", { hasText: "Undone." }).waitFor();
@@ -58,6 +58,8 @@ try {
   await page.locator('[role="menu"] >> text=Autonomy').click();
   await dialog.locator("label.follow-settings", { hasText: "Follow Settings (YOLO)" }).waitFor();
   if (!(await follow.isChecked())) throw new Error("an agent with no level of its own doesn't follow Settings");
+  const follows = await dialog.locator(".help").first().innerText();
+  if (!follows.includes("runs Owners' requests without asking you")) throw new Error(`at Settings' YOLO it says: ${follows}`);
   await page.screenshot({ path: `${out}/autonomy-4-follows-settings.png` });
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });

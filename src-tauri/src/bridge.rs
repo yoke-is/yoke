@@ -1994,7 +1994,8 @@ impl KitchenBridge {
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
-        scope.owner = self.asked_by_owner(project, author);
+        scope.guest =
+            (author.role == Role::Guest).then(|| self.guest_standing(project, agent, author));
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -2107,18 +2108,30 @@ impl KitchenBridge {
         })
     }
 
-    /// Whether `author` is an invited person let in to `project` as an Owner, by the host or by
-    /// another Owner.
-    pub(crate) fn asked_by_owner(&self, project: &Project, author: &Author) -> bool {
-        author.role == Role::Guest
-            && crate::room::is_admitted_owner(self.store.dir(), &project.id, &author.id)
-    }
-
-    /// Whether a PR for what `author` asks of `project` merges under the host's threshold though
-    /// they are invited. Settings that can't be read say no.
-    pub(crate) fn owner_merges(&self, project: &Project, author: &Author) -> bool {
-        self.asked_by_owner(project, author)
-            && crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge())
+    /// What `agent` may do in `project` for `author`, an invited person, by the member list as it
+    /// is now.
+    pub(crate) fn guest_standing(
+        &self,
+        project: &Project,
+        agent: &str,
+        author: &Author,
+    ) -> crate::autonomy_policy::Standing {
+        use crate::autonomy_policy::{standing, Asker, Standing};
+        let dir = self.store.dir();
+        match crate::owners::of(dir, &project.id, agent, &self.host_author().name) {
+            Ok(owner) => standing(
+                dir,
+                &crate::room::OpenRooms(dir),
+                &project.id,
+                &owner,
+                agent,
+                Asker::Member(&author.id),
+            ),
+            Err(e) => {
+                eprintln!("yoke: whose agent {agent} is: {e}; it asks the host for everything");
+                Standing::AsksAll
+            }
+        }
     }
 
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
@@ -3157,7 +3170,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         asked: Vec::new(),
         waiting: None,
         hand_off: false,
-        owner: false,
+        guest: None,
     }
 }
 

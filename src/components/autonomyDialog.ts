@@ -43,7 +43,7 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
     level.setAttribute("aria-valuetext", name);
     yoloNote.hidden = !needsResponsible(view, choice());
     // What is saved now, not the unsaved pick.
-    lead.textContent = requestsLine(view.level, shown, view.approves);
+    lead.textContent = requestsLine(view.level, view.follows, shown, view.approves);
     people.replaceChildren(...approves.map((a) => h("li", {}, a.name, " ", button("Remove", () => {
       approves = approves.filter((x) => x.id !== a.id);
       draw();

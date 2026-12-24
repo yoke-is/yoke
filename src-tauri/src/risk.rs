@@ -87,8 +87,8 @@ pub struct Definitions {
     pub ask_before_acting_at: Option<Level>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_deploys: Option<bool>,
-    /// At YOLO, whether a PR an admitted Owner asked for follows the merge threshold as the
-    /// host's own does; none is yes. Read only through [`Definitions::owners_merge`].
+    /// Whether a PR an invited person asked for may merge below the threshold for their role;
+    /// none is yes ([`crate::autonomy_policy`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_merges: Option<bool>,
     /// The host's own wording for this level's agent instructions, from
@@ -132,18 +132,12 @@ impl Definitions {
         self.automatic_deploys
             .unwrap_or(self.autonomy == Some(Autonomy::Yolo))
     }
-    /// Whether a PR an admitted Owner asked for merges under the host's threshold without the
-    /// host's own word: only at a YOLO the host picked, never one worked out from an older
-    /// install's threshold, and not once they turned it off.
-    pub fn owners_merge(&self) -> bool {
-        self.autonomy == Some(Autonomy::Yolo) && self.owner_merges != Some(false)
-    }
     pub fn autonomy_label(&self) -> String {
         let profile = self.profile();
         let custom = self.ask_before_merging_at != profile.merge_threshold()
             || self.action_threshold() != profile.action_threshold()
             || self.deploys_automatically() != (profile == Autonomy::Yolo)
-            || self.owners_merge() != (profile == Autonomy::Yolo);
+            || self.owner_merges == Some(false);
         format!("{}{}", profile.name(), if custom { "-ish" } else { "" })
     }
 
@@ -511,26 +505,21 @@ mod tests {
     }
 
     #[test]
-    fn owners_merges_follow_the_threshold_only_at_a_yolo_the_host_picked() {
+    fn turning_off_invited_peoples_merges_is_kept_and_shows_in_the_label() {
         let dir = tempfile::tempdir().unwrap();
-        let at = |autonomy, owner_merges| Definitions {
-            autonomy,
+        let at = |owner_merges| Definitions {
+            autonomy: Some(Autonomy::Yolo),
             owner_merges,
             ask_before_merging_at: Level::VeryHigh,
             ..Definitions::default()
         };
-        assert!(at(Some(Autonomy::Yolo), None).owners_merge());
-        assert!(!at(None, None).owners_merge(), "worked out, not picked");
-        for level in Autonomy::ALL.into_iter().filter(|l| *l != Autonomy::Yolo) {
-            assert!(!at(Some(level), Some(true)).owners_merge(), "{level:?}");
-        }
-        let off = at(Some(Autonomy::Yolo), Some(false));
-        save(dir.path(), &off).unwrap();
+        save(dir.path(), &at(Some(false))).unwrap();
         let saved = for_ticket(dir.path()).unwrap();
-        assert!(!saved.owners_merge());
+        assert_eq!(saved.owner_merges, Some(false));
         assert_eq!(saved.autonomy_label(), "YOLO-ish");
+        assert_eq!(at(None).autonomy_label(), "YOLO");
         // Left as it comes, nothing is written that an older Yoke couldn't read.
-        save(dir.path(), &at(Some(Autonomy::Yolo), None)).unwrap();
+        save(dir.path(), &at(None)).unwrap();
         let file = fs::read_to_string(dir.path().join("risk-levels.json")).unwrap();
         assert!(!file.contains("owner_merges"));
     }

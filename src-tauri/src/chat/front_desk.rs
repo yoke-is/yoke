@@ -578,7 +578,7 @@ impl Threads {
             folder: project.folder.clone(),
             helper_reply: Some(reply_id.clone()),
             storage: crate::storage::brief(b.store(), project)?,
-            owner: b.asked_by_owner(project, author),
+            guest: (author.role == Role::Guest).then(|| b.guest_standing(project, &helper, author)),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -1944,14 +1944,18 @@ mod tests {
     }
 
     #[test]
-    fn a_helper_handed_an_owners_message_at_yolo_is_told_their_merges_follow_the_threshold() {
+    fn a_helper_handed_a_message_is_told_what_the_requesters_role_allows_now() {
         use crate::room::RoomRole;
         for (role, then, merges) in [
-            (RoomRole::Owner, "", true),
-            (RoomRole::Collaborator, "", false),
-            (RoomRole::Owner, "removed, unsaved", false),
-            (RoomRole::Owner, "left, unchecked", false),
-            (RoomRole::Owner, "left, unchecked, still listed", true),
+            (RoomRole::Owner, "", Some("Very high")),
+            (RoomRole::Collaborator, "", Some("Medium")),
+            (RoomRole::Owner, "removed, unsaved", None),
+            (RoomRole::Owner, "left, unchecked", None),
+            (
+                RoomRole::Owner,
+                "left, unchecked, still listed",
+                Some("Very high"),
+            ),
         ] {
             let r = rig();
             let p = r.project("box", "chef", "/work/chef");
@@ -2004,7 +2008,7 @@ mod tests {
                 }
                 let saved = crate::room::HostRoom::load(dir, &p.id).unwrap().unwrap();
                 assert!(saved.room.last_seq == 2 && saved.room.members[0].admitted);
-                if merges {
+                if merges.is_some() {
                     room.refresh(&relay).unwrap();
                 }
             }
@@ -2015,8 +2019,9 @@ mod tests {
             // The desk only passes work on and has no merge policy to follow.
             assert!(tickets_to(&r, "desk")[0].contains(never), "{role:?} {then}");
             let handed = &tickets_to(&r, "fern")[0];
-            assert_eq!(handed.contains("They are an Owner"), merges, "{handed}");
-            assert_eq!(handed.contains(never), !merges, "{handed}");
+            let at = format!("Ask before merging at: {}.", merges.unwrap_or("Low"));
+            assert!(handed.contains(&at), "{handed}");
+            assert_eq!(handed.contains(never), merges.is_none(), "{handed}");
         }
     }
 

@@ -32,7 +32,7 @@ const MAX_PEOPLE: usize = 50;
 const MAX_NAME: usize = 120;
 
 /// Why YOLO is refused without the owner's word that they stay responsible.
-pub const YOLO_NOTE: &str = "At YOLO this agent runs other people's requests without asking you, and you stay responsible for what it runs. Tick that you understand to turn it on.";
+pub const YOLO_NOTE: &str = "While Settings is at YOLO too, this agent runs Owners' requests without asking you, and you stay responsible for what it runs. Tick that you understand to turn it on.";
 /// Why Undo won't put an agent back at YOLO.
 pub const UNDO_NO_YOLO: &str = "Undo can't turn YOLO back on. Pick YOLO and tick that you stay responsible to turn it on again.";
 /// Why a change is refused when the agent's setting changed since the window read it.
@@ -78,27 +78,6 @@ pub struct View {
     pub approves: Vec<Person>,
     /// How many changes it has had: what the next change or Undo expects.
     pub version: usize,
-}
-
-/// Why a request from someone else goes ahead.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case", tag = "why")]
-pub enum Approved {
-    /// Its owner put the agent at YOLO.
-    Yolo,
-    /// The agent follows the host's own setting, which is YOLO.
-    HostYolo,
-    /// Its owner lets this person's requests through.
-    Person { name: String },
-}
-
-/// What happens to a request from someone else to an agent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Decision {
-    Go(Approved),
-    /// It waits for the owner's Approve.
-    Ask,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -159,35 +138,12 @@ fn followed(defs: &Definitions) -> Autonomy {
     }
 }
 
-/// What happens to a request from `requester` (a person's id) to `cook` (`sous` for the
-/// Concierge) in `project`.
-pub fn decide(
-    dir: &Path,
-    defs: &Definitions,
-    project: &str,
-    cook: &str,
-    requester: &str,
-) -> Decision {
-    let saved = match read(dir) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("yoke: agent autonomy: {e}; asking the owner");
-            return Decision::Ask;
-        }
-    };
-    let own = own_setting(&saved, project, cook);
-    if level(own, defs) == Autonomy::Yolo {
-        return Decision::Go(match own.and_then(|s| s.level) {
-            Some(_) => Approved::Yolo,
-            None => Approved::HostYolo,
-        });
-    }
-    match own.and_then(|s| s.approves.iter().find(|p| p.id == requester)) {
-        Some(p) => Decision::Go(Approved::Person {
-            name: p.name.clone(),
-        }),
-        None => Decision::Ask,
-    }
+/// Whether `cook`'s owner lets `requester`'s (a person's id) requests to it through without an
+/// Approve, whatever level it is at.
+pub(crate) fn lets_through(dir: &Path, project: &str, cook: &str, requester: &str) -> Result<bool> {
+    let saved = read(dir)?;
+    Ok(own_setting(&saved, project, cook)
+        .is_some_and(|s| s.approves.iter().any(|p| p.id == requester)))
 }
 
 fn history(dir: &Path, project: &str, cook: &str) -> Result<Vec<Logged>> {
@@ -203,22 +159,11 @@ fn history(dir: &Path, project: &str, cook: &str) -> Result<Vec<Logged>> {
         .collect())
 }
 
-/// Who made the change that lets `requester`'s requests to `cook` through as `why` says: the one
-/// who last put it at YOLO, or last let that person through. None when the log doesn't say, as
-/// for an agent that follows the host's YOLO.
-pub fn let_through_by(
-    dir: &Path,
-    project: &str,
-    cook: &str,
-    requester: &str,
-    why: &Approved,
-) -> Option<String> {
+/// Who last let `requester`'s requests to `cook` through. None when the log doesn't say.
+pub fn let_through_by(dir: &Path, project: &str, cook: &str, requester: &str) -> Option<String> {
     let lets = |s: &Option<Setting>| {
-        s.as_ref().is_some_and(|s| match why {
-            Approved::Yolo => s.level == Some(Autonomy::Yolo),
-            Approved::HostYolo => false,
-            Approved::Person { .. } => s.approves.iter().any(|p| p.id == requester),
-        })
+        s.as_ref()
+            .is_some_and(|s| s.approves.iter().any(|p| p.id == requester))
     };
     history(dir, project, cook)
         .map_err(|e| eprintln!("yoke: agent autonomy: {LOG} can't be read: {e}"))
@@ -485,36 +430,6 @@ mod tests {
     }
 
     #[test]
-    fn yolo_lets_others_through_and_every_other_level_asks() {
-        let d = tempfile::tempdir().unwrap();
-        let host = defs(Autonomy::Teammate);
-        for (version, level) in Autonomy::ALL.into_iter().enumerate() {
-            let responsible = level == Autonomy::Yolo;
-            set(
-                d.path(),
-                &host,
-                "P",
-                "dragon",
-                at(level),
-                "Dan",
-                responsible,
-                version,
-            )
-            .unwrap();
-            let want = if level == Autonomy::Yolo {
-                Decision::Go(Approved::Yolo)
-            } else {
-                Decision::Ask
-            };
-            assert_eq!(
-                decide(d.path(), &host, "P", "dragon", "m1"),
-                want,
-                "{level:?}"
-            );
-        }
-    }
-
-    #[test]
     fn a_person_let_through_goes_ahead_below_yolo_and_no_one_else_does() {
         let d = tempfile::tempdir().unwrap();
         let host = defs(Autonomy::Intern);
@@ -523,28 +438,22 @@ mod tests {
             approves: vec![megan()],
         };
         set(d.path(), &host, "P", "dragon", s, "Dan", false, 0).unwrap();
-        assert_eq!(
-            decide(d.path(), &host, "P", "dragon", "m1"),
-            Decision::Go(Approved::Person {
-                name: "Megan".into()
-            })
-        );
+        let lets = |project, cook, who| lets_through(d.path(), project, cook, who).unwrap();
+        assert!(lets("P", "dragon", "m1"));
         // Only for that agent, in that project, and only that person.
-        assert_eq!(decide(d.path(), &host, "P", "dragon", "m2"), Decision::Ask);
-        assert_eq!(decide(d.path(), &host, "P", "other", "m1"), Decision::Ask);
-        assert_eq!(decide(d.path(), &host, "Q", "dragon", "m1"), Decision::Ask);
+        assert!(!lets("P", "dragon", "m2"));
+        assert!(!lets("P", "other", "m1"));
+        assert!(!lets("Q", "dragon", "m1"));
     }
 
     #[test]
     fn an_agent_with_no_level_follows_the_hosts_yolo_as_it_changes_and_its_own_level_wins() {
         let d = tempfile::tempdir().unwrap();
         let (yolo, below) = (defs(Autonomy::Yolo), defs(Autonomy::Teammate));
-        let says = |host: &Definitions, cook: &str| decide(d.path(), host, "P", cook, "m1");
-        let follows = Decision::Go(Approved::HostYolo);
-        // The Concierge is asked as `sous`.
+        let at_level = |host: &Definitions, cook| view(d.path(), host, "P", cook).unwrap().level;
         for cook in ["dragon", "app", "sous"] {
-            assert_eq!(says(&yolo, cook), follows, "{cook}");
-            assert_eq!(says(&below, cook), Decision::Ask, "{cook}");
+            assert_eq!(at_level(&yolo, cook), Autonomy::Yolo, "{cook}");
+            assert_eq!(at_level(&below, cook), Autonomy::Teammate, "{cook}");
         }
         let v = view(d.path(), &yolo, "P", "dragon").unwrap();
         let at_yolo = (Autonomy::Yolo, None, Autonomy::Yolo);
@@ -553,8 +462,8 @@ mod tests {
         // One set to ask first still asks; the others follow on.
         let asks = at(Autonomy::Teammate);
         set(d.path(), &yolo, "P", "dragon", asks, "Dan", false, 0).unwrap();
-        assert_eq!(says(&yolo, "dragon"), Decision::Ask);
-        assert_eq!(says(&yolo, "app"), follows);
+        assert_eq!(at_level(&yolo, "dragon"), Autonomy::Teammate);
+        assert_eq!(at_level(&yolo, "app"), Autonomy::Yolo);
 
         let mut status = serde_json::json!({"agents": [{"name": "dragon"}, {"name": "app"}]});
         stamp(d.path(), &yolo, "P", &mut status);
@@ -576,7 +485,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(old.profile(), Autonomy::Yolo);
-        assert_eq!(decide(d.path(), &old, "P", "dragon", "m1"), Decision::Ask);
         let v = view(d.path(), &old, "P", "dragon").unwrap();
         assert_eq!(v.level, Autonomy::Senior);
     }
@@ -597,12 +505,13 @@ mod tests {
             0,
         )
         .unwrap();
-        assert_eq!(
-            decide(d.path(), &host, "P", "dragon", "m1"),
-            Decision::Go(Approved::Yolo)
-        );
+        let own = || own_level(d.path(), "P", "dragon").unwrap();
+        assert_eq!(own(), Some(Autonomy::Yolo));
         forget(d.path(), "P", "dragon").unwrap();
-        assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
+        assert_ne!(
+            own_level(d.path(), "P", "dragon").unwrap(),
+            Some(Autonomy::Yolo)
+        );
         // A removed project's agents lose theirs too.
         set(
             d.path(),
@@ -616,7 +525,10 @@ mod tests {
         )
         .unwrap();
         forget_project(d.path(), "P").unwrap();
-        assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
+        assert_ne!(
+            own_level(d.path(), "P", "dragon").unwrap(),
+            Some(Autonomy::Yolo)
+        );
         assert_eq!(view(d.path(), &host, "P", "dragon").unwrap().chosen, None);
     }
 
@@ -635,7 +547,10 @@ mod tests {
             0,
         );
         assert!(matches!(refused, Err(BridgeError::Invalid(w)) if w == YOLO_NOTE));
-        assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
+        assert_ne!(
+            own_level(d.path(), "P", "dragon").unwrap(),
+            Some(Autonomy::Yolo)
+        );
         set(
             d.path(),
             &host,
@@ -647,10 +562,8 @@ mod tests {
             0,
         )
         .unwrap();
-        assert_eq!(
-            decide(d.path(), &host, "P", "dragon", "m1"),
-            Decision::Go(Approved::Yolo)
-        );
+        let own = || own_level(d.path(), "P", "dragon").unwrap();
+        assert_eq!(own(), Some(Autonomy::Yolo));
         set(
             d.path(),
             &host,
@@ -662,11 +575,17 @@ mod tests {
             1,
         )
         .unwrap();
-        assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
+        assert_ne!(
+            own_level(d.path(), "P", "dragon").unwrap(),
+            Some(Autonomy::Yolo)
+        );
         // Undo can't turn YOLO back on behind the owner's back.
         let back = undo(d.path(), &host, "P", "dragon", "Dan", 2);
         assert!(matches!(back, Err(BridgeError::Invalid(w)) if w == UNDO_NO_YOLO));
-        assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
+        assert_ne!(
+            own_level(d.path(), "P", "dragon").unwrap(),
+            Some(Autonomy::Yolo)
+        );
         let log = std::fs::read_to_string(d.path().join(LOG)).unwrap();
         assert_eq!(log.lines().count(), 2, "{log}");
         assert!(log
@@ -705,7 +624,10 @@ mod tests {
             (v.level, v.chosen, v.version),
             (Autonomy::Teammate, None, 2)
         );
-        assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
+        assert_ne!(
+            own_level(d.path(), "P", "dragon").unwrap(),
+            Some(Autonomy::Yolo)
+        );
     }
 
     #[test]
@@ -724,6 +646,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(d.path().join(FILE), "{not json").unwrap();
-        assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
+        assert!(own_level(d.path(), "P", "dragon").is_err());
+        assert!(lets_through(d.path(), "P", "dragon", "m1").is_err());
     }
 }
