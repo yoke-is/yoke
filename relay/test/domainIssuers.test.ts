@@ -5,7 +5,7 @@ import { exportSPKI, generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifiedDomains } from "../src/clerk";
 import worker, { type Env } from "../src/index";
-import type { Room } from "../src/room";
+import { Room } from "../src/room";
 import { connect, nodeKey, pair } from "./nodeFixture";
 import { addresses, clerk, gone, joinTeam, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
@@ -205,6 +205,69 @@ describe("once a member's instance no longer counts", () => {
     expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toHaveProperty("page");
   });
 
+  it("their Mac still hears of a Stop in a project it no longer follows, once they can be judged again", async () => {
+    const { p, ada } = await member();
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE members SET role = 'collaborator' WHERE id = ?", ada.user));
+    const task = (await p.api(p.host, "POST", "/tasks", { title: "Ship it" })).body.id as string;
+    const k = await nodeKey();
+    const { body: { node } } = await pair(ada, k);
+    const mac = await connect(ada.user, node.id, k);
+    mac.send({ type: "attach", project: p.room, since: 0 });
+    await mac.until("live");
+    mac.send({ type: "take", project: p.room, id: "a".repeat(20), task, agent: "app" });
+    expect(await mac.until("answer")).toMatchObject({ status: 200 });
+    mac.send({ type: "detach", project: p.room });
+    mac.send({ type: "ping" });
+    await mac.until("pong");
+
+    await p.set(undefined);
+    await p.stale(ada);
+    const left = vi.spyOn(Room.prototype, "nodeLeft");
+    await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+    await vi.waitFor(() => expect(left).toHaveBeenCalled(), { timeout: 3000 });
+    expect(await Promise.all(left.mock.results.map((r) => r.value))).toEqual(left.mock.results.map(() => ({ holding: true, stops: [] })));
+    expect(mac.got.filter((m) => m.type === "leases")).toEqual([]);
+
+    await p.set(FIRST);
+    await p.api(p.host, "POST", "/tasks", { title: "Another change" });
+    expect(await mac.until("leases")).toMatchObject({ project: p.room, stops: [{ task, fence: 1 }] });
+  });
+
+  it.each(["the Mac itself", "another Mac of theirs"])("their Mac still hears of a Stop though the project, followed by %s, let go of them meanwhile", async (follower) => {
+    const { p, ada } = await member();
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE members SET role = 'collaborator' WHERE id = ?", ada.user));
+    const task = (await p.api(p.host, "POST", "/tasks", { title: "Ship it" })).body.id as string;
+    const mac = async () => {
+      const k = await nodeKey();
+      const { body: { node } } = await pair(ada, k);
+      const conn = await connect(ada.user, node.id, k);
+      conn.send({ type: "attach", project: p.room, since: 0 });
+      await conn.until("live");
+      return conn;
+    };
+    const works = await mac();
+    works.send({ type: "take", project: p.room, id: "a".repeat(20), task, agent: "app" });
+    expect(await works.until("answer")).toMatchObject({ status: 200 });
+    const unfollow = async () => {
+      works.send({ type: "detach", project: p.room });
+      works.send({ type: "ping" });
+      await works.until("pong");
+    };
+    const follows = follower === "the Mac itself" ? works : await mac();
+    if (follows !== works) await unfollow();
+
+    await p.set(undefined);
+    await p.stale(ada);
+    await p.api(p.host, "POST", "/tasks", { title: "A change" });
+    expect(await follows.until("detached")).toMatchObject({ project: p.room, reason: "unread" });
+    if (follows === works) await unfollow();
+    else follows.ws.close(1000);
+
+    await p.set(FIRST);
+    await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+    expect(await works.until("leases", (m) => (m.stops as Msg[]).length > 0)).toMatchObject({ project: p.room, stops: [{ task, fence: 1 }] });
+  });
+
   it("their node is told they are gone once they are really removed, judged or not", async () => {
     const { p, ada } = await member();
     await p.set(undefined);
@@ -352,6 +415,12 @@ it.each(["eve+clerk_test@ibm.com", "eve+CLERK_Test@IBM.com", "eve+a+clerk_test2@
       expect((await p.join(who)).body).toEqual({ error: "not_at_domain" });
     }
   });
+
+it("counts only an address whose mail its owner was shown to read", () => {
+  const at = (email_address: string, strategy: string, status = "verified") => ({ id: "a", email_address, verification: { status, strategy } });
+  expect(verifiedDomains([at("eve@ibm.com", "from_oauth_microsoft"), at("eve@acme.example", "admin"), at("eve@hooli.example", "email_code", "unverified"), at("eve+clerk_test@pied.example", "email_code")])).toEqual([]);
+  expect(verifiedDomains([at("ada@ibm.com", "email_link"), at("ada@acme.example", "from_oauth_google")])).toEqual(["ibm.com", "acme.example"]);
+});
 
 it("still counts ordinary addresses, tagged ones too", () => {
   const address = (email_address: string) => ({ id: "a", email_address, verification: { status: "verified", strategy: "email_code" } });

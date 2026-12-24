@@ -87,6 +87,22 @@ describe("the Channels panel", () => {
     await flush();
   });
 
+  it("says which channel a mention is in, once the channels are read again for a message just come", async () => {
+    const was = saved;
+    const { mentionChannels: m } = panel;
+    expect([m.of("p", "m2"), m.of("p", "m-new"), m.shown("p"), m.name("p", launch.id)]).toEqual([launch.id, undefined, "general", "launch"]);
+    // Placed while an older read is under way: that one doesn't have it.
+    told({ payload: "p" });
+    saved = { ...was, placed: { ...was.placed, "m-new": launch.id } };
+    await m.refresh("p");
+    expect(m.of("p", "m-new")).toBe(launch.id);
+    await flush();
+    expect(m.of("p", "m-new")).toBe(launch.id);
+    saved = was;
+    told({ payload: "p" });
+    await flush();
+  });
+
   it("stays in a channel someone else removed, so a send isn't said in General, until another is chosen", async () => {
     const was = saved;
     saved = { ...was, channels: [...was.channels, { id: "c-secret", name: "Secret", at: 5 }] };
@@ -485,6 +501,19 @@ describe("an invited person's Channels panel", () => {
     drawGuest();
     expect(document.querySelector(".channel-add, .channel-agents-edit, .channel-people-edit, .channel-undo")).toBeNull();
     expect(app.call).not.toHaveBeenCalled();
+  });
+
+  it("reads the project again for a mention's channel, and shows the whole thread from a host who shares none", async () => {
+    app.state.joined = joined(shared);
+    const { mentionChannels: m } = panel;
+    expect([m.of("r", "m2"), m.of("r", "m-new"), m.shown("r")]).toEqual([launch.id, undefined, panel.currentChannel("r")]);
+    app.call.mockImplementationOnce(async (cmd) => (cmd === "guest_view" ? joined({ ...shared, placed: { ...shared.placed, "m-new": launch.id } }) : null));
+    await m.refresh("r");
+    expect(m.of("r", "m-new")).toBe(launch.id);
+    app.state.joined = joined(null as never);
+    expect(m.shown("r")).toBeNull();
+    app.state.joined = joined(shared);
+    app.call.mockClear();
   });
 
   it("shows each message only in its channel, one still on its way included", () => {

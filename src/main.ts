@@ -10,6 +10,7 @@ import { call, loadProjects, onRender, refreshProject, selectedProject, setMode,
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
+import { waitingRoom } from "./components/waitingRoom";
 import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -30,14 +31,20 @@ import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { readsSame, shows } from "./arrivalRedraw";
-import { chat, dropReviewStatus, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
+import { chat, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
+import { leaveThread, threadPanel } from "./components/threadPanel";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
+import { clearForSupport, supportDmPanel } from "./components/supportDmPanel";
+import { offerSupportDm, startSupportPolling } from "./supportDm";
+import { ticketPanel } from "./components/ticketPanel";
+import { roomForTicket } from "./components/ticketRoom";
+import { provideTicket } from "./supportTicket";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { personPanel } from "./components/personPanel";
@@ -59,6 +66,7 @@ import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { shortClipModal } from "./components/shortClip";
+import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
@@ -156,6 +164,7 @@ function render(came?: ReadonlySet<string>) {
       dialog.dataset.scrollScope = `dialog:${project}:${dialog.getAttribute("aria-label") ?? dialog.className}`;
     }
   });
+  announceRestarts(root);
   noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0);
 }
 
@@ -205,6 +214,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const guest = guestHere();
   const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : null;
   if (!taskRequest) clearChatTask();
+  const waiting = p && guest && (state.view === "board" || state.view === "library") ? waitingRoom(p, state.view) : null;
   let main: HTMLElement;
   const stays = mainStays(came);
   if (stays) main = drawn!.main;
@@ -232,6 +242,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
       ? callOwner("Deploy settings for this project are on the host’s Mac.", p.id)
       : callOwner("Shipped products for this project are listed on the host’s Mac.", p.id)));
   }
+  else if (waiting && state.view === "board") main = h("main", { class: "board waiting-room" }, waiting);
+  else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
@@ -248,6 +260,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) {
     chatHidden();
+    leaveThread();
     dropChannelSettings();
     // So are the mentions being read there.
     watchMentionsRead(null, [], () => false);
@@ -255,22 +268,24 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // The log and the task take turns when both are requested. The task is laid over the normal view.
   // Settings and other modes leave it as it was: it shows again on the way back.
   if (p) keepAgentPanelFor(p.id);
-  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
+  // A conversation with the Yoke team belongs to no project, so it shows with none on screen too.
+  const side = state.mode.kind !== "view" ? null : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
   const parts = new Map<string, HTMLElement>();
   const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
+  const thread = p && main.classList.contains("chat") ? threadPanel(p, side ? `${side.dataset.panel}|${side.getAttribute("aria-label")}` : "") : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;
     if (panel) panel.dataset.askProject = p.id;
     if (taskPanel) taskPanel.dataset.askProject = p.id;
+    if (thread) thread.dataset.askProject = p.id;
   }
   // The board polls bd only while it's on screen.
-  if (!main.classList.contains("board") && !taskPanel) stopBoard();
+  if ((waiting || !main.classList.contains("board")) && !taskPanel) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
-  dropReviewStatus(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
@@ -294,7 +309,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     const panelOpen = !projectsOpen && !taskPanel && !!(side || (agents && guestPane === "agents"));
     const taskOpen = !projectsOpen && !!taskPanel;
     // Keep the thread laid out so opening a pane preserves its scroll position and draft.
-    main.inert = projectsOpen || panelOpen || taskOpen;
+    const threadOpen = !projectsOpen && !panelOpen && !taskOpen && !!thread;
+    if (thread) thread.inert = !threadOpen;
+    main.inert = projectsOpen || panelOpen || taskOpen || threadOpen;
     nav.inert = !projectsOpen;
     if (panel) panel.inert = !panelOpen;
     if (taskPanel) taskPanel.inert = !taskOpen;
@@ -307,10 +324,11 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     main.inert = false;
     if (panel) panel.inert = false;
     if (taskPanel) taskPanel.inert = false;
+    if (thread) thread.inert = false;
   }
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
-    compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
+    compact ? bar : nav, compact ? nav : bar, main, panel, thread, taskPanel,
     settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side ? paneHandle("panel") : null), liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
@@ -371,6 +389,12 @@ function start() {
   startLights();
   startPolling();
   startDmPolling();
+  provideTicket(roomForTicket);
+  // The browser's web app can't reach these commands (src/web/tauri.ts), so it offers none.
+  if (!browserGuest) {
+    offerSupportDm(clearForSupport);
+    startSupportPolling(() => signedInPerson()?.user_id ?? null);
+  }
   startHandsPolling();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);

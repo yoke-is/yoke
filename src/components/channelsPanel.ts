@@ -21,6 +21,8 @@ const names = new Map<string, Map<string, string>>();
 /** The channels what a project's message box holds was written in: noted as each piece is written,
  *  said or attached, never worked out later from the channel on screen. */
 const written = new Map<string, string[]>();
+/** For the message box, whose words in a thread are its own. */
+export const swapWritten = (swap: (map: Map<string, string[]>) => void) => swap(written);
 /** Told before the chat shows another channel, or the person says where their words go: a send
  *  asked for but not started stops, so only a new press sends. */
 let leaving: (project: string) => void = () => {};
@@ -260,15 +262,16 @@ function moveTo(project: string, channel: string) {
   if (settings?.project === project && settings.channel !== channel) shutSettings();
 }
 
-/** Asks where words written for `was` go, with a button for each channel; `pick` gets the answer. */
-export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void): HTMLElement {
+/** Asks where words written for `was` go, with a button for each channel, or for `only`, where they
+ *  can go nowhere else (a thread's channel); `pick` gets the answer. */
+export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void, only?: string): HTMLElement {
   const name = channelName(project, was.channel);
   const said = was.channel === UNPLACED
     ? "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:"
     : was.gone
     ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
-  const channels = (known(project) ?? ONLY_GENERAL).channels;
+  const channels = (known(project) ?? ONLY_GENERAL).channels.filter((c) => only === undefined || c.id === only);
   return h("div", { class: "words-for", role: "group", "aria-label": "Choose a channel" },
     h("p", { class: "words-for-said", role: "status" }, said),
     h("div", { class: "words-for-channels" }, ...channels.map((c) => {
@@ -286,7 +289,7 @@ export function limitedChannel(project: string, current = currentChannel(project
 }
 
 /** The messages the chat shows for the channel on screen. */
-export function channelTurns<T extends { id: string; posted?: boolean }>(project: string, turns: readonly T[]): T[] {
+export function channelTurns<T extends { id: string }>(project: string, turns: readonly T[]): T[] {
   return inChannel(turns, channelsOf(project), currentChannel(project));
 }
 
@@ -299,6 +302,25 @@ export async function channelOfMessage(project: string, key: string): Promise<st
   if (!view || (view.placed[id] && channelGone(project, view.placed[id]))) return null;
   return channelOf({ id }, view);
 }
+
+/** What the notice of a mention asks of a project's channels (`noteThread`). */
+export const mentionChannels = {
+  of(project: string, id: string): string | undefined {
+    const view = known(project);
+    return view && id in view.placed ? channelOf({ id }, view) : undefined;
+  },
+  shown: (project: string): string | null => (hasChannels(project) ? currentChannel(project) : null),
+  name: channelName,
+  async refresh(project: string) {
+    if (!isGuestIn(project)) {
+      // A read already under way may have started before the message was placed.
+      if (loading.has(project)) again.add(project);
+      return loadChannels(project);
+    }
+    const joined = await call<GuestView | null>("guest_view");
+    if (joined?.room === project && state.joined?.room === project) state.joined = joined;
+  },
+};
 
 /** Whether channel `id`, as last read, is for chosen people: what is said there is theirs alone. */
 export function forChosenPeople(project: string, id: string): boolean {
@@ -450,7 +472,7 @@ async function undoChange(project: string, last: Change) {
  *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
  *  can be for. An invited person only reads it: adding a channel and changing one are the host's. */
-export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set()): HTMLElement {
+export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set()): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
