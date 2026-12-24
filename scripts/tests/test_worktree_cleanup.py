@@ -1429,6 +1429,33 @@ class ProjectTest(unittest.TestCase):
         (other / "src-tauri" / "target").symlink_to(path / "src-tauri" / "target")
         self.assertEqual(self.reasons()["done"], "another worktree uses it")
 
+    @unittest.skipUnless(os.path.exists("/System/Volumes/Data/Users"), "only a Mac has two names for a folder")
+    def test_the_other_name_a_mac_has_for_a_folder_hides_no_use_of_it(self):
+        path, other = self.worktree("done", "app-a1b"), self.worktree("other", "app-open")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        info = path.stat()
+        for name in (f"/System/Volumes/Data{path}", f"/.vol/{info.st_dev}/{info.st_ino}"):
+            with self.subTest(name=name):
+                link = other / "node_modules"
+                link.symlink_to(name + "/src-tauri/target")
+                self.assertEqual(self.reasons()["done"], "another worktree uses it")
+                link.unlink()
+                # One that leads to what isn't there yet, in it.
+                link.symlink_to(name + "/src-tauri/target/gone")
+                self.assertEqual(self.reasons()["done"], "another worktree uses it")
+                link.unlink()
+                self.agents.append({"agent": {"name": "b", "cwd": name + "/src-tauri"}})
+                self.assertEqual(self.reasons()["done"], "an agent's folder is in it")
+                self.agents.pop()
+        # lsof writes the short name, so a process in a worktree git has under the long one can't be seen.
+        moved = f"{self.folder}/wt/moved"
+        self.trackers["/System/Volumes/Data" + str(self.folder)] = self.trackers[str(self.folder)]
+        self.folder = Path(f"/System/Volumes/Data{self.folder}")
+        self.folder.joinpath("wt").mkdir()
+        self.git("worktree", "move", str(path), f"/System/Volumes/Data{moved}")
+        self.open_paths = [moved + "/src-tauri/target/big"]
+        self.assertEqual(self.reasons()["moved"], "main, shared cache, or indirect path")
+
     def test_removing_takes_only_the_one_worktree_named_and_measures_its_disk(self):
         one, two = self.worktree("one", "app-a1b"), self.worktree("two", "app-a1b")
         manifest = self.home / "m.jsonl"

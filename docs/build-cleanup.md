@@ -34,7 +34,9 @@ It does the same at launch for one that was going when Yoke quit or crashed with
 Only `src-tauri/target` and `node_modules`, only when Cargo or npm left its own marker file in it, and
 only when all of this holds:
 
-- the worktree is inside the checkout an agent works in, or inside the project's folder;
+- the worktree is inside the checkout an agent works in, or inside the project's folder, and git has it
+  under the name macOS itself uses (`/Users/...`, not `/System/Volumes/Data/Users/...`), since processes are
+  found by that name;
 - its latest commit is exactly the head of a merged GitHub PR;
 - the commits it adds to that PR's base branch cite at least one task, and every task they cite is
   closed, in the project's tracker or one in a folder beside it (if one of those can't be read, nothing

@@ -169,6 +169,21 @@ def there(path):
         return None
 
 
+def one_name(path):
+    """Where a path leads, by the one name the system gives that place, which is what lsof writes. Beside
+    links, a Mac has names realpath leaves as they are: /System/Volumes/Data/Users is /Users."""
+    path = Path(os.path.realpath(path))
+    near = next(place for place in (path, *path.parents) if (info := there(place)) and stat.S_ISDIR(info.st_mode))
+    if not hasattr(fcntl, "F_GETPATH"):
+        return str(path)
+    fd = os.open(near, os.O_RDONLY)
+    try:
+        name = os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0"))
+    finally:
+        os.close(fd)
+    return str(Path(name) / path.relative_to(near))
+
+
 class Reader:
     def __init__(self, root, repo, github_repo, retired=()):
         self.root, self.repo, self.github_repo = root, repo, github_repo
@@ -326,7 +341,7 @@ class ProjectReader(Reader):
         sharing = [tree["path"] for tree in seen["worktrees"]]
         for folder in dict.fromkeys([str(self.root), *folders]):
             sharing += [folder, *(tree["path"] for tree in listed(folder, self.root))]
-        return {**seen, "agents": [*folders, *map(os.path.realpath, folders)], "waiting": waiting, "sharing": list(dict.fromkeys(sharing))}
+        return {**seen, "agents": [*folders, *map(one_name, folders)], "waiting": waiting, "sharing": list(dict.fromkeys(sharing))}
 
     def cited(self, snapshot, tree):
         pr = merged_pr(snapshot, tree)
@@ -376,8 +391,7 @@ def used_elsewhere(snapshot, artifact):
     for folder in snapshot.get("sharing") or [tree["path"] for tree in snapshot["worktrees"]]:
         for name in ARTIFACTS:
             path = os.path.join(folder, name)
-            real = os.path.realpath(path)
-            there(real)  # raises where it leads through a folder that can't be looked in; realpath just ends there
+            real = one_name(path)
             if path != str(artifact) and (under(real, str(artifact)) or under(str(artifact), real)):
                 return True
     return False
@@ -389,7 +403,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
     if root is None:
         return "outside managed root"
     relative = path.relative_to(root)
-    if not relative.parts or ".build-cache" in relative.parts or path.is_symlink() or path.resolve() != path:
+    if not relative.parts or ".build-cache" in relative.parts or path.is_symlink() or path.resolve() != path or spelled(one_name(path)) != spelled(str(path)):
         return "main, shared cache, or indirect path"
     if tree.get("main"):
         return "main checkout"
