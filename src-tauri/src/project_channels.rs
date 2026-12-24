@@ -225,9 +225,6 @@ pub fn latest(dir: &Path, project: &str, server: Option<&dyn Server>, id: &str) 
     let shared = !channels::is_refused(dir, project, id)?;
     if let Some(server) = server.filter(|_| shared) {
         let mut reads = (0..3).map(|_| {
-            if stopped(dir) {
-                return Err(refused_stopped());
-            }
             look(dir, project, server).map_err(|why| {
                 if stopped(dir) {
                     refused_stopped()
@@ -252,6 +249,9 @@ pub fn latest(dir: &Path, project: &str, server: Option<&dyn Server>, id: &str) 
 fn look(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<Took, String> {
     for id in channels::unanswered(dir, project).map_err(|e| e.to_string())? {
         carry(dir, project, server, Some(&id), &|| !stopped(dir))?;
+    }
+    if stopped(dir) {
+        return Err(crate::beads::STOPPED_ON_SERVER.into());
     }
     read(dir, project, server)
 }

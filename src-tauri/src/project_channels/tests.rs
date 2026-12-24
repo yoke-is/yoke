@@ -1373,3 +1373,20 @@ fn stop_pressed_while_the_latest_channels_are_read_sends_nothing_more() {
     latest(d, PROJECT, Some(&log), &last).unwrap_err();
     assert_eq!(log.events.borrow().len(), asked);
 }
+
+#[test]
+fn stop_pressed_during_the_last_adding_leaves_the_channels_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = channels::add(d, PROJECT, "One", None, None, "Hana").unwrap();
+    channels::asked_as(d, PROJECT, &c.id, None).unwrap();
+    let stop = || std::fs::write(d.join(crate::stop::FILE), "{}").unwrap();
+    let server = During {
+        log: &log,
+        then: std::cell::RefCell::new(Some(Box::new(stop))),
+    };
+    let why = latest(d, PROJECT, Some(&server), &c.id).unwrap_err();
+    assert!(why.to_string().contains("Everything is stopped"), "{why}");
+}
