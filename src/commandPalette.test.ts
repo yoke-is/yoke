@@ -149,6 +149,128 @@ it("finds a past message across projects, marks the match, and opens that thread
   key("Enter");
   expect(app.select).toHaveBeenCalledWith("remote"); expect(app.setMode).toHaveBeenCalledWith({ kind: "view" }); expect(routes.showInChat).toHaveBeenCalledWith("remote", "m2#0");
 });
+it.each(["Yoke", "Open Board"])("keeps an exact %s destination ahead of a matching chat message", (query) => {
+  chat.threads = new Map([["local", [
+    { type: "sent", id: "m-destination", at: 1, text: "Yoke open board", to: "local", label: "AD" },
+  ]]]);
+  openCommandPalette(); search(query); key("Enter");
+  expect(routes.showInChat).not.toHaveBeenCalled();
+  if (query === "Yoke") expect(app.select).toHaveBeenCalledWith("local");
+  else expect(app.setView).toHaveBeenCalledWith("board");
+});
+it.each(["Local repair", "yoke-abc", "task-abc"])("opens an exact task match for %s before a message mentioning it", async (query) => {
+  chat.threads = new Map([["local", [
+    { type: "sent", id: "m-task", at: 1, text: "Local repair yoke-abc task-abc", to: "local", label: "AD" },
+  ]]]);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
+  search(query);
+  expect(document.querySelector('#command-results [role="group"]')!.getAttribute("aria-label")).toBe("Tasks");
+  key("Enter");
+  expect(routes.showInChat).not.toHaveBeenCalled();
+  expect(chatTask("local")).toBe("yoke-abc");
+});
+it.each(["yoke-abc", "task-abc"])("keeps exact task ID %s in the preview ahead of its children", async (query) => {
+  app.state.projects = [local];
+  chat.threads = new Map([["local", Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-id-${n}`, at: n, text: "yoke-abc task-abc notes", to: "local", label: "AD" }))]]);
+  app.call.mockImplementation(async (cmd: string) => cmd === "beads_list"
+    ? ["yoke-abc.1", "yoke-abc.2", "yoke-abc.3", "yoke-abc"].map((id) => ({ id, title: "Work", issue_type: "task", status: "open" })) : []);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.querySelectorAll('[aria-label="Tasks"] .command-option')).toHaveLength(4));
+  search(query); key("Enter");
+  expect(routes.showInChat).not.toHaveBeenCalled();
+  expect(chatTask("local")).toBe("yoke-abc");
+});
+it.each(["Local rep", "yoke-ab", "task-ab"])("keeps a uniquely identified task prefix %s ahead of messages", async (query) => {
+  app.state.projects = [local];
+  chat.threads = new Map([["local", [{ type: "sent", id: "m-prefix", at: 1, text: "Local repair yoke-abc task-abc", to: "local", label: "AD" }]]]);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
+  search(query);
+  expect(document.querySelector('#command-results [role="group"]')!.getAttribute("aria-label")).toBe("Tasks");
+  key("Enter");
+  expect(routes.showInChat).not.toHaveBeenCalled();
+  expect(chatTask("local")).toBe("yoke-abc");
+});
+it("keeps a mid-title task match ahead of many matching messages", async () => {
+  chat.threads = new Map([["local", Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-repair-${n}`, at: n, text: `repair notes ${n}`, to: "local", label: "AD" }))]]);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
+  search("repair");
+  expect(document.querySelectorAll('[aria-label="Messages"] .command-option')).toHaveLength(50);
+  expect(document.querySelector('[aria-selected="true"] .command-option-label')!.textContent).toBe("Local repair");
+  key("Enter");
+  expect(chatTask("local")).toBe("yoke-abc");
+  expect(routes.showInChat).not.toHaveBeenCalled();
+});
+it("keeps a later chat destination above message hits after an exact task", async () => {
+  chat.threads = new Map([["local", [{ type: "sent", id: "m-channel", at: 1, text: "Design review notes", to: "local", label: "AD" }]]]);
+  app.call.mockImplementation(async (cmd: string) => cmd === "beads_list" ? [{ id: "yoke-design", title: "Design review", issue_type: "task", status: "open" }] : []);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.querySelectorAll('[aria-label="Tasks"] .command-option')).toHaveLength(2));
+  search("design review");
+  expect([...document.querySelectorAll("#command-results [role=group]")].map((g) => g.getAttribute("aria-label"))).toEqual(["Tasks", "Chats", "Messages", "Inbox"]);
+});
+it.each([false, true])("preserves only a chosen message while task matches finish loading (%s)", async (picked) => {
+  app.state.projects = [local];
+  chat.threads = new Map([["local", [{ type: "sent", id: "m-pending", at: 1, text: "task-abc notes", to: "local", label: "AD" }]]]);
+  let finish!: (tasks: object[]) => void;
+  const pending = new Promise<object[]>((resolve) => { finish = resolve; });
+  app.call.mockImplementation(async (cmd: string) => cmd === "beads_list" ? pending : []);
+  openCommandPalette(); search("task-abc");
+  if (picked) { key("ArrowDown"); key("ArrowUp"); }
+  finish([{ id: "yoke-abc", title: "Local repair", issue_type: "task", status: "open" }]);
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="Tasks"]')).not.toBeNull());
+  expect(document.querySelector('[aria-selected="true"]')!.closest('[role="group"]')!.getAttribute("aria-label")).toBe(picked ? "Messages" : "Tasks");
+  key("Enter");
+  if (picked) expect(routes.showInChat).toHaveBeenCalledWith("local", "m-pending");
+  else expect(chatTask("local")).toBe("yoke-abc");
+});
+it("keeps a chosen task visible when later tasks move it into overflow", async () => {
+  chat.threads = new Map([["local", Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-late-${n}`, at: n, text: "repair notes", to: "local", label: "AD" }))]]);
+  let finish!: (tasks: object[]) => void;
+  const pending = new Promise<object[]>((resolve) => { finish = resolve; });
+  app.call.mockImplementation(async (cmd: string, args: { id?: string } = {}) => cmd !== "beads_list" ? [] : args.id === "remote" ? pending : [{ id: "yoke-local", title: "Discuss repair", issue_type: "task", status: "open" }]);
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  try {
+    openCommandPalette();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Discuss repair"));
+    search("repair"); key("ArrowDown"); key("ArrowUp");
+    scroll.mockClear();
+    finish(Array.from({ length: 3 }, (_, n) => ({ id: `yoke-remote-${n}`, title: `Repair ${n}`, issue_type: "task", status: "open" })));
+    await vi.waitFor(() => expect(document.querySelector('[aria-selected="true"]')!.closest('[role="group"]')!.getAttribute("aria-label")).toBe("More tasks"));
+    expect(scroll).toHaveBeenLastCalledWith({ block: "nearest" });
+    expect(scroll.mock.contexts.at(-1)).toBe(document.querySelector('[aria-selected="true"]'));
+  } finally { scroll.mockRestore(); }
+});
+it("shows the first result's group heading after a new query", async () => {
+  chat.threads = new Map([["local", Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-scroll-${n}`, at: n, text: "repair notes", to: "local", label: "AD" }))]]);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
+  const list = document.querySelector<HTMLElement>(".command-results")!;
+  list.scrollTop = 500;
+  search("repair");
+  expect(list.scrollTop).toBe(0);
+});
+it("shows a matching thread reply after a task preview without dropping tasks", async () => {
+  chat.threads = new Map([["local", [
+    { type: "sent", id: "m-search", at: 1, text: "Planning", to: "local", label: "AD" },
+    { type: "reply", id: "m-search", at: 2, file: "answer.md", seq: 0, is_final: true, text: "A feature only in this reply" },
+  ]]]);
+  app.call.mockImplementation(async (cmd: string, { id }: { id?: string } = {}) => cmd === "beads_list"
+    ? Array.from({ length: 80 }, (_, n) => ({ id: `${id}-${n}`, title: `Feature backlog ${n}`, issue_type: "task", status: "closed" }))
+    : []);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.querySelectorAll('[aria-label="Tasks"] .command-option')).toHaveLength(160));
+  search("feature");
+  expect([...document.querySelectorAll("#command-results [role=group]")].map((g) => g.getAttribute("aria-label"))).toEqual(["Tasks", "Messages", "More tasks", "Inbox"]);
+  expect(document.querySelectorAll('[aria-label="Tasks"] .command-option')).toHaveLength(3);
+  expect(document.querySelectorAll('[aria-label="More tasks"] .command-option')).toHaveLength(157);
+  key("ArrowDown"); key("ArrowDown"); key("ArrowDown");
+  expect(document.querySelector('[aria-selected="true"] .command-snippet')!.textContent).toBe("A feature only in this reply");
+  key("Enter");
+  expect(routes.showInChat).toHaveBeenCalledWith("local", "m-search#0");
+});
 it("ends every search with Search the Inbox, which opens the Inbox showing all that match", () => {
   chat.threads = new Map([["local", [{ type: "sent", id: "m1", at: 1, text: "deploy note", to: "local", label: "AD" }]]]);
   openCommandPalette(); search("  deploy ");
