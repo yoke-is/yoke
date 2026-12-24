@@ -1,5 +1,5 @@
-// Headless check: what a project's agents said to each other opens from the agents panel at the top
-// right, which counts what's new there; the sidebar no longer lists it.
+// Headless check: what a project's agents said to each other opens from the button in the agents
+// panel's header, which shows no count of what's new; the sidebar doesn't list it.
 //   python3 scripts/check-ui.py [--base origin/main] -- node dev/agentConversations.check.mjs OUT_DIR
 // With --base, the run on main takes the before shots and fails: there the sidebar lists them.
 import { chromium } from 'playwright-core';
@@ -42,16 +42,19 @@ try {
   const side = page.getByRole('navigation', { name: 'Projects' });
   assert.equal(await side.locator('.agent-talk, [aria-label="Agent conversations"]').count(), 0, 'the sidebar lists no agent conversations');
 
-  assert.equal(await page.getByRole('button', { name: /^Agent-to-agent chat log/ }).count(), 0, 'no button opens it');
   assert.equal(await head.locator('.unread-badge').count(), 0, 'the panel puts no count of what is new between the agents on its heading');
   await head.screenshot({ path: `${out}/${tag}-2-panel-head.png` });
-  await openAgentLog(page);
+  const opener = head.getByRole('button', { name: 'Agent-to-agent chat log', exact: true });
+  await opener.click();
   const log = page.getByRole('complementary', { name: 'Agent-to-agent chat log' });
   await log.getByText('Line 5').waitFor();
   await page.screenshot({ path: `${out}/${tag}-3-log-open.png` });
 
-  // Another project's log, with that project on screen.
   await page.keyboard.press('Escape');
+  await log.waitFor({ state: 'detached' });
+  assert.ok(await opener.evaluate((b) => b === document.activeElement), 'closing the log gives the keyboard back to its button');
+
+  // Another project's log, with that project on screen.
   const openProjects = () => openProjectMenu(page);
   await openProjects();
   await side.locator('.proj', { has: page.locator('.name', { hasText: 'Relay' }) }).click();
@@ -72,7 +75,7 @@ try {
   await log.getByText('Line 5').waitFor();
   await page.screenshot({ path: `${out}/${tag}-5-board-log.png` });
   assert.deepEqual(errors, []);
-  console.log(`${tag}: agent conversations open from Search`);
+  console.log(`${tag}: agent conversations open from the agents panel and Search`);
 } finally {
   await browser.close();
 }

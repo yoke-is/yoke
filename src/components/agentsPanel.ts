@@ -41,6 +41,7 @@ import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
 import { browserGuest } from "../platform";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
+import { agentChatLogButton } from "./agentChatLogPanel";
 import { withShortcut } from "../shortcuts";
 import { leadsList } from "./leadsView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
@@ -139,6 +140,8 @@ export function agentsPanel(p: Project): HTMLElement {
   const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
+  // The room never carries what agents say to each other, so a guest's log would always be empty.
+  if (!isGuestIn(p.id)) head.firstElementChild!.append(agentChatLogButton(p));
   const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
   if (add) withShortcut(add, "add-agent");
   if (add) head.firstElementChild!.append(add);

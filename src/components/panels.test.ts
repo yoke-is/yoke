@@ -183,6 +183,23 @@ describe("agents panel", () => {
     // The host, not signed in, sees its own agents with no header.
     expect((await panel()).querySelector(".owner-head")).toBeNull();
   });
+  it("opens the agents' chat log from the panel's header, between the heading and Add agents, and offers a guest none", async () => {
+    const log = await import("./agentChatLogPanel");
+    const names = (el: HTMLElement) => [...el.querySelectorAll(".panel-title > *")].map((x) => x.getAttribute("aria-label") ?? x.tagName);
+    const { role, joined } = app.state as { role: string; joined?: unknown };
+    try {
+      const host = await panel();
+      expect(names(host)).toEqual(["Collapse the agents panel", "H2", "Agent-to-agent chat log", "Add agents to Yoke"]);
+      expect(log.agentChatLogOpen("p")).toBe(false);
+      click(host.querySelector(".panel-head .agent-log-button"));
+      expect(log.agentChatLogOpen("p")).toBe(true);
+      Object.assign(app.state, { role: "guest", joined: { room: "p", access: "owner", admitted: true } });
+      expect(names(await panel())).toEqual(["Collapse the agents panel", "H2", "Add agents to Yoke"]);
+    } finally {
+      Object.assign(app.state, { role, joined });
+    }
+  });
+
   it("puts Add agents in the panel's header for whoever may add agents, and on no person's row", async () => {
     const signin = await import("../signin");
     const who = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_dro", name: "DROdio", email: "dro@example.com", org: null, org_name: null });
@@ -358,10 +375,6 @@ describe("agents panel", () => {
       rows.allOpen = true;
       app.state.role = "host";
     }
-  });
-
-  it("has no button for the agents' own chat, whose log the command palette opens", async () => {
-    expect((await panel()).querySelector('[aria-label*="gent-to-agent"]')).toBeNull();
   });
 
   /** The items in `name`'s ⋯ menu, opened. */
@@ -1556,19 +1569,20 @@ describe("remote agents", () => {
     expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1", "  eng2", "@ Pool House iMac"]);
   });
 
-  it("orders the Agents header, and shows no way into the agents' own chat on it, the bar or another Mac's row", async () => {
+  it("orders the Agents header, and shows the agents' own chat there only, not on the bar or another Mac's row", async () => {
     const chat = await import("../chat");
     const { agentsPanel } = await import("./agentsPanel");
     // The other Mac's agents have talked, so its log has lines.
     vi.spyOn(chat, "savedThread").mockReturnValue([{ type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" }]);
     const panel = agentsPanel(p as never);
     expect([panel.classList.contains("help-ask-host"), panel.querySelector(".panel-head h2 > button.help-ask")?.getAttribute("aria-label")], "the heading's ? asks about the whole panel").toEqual([true, "Ask about the agents list"]);
-    // The header reads, in order: fold it away, its name, Add agents, then the total.
+    // The header reads, in order: fold it away, its name, the agents' own chat, Add agents, then the total.
     const head = panel.querySelector(".panel-head")!;
-    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Add agents to Yoke", "1 working, 1 idle"]);
+    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Agent-to-agent chat log", "Add agents to Yoke", "1 working, 1 idle"]);
     expect(panel.querySelector(".remote-mac")).not.toBeNull();
     const { toolbar } = await import("./toolbar");
-    for (const el of [panel, toolbar()]) expect(el.querySelector('[title^="Agent-to-agent"], [aria-label^="Agent-to-agent"]')).toBeNull();
+    const logs = (el: HTMLElement) => el.querySelectorAll('[title^="Agent-to-agent"], [aria-label^="Agent-to-agent"]').length;
+    expect([logs(panel), logs(toolbar())]).toEqual([1, 0]);
   });
 
   it("never offers to turn a project into a Mac or a Mac into a project", async () => {

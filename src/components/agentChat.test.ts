@@ -61,7 +61,7 @@ it("keeps routine agent lines out of the project chat and shows both directions 
   expect(chat.threads.get("p")).toHaveLength(5);
 });
 
-it("opens the log, and closes it by X and by Escape, back to the project's row", async () => {
+it("opens the log, and closes it by X and by Escape, back to its button or the project's row", async () => {
   const log = await import("./agentChatLogPanel");
   const { closeSidePanel } = await import("./sidePanel");
   log.dropAgentChatLogs(new Set());
@@ -92,6 +92,13 @@ it("opens the log, and closes it by X and by Escape, back to the project's row",
   expect(closeSidePanel()).toBe(true);
   expect(log.agentChatLogPanel(p as never)).toBeNull();
   expect(document.activeElement).toBe(row);
+  // With the agents panel drawn, its button that opens the log takes the focus instead.
+  const opener = log.agentChatLogButton(p as never);
+  document.body.append(opener);
+  opener.click();
+  expect(log.agentChatLogOpen("p")).toBe(true);
+  expect(closeSidePanel()).toBe(true);
+  expect(document.activeElement).toBe(opener);
   // A project that is gone takes its open log with it.
   log.openAgentChatLog("p");
   log.dropAgentChatLogs(new Set());

@@ -45,9 +45,9 @@ try {
   const host = await open('?update=none');
   const order = await header(host.page);
   console.log('host header:', order);
-  assert.deepEqual(order.slice(0, 3), ['Collapse the agents panel', 'H2', 'Add agents to Yoke']);
-  assert.match(order[3], /working/, 'the total comes last');
-  assert.equal(order.length, 4);
+  assert.deepEqual(order.slice(0, 4), ['Collapse the agents panel', 'H2', 'Agent-to-agent chat log', 'Add agents to Yoke']);
+  assert.match(order[4], /working/, 'the total comes last');
+  assert.equal(order.length, 5);
   assert.equal(await host.page.locator('aside.panel > .panel-head .unread-badge').count(), 0, 'no count of what is new on the log');
   assert.deepEqual(await total(host.page), await rowMarks(host.page), 'the total counts the rows as drawn');
   assert.equal(await host.page.locator('aside.panel .owner-head button[aria-label^="Add agents"]').count(), 0, 'no person row has Add agents');
@@ -65,7 +65,7 @@ try {
       const mid = (el) => { const b = el.getBoundingClientRect(); return Math.round(b.top + b.height / 2); };
       const name = head.querySelector('.panel-name');
       return {
-        mids: ['.agents-collapse', 'h2 .panel-name', 'h2 .help-ask', '.panel-add-agent'].map((q) => { const el = head.querySelector(q); return el ? mid(el) : null; }),
+        mids: ['.agents-collapse', 'h2 .panel-name', 'h2 .help-ask', '.agent-log-button', '.panel-add-agent'].map((q) => { const el = head.querySelector(q); return el ? mid(el) : null; }),
         clipped: name.scrollWidth > name.clientWidth,
         inside: [...head.querySelectorAll('button')].every((b) => b.getBoundingClientRect().right <= head.getBoundingClientRect().right + 0.5),
       };
@@ -140,6 +140,7 @@ try {
     const guest = await open(query);
     const seen = await header(guest.page);
     console.log(query, seen);
+    assert.equal(seen.includes('Agent-to-agent chat log'), false, `${query}: no log, which a guest's room never carries`);
     assert.equal(seen.some((l) => l.startsWith('Add agents to ')), add, `${query}: Add agents in the header`);
     assert.equal(await guest.page.locator('aside.panel .owner-head button[aria-label^="Add agents"]').count(), 0);
     assert.deepEqual(guest.errors, []);

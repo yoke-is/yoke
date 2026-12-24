@@ -1,11 +1,11 @@
 # Local agent activity in project chat
 
-The monitor icon to the right of the **Agents in** heading opens the
+The speech bubbles icon to the right of the **Agents in** heading opens the
 **Agent-to-agent chat log**, a side panel beside the current view that lists local
 agent tickets, reports, observed roster changes and agent messages like a log file:
 one line each, newest at the top. So does the project's row under **Agent
-conversations** in the sidebar. A remote agent's project keeps its own log, and once
-its agents have talked an icon for it sits to the right of the **Remote** heading.
+conversations** in Search (⌘K). A remote agent's project keeps its own log, which
+Search lists once its agents have talked.
 
 A pill in a line opens what it names: a pull request on GitHub, a task beside the chat
 (closing the task brings the log back) or an agent's live screen. Pressing the rest of

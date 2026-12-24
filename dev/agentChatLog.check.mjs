@@ -1,5 +1,5 @@
 // Headless check: the agent-to-agent chat log reads like a log file, newest first, opens from
-// Search (⌘K) for this Mac's and another Mac's agents, and its pills open what they name.
+// the agents panel's header and from Search (⌘K) for this Mac's and another Mac's agents, and its pills open what they name.
 //   scripts/slot.sh -- python3 scripts/check-ui.py --timeout 400 [--base origin/main] -- node dev/agentChatLog.check.mjs OUT_DIR
 // The run against the base (SHOT_TAG=before) takes the pictures without the checks.
 import { chromium, webkit } from 'playwright-core';
@@ -59,7 +59,8 @@ const focused = (page) => page.evaluate(() => document.activeElement?.getAttribu
 
 async function headings(page) {
   assert.ok(await page.locator('.remote-mac').count(), 'the other Mac is listed');
-  assert.equal(await page.locator(`[title^="${NAME}"]`).count(), 0, 'nothing on the page opens the log');
+  assert.equal(await page.locator(`[title^="${NAME}"]`).count(), 1, 'one button on the page opens the log');
+  assert.equal(await page.locator(`aside.panel > .panel-head button[title="${NAME}"]`).count(), 1, 'and it is in the agents panel\'s header');
   assert.doesNotMatch(await page.locator('main.chat').innerText(), /Agents exchanged|Open log/);
 }
 
@@ -179,7 +180,7 @@ for (const [name, engine] of [['webkit', webkit], ['chromium', chromium]]) {
       await panel.waitFor();
       await close();
       await panel.waitFor({ state: 'detached' });
-      assert.ok(await page.evaluate(() => document.activeElement?.matches('nav.side .project-switch')), `closing gives the sidebar's project the keyboard, not ${await focused(page)}`);
+      assert.ok(await page.evaluate(() => document.activeElement?.matches('aside.panel > .panel-head .agent-log-button')), `closing gives the button that opens the log the keyboard, not ${await focused(page)}`);
     }
     await openAgentLog(page, 'Pool House iMac');
     await panel.locator('details').first().waitFor();
