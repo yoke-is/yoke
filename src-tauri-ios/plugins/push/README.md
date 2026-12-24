@@ -8,4 +8,4 @@ Unpair invalidates pending registrations and forgets the local pairing immediate
 
 `YokeAPNsEnvironment` in `Info.ios.plist` and the `aps-environment` entitlement come from one Xcode setting per configuration (`src-tauri-ios/signing.yml`, merged into the generated project by `scripts/ios-project.sh` after `tauri ios init`). A Release device build, the one signed for TestFlight, uses `production`; debug and simulator builds use `sandbox` (entitlement `development`). This does not provision Apple credentials or enable live push. Unsigned simulator builds cannot prove APNs delivery; that check remains separate.
 
-The iOS workflow runs Swift permission/callback tests on a simulator, Rust tests against a fake registry, and captures the unsigned app shell. The Swift tests never call APNs or display a permission prompt.
+The iOS workflow runs Swift permission/callback tests on a simulator, Rust tests against a fake registry, and captures the app shell, signed ad hoc so it can read the Keychain. The Swift tests never call APNs or display a permission prompt.

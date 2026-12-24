@@ -9,7 +9,7 @@ Checked 2026-12-19 against main, and the yoke.is site's route on 2026-12-22. Eac
 | Desktop app (macOS, Apple silicon only) | Signed, notarized DMG plus auto-update files on this repo's GitHub Releases | `scripts/release-local.sh`, `.github/workflows/release.yml`, `src-tauri/tauri.conf.json` |
 | Relay | Cloudflare Worker: `relay-staging.yoke.is` (default env) and, in `env.production`, the routes on `yoke.is` that the file lists. Released Mac apps use `https://yoke.is` (`DEFAULT_RELAY` in `src-tauri/src/relay.rs`) | `relay/wrangler.toml`, `relay/README.md` |
 | yoke.is site | Cloudflare Worker serving static files. The site is the public repo yoke-is/yoke-website; the private repo yoke-is/yoke-site deploys it | yoke-website's `.github/workflows/test.yml`, yoke-site's `.github/workflows/deploy.yml` |
-| iPhone app | TestFlight, internal testing only: `testflight.yml`, run by hand from main, signs and uploads it. On a PR, CI builds it unsigned for the simulator and a device | `.github/workflows/testflight.yml`, `.github/workflows/ios.yml` |
+| iPhone app | TestFlight, internal testing only: `testflight.yml`, run by hand from main, signs and uploads it. On a PR, CI builds it for the simulator, signed ad hoc with no certificate, and unsigned for a device | `.github/workflows/testflight.yml`, `.github/workflows/ios.yml` |
 
 ## Release and deploy steps
 
