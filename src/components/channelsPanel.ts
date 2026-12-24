@@ -7,6 +7,7 @@ import { button, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn } from "../role";
+import type { ChatEvent } from "../thread";
 import { Settings, Lock, Hash } from "lucide";
 import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
@@ -15,6 +16,8 @@ import { dmRows } from "../dmLogic";
 import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
 
 const views = new Map<string, ChannelsView>();
+/** How often each project's `views` was set: a read begun before the last time may be older. */
+const versions = new Map<string, number>();
 const chosen = new Map<string, string>();
 /** Each channel's name as last read, by project, so one that is gone can still be named. */
 const names = new Map<string, Map<string, string>>();
@@ -33,6 +36,10 @@ const asked = new Map<string, number>();
 const RETRY_MS = 30_000;
 /** Projects whose channels changed during the read under way: read them once more. */
 const again = new Set<string>();
+/** Each project's latest read, with the one `again` adds to it. */
+const reading = new Map<string, Promise<void>>();
+/** By project, the invited people's messages a read has looked for: one it didn't place is in General. */
+const lookedFor = new Map<string, Set<string>>();
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
@@ -112,10 +119,15 @@ function everSeveral(project: string): boolean {
   try { return localStorage.getItem(SEVERAL_KEY + project) !== null; } catch { return true; }
 }
 
+function setView(project: string, view: ChannelsView) {
+  views.set(project, view);
+  versions.set(project, (versions.get(project) ?? 0) + 1);
+}
+
 /** Keep the host's channels as just read. */
 function take(project: string, view: ChannelsView | null) {
   if (!view) return;
-  views.set(project, view);
+  setView(project, view);
   noteNames(project, view);
   // Someone else removed the channel its Agents or People form is for.
   if (editing?.project === project && !view.channels.some((c) => c.id === editing!.channel)) editing = null;
@@ -158,8 +170,8 @@ export function watchChannels() {
   });
 }
 
-/** Whether `channel` is on the project's server, where a private one can't be opened to everyone again. */
-const onServer = (project: string, channel: string) => !!views.get(project)?.on_server?.includes(channel);
+/** Whether the project moved to its server, where a private channel can't be opened to everyone again. */
+const moved = (project: string) => views.get(project)?.moved === true;
 
 /** What is known of the project's channels without asking for them. */
 function known(project: string): ChannelsView | undefined {
@@ -177,11 +189,21 @@ export function channelsOf(project: string): ChannelsView {
   return view ?? ONLY_GENERAL;
 }
 
-async function loadChannels(project: string) {
+function loadChannels(project: string): Promise<void> {
+  const read = readSaved(project);
+  reading.set(project, read);
+  return read;
+}
+
+async function readSaved(project: string) {
   loading.add(project);
   asked.set(project, Date.now());
+  const version = versions.get(project);
   try {
-    take(project, readChannels(await call<unknown>("channels_list", { id: project })));
+    const view = readChannels(await call<unknown>("channels_list", { id: project }));
+    // Changed here while it was read, so it may lack that change.
+    if (versions.get(project) === version) take(project, view);
+    else again.add(project);
   } catch (e) {
     // Refused before the swarm is ready: the app draws once it is, and that draw reads again. Not
     // drawn now, or the draw would ask at once and be refused again.
@@ -289,7 +311,7 @@ export function limitedChannel(project: string, current = currentChannel(project
 }
 
 /** The messages the chat shows for the channel on screen. */
-export function channelTurns<T extends { id: string; posted?: boolean }>(project: string, turns: readonly T[]): T[] {
+export function channelTurns<T extends { id: string }>(project: string, turns: readonly T[]): T[] {
   return inChannel(turns, channelsOf(project), currentChannel(project));
 }
 
@@ -303,9 +325,48 @@ export async function channelOfMessage(project: string, key: string): Promise<st
   return channelOf({ id }, view);
 }
 
+/** What the notice of a mention asks of a project's channels (`noteThread`). */
+export const mentionChannels = {
+  of(project: string, id: string): string | undefined {
+    const view = known(project);
+    return view && id in view.placed ? channelOf({ id }, view) : undefined;
+  },
+  shown: (project: string): string | null => (hasChannels(project) ? currentChannel(project) : null),
+  name: channelName,
+  async refresh(project: string) {
+    if (!isGuestIn(project)) {
+      // A read already under way may have started before the message was placed.
+      if (loading.has(project)) again.add(project);
+      return loadChannels(project);
+    }
+    const joined = await call<GuestView | null>("guest_view");
+    if (joined?.room === project && state.joined?.room === project) state.joined = joined;
+  },
+};
+
 /** Whether channel `id`, as last read, is for chosen people: what is said there is theirs alone. */
 export function forChosenPeople(project: string, id: string): boolean {
   return !!views.get(project)?.channels.find((c) => c.id === id)?.people;
+}
+
+/** Read a project's channels again when `events`, about to be shown, bring an invited person's
+ *  message no read has looked for: until then it would show in General. The answer says whether
+ *  they were read. */
+export async function placeArrivals(project: string, events: readonly ChatEvent[]): Promise<boolean> {
+  // Not read yet: the first read, still to start, has the message.
+  if (isGuestIn(project) || !(views.has(project) || loading.has(project))) return false;
+  const before = views.get(project);
+  const seen = lookedFor.get(project) ?? new Set<string>();
+  const fresh = events.flatMap((e) => (e.type === "sent" && e.author?.role === "guest" && !before?.placed[e.id] && !seen.has(e.id) ? [e.id] : []));
+  if (!fresh.length) return false;
+  if (loading.has(project)) {
+    // The read under way may have started before the message was placed.
+    again.add(project);
+    await reading.get(project);
+  } else await loadChannels(project);
+  if (views.get(project) === before) return false;
+  lookedFor.set(project, new Set([...seen, ...fresh]));
+  return true;
 }
 
 /** Record where a message just sent went, so the chat shows it there before the next read. */
@@ -316,7 +377,7 @@ export function placeSent(project: string, message: string, channel: string) {
     return;
   }
   const view = views.get(project);
-  if (view) views.set(project, { ...view, placed: { ...view.placed, [message]: channel } });
+  if (view) setView(project, { ...view, placed: { ...view.placed, [message]: channel } });
   // Not read yet: the backend has it, so read it now rather than show the message in General.
   else if (!loading.has(project)) void loadChannels(project);
 }
@@ -426,7 +487,7 @@ async function setPart(project: string, channel: string, part: Part, list: strin
     const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
     take(project, readChannels(r.view));
     // Made private on the project's server, it stays so: there is no way back to offer.
-    const stays = part === "people" && !r.before && !!list && onServer(project, channel);
+    const stays = part === "people" && !r.before && !!list && moved(project);
     if (stays) changed.delete(project);
     else if (into) into.parts.push({ part, before: r.before ?? null });
     else if (!undoing) changed.set(project, { channel, parts: [{ part, before: r.before ?? null }] });
@@ -463,7 +524,7 @@ async function undoChange(project: string, last: Change) {
  *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
  *  can be for. An invited person only reads it: adding a channel and changing one are the host's. */
-export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set()): HTMLElement {
+export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set()): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
@@ -478,8 +539,8 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
   if (settings?.project === p.id && !view.channels.some((c) => c.id === settings!.channel)) shutSettings();
   const rows = view.channels.map((c) => {
     const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
-    // The open channel's own mentions are marked on the chat's rail instead.
-    const m = c.id === current ? 0 : mentions.get(c.id) ?? 0;
+    // The open channel's too: with Yoke in the back, or scrolled away from them, they aren't read yet.
+    const m = mentions.get(c.id) ?? 0;
     const only = channelAgentsLine(c, cooks);
     const whom = channelPeopleLine(c, people);
     const row = button(
@@ -607,7 +668,7 @@ function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
     }
   });
   const agents = adding && cooks.length ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", cooks.map((c) => ({ id: c.name, label: c.label })), adding.agents) : null;
-  const whom = adding && people.length ? picker("channel-people-choice", "People in it", "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, ONLY_THEM) : null;
+  const whom = adding && people.length ? picker("channel-people-choice", "People in it", "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, moved(p.id) ? `${ONLY_THEM} ${STAYS}` : ONLY_THEM) : null;
   const form = h("form", { class: "channel-form" }, input, agents, whom, button("Add", () => void add(p.id), "btn primary"),
     adding?.error ? h("p", { class: "channel-error", role: "alert" }, adding.error) : null);
   form.addEventListener("submit", (e) => {
@@ -628,7 +689,7 @@ function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null 
   const name = channel?.name ?? "this channel";
   const save = () => void setPart(p.id, now.channel, now.part, chosenOf(now.pick));
   const agents = (): Item[] => [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel?.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
-  const there = onServer(p.id, now.channel);
+  const there = moved(p.id);
   const form = h("form", { class: `channel-form channel-${now.part}-form` },
     now.part === "agents"
       ? picker("channel-agents-choice", `Agents in ${name}`, "Every agent", "channel-every", "channel-agent", agents(), now.pick)
@@ -689,7 +750,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   }
   const { cooks, people } = offered.get(p.id) ?? { cooks: [], people: [] };
   const isPrivate = !now.people.every;
-  const there = onServer(p.id, now.channel);
+  const there = moved(p.id);
   const side = (kind: "public" | "private", label: string, glyph: typeof Hash, why: string | null) => {
     const b = button([icon(glyph), label], () => {
       now.people = kind === "public" ? { ...now.people, every: true } : { ...now.people, every: false };
