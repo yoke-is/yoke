@@ -75,6 +75,10 @@ pub struct Target {
     /// The swarm of each project in the folder, all of whose agents and tickets count. Empty is the
     /// folder's own.
     pub swarms: Vec<String>,
+    /// The folders on that Mac of other projects whose tasks aren't in bd: their checkouts are left alone.
+    pub elsewhere: Vec<String>,
+    /// Those of projects that may be on that Mac but can't be asked about: theirs can't be checked.
+    pub unsure: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -356,6 +360,11 @@ fn script(t: &Target, only: Option<Removal>) -> String {
             args.push_str(&format!(" --swarm {}", sh_quote(s)));
         }
     }
+    for (flag, folders) in [("--elsewhere", &t.elsewhere), ("--unsure", &t.unsure)] {
+        for f in folders {
+            args.push_str(&format!(" {flag} {}", sh_quote(f)));
+        }
+    }
     if let Some(r) = only {
         args.push_str(&format!(" --apply --only {}", sh_quote(r.worktree)));
         for f in r.folders {
@@ -615,13 +624,42 @@ fn sort_out(
             untold(other)?
         ))
     };
+    // A run looks in every checkout the project's agents work in, where other projects may be too. The
+    // script counts the swarms on its Mac itself; what only Yoke knows of those projects it is told.
+    let others = |first: &Saved| {
+        let (mut elsewhere, mut unsure) = (BTreeSet::new(), BTreeSet::new());
+        let Ok(here) = mac(first) else {
+            return (elsewhere, unsure);
+        };
+        for s in saved.iter().filter(|s| at(s) != at(first)) {
+            if matches!(here.folders.get(&s.folder), Some(None)) {
+                continue;
+            }
+            let (its_mac, asked) = match mac(s) {
+                Ok(there) => (Some(&there.mac), there.login == here.login),
+                Err(_) => (known.get(&s.host), false),
+            };
+            if its_mac.is_some_and(|mac| *mac != here.mac) {
+                continue;
+            }
+            if its_mac.is_some() && !s.beads {
+                elsewhere.insert(s.folder.clone());
+            } else if !asked {
+                unsure.insert(s.folder.clone());
+            }
+        }
+        (elsewhere, unsure)
+    };
     let group = |g: Vec<&Saved>| {
+        let (elsewhere, unsure) = others(g[0]);
         let mut one = Group {
             target: Target {
                 project: g[0].project.clone(),
                 host: g[0].host.clone(),
                 folder: g[0].folder.clone(),
                 swarms: Vec::new(),
+                elsewhere: elsewhere.into_iter().collect(),
+                unsure: unsure.into_iter().collect(),
             },
             names: Vec::new(),
             also: Vec::new(),
@@ -1042,6 +1080,8 @@ mod tests {
             host: host.into(),
             folder: folder.into(),
             swarms: vec![String::new()],
+            elsewhere: Vec::new(),
+            unsure: Vec::new(),
         }
     }
 
@@ -1857,6 +1897,70 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         assert_eq!((shown.folders, shown.runs.len()), (2, 1));
         let shown = settings(&live.projects().unwrap());
         assert_eq!((shown.folders, shown.runs.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_run_is_told_of_the_other_projects_on_its_mac() {
+        let mut w = fake(&[]);
+        let mut in_linear = target("local", "/linear");
+        in_linear.swarms = vec!["linear".into()];
+        let mut gone = target("local", "/gone");
+        gone.swarms = vec!["linear".into()];
+        let mut asleep_in_linear = target("asleep", "/asleep linear");
+        asleep_in_linear.swarms = vec!["linear".into()];
+        let mut on_studio = target("studio", "/studio");
+        on_studio.swarms = vec!["linear".into()];
+        w.targets = vec![
+            target("local", "/p"),
+            target("local", "/bd"),
+            in_linear,
+            gone,
+            target("other-login", "/login"),
+            target("asleep", "/asleep"),
+            asleep_in_linear,
+            target("asleep", "/not here"),
+            target("no-python", "/another mac's"),
+            on_studio,
+        ];
+        w.here = Some(|host| {
+            let there = [
+                ("/p", Some("1")),
+                ("/bd", Some("2")),
+                ("/linear", Some("3")),
+                ("/gone", None),
+                ("/login", Some("4")),
+                ("/asleep", Some("5")),
+                ("/asleep linear", Some("8")),
+                ("/not here", None),
+                ("/another mac's", Some("6")),
+                ("/studio", Some("7")),
+            ];
+            match host {
+                "local" => Ok(places("m1", 501, &there, &[])),
+                "other-login" => Ok(places("m1", 502, &there, &[])),
+                "studio" => Ok(places("m2", 501, &there, &[])),
+                "no-python" => Ok("\"IOPlatformUUID\" = \"m3\"".into()),
+                _ => Err("asleep".into()),
+            }
+        });
+        let groups = sort_out(&w, &saved(&w.targets), &|| false).unwrap();
+        let one = &groups[0].target;
+        assert_eq!(one.folder, "/p");
+        assert_eq!(one.elsewhere, ["/linear"]);
+        assert_eq!(one.unsure, ["/asleep", "/asleep linear", "/login"]);
+        // The removal is told as the look is.
+        let removal = Removal {
+            worktree: "/p/wt/a",
+            folders: &[],
+            id: "x",
+        };
+        for only in [None, Some(removal)] {
+            let said = script(one, only);
+            let said = said.split("<<").next().unwrap();
+            let told =
+                " --elsewhere /linear --unsure /asleep --unsure '/asleep linear' --unsure /login ";
+            assert!(said.contains(told), "{said}");
+        }
     }
 
     /// Two names of one folder on this Mac.

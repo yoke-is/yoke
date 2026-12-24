@@ -8,17 +8,24 @@ whether it is on and what the last run on each Mac did.
 
 Deleting counts as a high-risk action, so it runs only while Autonomy lets those go without asking:
 at Senior and YOLO, unless **Ask before other actions at** is set to High or lower. It never runs on
-a Mac that has joined someone else's project as a guest, or in a folder that holds a project whose tasks aren't in bd.
+a Mac that has joined someone else's project as a guest, or in a checkout that holds the folder of a
+project whose tasks aren't in bd.
+Several projects can work in one checkout. So on each Mac every swarm that is open there counts,
+whichever project it is of. A suspended swarm can't be asked, so the checkout its folder is in waits
+until it is open again or removed with `kitchen close`. For all of these a folder around the checkout, such
+as `~/projects`, counts as one in it.
 Two projects can have one folder saved in two ways: with a slash at the end, through a link, or on one
-Mac under two names. So before a run Yoke asks each Mac which of the saved folders are the same one there, and
-counts those as one folder with every project's agents and tickets. If a Mac doesn't answer, a folder that
-one of its projects may share (one at the same path, say) is left alone and tried again later; so is one that
-projects under two logins of a Mac use. If that Mac is gone for good, remove its project from Yoke.
+Mac under two names. So before a run Yoke asks each Mac which of the saved folders are the same one
+there, and counts those as one. If a Mac doesn't answer, a checkout that one of its projects may be in
+(one with a folder at the same path, say) is left alone and tried again later; so is one that projects
+under two logins of a Mac use. If that Mac is gone for good, remove its project from Yoke. Such a folder
+that the login doing the cleanup isn't allowed to open could be a link to anywhere, so nothing on that Mac
+goes until it can be opened; `build-cleanups.jsonl` in Yoke's folder names it.
 The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
 that was asleep, or where something couldn't be checked, is tried again after six hours, and Settings
 says it couldn't check everything. One folder or checkout that can't be checked doesn't hold up the
-project's others, unless git can't list the worktrees of one an agent is
-in: a link from there would go unseen, so nothing of that project's goes until it can.
+project's others, unless git can't list the worktrees of one that an agent on that Mac works in: a link
+from there would go unseen, so nothing goes there until it can.
 
 Stop ends it, and so does an Autonomy level that asks. A look under way ends at once on this Mac; on
 another Mac it may finish. A look removes nothing; the only thing it can change is to undo a cut-off
@@ -43,9 +50,8 @@ only when all of this holds:
   goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
   isn't recognised);
 - it has no uncommitted or untracked files and isn't locked;
-- no process of yours works in it or has a file in it open, the swarm lists no agent of the project with
-  its folder in it, and none of that swarm's waiting tickets names it, its branch or its tasks (when
-  several projects share a folder, that goes for each one's swarm);
+- no process of yours works in it or has a file in it open, no swarm open on that Mac lists an agent with
+  its folder in it, and none of their waiting tickets names it, its branch or its tasks;
 - no build folder in another worktree, of any repo the project's agents work in, is a link to it, into it
   or to a folder around it, and no checkout or mounted disk is inside it;
 - for `node_modules`, neither it nor the checkout changed in the last two days.

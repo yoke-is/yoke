@@ -460,7 +460,7 @@ class ReaderTest(unittest.TestCase):
         reader = cleanup.Reader(Path("/work"), Path("/work/repo"), "org/repo")
         def command(args, _cwd):
             if args[0] == "ps":
-                return f"424242 1 {os.getuid()} S node\n"
+                return processes[0]
             if args[0] == "bd":
                 return "[]"
             if args[0] == "kitchen":
@@ -470,12 +470,19 @@ class ReaderTest(unittest.TestCase):
             if args[0] == "git":
                 return "worktree /work/old\0HEAD " + "1" * 40 + "\0branch refs/heads/old\0\0"
             raise AssertionError(args)
+        whole_table = f"424242 1 {os.getuid()} S node\n{os.getpid()} 1 {os.getuid()} S python\n"
+        processes = [whole_table]
         json_metadata = ['{"tickets":[{"id":"abcdef12","state":"paused"},{"id":"12345678","state":"completed"}]}']
         result = SimpleNamespace(returncode=0, stderr="", stdout="p424242\nfcwd\nn/work/old\nf3\nn/work/old/source.ts\n")
         with patch.object(cleanup, "run", side_effect=command), patch.object(cleanup.subprocess, "run", return_value=result):
             snapshot = reader.snapshot()
             self.assertEqual(snapshot["tickets"], {"abcdef12"})
             self.assertEqual(snapshot["paths"], ["/work/old", "/work/old/source.ts"])
+            for cut in ("", f"424242 1 {os.getuid()} S node\n"):
+                processes[0] = cut
+                with self.assertRaisesRegex(RuntimeError, "cut short"):
+                    reader.snapshot()
+            processes[0] = whole_table
             result.stdout = "p424242\nf3\nn/work/old/source.ts\n"
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
                 reader.snapshot()
@@ -577,6 +584,8 @@ class ProjectTest(unittest.TestCase):
         self.prs = []
         self.agents = [{"agent": {"name": "a", "cwd": str(self.repo)}}]
         self.tickets, self.waiting = [], []
+        # Every swarm on the Mac by its id: its folder, whether it is open, and what it says.
+        self.others = {}
         self.open_paths = []
         self.asked = []
         self.real_run = cleanup.run
@@ -603,6 +612,11 @@ class ProjectTest(unittest.TestCase):
             if rows is None:
                 raise subprocess.CalledProcessError(1, args)
             return json.dumps(rows)
+        if args == ["kitchen", "ls"]:
+            return json.dumps({"kitchens": [{"id": key, "name": key, "cwd": str(place), "running": running} for key, (place, running, _) in self.others.items()]})
+        if args[2:3] == ["--kitchen-id"]:
+            said = self.others[args[3]][2]
+            return json.dumps(said if "--full" in args else {"tickets": []})
         if args[:2] == ["kitchen", "status"]:
             return json.dumps({"agents": self.agents, "tickets": self.waiting} if "--full" in args else {"tickets": self.tickets})
         if args[0] == "gh":
@@ -996,7 +1010,7 @@ class ProjectTest(unittest.TestCase):
             # Of this process alone: what else runs on the Mac must not decide the result.
             return real([*args, "-p", str(at_work.pid)] if args[0] == "lsof" else args, **more)
         def table(args, cwd):
-            return f"{at_work.pid} 1 {os.getuid()} S sleep\n" if args[0] == "ps" else self.fake_run(args, cwd)
+            return "".join(f"{pid} 1 {os.getuid()} S one\n" for pid in (at_work.pid, os.getpid())) if args[0] == "ps" else self.fake_run(args, cwd)
         env = {"LC_ALL": locale, "PATH": os.environ["PATH"] + ":/usr/sbin"}
         try:
             with patch.object(cleanup, "activity", ACTIVITY), patch.object(cleanup, "run", side_effect=table), \
@@ -1120,6 +1134,18 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(([row["action"] for row in report["items"]], report["failed"]), (["removed"], []))
             target.mkdir()
             (target / "CACHEDIR.TAG").touch()
+
+    def test_a_worktree_that_cannot_be_opened_does_not_refuse_the_run(self):
+        self.worktree("done", "app-a1b")
+        self.second_repo()
+        hidden = self.home / "second" / "wt"
+        hidden.chmod(0)
+        try:
+            report = cleanup.project(self.folder, elsewhere=[str(self.home / "away")])
+        finally:
+            hidden.chmod(0o700)
+        self.assertEqual([one.split(": ")[0] for one in report["failed"] if "second" in one.split(": ")[0]], ["acme/second"])
+        self.assertIn("done", self.reasons(report))
 
     def test_a_folder_that_cannot_be_looked_in_is_not_taken_to_be_empty(self):
         path = self.worktree("done", "app-a1b")
@@ -1429,6 +1455,79 @@ class ProjectTest(unittest.TestCase):
         (other / "src-tauri" / "target").symlink_to(path / "src-tauri" / "target")
         self.assertEqual(self.reasons()["done"], "another worktree uses it")
 
+    def test_a_swarm_of_another_project_on_this_mac_counts_too(self):
+        path = self.worktree("done", "app-a1b")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        idle = {"agents": [], "tickets": []}
+        for said, reason in (({**idle, "agents": [{"agent": {"name": "b", "cwd": str(path)}}]}, "an agent's folder is in it"),
+                             ({**idle, "tickets": [{"status": "queued", "text": f"build in {path}"}]}, "a waiting ticket names it"),
+                             (idle, "would-remove")):
+            self.others = {"k1": (self.home, True, said)}
+            self.assertEqual(self.reasons()["done"], reason)
+        # One that comes after the look counts at the removal.
+        self.others = {"k1": (self.home, True, {**idle, "agents": [{"agent": {"name": "b", "cwd": str(path)}}]})}
+        report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(self.reasons(report)["done"], "an agent's folder is in it")
+        # One that isn't open can't be asked: only the checkout its folder is in waits.
+        self.others = {"k1": (self.home / "elsewhere", False, None)}
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        for place in (path, self.repo, self.repo / "src", self.home):
+            self.others = {"k1": (place, False, None)}
+            report = self.look()
+            self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: a swarm that isn't open has its folder in it: {place}"]))
+        # And a Mac that doesn't list its swarms has nothing cleared.
+        for said in ("{}", '{"kitchens":[{"id":"k1"}]}', "[]", ""):
+            with patch.object(cleanup, "run", side_effect=lambda args, cwd: said if args == ["kitchen", "ls"] else self.fake_run(args, cwd)):
+                report = self.look()
+            self.assertEqual((report["items"], len(report["failed"])), ([], 1), said)
+
+    def test_a_checkout_that_holds_a_project_kept_elsewhere_or_unknown_is_left_alone(self):
+        path = self.worktree("done", "app-a1b")
+        for place in (path, self.repo, self.home):
+            report = cleanup.project(self.folder, elsewhere=[str(place)])
+            self.assertEqual((report["items"], report["failed"]), ([], []), place)
+            report = cleanup.project(self.folder, unsure=[str(place)])
+            self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: a project Yoke can't tell enough about has its folder in it: {place}"]))
+            report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl", unsure=[str(place)])
+            self.assertNotIn("removed", [row["action"] for row in report["items"]])
+        # One git can't read holds up nothing it isn't in.
+        broken = self.home / "broken"
+        broken.mkdir()
+        (broken / ".git").write_text("gitdir: /nowhere\n")
+        self.others = {"k1": (broken, False, None)}
+        self.assertEqual(self.reasons(cleanup.project(self.folder, elsewhere=[str(broken)], unsure=[str(broken)]))["done"], "would-remove")
+        # But an agent's does: a link from another worktree of its checkout would go unseen.
+        self.others = {"k1": (self.home, True, {"agents": [{"agent": {"name": "b", "cwd": str(broken)}}], "tickets": []})}
+        report = self.look()
+        self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: git can't list the worktrees of an agent's folder: {broken}"]))
+        self.others = {}
+        # One this login can't open may be a link into any checkout, so all wait, and say why.
+        private = self.home / "private"
+        private.mkdir()
+        (private / "project").symlink_to(path)
+        private.chmod(0)
+        shut = str(private / "project")
+        self.others = {"k1": (shut, False, None)}
+        looks = [self.look()]
+        self.others = {}
+        looks += [cleanup.project(self.folder, elsewhere=[shut]), cleanup.project(self.folder, unsure=[shut])]
+        private.chmod(0o700)
+        for report in looks:
+            self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: this login can't open a folder that may lead into it: {shut}"]))
+        away = [str(self.home / "away")]
+        self.assertEqual(self.reasons(cleanup.project(self.folder, elsewhere=away, unsure=away))["done"], "would-remove")
+
+    def test_names_are_read_the_same_whatever_the_locale(self):
+        path, other = self.worktree("done", "app-a1b"), self.worktree("é中", "app-open")
+        shutil.rmtree(other / "src-tauri" / "target")
+        (other / "src-tauri" / "target").symlink_to(path / "src-tauri" / "target")
+        code = ("import sys, importlib.util as u; s = u.spec_from_file_location('c', sys.argv[1]); c = u.module_from_spec(s); s.loader.exec_module(c); "
+                "print(ascii([t['path'] for t in c.worktrees(c.run(['git', '-C', sys.argv[2], 'worktree', 'list', '--porcelain', '-z'], '/'))]))")
+        said = {place: subprocess.run([sys.executable, "-B", "-c", code, cleanup.__file__, str(self.repo)], check=True, capture_output=True, text=True,
+                                      env={**os.environ, "LC_ALL": place}).stdout for place in ("en_US.UTF-8", "en_US.ISO8859-1", "ja_JP.SJIS", "C")}
+        self.assertEqual(set(said.values()), {said["en_US.UTF-8"]})
+        self.assertIn(ascii(other.name)[1:-1], said["en_US.UTF-8"])
+
     @unittest.skipUnless(os.path.exists("/System/Volumes/Data/Users"), "only a Mac has two names for a folder")
     def test_the_other_name_a_mac_has_for_a_folder_hides_no_use_of_it(self):
         path, other = self.worktree("done", "app-a1b"), self.worktree("other", "app-open")
@@ -1484,7 +1583,7 @@ class ProjectTest(unittest.TestCase):
         self.worktree("done", "app-a1b")
         cleanup.project(self.folder, swarms=["blue"])
         asked = [args for args in self.asked if args[0] == "kitchen"]
-        self.assertTrue(asked and all(args[2:4] == ["--kitchen", "blue"] for args in asked), asked)
+        self.assertEqual({tuple(args[1:4]) for args in asked}, {("ls",), ("status", "--kitchen", "blue")})
 
     def test_a_second_stop_does_not_cut_short_what_puts_the_folder_back(self):
         path = self.worktree("done", "app-a1b")
@@ -1550,13 +1649,13 @@ class ProjectTest(unittest.TestCase):
         for one in (signal.SIGTERM, signal.SIGHUP):
             self.addCleanup(signal.signal, one, signal.getsignal(one))
         stop = self.home / "stop"
-        for flags, swarms in (([], [""]), (["--swarm", "", "--swarm", "blue"], ["", "blue"])):
+        for flags, swarms, more_folders in (([], [""], []), (["--swarm", "", "--swarm", "blue", "--elsewhere", "/a", "--unsure", "/b"], ["", "blue"], ["/a", "/b"])):
             for more, code in (({}, 0), ({"ended": True}, 1)):
                 argv = ["cleanup", "--project", str(self.folder), "--stop-file", str(stop), *flags]
                 with self.subTest(flags=flags, code=code), patch.object(cleanup.sys, "argv", argv), \
                         patch.object(cleanup, "project", return_value={"items": [], **more}) as asked, contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(cleanup.main(), code)
-                self.assertEqual((asked.call_args.args[1], asked.call_args.args[-1]), (swarms, stop))
+                self.assertEqual((asked.call_args.args[1], *asked.call_args.args[-3:]), (swarms, stop, more_folders[:1], more_folders[1:]))
 
     def test_every_swarm_that_shares_the_folder_is_asked(self):
         path = self.worktree("done", "app-a1b")

@@ -41,8 +41,8 @@ class Partway(SystemExit):
 def run(args, cwd):
     out = subprocess.run(args, cwd=cwd, env={**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, "GIT_OPTIONAL_LOCKS": "0"},
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True).stdout
-    # Decoded as text, but a carriage return stays one: git may name a path that holds it.
-    return io.TextIOWrapper(io.BytesIO(out), newline="").read()
+    # A Mac's names are UTF-8 whatever its locale says, and one may hold a carriage return.
+    return io.TextIOWrapper(io.BytesIO(out), encoding="utf-8", errors="surrogateescape", newline="").read()
 
 
 def worktrees(text):
@@ -136,6 +136,8 @@ def activity(cwd):
         raise RuntimeError("process-file visibility is incomplete")
     paths, visible = process_paths(result.stdout)
     after = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], cwd))
+    if os.getpid() not in before.keys() & after.keys():
+        raise RuntimeError("the list of processes is cut short")  # this one is surely running
     missing = (before.keys() & after.keys()) - visible - {os.getpid()}
     if missing:
         raise RuntimeError(f"working files unavailable for {len(missing)} persistent processes")
@@ -191,8 +193,8 @@ class Reader:
         self.managed = (root,)
         # The disk whose free space a run reports.
         self.disk = root
-        # Each swarm whose agents and tickets count; an empty name is the folder's own.
-        self.swarms = ("",)
+        # What tells kitchen each swarm whose agents and tickets count; nothing for the folder's own.
+        self.swarms = ([],)
         self.retired = {}
         for binding in retired:
             name, separator, issue = str(binding).rpartition("=")
@@ -213,7 +215,7 @@ class Reader:
 
     def snapshot(self):
         issues = self.issues()
-        said = [json.loads(run(swarm_status(name, "--metadata"), self.root)) for name in self.swarms]
+        said = [json.loads(run(["kitchen", "status", *which, "--metadata"], self.root)) for which in self.swarms]
         prs = json.loads(run(["gh", "pr", "list", "--repo", self.github_repo, "--state", "merged",
                              "--limit", "1000", "--json", "number,headRefName,headRefOid,mergedAt,baseRefName"], self.root))
         if not isinstance(issues, list) or any(not isinstance(one, dict) or not isinstance(one.get("tickets"), list) for one in said) or not isinstance(prs, list):
@@ -259,8 +261,19 @@ class Reader:
         return latest
 
 
-def swarm_status(swarm, how):
-    return ["kitchen", "status", *(["--kitchen", swarm] if swarm else []), how]
+def by_name(names):
+    return [["--kitchen", name] if name else [] for name in names]
+
+
+def on_this_mac(folder):
+    """Every swarm there is on this Mac, whichever project it is of: what tells kitchen each one that is
+    open, and the folders of those that aren't, whose agents and tickets nobody can tell."""
+    said = json.loads(run(["kitchen", "ls"], folder))
+    rows = said.get("kitchens") if isinstance(said, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("cwd"), str)
+                                         or not isinstance(row.get("running"), bool) for row in rows):
+        raise ValueError("this Mac's swarms are unavailable")
+    return [["--kitchen-id", row["id"]] for row in rows if row["running"]], [row["cwd"] for row in rows if not row["running"]]
 
 
 def tracked(folder):
@@ -274,14 +287,14 @@ def tracked(folder):
     return rows
 
 
-def swarm(folder, names):
+def swarm(folder, swarms):
     """The folders the agents of these swarms run in, and the words of the tickets that aren't over."""
-    each = [one_swarm(folder, name) for name in names]
+    each = [one_swarm(folder, which) for which in swarms]
     return [path for folders, _ in each for path in folders], [text for _, waiting in each for text in waiting]
 
 
-def one_swarm(folder, name):
-    said = json.loads(run(swarm_status(name, "--full"), folder))
+def one_swarm(folder, which):
+    said = json.loads(run(["kitchen", "status", *which, "--full"], folder))
     agents, tickets = (said.get("agents"), said.get("tickets")) if isinstance(said, dict) else (None, None)
     if not isinstance(agents, list) or not isinstance(tickets, list):
         raise ValueError("the swarm's agents and tickets are unavailable")
@@ -314,13 +327,22 @@ def listed(folder, cwd):
     return worktrees(run(["git", "-C", str(near), "worktree", "list", "--porcelain", "-z"], cwd))
 
 
+def in_checkout(folder, trees):
+    """Whether a folder is in a checkout with these worktrees, itself one of them, or holds one."""
+    try:
+        folder = one_name(folder)
+    except OSError as error:
+        raise ValueError(f"this login can't open a folder that may lead into it: {folder}") from error
+    return any(under(folder, tree) or under(tree, folder) for tree in (one_name(tree["path"]) for tree in trees))
+
+
 class ProjectReader(Reader):
     """Worktrees of a checkout a project's agents work in. Agents name those as they like, so the
     tasks one belongs to are the ones the commits it adds to its base branch cite."""
 
-    def __init__(self, folder, repo, github_repo, swarms=("",)):
+    def __init__(self, folder, repo, github_repo, swarms=("",), unsure=()):
         super().__init__(folder, repo, github_repo)
-        self.managed, self.disk, self.swarms = (repo, folder), repo, swarms
+        self.managed, self.disk, self.own, self.unsure = (repo, folder), repo, by_name(swarms), unsure
 
     def issues(self):
         # A Mac's agents can work on tasks whose tracker sits beside their own project's folder. One
@@ -335,12 +357,22 @@ class ProjectReader(Reader):
         return list(rows.values())
 
     def snapshot(self):
+        # Another project's agents can work in this checkout too.
+        others, closed = on_this_mac(self.root)
+        self.swarms = [*self.own, *others]
         folders, waiting = swarm(self.root, self.swarms)
         seen = super().snapshot()
+        for why, places in (("a swarm that isn't open", closed), ("a project Yoke can't tell enough about", self.unsure)):
+            for place in places:
+                if in_checkout(place, seen["worktrees"]):
+                    raise ValueError(f"{why} has its folder in it: {place}")
         # A build folder can be a link into another repo's worktree, so every repo's are looked at.
         sharing = [tree["path"] for tree in seen["worktrees"]]
         for folder in dict.fromkeys([str(self.root), *folders]):
-            sharing += [folder, *(tree["path"] for tree in listed(folder, self.root))]
+            try:
+                sharing += [folder, *(tree["path"] for tree in listed(folder, self.root))]
+            except subprocess.SubprocessError as error:
+                raise ValueError(f"git can't list the worktrees of an agent's folder: {folder}") from error
         return {**seen, "agents": [*folders, *map(one_name, folders)], "waiting": waiting, "sharing": list(dict.fromkeys(sharing))}
 
     def cited(self, snapshot, tree):
@@ -693,12 +725,13 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
     return measured(report)
 
 
-def checkouts(folder, swarms):
+def checkouts(folder, swarms, elsewhere=()):
     """(main checkout, GitHub repo, its worktrees) of each repo with worktrees that the project's
     folder or one of its agents' folders is in, and what is wrong with those that can't be read. A
-    repo hosted elsewhere is left out: its merged PRs can't be read."""
+    repo hosted elsewhere is left out: its merged PRs can't be read. So is one with the folder of a
+    project whose tasks are kept elsewhere."""
     found, unread = {}, []
-    for one in dict.fromkeys([str(folder), *swarm(folder, swarms)[0]]):
+    for one in dict.fromkeys([str(folder), *swarm(folder, by_name(swarms))[0]]):
         try:
             rows = listed(one, folder)
             if len(rows) < 2 or rows[0]["path"] in found:
@@ -710,8 +743,11 @@ def checkouts(folder, swarms):
                 unread.append(f"{Path(one).name}: git can't read this checkout")
             continue
         match = re.fullmatch(r"(?:https://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+/[\w.-]+?)(?:\.git)?/?", address)
-        if match:
-            found[rows[0]["path"]] = match.group(1), {row["path"] for row in rows[1:]}
+        try:
+            if match and not any(in_checkout(place, rows) for place in elsewhere):
+                found[rows[0]["path"]] = match.group(1), {row["path"] for row in rows[1:]}
+        except (OSError, ValueError) as error:
+            unread.append(f"{match.group(1)}: {error}")
     return [(Path(path), *rest) for path, rest in found.items()], unread
 
 
@@ -888,7 +924,7 @@ def put_back(repo, manifest):
                 record(manifest, {"worktree": tree["path"], "artifact": name, "action": "put-back", "at": int(time.time())})
 
 
-def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=None, artifacts=ARTIFACTS, stop=None):
+def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=None, artifacts=ARTIFACTS, stop=None, elsewhere=(), unsure=()):
     """One report for every checkout a project's agents work in. Removing takes one worktree at a
     time, and one told to end still reports what it had removed, with "ended"."""
     if apply and (only is None or manifest is None):
@@ -897,7 +933,7 @@ def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=No
     try:
         with alone():
             clear_stops(stop)
-            repos, unread = checkouts(folder, swarms)
+            repos, unread = checkouts(folder, swarms, elsewhere)
             if only is not None:
                 # Another repo's trouble is the look's to tell, and no reason to end the removals.
                 repos = [row for row in repos if only in row[2]]
@@ -907,7 +943,7 @@ def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=No
                 before = len(report["items"])
                 try:
                     put_back(repo, manifest)
-                    part = clean(ProjectReader(folder, repo, name, swarms), apply, most=most, manifest=manifest, only=only, artifacts=artifacts, stop=stop, items=report["items"])
+                    part = clean(ProjectReader(folder, repo, name, swarms, unsure), apply, most=most, manifest=manifest, only=only, artifacts=artifacts, stop=stop, items=report["items"])
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     report["failed"].append(f"{name}: {error}")
                     continue
@@ -936,6 +972,8 @@ def main():
     where.add_argument("--places", nargs="+", metavar="FOLDER", help="only say which folder each of these names leads to here, and which Mac this is")
     where.add_argument("--root", type=Path, help="managed worktree parent; also the Beads/Kitchen context")
     parser.add_argument("--swarm", action="append", help="with --project: the name of a swarm that works in the folder (repeatable; '' or none: the folder's own)")
+    parser.add_argument("--elsewhere", action="append", default=[], metavar="FOLDER", help="with --project: a folder of a project whose tasks aren't in bd, whose checkout is left alone (repeatable)")
+    parser.add_argument("--unsure", action="append", default=[], metavar="FOLDER", help="with --project: a folder that a project nobody can ask about may use, whose checkout can't be checked (repeatable)")
     parser.add_argument("--only", help="with --project: the one worktree to look at, which --apply needs")
     parser.add_argument("--artifact", choices=ARTIFACTS, action="append", help="with --only: a folder in it to look at (repeatable; default: each)")
     parser.add_argument("--stop-file", type=Path, help="with --project: a file whose appearing ends this run: a folder not yet being deleted is put back whole")
@@ -953,8 +991,8 @@ def main():
         parser.error("invalid GitHub repository")
     if args.places and args.apply:
         parser.error("--places removes nothing")
-    if args.project is None and (args.swarm or args.only or args.stop_file):
-        parser.error("--swarm, --only and --stop-file go with --project")
+    if args.project is None and (args.swarm or args.elsewhere or args.unsure or args.only or args.stop_file):
+        parser.error("--swarm, --elsewhere, --unsure, --only and --stop-file go with --project")
     if args.artifact and not args.only:
         parser.error("--artifact goes with --only")
     if args.project is not None and (args.repo or args.retired_worktree):
@@ -966,7 +1004,7 @@ def main():
         if args.project is not None:
             end_cleanly()
             with stoppable(args.stop_file):
-                report = project(args.project.resolve(), args.swarm or [""], args.apply, args.only, args.most, args.manifest, args.artifact or ARTIFACTS, args.stop_file)
+                report = project(args.project.resolve(), args.swarm or [""], args.apply, args.only, args.most, args.manifest, args.artifact or ARTIFACTS, args.stop_file, args.elsewhere, args.unsure)
         else:
             repo = args.repo or Path(__file__).resolve().parent.parent
             with alone() if args.apply else contextlib.nullcontext():
