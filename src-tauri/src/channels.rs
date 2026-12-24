@@ -785,14 +785,6 @@ pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<
     save(dir, project, &saved)
 }
 
-/// Record `message` in the channel `of` is in, before it is written to the thread.
-pub fn place_beside(dir: &Path, project: &str, message: &str, of: &str) -> Result<()> {
-    match view(dir, project)?.placed.get(of) {
-        Some(channel) => place(dir, project, message, channel),
-        None => Ok(()),
-    }
-}
-
 /// The private channel (one for chosen people) thread event `e` is in, if any: by the message
 /// it belongs to, as `channelOf` in `src/channelsLogic.ts` places it.
 pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channel> {
