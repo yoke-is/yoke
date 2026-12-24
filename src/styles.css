@@ -65,7 +65,9 @@ input, select { font: inherit; color: inherit; }
 .side-panel-resize::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background 0.12s; }
 .side-panel-resize:hover::after, .side-panel-resize:focus-visible::after, .resizing .side-panel-resize::after { background: var(--line); }
 .side-panel-resize:focus-visible { outline: none; }
-.window > main { min-height: 0; overflow: auto; }
+/* Its cell is named, not left to auto-placement: a redraw takes the sidebar and header out for a moment,
+   and the main view would be laid out in the sidebar's cell meanwhile. */
+.window > main { grid-area: 2 / 2; min-height: 0; overflow: auto; }
 
 /* Projects and the right panel share the main view's row in narrow guest windows. */
 .window.compact-guest { width: 100%; height: 100dvh; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--bar-h) minmax(0, 1fr); }
@@ -1201,11 +1203,15 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .short-clip .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .short-clip .short-clip-length { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .short-clip .status.error { color: var(--danger); }
-/* A screen video recording: one bar at the bottom of the window, with its Stop. */
+/* A screen video recording: one bar with its Stop. Until the video ends it is over the
+   camera bubble and the app's scrims. */
 .screen-video-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; max-width: min(560px, calc(100vw - 32px)); padding: 10px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-control); box-shadow: 0 4px 16px rgb(var(--shade) / 0.18); }
+.screen-video-bar.live { z-index: 10002; }
+.screen-video-bar.at-top { bottom: auto; top: 16px; }
 .screen-video-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
 .screen-video-time { font-variant-numeric: tabular-nums; }
 .screen-video-note { flex-basis: 100%; margin: 0; font-size: 12px; }
+.screen-video-note:empty { display: none; }
 .short-clip .short-clip-share { flex-wrap: wrap; justify-content: flex-start; }
 .help-offers p { margin: 4px 0; }
 .help-offers ul { margin: 0; padding-left: 20px; }
@@ -1875,9 +1881,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .term-help-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); font-weight: 400; }
 .term-help-text[hidden] { display: none; }
 
-/* Camera bubble over a screen video's area. Its controls are recorded with it, so they show only
+/* Whether a screen video shows the camera: beside Video in the viewer, and in the recording bar. */
+.camera-toggle { display: flex; align-items: center; flex: none; gap: 5px; padding: 0 6px; color: var(--ink); font-size: 13px; cursor: pointer; }
+/* Camera bubble over a screen video's area, above the app's scrims and popovers. A native
+   modal dialog (showModal) still covers it. Its controls are recorded with it, so they show only
    while the pointer or focus is on the bubble. */
-.camera-bubble { position: absolute; z-index: 30; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(var(--shade) / 0.35), 0 0 0 3px var(--white); }
+.camera-bubble { position: absolute; z-index: 10001; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(var(--shade) / 0.35), 0 0 0 3px var(--white); }
 .camera-bubble-video { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; transform: scaleX(-1); display: block; }
 .camera-bubble-note { position: absolute; inset: 12%; margin: 0; display: none; align-items: center; justify-content: center; text-align: center; font-size: 11px; line-height: 1.3; color: var(--muted); }
 .camera-bubble.failed .camera-bubble-video { display: none; }
