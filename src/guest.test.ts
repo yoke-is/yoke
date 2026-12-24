@@ -121,6 +121,19 @@ describe("the web app's window once signed in", () => {
     expect(app.select).not.toHaveBeenCalled();
   });
 
+  it("opens the Mac project on screen once it has moved to the server, and leaves one that hasn't", async () => {
+    const { loadInvitations } = await import("./guest");
+    Object.assign(app.state, { projects: [onMac], selected: "mac" });
+    let listed: object = onMac;
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [listed] : cmd === "guest_open" ? view({ room: "mac" }) : null);
+    await loadInvitations();
+    expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_open");
+    listed = { ...onMac, on_mac: undefined };
+    await loadInvitations();
+    await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("mac"));
+    expect(app.call).toHaveBeenCalledWith("guest_open", { room: "mac" });
+  });
+
   it("lists the projects when only the window's first read of them failed", async () => {
     const { loadInvitations } = await import("./guest");
     app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [onMac] : null);

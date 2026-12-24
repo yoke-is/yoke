@@ -194,6 +194,7 @@ export async function loadInvitations() {
   const drawn = () => JSON.stringify([waitingInvites, listFailed, uncounted, state.projects.map((p) => [p.id, p.name, p.on_mac])]);
   const was = drawn();
   const failed = !got || got.failed;
+  const named = state.projects.find((p) => p.id === state.selected && p.on_mac)?.id;
   // The projects come from the same answer. With none open nothing else reads them again, and the
   // read the window started with may have failed.
   if (!failed && browserGuest && state.role === "fresh") {
@@ -202,7 +203,9 @@ export async function loadInvitations() {
       state.projects = projects;
       if (!state.selected) landInBrowser();
     }
-  } else if (!failed && listFailed) void loadProjects();
+  } else if (!failed && listFailed) await loadProjects();
+  // The one on screen has moved to the server since: open it, as picking it now would.
+  if (named && state.selected === named && state.projects.some((p) => p.id === named && !p.on_mac)) void openBrowserRoom(named);
   waitingInvites = got?.invites ?? [];
   listFailed = failed;
   uncounted = got?.uncounted ?? [];
