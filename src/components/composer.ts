@@ -19,14 +19,15 @@ import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, noteLost, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { X } from "lucide";
 import { isBareHelp } from "../help";
-import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
-import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
+import { chooseReply, clearReply, dropReplies, replyFor, swapReplies } from "../replyDrafts";
+import { boxGone, onDisk, saveBox, savedBox, type Kept } from "../boxDrafts";
+import { channelSpot, dropThread, heldAt, heldIn, openThread, parked, placeOf, places, spotOf } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
@@ -40,7 +41,7 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { boxEmptied, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
+import { boxEmptied, channelGone, channelName, channelsOf, channelsRead, channelsWritten, chooseFor, currentChannel, isWritten, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
@@ -262,7 +263,12 @@ export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
   if (state.role === "guest" && state.joined?.access === "viewer") return false;
   // A message sent before the box was lent out is still only in its send until it goes or comes back.
-  return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends > 0 || going.size > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+  if (hasSketchDrafts() || switching || lettingGo || waitingSends > 0 || going.size > 0 || built?.text.value.trim() || (current && holds(current.id))) return true;
+  // What waits elsewhere is there after a restart, once saved, except what is attached.
+  keepBoxes();
+  const keys = new Set<string>();
+  eachMap((map) => map.forEach((_, key) => keys.add(key)));
+  return [...keys].some((key) => holds(key) && (!onDisk(key.split("\0")[0]) || messageFor(key, "").sent.length > 0));
 }
 
 /** A message being sent: what it carries is still listed until it has gone. */
@@ -276,13 +282,13 @@ interface Going {
   returning: boolean;
   over: Promise<void>;
 }
-/** The thread the message box is asked to write in. */
+/** The channel or thread the message box is asked to write in. */
 let shownPlace = "";
 
 /** Move what project `id`'s box holds to where it was written, and take up what `to` holds. The
  *  box's own words are in its draft by now. */
 function swapPlace(id: string, to: string) {
-  const from = placeOf(id);
+  const from = spotOf(id);
   if (from === to) return;
   const swap = <T>(map: Map<string, T>) => {
     const was = map.get(id);
@@ -292,23 +298,140 @@ function swapPlace(id: string, to: string) {
     if (was !== undefined) map.set(parked(id, from), was);
     if (now !== undefined) map.set(id, now);
   };
-  for (const map of [drafts, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) swap(map);
-  swapReplies(swap);
-  swapAttachments(swap);
-  swapWritten(swap);
-  if (to) places.set(id, to);
-  else places.delete(id);
+  eachMap(swap);
+  places.set(id, to);
 }
+
+/** Every map with something of the box's in each place. */
+function eachMap(f: <T>(map: Map<string, T>) => void) {
+  for (const map of [drafts, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) f(map);
+  swapReplies(f);
+  swapAttachments(f);
+  swapWritten(f);
+}
+
+/** Whether what is kept under `key` is more than an emptied box. */
+const holds = (key: string) => !!drafts.get(key)?.trim() || refs.has(key) || !!taskMentions.get(key)?.length || !!pastes.get(key)?.length || !!replyFor(key) || messageFor(key, "").sent.length > 0;
+
+/** The places in project `id`, other than the box's own, where something waits to be sent. */
+function waitingSpots(id: string): string[] {
+  const all = new Set<string>();
+  eachMap((map) => {
+    for (const key of map.keys()) if (key.startsWith(parked(id, "")) && holds(key)) all.add(key.slice(id.length + 1));
+  });
+  return [...all];
+}
+
+/** Add what waits in `spot` to what the box holds, ahead of it. The box keeps its own task and quote. */
+function fold(id: string, spot: string) {
+  const there = parked(id, spot);
+  const about = refs.get(there);
+  if (about && refs.has(id)) taskMentions.set(there, [about, ...(taskMentions.get(there) ?? [])]);
+  const text = [drafts.get(there), drafts.get(id)].filter((x) => x?.trim()).join("\n");
+  eachMap(<T>(map: Map<string, T>) => {
+    const [had, own] = [map.get(there), map.get(id)];
+    map.delete(there);
+    if (had === undefined) return;
+    if (own === undefined) map.set(id, had);
+    else if (Array.isArray(had) && Array.isArray(own)) map.set(id, [...new Set([...had, ...own])] as T);
+  });
+  drafts.set(id, text);
+}
+
+/** The person chose `channel` for what the box holds: it goes there, with what waited there. */
+function carryTo(p: Project, channel: string) {
+  const to = channelSpot(channel);
+  // A thread's words stay in the thread.
+  if (!placeOf(p.id) && spotOf(p.id) !== to) {
+    const live = built && current?.id === p.id ? built : null;
+    if (live) drafts.set(p.id, live.text.value);
+    fold(p.id, to);
+    places.set(p.id, to);
+    if (live) take(live, p, to);
+  }
+  chooseFor(p.id, channel);
+}
+
+/** What waits in a channel that is gone can't be reached there: an empty box takes it up, and Send
+ *  asks where it goes. */
+function takeUpLost(b: Built, p: Project) {
+  if (switching || going.has(p.id) || placeOf(p.id) || !channelsRead(p.id) || b.text.value.trim() || carries(p.id)) return;
+  const lost = waitingSpots(p.id).find((spot) => spot.startsWith("#") && channelGone(p.id, spot.slice(1)));
+  if (!lost) return;
+  fold(p.id, lost);
+  wroteIn(p.id, lost.slice(1));
+  take(b, p, spotOf(p.id));
+}
+
+/** Projects whose saved words were taken up since Yoke opened. */
+const restored = new Set<string>();
+
+function restore(id: string) {
+  if (restored.has(id)) return;
+  restored.add(id);
+  for (const [spot, kept] of Object.entries(savedBox(id))) {
+    const key = heldAt(id, spot);
+    if (kept.text) drafts.set(key, kept.text);
+    if (kept.about) refs.set(key, kept.about);
+    if (kept.mentions) taskMentions.set(key, kept.mentions);
+    if (kept.pastes) pastes.set(key, kept.pastes.map((text) => ({ text })));
+    if (kept.reply) chooseReply(key, kept.reply);
+    if (kept.written) swapWritten((map) => map.set(key, kept.written!));
+    if (kept.files) noteLost(key, kept.files);
+  }
+}
+
+/** What the box holds under `key`, without what a message on its way took. */
+function keptUnder(key: string): Kept | null {
+  const g = going.get(key);
+  const mine = g && !g.returning ? g : null;
+  const live = built && current?.id === key ? built.text.value : "";
+  const reply = replyFor(key);
+  const about = refs.get(key);
+  const some = <T>(list: T[] | undefined) => (list?.length ? list : undefined);
+  const kept: Kept = {
+    text: [drafts.get(key), live].filter((x) => x?.trim()).join(" ") || undefined,
+    about: about === mine?.about ? undefined : about,
+    mentions: some(taskMentions.get(key)?.filter((x) => !mine?.mentions.includes(x))),
+    pastes: some(pastes.get(key)?.filter((x) => !mine?.pasted.includes(x)).map((x) => x.text)),
+    reply: reply === mine?.reply ? undefined : reply,
+    files: some(messageFor(key, "").sent.filter((x) => !mine?.sent.includes(x)).map((x) => x.name)),
+  };
+  if (Object.values(kept).every((x) => x === undefined)) return null;
+  return { ...kept, written: some([...channelsWritten(key)]) };
+}
+
+/** Save what every project's box holds. Not while words are moving between the box and the drafts, or
+ *  wait for an earlier message with only their send holding them: what was saved before has them. */
+function keepBoxes() {
+  if (switching || lettingGo || waitingSends > 0) return;
+  for (const id of restored) {
+    if (!state.projects.some((p) => p.id === id)) continue;
+    const own = keptUnder(id);
+    const all: [string, Kept][] = waitingSpots(id).map((spot) => [spot, keptUnder(parked(id, spot))!]);
+    saveBox(id, Object.fromEntries(own ? [[spotOf(id), own], ...all] : all));
+  }
+}
+const KEEP_MS = 300;
+let keeping: ReturnType<typeof setTimeout> | undefined;
+/** Soon, not on every key: a long paste is written out whole each time. */
+const keepSoon = () => void (keeping ??= setTimeout(() => {
+  keeping = undefined;
+  keepBoxes();
+}, KEEP_MS));
+addEventListener("pagehide", () => keepBoxes());
 
 /** Back to the channel's own words at once, for something that writes there. */
 function toChannel(p: Project) {
+  restore(p.id);
   dropThread();
-  shownPlace = "";
-  if (!placeOf(p.id) || going.has(p.id)) return;
+  const to = channelSpot(currentChannel(p.id));
+  shownPlace = to;
+  if (spotOf(p.id) === to || going.has(p.id)) return;
   const live = built && current?.id === p.id ? built : null;
   if (live) drafts.set(p.id, live.text.value);
-  swapPlace(p.id, "");
-  if (live) take(live, p, "");
+  swapPlace(p.id, to);
+  if (live) take(live, p, to);
 }
 
 /** The one on its way from each project. */
@@ -362,7 +485,7 @@ function whereFor(p: Project, words: boolean): HTMLElement | null {
   // With no words to send, only a channel that is gone needs another.
   if (!words && was?.channel !== currentChannel(p.id)) return null;
   return was && whereLine(p.id, was, words, (channel) => {
-    choose(p.id, channel);
+    carryTo(p, channel);
     built?.text.focus();
   }, placeOf(p.id) ? currentChannel(p.id) : undefined);
 }
@@ -394,20 +517,24 @@ export function composer(p: Project, place = ""): HTMLElement {
     return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the thread. ", back)));
   }
   built ??= build();
-  const moved = shown?.id !== p.id || shownPlace !== place;
+  restore(p.id);
+  const spot = place || channelSpot(currentChannel(p.id));
+  const moved = shown?.id !== p.id || shownPlace !== spot;
   shown = p;
-  shownPlace = place;
+  shownPlace = spot;
   if (moved) movedOn();
   syncTerminalIcon(built.terminal, p);
   showRef(built);
   built.vc.refresh();
-  if (!current) take(built, p, landing(p.id, place));
+  if (!current) take(built, p, landing(p.id, spot));
   if (current?.id === p.id) {
     // Each draw: switching channels can change who the box writes to.
     label(built, (current = p));
     showAttached(built, p);
+    if (spotOf(p.id) === spot) takeUpLost(built, p);
   }
-  if ((current?.id !== p.id || placeOf(p.id) !== place) && !switching) void switchTo(built);
+  if ((current?.id !== p.id || spotOf(p.id) !== spot) && !switching) void switchTo(built);
+  keepSoon();
   return built.wrap;
 }
 
@@ -426,7 +553,7 @@ function showAttached(b: Built, p: Project) {
 let movedOn = () => {};
 /** Where project `id`'s box can go now to get to `place`: a message on its way may still come back to
  *  the words it was sent from, so until it is sent the box stays with those. */
-const landing = (id: string, place: string) => (going.has(id) ? placeOf(id) : place);
+const landing = (id: string, spot: string) => (going.has(id) ? spotOf(id) : spot);
 
 function take(b: Built, p: Project, place: string) {
   current = p;
@@ -447,26 +574,28 @@ function take(b: Built, p: Project, place: string) {
 function showPastes(b: Built) {
   const p = current;
   const list = (p && pastes.get(p.id)) ?? [];
+  const spot = p ? spotOf(p.id) : "";
+  /** Where they are kept by now: the box may have moved while a paste's dialog was open. */
+  const held = () => heldAt(p!.id, spot);
   const without = (paste: { text: string }) => {
     if (!p) return;
-    const left = (pastes.get(p.id) ?? []).filter((x) => x !== paste);
-    if (left.length) pastes.set(p.id, left);
-    else pastes.delete(p.id);
+    const left = (pastes.get(held()) ?? []).filter((x) => x !== paste);
+    if (left.length) pastes.set(held(), left);
+    else pastes.delete(held());
     showPastes(b);
     b.vc.refresh();
   };
   b.pasted.replaceChildren(
     ...(list.length ? [h("div", { class: "paste-strip" }, ...list.map((paste, i) => pastedPill(paste.text, i + 1, {
       asText: () => {
-        // The box may have moved to another project while the dialog was open.
-        const here = current?.id === p?.id;
+        const here = !!p && current?.id === p.id && held() === p.id;
         // Still written where it was pasted.
         puttingBack(() => {
           without(paste);
           if (here) insertAtCaret(b, paste.text);
         });
         if (here) showTo(b);
-        else if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, [drafts.get(p.id) ?? "", paste.text].filter(Boolean).join("\n"));
+        else if (p && state.projects.some((x) => x.id === p.id)) drafts.set(held(), [drafts.get(held()) ?? "", paste.text].filter(Boolean).join("\n"));
       },
       remove: () => {
         without(paste);
@@ -560,6 +689,7 @@ function showTo(b: Built) {
   const p = current;
   noteBox();
   showWhere(b);
+  keepSoon();
   const reply = p ? answering(p) : null;
   const text = b.text.value;
   const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
@@ -599,7 +729,7 @@ async function switchTo(b: Built) {
   switching = true;
   b.vc.setDisabled(true);
   try {
-    while (current && shown && (current.id !== shown.id || placeOf(current.id) !== shownPlace)) {
+    while (current && shown && (current.id !== shown.id || spotOf(current.id) !== shownPlace)) {
       const old = current;
       // The person can move on while the box lets go; the next time round takes them there.
       const [to, place] = [shown, landing(shown.id, shownPlace)];
@@ -621,6 +751,8 @@ async function switchTo(b: Built) {
     b.note.hidden = true;
     b.vc.setDisabled(false);
     aimBox(b);
+    if (built === b && current && current.id === shown?.id) takeUpLost(b, current);
+    keepSoon();
   }
 }
 
@@ -678,6 +810,10 @@ export function dropComposers(keep: Set<string>) {
   for (const id of refs.keys()) if (gone(id)) refs.delete(id);
   for (const id of taskMentions.keys()) if (gone(id)) taskMentions.delete(id);
   for (const id of pastes.keys()) if (gone(id)) pastes.delete(id);
+  for (const id of restored) if (gone(id)) {
+    restored.delete(id);
+    boxGone(id);
+  }
   dropAttachments(keep);
   dropReplies(keep);
 }
@@ -721,6 +857,7 @@ export function replyQuoting(p: Project, selected: string, id = "") {
 /** Rewrite what is drafted in message `id`'s thread, or in the channel for one with no thread, and
  *  go there. */
 function draftFor(p: Project, id: string, edit: (draft: string) => string) {
+  restore(p.id);
   const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
   if (root && placeOf(p.id) !== root) {
     // The box takes these words up as it moves there.
@@ -762,11 +899,12 @@ function applyDraft(p: Project, text: string, at = 0) {
  *  which, and so is a message picked in its open thread. A message with no thread is quoted in the channel,
  *  whose words already drafted stay. */
 export function replyTo(p: Project, ref: ReplyReference, channel = currentChannel(p.id)) {
+  restore(p.id);
   const from = openThread(p.id)?.root;
   if (openThreadOf(p, ref.id)) {
     const root = openThread(p.id)!.root;
     if (ref.image !== undefined || from === root) {
-      chooseReply(heldAt(p.id, root), ref);
+      chooseReply(heldIn(p.id, root, ""), ref);
       if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
     }
     aim = { project: p.id, at: Infinity };
@@ -951,7 +1089,7 @@ function build(): Built {
       // its way, with what it carries.
       if (going.has(p.id)) {
         const from = currentChannel(p.id);
-        const fromPlace = placeOf(p.id);
+        const fromPlace = spotOf(p.id);
         wroteIn(p.id);
         waitingSends += 1;
         try {
@@ -959,7 +1097,7 @@ function build(): Built {
         } finally {
           waitingSends -= 1;
         }
-        if (current?.id !== p.id || currentChannel(p.id) !== from || placeOf(p.id) !== fromPlace || waitingWords(p.id)) {
+        if (current?.id !== p.id || currentChannel(p.id) !== from || spotOf(p.id) !== fromPlace || waitingWords(p.id)) {
           wroteIn(p.id, from);
           const message = "The chat moved while your last message was being sent. Check where this one goes, then press Send.";
           if (at === handedOff) {
@@ -1074,8 +1212,15 @@ function build(): Built {
       const message = reply && problem.startsWith("A selection goes to a Concierge")
         ? place ? "Threads reach this project's Concierge and agents. Message a Plow bot from the channel." : "Quoted replies go to a Concierge or project agent. Remove the quote to message a Plow bot."
         : problem;
+      /** The person went to another channel or thread meanwhile: its box shows no banner, so the chat
+       *  says that this one is still unsent. */
+      const saidInChat = (problem: string) => {
+        if (shown?.id !== p.id || shownPlace === spotOf(p.id)) return false;
+        chat.sendError.set(p.id, `Your message in ${channelName(p.id, channel)}${place ? "'s thread" : ""} wasn't sent. It's still in the message box there. ${problem}`);
+        return true;
+      };
       // The composer's banner says it; don't say it twice.
-      chat.sendError.delete(p.id);
+      if (!saidInChat(message)) chat.sendError.delete(p.id);
       redraw();
       back();
       throw { kind: "send", message };

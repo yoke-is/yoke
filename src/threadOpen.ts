@@ -1,4 +1,5 @@
 // Which thread is open beside the chat, and which ones were read.
+import { GENERAL } from "./channelsLogic";
 
 let open: { project: string; root: string; /** The reply to bring into view. */ show?: string } | null = null;
 
@@ -12,13 +13,20 @@ export function dropThread(): boolean {
   return was;
 }
 
-/** The thread each project's message box writes in: absent for the channel itself. What the box holds
- *  is kept under the project's id; what it holds elsewhere there waits under `parked`. */
+/** Where each project's message box writes: a thread, by its first message's id, or a channel
+ *  (`channelSpot`). What the box holds is kept under the project's id; what it holds elsewhere there
+ *  waits under `parked`. */
 export const places = new Map<string, string>();
-export const placeOf = (project: string) => places.get(project) ?? "";
-export const parked = (project: string, place: string) => `${project}\0${place}`;
-/** Where what belongs to the box in `place` is kept now. */
-export const heldAt = (project: string, place: string) => (placeOf(project) === place ? project : parked(project, place));
+/** A channel as a place: no message id starts with #. */
+export const channelSpot = (channel: string) => `#${channel}`;
+export const spotOf = (project: string) => places.get(project) ?? channelSpot(GENERAL);
+/** The thread the box writes in; empty in a channel. */
+export const placeOf = (project: string) => (spotOf(project).startsWith("#") ? "" : spotOf(project));
+export const parked = (project: string, spot: string) => `${project}\0${spot}`;
+/** Where what belongs to the box in `spot` is kept now. */
+export const heldAt = (project: string, spot: string) => (spotOf(project) === spot ? project : parked(project, spot));
+/** The same, for the box in `thread`, or in `channel` with none. */
+export const heldIn = (project: string, thread: string, channel: string) => heldAt(project, thread || channelSpot(channel));
 
 /** `since`: what came before threads were first shown here counts as read. */
 interface Read { since: number; at: Record<string, number> }

@@ -2,7 +2,7 @@
 // the message box, images as thumbnails), and the notes above the box about attaching. Each
 // project keeps its own, like its draft.
 import { open } from "@tauri-apps/plugin-dialog";
-import { heldAt, placeOf } from "../threadOpen";
+import { heldIn, placeOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
@@ -68,7 +68,12 @@ export function sentWith(id: string, { sent, note }: Outgoing) {
   else files.delete(id);
 }
 
-/** For the message box, which has attachments of its own in each thread. */
+/** After a restart: what was attached in `id`'s box has to be attached again. */
+export function noteLost(id: string, names: string[]) {
+  notes.set(id, { kind: "error", text: `Yoke restarted, and attachments aren't kept. Attach again: ${names.join(", ")}` });
+}
+
+/** For the message box, which has attachments of its own in each channel and thread. */
 export function swapAttachments(swap: <T>(map: Map<string, T>) => void) {
   swap(files);
   swap(notes);
@@ -82,11 +87,12 @@ export function dropAttachments(keep: Set<string>) {
 
 /** The channel on screen, and the thread the box writes in, when the person asked for something:
  *  attaching takes a while, and the chat can show another by then. */
-interface Spot { channel: string; thread: string }
+interface Spot { channel: string; thread: string; /** The channel whose box takes it, when not the one it is for. */ box?: string }
+const heldFor = (p: Project, to: Spot) => heldIn(p.id, to.thread, to.box ?? to.channel);
 const here = (p: Project): Spot => ({ channel: currentChannel(p.id), thread: placeOf(p.id) });
 /** Where the box at `to` keeps what is attached, which is about to change. */
 function holding(p: Project, to: Spot): string {
-  const id = heldAt(p.id, to.thread);
+  const id = heldFor(p, to);
   wroteIn(id, to.channel);
   return id;
 }
@@ -122,7 +128,7 @@ function keepAttachment(p: Project, attachment: DraftAttachment, to: Spot) {
 }
 
 function attachError(p: Project, error: unknown, to: Spot) {
-  notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Couldn't attach that: ${why(error)}` });
+  notes.set(heldFor(p, to), { kind: "error", text: `Couldn't attach that: ${why(error)}` });
   render();
 }
 
@@ -184,7 +190,7 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
 /** Every picture goes in the one room message, so all of an invited member's, kept and `added`,
  *  are fitted again to their share of it, once per paste. Past ROOM_PICTURES the rest are refused. */
 async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject: () => boolean, to: Spot) {
-  const kept = attached(heldAt(p.id, to.thread)).filter((f): f is RoomPicture => f.path === undefined);
+  const kept = attached(heldFor(p, to)).filter((f): f is RoomPicture => f.path === undefined);
   const taken = added.slice(0, Math.max(0, ROOM_PICTURES - kept.length));
   const pictures = [...kept, ...taken];
   if (taken.length) {
@@ -228,7 +234,7 @@ export async function screenshot(p: Project) {
     if (access !== "not_granted") return await capture(p, to);
     const asked = await call<string>("screenshot_request_access").catch(() => "not_granted");
     if (asked !== "not_granted") return await capture(p, to);
-    notes.set(heldAt(p.id, to.thread), { kind: "denied", text: DENIED });
+    notes.set(heldFor(p, to), { kind: "denied", text: DENIED });
     render();
   } finally {
     capturing = false;
@@ -245,7 +251,7 @@ async function capture(p: Project, to: Spot) {
     const err = e as UiError;
     // Without the permission macOS hands back the desktop picture; the backend threw it away.
     notes.set(
-      heldAt(p.id, to.thread),
+      heldFor(p, to),
       err.kind === "screen-denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: err.kind === "stopped" ? err.message : `Couldn't take a screenshot: ${why(err)}` },
     );
     render();
@@ -340,7 +346,8 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         const unknown = drawnIn.channel === UNPLACED;
         // One whose channel nobody knows counts as written in the channel on screen as it is
         // attached, and Send asks where it goes.
-        const writtenIn = () => (unknown ? { ...drawnIn, channel: currentChannel(p.id) } : drawnIn);
+        // The box on screen, which shows the sketch, takes it wherever it was drawn.
+        const writtenIn = (): Spot => ({ ...drawnIn, box: currentChannel(p.id), ...(unknown ? { channel: currentChannel(p.id) } : {}) });
         if (isGuestIn(p.id)) return await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");

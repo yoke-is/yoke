@@ -228,6 +228,9 @@ export const currentChannel = (project: string): string => chosen.get(project) ?
 export const channelGone = (project: string, channel: string): boolean =>
   !(known(project) ?? ONLY_GENERAL).channels.some((c) => c.id === channel);
 
+/** Whether the project's channels were read, so one that isn't among them is gone. */
+export const channelsRead = (project: string): boolean => (isGuestIn(project) ? guestShared(project) !== null : views.has(project));
+
 /** The name of a channel, as last read once it is gone. */
 export const channelName = (project: string, channel: string): string =>
   known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
@@ -411,12 +414,17 @@ export function showChannel(project: string, channel: string) {
   render();
 }
 
-/** The person chose `channel`: the chat shows it, and what they are writing goes there. */
+/** The person chose `channel` for what the message box holds. */
+export function chooseFor(project: string, channel: string) {
+  if (written.has(project)) written.set(project, [channel]);
+  unplaced.place(project);
+  choose(project, channel);
+}
+
+/** The person went to `channel`: the chat shows it, and what they were writing stays for its own. */
 export function choose(project: string, channel: string) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   chosen.set(project, channel);
-  if (written.has(project)) written.set(project, [channel]);
-  unplaced.place(project);
   // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
   if (settings?.project === project && settings.channel !== channel) shutSettings();
