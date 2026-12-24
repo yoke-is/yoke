@@ -98,9 +98,11 @@ describe("a hosted page's visitor secret", () => {
   it.each(["put", "setAlarm"] as const)("lets the visitor in uncounted, and keeps no secret, when storage's %s fails", async method => {
     await live(Date.now() + 20 * DAY);
     await runInDurableObject(meter(), (_, state) => { vi.spyOn(state.storage, method).mockRejectedValue(new Error("down")); });
-    const answer = await meter().resolveAccess("", true);
-    expect(answer.status).toBe(200);
-    expect(answer.visitors).toBeUndefined();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const answer = await check();
+    expect(answer).toMatchObject({ ok: true });
+    expect(answer).not.toHaveProperty("visitors");
+    expect(logged.mock.calls).toEqual([["preview check failed while counting:", "Error"]]);
     expect((await kept()).secret).toBeUndefined();
   });
 
