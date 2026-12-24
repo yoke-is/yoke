@@ -67,8 +67,8 @@ function putBack() {
   for (const [key, to] of returning) {
     const el = there.get(key);
     if (!el) {
-      // Its box comes at the top by itself.
-      if (!to.top && !to.left && !to.end) returning.delete(key);
+      // Its box comes at the top by itself, but for a thread's, which opens at its end.
+      if (!to.top && !to.left && !key.startsWith('[".thread-list"')) returning.delete(key);
       continue;
     }
     const top = to.end ? el.scrollHeight - el.clientHeight : to.top;

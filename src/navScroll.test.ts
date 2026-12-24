@@ -60,3 +60,23 @@ it("leaves a page alone once the person scrolls it, but not for the rest of the 
   frame();
   expect(main.scrollTop).toBe(100);
 });
+
+it("brings a thread read from its top back there, though it opens at its end", async () => {
+  /** A thread's list opened at its end, 500 px down. */
+  const open = () => {
+    const list = document.body.appendChild(document.createElement("div"));
+    list.className = "thread-list";
+    Object.defineProperties(list, { scrollHeight: { value: 800 }, clientHeight: { value: 300 } });
+    list.scrollTop = 500;
+    return list;
+  };
+  open().scrollTop = 0;
+  newPlace();
+  const kept = spots();
+  document.body.replaceChildren();
+  bringBack(kept);
+  await Promise.resolve();
+  const list = open();
+  frame();
+  expect(list.scrollTop).toBe(0);
+});
