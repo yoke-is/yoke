@@ -2761,9 +2761,11 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         let o = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(format!(
-                "sysctl() {{ return 1; }}; top() {{ echo \"top: $(cat \"$TOP_N\")\" >&2; }}; {}",
+                "sysctl() {{ return 1; }}; top() {{ echo \"top: $(cat \"$TOP_N\")\" >&2; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }}; {}",
                 pull_next()
             ))
+            .env_remove("YOKE_CARGO_MIN_FREE_GIB")
             .env("KITCHEN_AGENT", "nova")
             .env("YOKE_ROOM_WAIT_S", "0")
             .env("TOP_N", "/dev/null")
