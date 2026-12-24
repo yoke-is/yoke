@@ -134,7 +134,7 @@ fn needs_you(bead: &Bead) -> bool {
 }
 
 /// A task's Board column, as `columnOf` in src/boardLogic.ts works it out.
-fn column(bead: &Bead, by_id: &BTreeMap<&str, &Bead>) -> &'static str {
+pub(crate) fn column(bead: &Bead, by_id: &BTreeMap<&str, &Bead>) -> &'static str {
     if bead.status == "closed" {
         return "done";
     }

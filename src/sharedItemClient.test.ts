@@ -6,6 +6,8 @@ import { chatMarkdownCases, chatMarkdownShape } from "./chatMarkdownShape";
 
 // The relay inlines the script as text; here the page is built without it and the script run apart.
 vi.mock("../relay/src/shared-item-client.js", () => ({ default: "" }));
+vi.mock("../relay/src/shared-video-client.js", () => ({ default: "" }));
+vi.mock("../relay/src/shared-link-session.js", async (original) => ({ ...await original<object>(), default: "" }));
 // Sign-in is another page, with HTML the Worker bundles; this page only links to it.
 vi.mock("../relay/src/sign-in", () => ({
   signInPage: () => new Response("", { headers: { "content-security-policy": "script-src 'nonce-fixture'" } }),
