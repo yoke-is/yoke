@@ -7,7 +7,7 @@
 // moves to the button that undoes a fold; a side panel hides the bar's button; and a narrow guest
 // window, which opens its Agents pane from the bar, has no fold.
 //   python3 scripts/check-ui.py -- node dev/agentsPanelHeader.check.mjs OUT_DIR
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
@@ -146,6 +146,54 @@ try {
   await host.page.locator('.settings-nav [aria-current="location"]', { hasText: 'Autonomy' }).waitFor({ timeout: 5000 });
   assert.deepEqual(host.errors, []);
   await host.context.close();
+
+  // Folded, a task or a thread laid over the chat leaves the button and its red count in sight, and
+  // the button still opens the panel.
+  for (const engine of [chromium, webkit]) {
+    const other = await engine.launch();
+    for (const width of [760, 1280]) for (const over of ['task', 'thread']) {
+      const context = await other.newContext({ viewport: { width, height: 860 } });
+      await context.addInitScript(() => localStorage.setItem('yoke.panes.main', JSON.stringify({ panelCollapsed: true })));
+      const page = await context.newPage();
+      await page.goto(`${process.env.YOKE_MOCK_URL}?update=none&silent=1&filed`);
+      await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+      const opener = page.locator('button.agents-panel-open');
+      await opener.locator('.agent-counts').waitFor({ timeout: 15000 });
+      const red = opener.locator('.agent-count.count-red');
+      await red.waitFor();
+      const at = `${engine.name()} ${width}px, ${over} open`;
+      let laid;
+      if (over === 'task') {
+        await page.evaluate(async () => {
+          const [{ openChatTask }, { selectedProject }] = await Promise.all([import('/src/components/chatTaskPanel.ts'), import('/src/app.ts')]);
+          openChatTask(selectedProject().id, 'yoke-7k2.4', null);
+        });
+        laid = page.locator('.window > .task-panel .drawer');
+      } else {
+        await page.locator('.thread [data-focus-key^="thread:"]').first().click();
+        laid = page.locator('.window > .thread-panel');
+      }
+      await laid.waitFor();
+      await page.waitForTimeout(300);
+      assert.equal(await opener.count(), 1, `${at}: the button that opens the agents panel stays`);
+      const seen = await opener.evaluate((b) => [b, ...b.querySelectorAll('.agent-count')].map((el) => {
+        const r = el.getBoundingClientRect();
+        return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      }));
+      console.log(at, { red: await red.count(), seen });
+      assert.ok(seen.length > 1 && seen.every(Boolean), `${at}: nothing covers the button or its counts`);
+      assert.equal(await red.count(), 1, `${at}: the red count stays`);
+      await page.screenshot({ path: `${out}/2-folded-${over}-${engine.name()}-${width}-${tag}.png` });
+      await opener.click();
+      await page.locator('aside.panel').waitFor({ state: 'attached' });
+      assert.equal(await laid.count(), 1, `${at}: opening the panel keeps the ${over}`);
+      await laid.locator(over === 'task' ? 'button[aria-label^="Close"]' : '.side-panel-close').first().click();
+      await laid.waitFor({ state: 'detached' });
+      await page.locator('aside.panel li.agent').first().click({ trial: true });
+      await context.close();
+    }
+    await other.close();
+  }
 
   // An admitted Owner may add agents; a Collaborator may not.
   for (const [query, add] of [['?mode=guest&access=owner&relay=up&update=none', true], ['?mode=guest&relay=up&update=none', false]]) {

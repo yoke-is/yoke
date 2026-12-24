@@ -43,6 +43,10 @@ input, select { font: inherit; color: inherit; }
 
 .window { --bar-h: 52px; --sub-bar-h: 37px; --rail-gap: 4px; --channel-inset: 8px; position: relative; width: 100vw; height: 100vh; display: grid; grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) var(--panel-w, 264px); grid-template-rows: var(--bar-h) 1fr; overflow: hidden; }
 .window.no-panel { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr); }
+/* Where a task or a thread laid over the chat starts: below the app bar, and below the chat's own bar
+   too while that holds the folded agents panel's button, whose red count must stay in sight. */
+.window { --over-top: var(--bar-h); }
+.window:has(> main.chat > .build-bar > .agents-panel-open) { --over-top: calc(var(--bar-h) + var(--sub-bar-h)); }
 /* Drag handles on the panes' inner edges; a thin line shows on hover and while dragging. */
 .pane-handle { position: absolute; top: 0; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; }
 .pane-handle.for-side { left: calc(var(--side-w, 232px) - 4px); }
@@ -1024,7 +1028,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
    or half the space beside the sidebar when that's too narrow for both. */
 .window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 320px)); }
 /* A thread is laid over the chat where a task's details go (board.css), at the same width. */
-.window > .side-panel.thread-panel { position: absolute; top: var(--bar-h); right: 0; bottom: 0; z-index: 20; width: var(--side-panel-w, max(420px, 50vw)); max-width: calc(100vw - var(--side-w, 232px)); box-shadow: -8px 0 24px rgb(var(--shade) / 0.08); }
+.window > .side-panel.thread-panel { position: absolute; top: var(--over-top); right: 0; bottom: 0; z-index: 20; width: var(--side-panel-w, max(420px, 50vw)); max-width: calc(100vw - var(--side-w, 232px)); box-shadow: -8px 0 24px rgb(var(--shade) / 0.08); }
 .thread-panel::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: calc(100vw - var(--side-w, 232px) - 100%); background: rgb(var(--shade) / 0.10); pointer-events: none; }
 .window.compact-guest > .side-panel.thread-panel { grid-area: auto; width: 100%; max-width: none; }
 .compact-guest .thread-panel::before { display: none; }

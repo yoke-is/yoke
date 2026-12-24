@@ -306,8 +306,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     focusGuestPane("projects");
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
   // On the row the panel's own title takes, one below the app bar, so folding moves the counts along
-  // it. A task or a thread is laid over that end of the row, and over the panel it would open.
-  const opener = settled(parts, "agents opener", stays ? came : undefined, folded && p && !taskPanel && !thread ? agentsPanelOpener(p) : null);
+  // it. It stays with a task or a thread open: those start below this row while it is here (--over-top).
+  const opener = settled(parts, "agents opener", stays ? came : undefined, folded && p ? agentsPanelOpener(p) : null);
   const chatBar = main.querySelector<HTMLElement>(":scope > .build-bar");
   const last = chatBar?.querySelector(":scope > .agents-panel-open");
   if (last && last !== opener) last.remove();
