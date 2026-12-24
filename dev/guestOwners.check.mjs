@@ -1,4 +1,4 @@
-// An invited Owner sees each agent under whose the host's app says it is, on People and in the agents
+// An invited Admin sees each agent under whose the host's app says it is, on People and in the agents
 // panel, never under someone who only shares a name. Pictures go to SHOT_DIR.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
@@ -21,7 +21,7 @@ try {
   assert.equal(seen[0][1], "2 agents", "the host's sign-in and Mac account are one person");
   const others = seen.slice(1);
   const has = (name, said, inbox) => assert.ok(others.some((r) => r[0] === name && r[1] === "1 agent" && r[2].includes(said) && r[3] === inbox), `${name}: ${said}`);
-  has("Sam", "Owner in", true);
+  has("Sam", "Admin in", true);
   has("Ana", "Collaborator in", true);
   has("Ana", "Signed in to Yoke on the project owner's Mac", false);
   has("DROdio", "Not a member of this project", false);

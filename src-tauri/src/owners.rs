@@ -170,20 +170,31 @@ pub fn for_window(
 fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
     let theirs = earlier_accounts(store, me)?;
     for a in v["agents"].as_array_mut().into_iter().flatten() {
-        if (a["owner"]["user_id"].as_str()).is_some_and(|id| theirs.contains(id)) {
+        let id = a["owner"]["user_id"].as_str();
+        if id.is_some_and(|id| theirs.verified.contains(id) || theirs.named.contains(id)) {
             a["owner"]["same_as"] = me.user_id.as_str().into();
         }
     }
     Ok(())
 }
 
+/// The ids of someone's earlier accounts ([`earlier_accounts`]).
+#[derive(Default)]
+pub struct Earlier {
+    /// Clerk verified the address they have now for these too, while they were signed in here.
+    pub verified: BTreeSet<String>,
+    /// Known only by a shown name that reads as that address, which anyone could have typed: good
+    /// enough to group agents in the host's own window, never to tell anyone else whose they are.
+    pub named: BTreeSet<String>,
+}
+
 /// The ids of `me`'s earlier accounts. Someone's account id changes when they sign in through
 /// another Clerk instance or make their account again. Two facts together prove an earlier account
 /// is theirs: it signed in on this Mac (every account in `owners.json` did, see `current`), and
 /// under the address Clerk says `me` has verified. A shown name proves nothing, except for an
-/// account with no saved address (see `older`). This changes whose name the agents show under,
+/// account with no saved address (see `named`). This changes whose name the agents show under,
 /// never an owner's record or what anyone may do.
-pub fn earlier_accounts(store: &Store, me: &Person) -> Result<BTreeSet<String>> {
+pub fn earlier_accounts(store: &Store, me: &Person) -> Result<Earlier> {
     let email = if me.email_verified {
         me.email.trim()
     } else {
@@ -197,24 +208,23 @@ pub fn earlier_accounts(store: &Store, me: &Person) -> Result<BTreeSet<String>> 
         keep(&mut all);
     }
     if email.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(Earlier::default());
     }
     let kept = (all.accounts.iter()).filter(|(_, address)| address.eq_ignore_ascii_case(email));
     // An account last here before addresses were kept is known only by its owner records, which
     // hold its address when it had no name. A person can also type an address as their name, so
     // this can be wrong; it never applies to an account recorded since, address read or not.
     let current = all.projects.values().flat_map(BTreeMap::values);
-    let older = current
+    let named = current
         .chain(all.past.values().flatten().map(|p| &p.owner))
         .filter(|o| o.who.name.trim().eq_ignore_ascii_case(email))
         .filter_map(|o| o.who.user_id.as_ref())
         .filter(|id| !all.accounts.contains_key(*id));
-    Ok(kept
-        .map(|(id, _)| id)
-        .chain(older)
-        .filter(|id| **id != me.user_id)
-        .cloned()
-        .collect())
+    let not_now = |id: &&String| **id != me.user_id;
+    Ok(Earlier {
+        verified: kept.map(|(id, _)| id).filter(not_now).cloned().collect(),
+        named: named.filter(not_now).cloned().collect(),
+    })
 }
 
 /// Record `who` as the owner of `cook`, just hired by Yoke's Add agent. A

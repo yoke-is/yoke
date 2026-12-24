@@ -29,6 +29,7 @@ import { avatar } from "../photos";
 import { ownPhoto } from "../profile";
 import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
+import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
@@ -62,6 +63,13 @@ const BEADS_MS = 60_000;
  *  holds only some of them, those alone. */
 export function agentsPanel(p: Project): HTMLElement {
   if (onServer(p.id)) return serverAgents(p);
+  const panel = swarmAgents(p);
+  const times = limitedChannel(p.id) ? null : replyTimes(p);
+  if (times) panel.append(times);
+  return panel;
+}
+
+function swarmAgents(p: Project): HTMLElement {
   const only = limitedChannel(p.id);
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);
@@ -288,8 +296,8 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded;
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
-  const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Owner unknown");
-  const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : host ? { title: `Owner: ${host}, the project's owner` } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
+  const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Someone unknown");
+  const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : host ? { title: `${host}'s agents. ${host} is this project's owner.` } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
 }
 

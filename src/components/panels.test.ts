@@ -170,7 +170,7 @@ describe("agents panel", () => {
       .map((li) => li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
     const host = await panel();
     expect(tree(host)).toEqual(["# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
-    expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("DROdio's agent, named from their Yoke sign-in");
     app.state.role = "guest";
     try {
       // A guest's own row comes first, even with none of their agents in the project yet.
@@ -681,7 +681,7 @@ describe("agents panel", () => {
     const el = await panel();
     const owner = (name: string) => row(el, name).querySelector(".owner");
     expect(owner("Concierge")!.textContent).toBe("DROdio's agent · this Mac");
-    expect(owner("Concierge")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(owner("Concierge")!.getAttribute("title")).toBe("DROdio's agent, named from their Yoke sign-in");
     expect(owner("app")!.textContent).toBe("Bo's agent · this Mac");
     expect(owner("rev")).toBeNull();
     // Under the name, above what it's doing (the live preview, or its line).
@@ -698,7 +698,7 @@ describe("agents panel", () => {
     st.agents[1].owner = { name: "drodio@example.org", this_mac: false, user_id: "someone-else" };
     const signin = await import("../signin");
     vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "", email: "drodio@example.com", org: null, org_name: null });
-    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Owner unknown"]);
+    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Someone unknown"]);
   });
 
   it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
@@ -730,8 +730,8 @@ describe("agents panel", () => {
     state.joined = { room: "p", member: "u1", access: "collaborator", admitted: true, host: { name: "DROdio", photo: null } };
     try {
       const heads = [...(await panel()).querySelectorAll<HTMLElement>(".owner-head")].map((n) => [n.querySelector(".owner-name")!.textContent, n.title]);
-      expect(heads).toContainEqual(["DROdio", "Owner: DROdio, the project's owner"]);
-      expect(heads).toContainEqual(["Bo", "Owner: Bo, named from the host's Mac account (nobody was signed in to Yoke)"]);
+      expect(heads).toContainEqual(["DROdio", "DROdio's agents. DROdio is this project's owner."]);
+      expect(heads).toContainEqual(["Bo", "Bo's agent, named from the owner's Mac account (nobody was signed in to Yoke)"]);
     } finally {
       state.role = role;
       state.joined = joined;
@@ -745,8 +745,8 @@ describe("agents panel", () => {
     app.state.role = "guest";
     try {
       const owner = row(await panel(), "app").querySelector(".owner")!;
-      expect(owner.textContent).toBe("Dan Rodio's agent · the host's Mac");
-      expect(owner.getAttribute("title")).toContain("the host's Mac account");
+      expect(owner.textContent).toBe("Dan Rodio's agent · the owner's Mac");
+      expect(owner.getAttribute("title")).toContain("the owner's Mac account");
     } finally { app.state.role = "host"; }
   });
 
