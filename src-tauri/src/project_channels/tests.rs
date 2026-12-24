@@ -597,6 +597,96 @@ fn a_channel_taken_by_one_add_isnt_refused_by_another() {
     assert!(!channels::is_refused(d, PROJECT, &c.id).unwrap());
 }
 
+/// The server before it said what a channel was before its change.
+struct Older<'a>(&'a Log);
+
+impl Server for Older<'_> {
+    fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+        let mut said = self.0.ask(m, p, b)?;
+        if let Some(said) = said.as_object_mut() {
+            said.remove("was");
+        }
+        Ok(said)
+    }
+
+    fn person(&self) -> Option<String> {
+        self.0.person()
+    }
+}
+
+/// The last line of the project's channel log.
+fn last_logged(d: &Path) -> Value {
+    let log = std::fs::read_to_string(d.join(format!("channels/{PROJECT}.jsonl"))).unwrap();
+    serde_json::from_str(log.lines().last().unwrap()).unwrap()
+}
+
+#[test]
+fn undo_sets_back_what_the_server_had_not_what_this_mac_last_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let on: Option<&dyn Server> = Some(&log);
+    let (ada, web) = (some(&["ada"]), some(&["user_web"]));
+    let (c, _) = add(d, PROJECT, on, "Plans", ada.clone(), web.clone(), "Hana").unwrap();
+    // Another Owner changes who is in it, which this Mac hasn't read.
+    let there = |body| {
+        log.ask("PATCH", "/channels/c-0", Some(body)).unwrap();
+    };
+    there(json!({ "people": ["user_eve"] }));
+    let both = some(&["user_web", "user_eve"]);
+    let (view, before) = set_people(d, PROJECT, on, &c.id, both.clone(), "Hana").unwrap();
+    assert_eq!(before, some(&["user_eve"]));
+    assert_eq!(last_logged(d)["before"], json!(["user_eve"]));
+    assert_eq!(view.channels[1].people, both, "the change shows at once");
+    set_people(d, PROJECT, on, &c.id, before, "Hana").unwrap();
+    assert_eq!(log.channels.borrow()[0]["people"], json!(["user_eve"]));
+
+    there(json!({ "agents": ["bo"] }));
+    let (view, before) = set_agents(d, PROJECT, on, &c.id, None, "Hana").unwrap();
+    assert_eq!(before, some(&["bo"]));
+    assert_eq!(last_logged(d)["before"], json!(["bo"]));
+    assert_eq!(view.channels[1].agents, None);
+
+    // An older server doesn't say, so Undo goes by what this Mac last read.
+    there(json!({ "agents": ["cy"], "people": ["user_web"] }));
+    let older: Option<&dyn Server> = Some(&Older(&log));
+    let (_, before) = set_agents(d, PROJECT, older, &c.id, ada, "Hana").unwrap();
+    assert_eq!(before, None);
+    let (_, before) = set_people(d, PROJECT, older, &c.id, both, "Hana").unwrap();
+    assert_eq!(before, some(&["user_eve"]));
+}
+
+#[test]
+fn a_removal_answers_with_the_channel_the_server_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let on: Option<&dyn Server> = Some(&log);
+    let web = some(&["user_web"]);
+    // Made before the move, so its id here isn't the server's.
+    let (c, _) = channels::add(d, PROJECT, "Plans", None, web.clone(), "Hana").unwrap();
+    refresh(d, PROJECT, &log, &always).unwrap();
+    let now = json!({ "name": "Launch", "agents": ["bo"], "people": ["user_eve"] });
+    log.ask("PATCH", "/channels/c-0", Some(now)).unwrap();
+    let (view, was) = remove(d, PROJECT, on, &c.id, "Hana").unwrap();
+    assert_eq!(view.channels.len(), 1);
+    assert_eq!((was.id, was.name.as_str()), (c.id, "Launch"));
+    assert_eq!(
+        (was.agents, was.people),
+        (some(&["bo"]), some(&["user_eve"]))
+    );
+    assert_eq!(last_logged(d)["agents"], json!(["bo"]));
+
+    // From an older server, and from none: as this Mac last had it.
+    for server in [Some(&Older(&log) as &dyn Server), None] {
+        let (c, _) = add(d, PROJECT, server, "Quiet", None, web.clone(), "Hana").unwrap();
+        let (_, was) = remove(d, PROJECT, server, &c.id, "Hana").unwrap();
+        assert_eq!(was, c);
+    }
+}
+
 /// A server whose change to a channel the pass reads back before the change is made here.
 struct ReadBack<'a>(&'a Log, &'a Path);
 
@@ -771,8 +861,19 @@ fn a_newer_change_read_back_first_isnt_written_over() {
     web(json!(["user_web"]));
     refresh(d, PROJECT, &log, &always).unwrap();
     let both = some(&["user_web", "user_eve"]);
-    let (_, before) =
-        channels::set_people_from(d, PROJECT, &c.id, both, "Hana", Some(was), Some("c-0")).unwrap();
+    let (_, before) = channels::set_people_from(
+        d,
+        PROJECT,
+        &c.id,
+        both,
+        "Hana",
+        Some(Was {
+            here: was,
+            there: None,
+        }),
+        Some("c-0"),
+    )
+    .unwrap();
     assert_eq!(
         (before, here(d)[0].people.clone()),
         (None, some(&["user_web"]))

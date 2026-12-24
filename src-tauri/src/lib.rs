@@ -3580,15 +3580,19 @@ async fn channel_agents(
 }
 
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
+/// The channels after it, with the one `removed` as it was, which its own Undo adds again.
 #[tauri::command]
 async fn channel_remove(
     app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     channel: String,
-) -> R<channels::View> {
+) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        project_channels::remove(dir, id, server, &channel, by)
+        let (view, removed) = project_channels::remove(dir, id, server, &channel, by)?;
+        let mut answer = serde_json::json!(view);
+        answer["removed"] = serde_json::json!(removed);
+        Ok(answer)
     })
     .await
 }
