@@ -205,6 +205,14 @@ impl Mover for Remote<'_> {
         self.live().kept()
     }
 
+    fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+        super::full_until(self.b.store(), &self.host)
+    }
+
+    fn set_full_until(&self, until: &BTreeMap<String, i64>) -> Result<()> {
+        super::set_full_until(self.b.store(), &self.host, until)
+    }
+
     /// The agents of this Mac's projects whose kitchens run on `host`, and the accounts there. A
     /// lead paused on a limit counts its account as paused, and stays.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
@@ -224,7 +232,7 @@ impl Mover for Remote<'_> {
             let Ok(mut st) = crate::bridge::parse_status(&raw) else {
                 continue;
             };
-            crate::owners::stamp(store, &p.id, &mut st, || None)?;
+            crate::owners::stamp_mine(store, &p.id, &mut st)?;
             named_by_kitchen(&mut st);
             statuses.push(raw);
             for a in st.agents {
@@ -344,9 +352,13 @@ mod tests {
     /// The fake remote `box`: its Kitchen names `work` and `spare` in its `kitchen.json`, and
     /// `spare`'s launcher answers `auth status` signed in.
     fn remote_rig(signed_in: bool) -> (Rig, crate::store::Project) {
+        remote_rig_with(signed_in, &status(super::super::now_secs() + 3600))
+    }
+
+    /// [`remote_rig`], its Kitchen answering `status`.
+    fn remote_rig_with(signed_in: bool, status: &str) -> (Rig, crate::store::Project) {
         use std::os::unix::fs::PermissionsExt;
-        let now = super::super::now_secs();
-        let rig = Rig::with_status(&status(now + 3600));
+        let rig = Rig::with_status(status);
         let d = rig.dir.path();
         let claude = d.join("claude-spare");
         fs::write(
@@ -363,7 +375,7 @@ mod tests {
         // Its Kitchen could switch an agent's account in place: Yoke still doesn't ask it to.
         fs::write(d.join("kitchen-move"), "").unwrap();
         let p = rig.project("box", "chef", "/work/chef");
-        let mut st = crate::bridge::parse_status(&status(now + 3600)).unwrap();
+        let mut st = crate::bridge::parse_status(status).unwrap();
         crate::owners::stamp(rig.bridge.store(), &p.id, &mut st, || Some(me())).unwrap();
         (rig, p)
     }
@@ -463,5 +475,81 @@ mod tests {
         super::super::move_next(&remote, now, "auto").unwrap();
         let lines = log_lines(&rig);
         assert!(lines.iter().all(|l| l["why"] != "cant_switch"), "{lines:?}");
+    }
+
+    /// Accounts there have room, and the planner would move the agent as the person's own: only
+    /// that it runs on another Mac keeps it on its account.
+    #[test]
+    fn a_running_agent_on_a_full_account_stays_there_after_its_owner_signs_in_under_a_new_id() {
+        let now = super::super::now_secs();
+        let running = status(now + 3600)
+            .replace(r#""state":"paused""#, r#""state":"busy""#)
+            .replace(
+                r#""paused":"rate_limit: weekly limit reached""#,
+                r#""paused":null"#,
+            );
+        assert!(!running.contains("rate_limit:"));
+        let (rig, p) = remote_rig_with(true, &running);
+        let q = rig.project("box", "chef2", "/work/chef2");
+        let projects = [p.id.as_str(), q.id.as_str()];
+        let store = rig.bridge.store();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let sign_in = |before: &str, other: &str| {
+            let [_, me] = projects
+                .map(|project| crate::owners::tests::sign_in_again(store, project, before, other));
+            Remote::new(&rig.bridge, &stop, "box", Some(me))
+        };
+        // What the planner would move in each project, were the agents on this Mac.
+        let planned = |remote: &Remote| {
+            let (cooks, accts, me) = remote.read().unwrap();
+            projects.map(|project| {
+                let own: Vec<_> = (cooks.iter().filter(|c| c.project == project))
+                    .cloned()
+                    .collect();
+                super::super::pick_at(&own, &accts, me.as_ref(), now, Some(90.0))
+                    .map(|m| (m.cook, m.at_percent))
+            })
+        };
+        let eng1 = || Some(("eng1".to_string(), Some(100)));
+        let stays = |remote: &Remote| {
+            assert_eq!(remote.switch_at(), Some(90.0));
+            for how in ["auto", "button"] {
+                let out = super::super::move_next(remote, now, how).unwrap();
+                assert_eq!(out, super::super::Outcome::Nothing, "{how}");
+            }
+            assert!(!asked_to_move(&rig), "{:?}", rig.calls());
+        };
+
+        let remote = sign_in("eng1", "eng2");
+        assert_eq!(planned(&remote), [eng1(), eng1()]);
+        stays(&remote);
+        // Under an account that only goes by the person's address it isn't theirs, until they say so.
+        let remote = sign_in("eng2", "eng1");
+        for (yours, want) in [
+            (None, [None, None]),
+            (Some(false), [None, None]),
+            (None, [None, None]),
+            (Some(true), [eng1(), eng1()]),
+        ] {
+            crate::owners::claim(store, "user_now", "user_other", yours).unwrap();
+            assert_eq!(planned(&remote), want, "{yours:?}");
+            stays(&remote);
+        }
+    }
+
+    #[test]
+    fn a_paused_agent_recorded_under_an_earlier_id_is_said_to_keep_its_account_as_yours() {
+        let (rig, p) = remote_rig(true);
+        rig.bridge.set_move_paused(true).unwrap();
+        let store = rig.bridge.store();
+        let me = crate::owners::tests::sign_in_again(store, &p.id, "eng1", "eng2");
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me));
+        let out = super::super::move_next(&remote, super::super::now_secs(), "auto").unwrap();
+        assert_eq!(out, super::super::Outcome::Nothing);
+        assert!(!asked_to_move(&rig), "{:?}", rig.calls());
+        let lines = log_lines(&rig);
+        let whys: Vec<_> = lines.iter().map(|l| (&l["cook"], &l["why"])).collect();
+        assert_eq!(whys, [(&"eng1".into(), &"cant_switch".into())]);
     }
 }
