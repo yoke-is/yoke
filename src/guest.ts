@@ -17,6 +17,7 @@ import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
+import { sendingBubble } from "./components/sendingTurns";
 import { openJobs } from "./components/dialogs";
 import { admittedOwner, isGuestIn, onServer, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
@@ -954,7 +955,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
-      h("div", { class: "bubble" }, m.text),
+      sendingBubble(p, m, "guest"),
       h(
         "div",
         { class: "working note" },

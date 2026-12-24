@@ -1005,6 +1005,9 @@ describe("tasks that concern the guest", () => {
 });
 
 describe("pending turns", () => {
+  // The names a message can @-mention are asked for as it is drawn.
+  beforeEach(() => void app.call.mockResolvedValue(null));
+
   // A guest's reply waits in the room outbox until the host acknowledges it; while it waits it
   // still shows the message it quotes, not an empty selection line.
   it("shows a queued reply's quote", () => {
@@ -1015,6 +1018,24 @@ describe("pending turns", () => {
     const el = pendingTurns(project as never)[0];
     expect(el.textContent).toContain("Can we ship Friday?");
     expect(el.textContent).not.toContain("Selected:");
+  });
+
+  it.each([null, "waiting", "held", "refused"])("draws a message's picture and words as the thread will while it is %s, never as picture data", (status) => {
+    app.state.role = "guest";
+    const picture = "data:image/png;base64,iVBORw0KGgo=";
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const drawn = (text: string) => {
+      app.state.joined = view({ room: "p", admitted: true, host_online: true, outbox: [{ id: "o1", at: 1, text, ack: status && { status } }] });
+      return pendingTurns(project as never)[0].querySelector(".bubble")!;
+    };
+    const said = drawn(`Look at **this**\n\n![shot.png](${picture})`);
+    expect(said.querySelector("strong")?.textContent).toBe("this");
+    expect([...said.querySelectorAll("img")].map((i) => i.getAttribute("src"))).toEqual([picture]);
+    expect(said.textContent).toBe("Look at thisshot.png");
+    // With no words typed, the picture is the whole message.
+    const alone = drawn(`![shot.png](${picture})`);
+    expect(alone.querySelectorAll("img")).toHaveLength(1);
+    expect(alone.textContent).toBe("shot.png");
   });
 
   it("names the channel a message was written for once that channel is gone", () => {
