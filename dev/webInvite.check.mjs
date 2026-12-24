@@ -1,4 +1,4 @@
-// npm run build:web && node dev/webInvite.check.mjs     the app built here, no network
+// npm run build:web && node dev/webInvite.check.mjs     the app built here, no network; CI runs this one
 // node dev/webInvite.check.mjs --live                   after a deploy: the pages on yoke.is and app.yoke.is
 // In Chromium and WebKit: app.yoke.is opens, and an invite followed from its page on yoke.is is
 // still there after a sign-in that finished, one that didn't, and Back from the sign-in page.
