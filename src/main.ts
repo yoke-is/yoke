@@ -26,8 +26,9 @@ import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
-import { chatView, dropScrollers, tickClocks } from "./components/chatView";
+import { chatView, dropScrollers, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
+import { threadsListed } from "./threadOpen";
 import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
@@ -67,6 +68,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
+import { copyLogsModal } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
 import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
@@ -234,23 +236,23 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
       state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
-      state.loaded && !browserGuest ? button("Host setup", () => void startSetup(), "link") : null,
+      state.loaded && !browserGuest ? button("Set up this Mac", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
   else if (state.view === "deploy" && featuresIn(p.id).deploy) {
     main = h("main", { class: "deploy-view", "aria-label": "Ship" }, h("h2", {}, "Ship"),
-      h("p", { class: "note" }, "Deploy settings for this project are on the host’s Mac."), mergeQueueSection(p.id));
+      h("p", { class: "note" }, "Deploy settings for this project are on the owner’s Mac."), mergeQueueSection(p.id));
   }
   else if (state.view === "shipped" && admittedOwner(p.id)) {
-    main = h("main", { class: "form-view" }, h("h2", {}, "Use"), h("p", { class: "note" }, "Shipped products for this project are listed on the host’s Mac."));
+    main = h("main", { class: "form-view" }, h("h2", {}, "Use"), h("p", { class: "note" }, "Shipped products for this project are listed on the owner’s Mac."));
   }
   else if (waiting && state.view === "board") main = h("main", { class: "board waiting-room" }, waiting);
   else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
-  else markNarrowChat(main = chatView(p));
+  else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : chatView(p));
   if (!stays) withBuildBar(main, p);
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
   if (!stays && p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {
@@ -345,7 +347,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const dialog = dialogOverlay(state.mode.kind === "settings");
   const afterDialog = [
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
-    reportModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
+    reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
