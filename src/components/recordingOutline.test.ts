@@ -1,15 +1,16 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const win = vi.hoisted(() => ({ at: { x: 200, y: 100 }, moved: null as null | (() => void), lost: false }));
+const win = vi.hoisted(() => ({ at: { x: 200, y: 100 }, moved: null as null | (() => void), lost: false, slow: null as null | Promise<void> }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    innerPosition: async () => { if (win.lost) throw new Error("no answer"); const { x, y } = win.at; return { toLogical: (s: number) => ({ x: x / s, y: y / s }) }; },
+    innerPosition: async () => { if (win.lost) throw new Error("no answer"); const { x, y } = win.at; await win.slow; return { toLogical: (s: number) => ({ x: x / s, y: y / s }) }; },
     scaleFactor: async () => 2,
     onMoved: async (fn: () => void) => { win.moved = fn; return () => {}; },
   }),
 }));
 
+const { observeStop, stopped } = await import("../stopSignal");
 const { startSelectionVideo } = await import("./selectionVideo");
 const { withRoom } = await import("./recordingOutline");
 
@@ -34,6 +35,8 @@ beforeEach(() => {
   win.at = { x: 200, y: 100 };
   win.moved = null;
   win.lost = false;
+  win.slow = null;
+  observeStop(false);
   call.mockClear();
 });
 afterEach(async () => {
@@ -114,4 +117,32 @@ it("comes back once the window's place can be read again, and not before", async
   await vi.advanceTimersByTimeAsync(1000);
   expect(outline()!.hidden).toBe(false);
   expect(at().slice(0, 2)).toEqual(["7px", "37px"]);
+});
+
+it("keeps to the window's last place when it moves again before its place is known", async () => {
+  await record();
+  await settled();
+  let answer!: () => void;
+  win.slow = new Promise((r) => (answer = r));
+  win.at = { x: 300, y: 100 };
+  win.moved!();
+  win.slow = null;
+  win.at = { x: 260, y: 80 };
+  win.moved!();
+  await settled();
+  answer();
+  await vi.advanceTimersByTimeAsync(150);
+  expect(at().slice(0, 2), "the earlier move's answer came last").toEqual(["7px", "37px"]);
+  // Moving again just before the line is due back, with macOS slow to say where to.
+  win.slow = new Promise(() => {});
+  win.moved!();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(outline()!.hidden).toBe(true);
+});
+
+it("goes at once when everything is stopped, though the file is still being saved", async () => {
+  await record();
+  expect(outline()).not.toBeNull();
+  stopped();
+  expect(outline()).toBeNull();
 });

@@ -1,6 +1,7 @@
 // The line around the area a screen video records. It is drawn in Yoke's own page, which is
 // recorded, so it sits just outside the area: on screen, and not in the video.
 import { h } from "../dom";
+import { onStop } from "../stopSignal";
 import type { Area } from "./cameraBubbleLogic";
 import "./recordingOutline.css";
 
@@ -43,6 +44,13 @@ export function recordingOutline(area: Area): RecordingOutline {
   };
   draw(area);
   document.body.append(el);
+  const close = () => {
+    clearTimeout(settle);
+    unStop();
+    el.remove();
+  };
+  // A Stop of everything ends the recording at once, though its file may take a while to finish.
+  const unStop = onStop(close);
   return {
     moving() {
       clearTimeout(settle);
@@ -53,9 +61,6 @@ export function recordingOutline(area: Area): RecordingOutline {
       draw(at);
       if (el.hidden) settle = setTimeout(() => { el.hidden = false; }, SETTLE_MS);
     },
-    close() {
-      clearTimeout(settle);
-      el.remove();
-    },
+    close,
   };
 }
