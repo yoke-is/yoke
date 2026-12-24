@@ -391,6 +391,12 @@ if (params.has("members") && params.has("requests"))
     void emit("room-changed", id);
   }
 };
+// `window.__heldIn(name)`: with members, a message Sam sent in the channel called that comes to wait for the host's Approve.
+(window as unknown as { __heldIn: (name: string) => void }).__heldIn = (name) => {
+  const channel = mockChannels("01SEEDLOCAL").channels.find((c) => c.name === name)!.id;
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "m0", id: `held-in-${name}`, text: "Could we name it after the lake?", channel, held_at: Date.now() });
+  void emit("room-changed", "01SEEDLOCAL");
+};
 // `__askToAdd("finch")`: with members, an admitted Owner asks to add an agent while the window is open.
 (window as unknown as { __askToAdd: (name: string) => void }).__askToAdd = (name) => {
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "m0", id: `held-${name}`, text: `Add a Claude agent called ${name}`, hire: { name, backend: "claude" }, held_at: Date.now() });
@@ -2256,6 +2262,7 @@ mockIPC(async (cmd, args) => {
     }
     // As channels.rs: General first, then the channels the host added; the host's alone.
     case "channels_list":
+    case "channels_latest":
       return channelsView(a.id);
     case "channel_add": {
       const name = String((args as { name: string }).name ?? "").trim().replace(/^#+/, "").split(/\s+/).filter(Boolean).join(" ");
@@ -2298,6 +2305,7 @@ mockIPC(async (cmd, args) => {
       const id = (args as { channel: string }).channel;
       const c = saved.channels.find((x) => x.id === id);
       if (!c) throw { kind: "invalid", message: "That channel is already gone." };
+      if ((rooms.get(a.id) as { held?: { channel?: string }[] } | undefined)?.held?.some((x) => x.channel === id)) throw { kind: "invalid", message: `A message sent in ${c.name} is waiting in your Inbox, so the channel stays for now.` };
       if (Object.values(saved.placed).includes(id)) throw { kind: "invalid", message: `Messages were sent in ${c.name}, so it stays.` };
       saved.channels = saved.channels.filter((x) => x !== c);
       return channelsView(a.id);

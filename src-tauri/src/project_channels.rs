@@ -140,6 +140,10 @@ fn carry(
                     Some(still.collect::<Vec<_>>())
                 }
             };
+            // Reading the members took a while.
+            if !running() {
+                return Err("everything was stopped while channels were being added".into());
+            }
             let body = json!({ "id": id, "name": c.name, "agents": c.agents, "people": people });
             Ok(Some((id, server.ask("POST", "/channels", Some(body)))))
         };
@@ -219,6 +223,68 @@ fn as_it_is(dir: &Path, project: &str, id: &str) -> Result<Option<Channel>> {
     Ok(all.into_iter().find(|c| c.id == id))
 }
 
+/// `project`'s channels, read from `server` first when the project moved to it and channel `id`
+/// isn't only here. None is added there for it, but one asked for already may be.
+pub fn latest(dir: &Path, project: &str, server: Option<&dyn Server>, id: &str) -> Result<View> {
+    let shared = !channels::is_refused(dir, project, id)?;
+    if let Some(server) = server.filter(|_| shared) {
+        let mut reads = (0..3).map(|_| {
+            look(dir, project, server).map_err(|why| {
+                if stopped(dir) {
+                    refused_stopped()
+                } else {
+                    BridgeError::Refused(why)
+                }
+            })
+        });
+        let settled = reads.find(|r| !matches!(r, Ok(Took::Stale)));
+        settled.unwrap_or_else(|| {
+            Err(BridgeError::Refused(
+                "The project's channels kept changing while they were read. Try again.".into(),
+            ))
+        })?;
+    }
+    channels::view(dir, project)
+}
+
+/// A project's server, asked nothing more once everything is stopped.
+struct UntilStopped<'a> {
+    dir: &'a Path,
+    server: &'a dyn Server,
+}
+
+impl Server for UntilStopped<'_> {
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> std::result::Result<Value, Refusal> {
+        if stopped(self.dir) {
+            return Err(Refusal {
+                code: None,
+                why: crate::beads::STOPPED_ON_SERVER.into(),
+            });
+        }
+        self.server.ask(method, path, body)
+    }
+
+    fn person(&self) -> Option<String> {
+        self.server.person()
+    }
+}
+
+/// Read `project`'s channels from its server without adding this Mac's others there. One asked for
+/// already may be in the list, not known for this Mac's until its answer is recorded, so those are
+/// asked for again first. Ends once everything is stopped.
+fn look(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<Took, String> {
+    let server = &UntilStopped { dir, server };
+    for id in channels::unanswered(dir, project).map_err(|e| e.to_string())? {
+        carry(dir, project, server, Some(&id), &|| !stopped(dir))?;
+    }
+    read(dir, project, server)
+}
+
 /// Why the server didn't change a channel, in words for the host.
 fn refused(code: &str, why: String) -> BridgeError {
     BridgeError::Refused(match code {
@@ -256,15 +322,7 @@ fn ask_change(
         Ok(said) => Ok(Some(said)),
         Err(r) if r.code.is_some() => Err(why_not(r)),
         Err(r) => {
-            // This change is no reason to add this Mac's other channels there, but one asked for
-            // already may be in the list, not known for this Mac's until its answer is recorded.
-            let look = || {
-                for id in channels::unanswered(dir, project).map_err(|e| e.to_string())? {
-                    carry(dir, project, server, Some(&id), &|| !stopped(dir))?;
-                }
-                read(dir, project, server)
-            };
-            let mut reads = (0..3).map(|_| look());
+            let mut reads = (0..3).map(|_| look(dir, project, server));
             let settled = reads.find(|r| *r != Ok(Took::Stale));
             if !settled.is_some_and(|r| r.is_ok()) {
                 return Err(BridgeError::Refused(format!(
