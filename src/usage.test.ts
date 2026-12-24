@@ -77,6 +77,21 @@ describe("counting", () => {
     expect(sent("usage_day")).toEqual([{ agents: 1, agentKinds: ["claude"], signedIn: false }]);
   });
 
+  it("doesn't wait for good on a project that never gets a status", async () => {
+    mac = { ...mac, on: true, ask: false };
+    state.projects = [{ id: "a" }, { id: "asleep" }] as typeof state.projects;
+    state.status.set("a", { kitchen_id: "k", agents: [{ name: "x", backend: "codex" }] } as never);
+    await loadPerson();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    await startUsage();
+    now.mockReturnValue(1_059_000);
+    pageDrawn();
+    expect(sent("usage_day")).toEqual([]);
+    now.mockReturnValue(1_061_000);
+    pageDrawn();
+    expect(sent("usage_day")).toEqual([{ agents: 1, agentKinds: ["codex"], signedIn: false }]);
+  });
+
   it("doesn't count what was refused", async () => {
     mac = { ...mac, on: true, ask: false };
     await startUsage();

@@ -11,12 +11,16 @@ interface UsageView { available: boolean; on: boolean; ask: boolean; sent: boole
 
 /** How often a window in front says it is in use. */
 const IN_USE_MS = 10 * 60_000;
+/** How long the first of those waits for every project's agents. */
+const LOADING_MS = 60_000;
 
 let view: UsageView | null = null;
 let page: Page | null = null;
 let noted = false;
 /** The setup went to the Mac once since sharing was on. */
 let told = false;
+/** When this window began to count. */
+let since = 0;
 let saving = false;
 let problem: string | null = null;
 let built: { shows: string; el: HTMLElement } | null = null;
@@ -36,6 +40,7 @@ export async function startUsage(): Promise<void> {
     const feature = featureOf(cmd, result);
     if (feature && view?.on) quietly("usage_count", { feature });
   });
+  since = Date.now();
   timer = setInterval(inUse, IN_USE_MS);
   window.addEventListener("focus", inUse);
   inUse();
@@ -45,8 +50,10 @@ export async function startUsage(): Promise<void> {
 function inUse() {
   if (!view?.on || !document.hasFocus()) return;
   const signedIn = signedInYet();
-  // Not before it is all known, or the day would say no agents and nobody signed in.
-  if (!state.loaded || signedIn === undefined || state.projects.some((p) => (state.status.get(p.id) ?? "loading") === "loading")) return;
+  if (!state.loaded || signedIn === undefined) return;
+  // Not while the agents are still being read, or the day would say none. A project nobody opened, or
+  // on a Mac that doesn't answer, may never get a status, so that wait ends.
+  if (Date.now() - since < LOADING_MS && state.projects.some((p) => (state.status.get(p.id) ?? "loading") === "loading")) return;
   told = true;
   quietly("usage_day", { ...agentsSeen(state.status.values()), signedIn });
 }
