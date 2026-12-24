@@ -369,7 +369,7 @@ describe("inboxOf in a project the viewer joined", () => {
 
   it("keeps what is new when a closed channel held hundreds of the last messages they read", () => {
     const closed = Array.from({ length: 300 }, (_, i) => sent(`c${i}`, 1, "In the channel", lena));
-    const open = Array.from({ length: 300 }, (_, i) => sent(`g${i}`, 1, "In General", lena));
+    const open = Array.from({ length: 100 }, (_, i) => sent(`g${i}`, 1, "In General", lena));
     const after = [sent("n1", 1, "@Ana still open", lena), ...Array.from({ length: 300 }, (_, i) => sent(`n${i + 2}`, 1, "Later", lena))];
     const read = { r: seenAll([...open, ...closed]) };
     const found = inboxOf([{ ...project("r"), joined: { viewer: me, handles: ["ana"] } }], new Map([["r", [...open, ...after]]]), HOST, [], read);

@@ -99,13 +99,15 @@ export function lastKey(events: readonly ChatEvent[]): string {
 }
 
 /** How many events just before its own a cursor remembers. Further back it remembers one at each
- *  doubling of the distance, so a long run of them can go and leave one to start from. */
+ *  doubling of the distance and the thread's first, so a long run of them can go and leave one to
+ *  start from. The further back that one is, the more they already read shows again. */
 const BEFORE = 50;
 
 /** The cursor that marks all of `events` seen. */
 export function seenAll(events: readonly ChatEvent[]): Cursor {
   const before: string[] = [];
   for (let back = 1; back < events.length; back = back < BEFORE ? back + 1 : back * 2) before.push(eventKey(events[events.length - 1 - back]));
+  if (events.length > BEFORE) before.push(eventKey(events[0]));
   return { k: lastKey(events), n: Math.max(0, events.length - 1), ...(before.length ? { before } : {}) };
 }
 
