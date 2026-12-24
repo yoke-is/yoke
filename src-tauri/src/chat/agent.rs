@@ -3082,9 +3082,11 @@ mod tests {
         // Outcomes can't be written under a file.
         fs::write(t.dir.join("agent-dispatches"), "").unwrap();
         t.outbox(&rig.bridge, &source.id).unwrap();
-        assert!(
-            matches!(&t.load(&source.id).unwrap()[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("could not confirm delivery"))
-        );
+        assert!(matches!(
+            &t.load(&source.id).unwrap()[..],
+            [Event::AgentChat { .. }]
+        ));
+        assert_eq!(why(&rig, &source, "ask.md"), format!("{UNCONFIRMED}\n"));
     }
 
     #[test]
@@ -3102,7 +3104,8 @@ mod tests {
         request(&rig, &source, "ask.md", "AD", "@AP hello");
         let t = Threads::new(rig.bridge.store().dir());
         let first = t.outbox(&rig.bridge, &source.id).unwrap().events;
-        assert!(first.iter().any(|event| matches!(event, Event::Posted { text, .. } if text.contains("could not confirm delivery"))));
+        assert!(matches!(&first[..], [Event::AgentChat { .. }]));
+        assert_eq!(why(&rig, &source, "ask.md"), format!("{UNCONFIRMED}\n"));
         request(&rig, &source, "ask.md", "AD", "@AP hello");
         assert_eq!(
             Threads::new(rig.bridge.store().dir())
