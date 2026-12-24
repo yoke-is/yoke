@@ -50,7 +50,7 @@ try {
     return null;
   });
   console.log(`Under the message: ${JSON.stringify(line)}`);
-  assert.equal(line, 'AD hadn\'t answered when Yoke stopped asking. It asked again 13 times.Ask again');
+  assert.equal(line, 'When Yoke stopped asking: no answer from AD despite 13 retries.Ask again');
 
   const mark = page.locator('.rail-answer.unanswered');
   assert.equal(await mark.count(), 1, 'One red mark for the message');

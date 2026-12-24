@@ -1687,12 +1687,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
  *  when Yoke last asked, not when it asks next: a try that falls due can still be held back. Once
  *  stopped it speaks of that moment, since an answer that came later may not have been looked for. */
 function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAnswerYet>>, mine: boolean, name: string, grouped: boolean): HTMLElement {
-  const count = `${none.tries} times${t.askedByHand ? " since you did" : ""}`;
   const answered = none.started ? "finished answering" : "answered";
   return h(
     "div",
     { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.` }) },
-    none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
+    none.stopped ? `When Yoke stopped asking: no ${none.started ? "finished " : ""}answer from ${name} despite ${none.tries} retries${t.askedByHand ? " since you asked" : ""}.` : `${name} hasn't ${answered}. Yoke has asked again ${none.tries} times${t.askedByHand ? " since you did" : ""}, last at ${time(none.at)}.`,
     mine ? askAgainButton(p, t, name, grouped) : null,
   );
 }

@@ -181,7 +181,7 @@ describe("Ask again", () => {
     const m = await retried(5, 1000, note);
     expect(first(m.draw())).toBe("Dragon hasn't finished answering. Yoke has asked again 5 times, last at 2:07 PM.Ask again");
     const last = await retried(13, 1000, note);
-    expect(first(last.draw())).toBe("Dragon hadn't finished answering when Yoke stopped asking. It asked again 13 times.Ask again");
+    expect(first(last.draw())).toBe("When Yoke stopped asking: no finished answer from Dragon despite 13 retries.Ask again");
     vi.useRealTimers();
   });
 
@@ -258,19 +258,21 @@ describe("Ask again", () => {
   it("counts Yoke's tries since the person last asked", async () => {
     const m = await retried(5, 1000, (at) => [{ type: "asked_again", id: "m1", at: at - 310_000, resent: false, ticket: "t2" }]);
     expect(lines(m.draw(), "m1")[0]).toBe("Dragon hasn't answered. Yoke has asked again 5 times since you did, last at 2:07 PM.Ask again");
+    const last = await retried(13, 1000, (at) => [{ type: "asked_again", id: "m1", at: at - 23 * 60 * MINUTE, resent: false, ticket: "t2" }]);
+    expect(lines(last.draw(), "m1")[0]).toBe("When Yoke stopped asking: no answer from Dragon despite 13 retries since you asked.Ask again");
     vi.useRealTimers();
   });
 
   it("says Yoke has stopped after its last try, and a day after the message when tries came late", async () => {
     const last = await retried(13, 1000);
     // Its answer is looked for until the day is over, and it can still be taken back till then.
-    expect(lines(last.draw(), "m1")).toEqual(["Dragon hadn't answered when Yoke stopped asking. It asked again 13 times.Ask again", "Dragon has it and is busy, 1 s"]);
+    expect(lines(last.draw(), "m1")).toEqual(["When Yoke stopped asking: no answer from Dragon despite 13 retries.Ask again", "Dragon has it and is busy, 1 s"]);
     expect(last.draw().querySelector(".working .cancel")).not.toBeNull();
     const day = 24 * 60 * MINUTE;
     const before = await retried(5, day - 311_000);
     expect(lines(before.draw(), "m1")[0]).toBe(told);
     const after = await retried(5, day - 310_000);
-    expect(lines(after.draw(), "m1")).toEqual(["Dragon hadn't answered when Yoke stopped asking. It asked again 5 times.Ask again"]);
+    expect(lines(after.draw(), "m1")).toEqual(["When Yoke stopped asking: no answer from Dragon despite 5 retries.Ask again"]);
     // A press since then starts another day.
     const pressed = await retried(5, day - 310_000, (at) => [{ type: "asked_again", id: "m1", at: at - 1000, resent: false, ticket: "t2" }]);
     expect(lines(pressed.draw(), "m1")[0]).toContain("hasn't answered");
