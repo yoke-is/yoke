@@ -38,7 +38,8 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       const list = view === 'inbox' ? page.locator('.inbox-section.hands .hands-live').first() : page.locator('.thread');
       const first = list.locator('.agent-prompt[data-ask="pmock1"]');
       const next = list.locator('.agent-prompt[data-ask="pmock2"] button').first();
-      await next.scrollIntoViewIfNeeded({ timeout: 10_000 });
+      // The card may be redrawn while scrollIntoViewIfNeeded waits for it to hold still.
+      await next.evaluate((el) => el.scrollIntoView({ block: 'nearest' }), null, { timeout: 10_000 });
       await next.hover();
       await page.waitForTimeout(500);
       const box = async (l) => l.evaluate((e) => { const r = e.getBoundingClientRect(); return { y: r.y, height: r.height }; });
