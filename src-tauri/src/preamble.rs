@@ -19,8 +19,8 @@ pub struct Scope {
     pub folder: String,
     /// A delegated reply gets its own file while citations name the original message.
     pub helper_reply: Option<String>,
-    /// The block of what the person selected or replied to, which goes ahead of their words. Kept
-    /// apart from them, as words that start with "@help" ask for the Help brief.
+    /// The block that goes ahead of a person's words, such as what they selected. Kept apart from
+    /// them, as words that start with "@help" ask for the Help brief.
     pub context: Option<String>,
     /// Other projects with their own kitchen on the same machine, for a sous that
     /// hands work on (the concierge's). Empty for every other project.

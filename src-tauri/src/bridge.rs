@@ -1995,7 +1995,13 @@ impl KitchenBridge {
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         scope.owner = self.asked_by_owner(project, author);
-        scope.context = context.map(String::from);
+        // An agent's words to another start with that one's name, which isn't a call for Help.
+        let text = if author.role == Role::Agent {
+            preamble::with_context(context, &text)
+        } else {
+            scope.context = context.map(String::from);
+            text
+        };
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -7377,7 +7383,7 @@ esac
     }
 
     #[test]
-    fn a_message_to_help_carries_the_help_brief_whatever_is_quoted_ahead_of_it() {
+    fn a_persons_message_to_help_carries_the_help_brief_whatever_is_quoted_ahead_of_it() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
         let guest = Author {
@@ -7385,9 +7391,15 @@ esac
             name: "Sam".into(),
             ..Author::default()
         };
-        for author in [rig.bridge.host_author(), guest] {
+        let agent = Author {
+            role: Role::Agent,
+            name: "otter".into(),
+            ..Author::default()
+        };
+        for author in [rig.bridge.host_author(), guest, agent] {
+            let person = author.role != Role::Agent;
             for (context, text, help) in [
-                ("[Selected in Yoke]\nx", "@help what is this?", true),
+                ("[Selected in Yoke]\nx", "@help what is this?", person),
                 ("[Selected in Yoke]\n@help x", "what is this?", false),
                 ("@help x", "what is this?", false),
             ] {
