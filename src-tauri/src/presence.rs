@@ -533,7 +533,7 @@ impl Presence {
             let mut line = format!(
                 "• {}: {}",
                 job.name,
-                in_brief(&media.text, asks(&item.text))
+                in_brief(&media.text, asks(&item.text), !media.files.is_empty())
             );
             match media.files.len() {
                 0 => {}
@@ -788,17 +788,20 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// A message as one line of a digest: what it is about, in its own opening words, then what it
-/// asks of the person when it needs them (`asks`).
-fn in_brief(text: &str, asks: bool) -> String {
+/// asks of the person when it needs them (`asks`). `pictures`: it has screenshots.
+fn in_brief(text: &str, asks: bool, pictures: bool) -> String {
+    if let Some(body) = text.strip_suffix(DISPUTED) {
+        return format!("{} {DISPUTED}", in_brief(body, asks, pictures));
+    }
     static REQUEST: OnceLock<Regex> = OnceLock::new();
     let request = REQUEST.get_or_init(|| Regex::new(r"(?i)\bplease\b|^reply\b").expect("valid"));
     let requests = |s: &str| request.is_match(s) || asks_unmarked(s);
     let said = sentences(text);
     let Some(first) = said.first() else {
-        return if text.contains("```") || text.contains("~~~") {
-            "Open Yoke to read this message.".into()
-        } else {
+        return if pictures {
             "(a screenshot)".into()
+        } else {
+            "Open Yoke to read this message.".into()
         };
     };
     let mut about = first.clone();
@@ -985,18 +988,35 @@ fn asks(text: &str) -> bool {
             || asks_unmarked(text))
 }
 
-/// What an Away copy says: the message's own words, without Yoke's markers or what review put
-/// around them. A marker quoted in a code block stays.
+/// Ends a copy whose message a reviewer objected to and couldn't correct.
+const DISPUTED: &str = "A reviewer disputes this: check it in Yoke.";
+
+/// What an Away copy says: the message's own words, without Yoke's markers or its review status.
+/// What a review found that the person should know is said plainly. A marker quoted in a code
+/// block stays.
 fn copy_text(text: &str) -> String {
     static REVIEW: OnceLock<Regex> = OnceLock::new();
     let review = REVIEW.get_or_init(|| {
         Regex::new(
-            r"\A(?:_Reviewer objected: [^\n]*_|A reviewer flagged this reply as urgent\.)(?:\s+|\z)",
+            r"\A(?:(_Reviewer objected: [^\n]*_)|A reviewer flagged this reply as urgent\.)(?:\s+|\z)",
         )
         .expect("valid")
     });
     let words = crate::sparkle::words_said(text);
     let mut out = review.replace(&words, "").into_owned();
+    if let Some(found) = review.captures(&words) {
+        out = match (out.is_empty(), found.get(1).is_some()) {
+            (true, true) => "A reviewer disputes an earlier message: check it in Yoke.".into(),
+            (true, false) => "A reviewer marked an earlier message urgent.".into(),
+            (false, true) => format!("{out}\n\n{DISPUTED}"),
+            (false, false) => out,
+        };
+    }
+    // It follows the original an edit replaced, which is left out.
+    let unlisted = crate::reply_review::CHECKLIST_NOT_UPDATED;
+    if text.trim_end().ends_with(unlisted) && !out.ends_with(unlisted) {
+        out = format!("{out}\n\n{unlisted}");
+    }
     if out != text.trim() {
         // A dropped marker's line keeps its indent.
         out = (out.split('\n'))
@@ -2103,6 +2123,60 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert!(!sent[0].1.contains("<!-- yoke:"));
     }
 
+    #[test]
+    fn an_away_copy_says_plainly_what_a_review_found() {
+        for (text, copy) in [
+            (
+                "_Reviewer objected: nothing was merged_\n\nTests pass; merged.",
+                "Tests pass; merged.\n\nA reviewer disputes this: check it in Yoke.",
+            ),
+            (
+                "_Reviewer objected: nothing was merged_",
+                "A reviewer disputes an earlier message: check it in Yoke.",
+            ),
+            (
+                "Tests pass.\n\n_Reviewer edit: not merged_\n\n**Original reply**\n\nMerged.\n\n_Your checklist couldn't be updated._",
+                "Tests pass.\n\n_Your checklist couldn't be updated._",
+            ),
+        ] {
+            assert_eq!(copy_text(text), copy, "{text}");
+        }
+    }
+
+    #[test]
+    fn copies_queued_before_the_update_that_now_say_nothing_are_dropped_without_an_error() {
+        let s = setup();
+        host_says(&s, "m1", 1_500);
+        reply(&s, "m1", 2_000, "A finished answer here");
+        request(&s, "r1", 2_010, true);
+        uncertain(&s, "r1", 2_020);
+        let undelivered = "<!-- yoke:needs-answer -->\nAgent message was not delivered.";
+        let note = yokes_line(&s, "not-delivered", "r1", 2_030, undelivered);
+        add(&s, &serde_json::from_value(note).unwrap());
+        assert_eq!(tick(&s, 3_000, true).pending, 3);
+        // The same length, so the thread file reads as unchanged.
+        let thread =
+            (s.rig.bridge.store().dir().join("threads")).join(format!("{}.jsonl", s.project));
+        let was = fs::read_to_string(&thread).unwrap();
+        let now = was
+            .replace("A finished answer here", "_Shown before review._")
+            .replace("\"person\":true", "\"absent\":true");
+        assert_eq!(was.len(), now.len());
+        assert_eq!(
+            now.matches("_Shown before").count() + now.matches("absent").count(),
+            2
+        );
+        fs::write(&thread, now).unwrap();
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        for at in [5_000, 6_000, 7_000] {
+            tick(&s, at, true);
+        }
+        let snap = tick(&s, 8_000, true);
+        assert!(sends(&s.plow).is_empty());
+        assert_eq!((snap.pending, snap.can_retry), (0, false), "{snap:?}");
+        assert!(snap.problem.is_none(), "{snap:?}");
+    }
+
     /// Agent `from`'s request `id` to another agent, or the host's own message to one (`person`).
     fn request(s: &Setup, id: &str, at: u64, person: bool) {
         let e = serde_json::json!({
@@ -2162,7 +2236,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         ] {
             post_as_written(&s, id, 2_200, text);
         }
-        assert_eq!(tick(&s, 3_000, true).pending, 5);
+        assert_eq!(tick(&s, 3_000, true).pending, 6);
         s.presence.set(Mode::Away, 4_000, false).unwrap();
         tick(&s, 5_000, true);
         tick(&s, 6_000, true);
@@ -2170,12 +2244,13 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(
             sent[0].1,
-            "5 updates while you were away · Yoke\n\
+            "6 updates while you were away · Yoke\n\
              • Yoke: Done. Both are filed as P1 under the iPhone app MVP.\n\
              • Yoke: When you have your iPhone nearby, please install TestFlight build 71 of the Yoke app.\n\
              • Yoke: Two of my three questions from an earlier message are settled. I: may I turn off the invite link you sent Mark earlier?\n\
              • Yoke: Three approvals need you, F, G and H. I've closed nine of my older questions. It needs you: open Yoke.\n\
-             • Yoke: Added to your Hands list: Replace the exposed invite link. It needs you: open Yoke."
+             • Yoke: Added to your Hands list: Replace the exposed invite link. It needs you: open Yoke.\n\
+             • Yoke: A reviewer marked an earlier message urgent. It needs you: open Yoke."
         );
     }
 
@@ -2237,12 +2312,14 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             ("公開しますか？はい、と思います。", true, "公開しますか？"),
             ("The release “Dusk” is “ready.” Ship it?", true, "The release “Dusk” is “ready.” Ship it?"),
             ("```\nls\n```", false, "Open Yoke to read this message."),
-            ("", false, "(a screenshot)"),
+            ("👍", false, "Open Yoke to read this message."),
+            ("Tests pass; merged. More.\n\nA reviewer disputes this: check it in Yoke.", false, "Tests pass; merged. More. A reviewer disputes this: check it in Yoke."),
         ] {
-            assert_eq!(in_brief(text, asks), line, "{text}");
+            assert_eq!(in_brief(text, asks, false), line, "{text}");
         }
+        assert_eq!(in_brief("", false, true), "(a screenshot)");
         let long = format!("{}end.", "word ".repeat(80));
-        let cut = in_brief(&long, false);
+        let cut = in_brief(&long, false, false);
         assert!(
             cut.ends_with(" word…") && cut.chars().count() <= 240,
             "{cut}"

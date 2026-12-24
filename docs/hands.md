@@ -49,7 +49,8 @@ another. Answers to the host's own messages and other people's messages notify a
 
 While Away, iMessage leaves out one thing the Mac still announces: that an agent's request to
 another agent wasn't delivered, or may not have been. The agents settle that themselves. A copy
-holds the message's own words, never a review status such as "Shown before review." Two or more
+holds the message's own words, never a review status such as "Shown before review."; one a reviewer objected to
+ends by saying so. Two or more
 go as one text with a line each: what the message is about, then what it asks of the host
 (`in_brief` in `src-tauri/src/presence.rs`). When nothing is left, no text goes.
 
