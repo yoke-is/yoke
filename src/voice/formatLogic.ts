@@ -153,35 +153,86 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   const on = parts.map((p) => holding(spans, f, p, false));
   if (parts.length && on.every(Boolean)) return asEdit(text, [...new Set(on as FormatSpan[])].flatMap(takeOff), sel);
   const off = parts.filter((_, i) => !on[i]);
-  // Each part takes the first markers that format it, tried on its words alone. Words with stray marks
-  // of their own can keep any from doing so, there or beside the others: then nothing goes in.
-  const changes: Change[] = [];
-  const wrapped: Line[] = [];
-  let moved = 0;
-  for (const p of off) {
-    const words = text.slice(p.start, p.end);
-    const whole = { start: 0, end: words.length };
-    const inWords = formatSpans(words);
-    const made = (f === "code" ? ["`"] : MARKERS[f]).map((m) => put(words, inWords, whole, f, m)).find((cs) => {
-      const now = applied(words, cs);
-      return wraps(formatSpans(now), f, { start: 0, end: now.length });
-    });
-    if (!made) return null;
-    const grew = made.reduce((n, c) => n + c.insert.length - c.remove, 0);
-    changes.push(...made.map((c) => ({ ...c, at: c.at + p.start })));
-    wrapped.push({ start: p.start + moved, end: p.end + moved + grew });
-    moved += grew;
+  const markers = f === "code" ? ["`"] : MARKERS[f];
+  for (const m of markers) {
+    const changes = off.flatMap((p) => put(text, spans, p, f, m));
+    if (formatsWell(text, changes, off, f)) return asEdit(text, changes, sel);
   }
-  const spansNow = formatSpans(applied(text, changes));
-  return wrapped.every((w) => wraps(spansNow, f, w)) ? asEdit(text, changes, sel) : null;
+  if (off.length < 2 || markers.length < 2) return null;
+  // Parts that need different markers: each takes the first that works in its own paragraph, after
+  // the parts before it there.
+  const chosen: Change[] = [];
+  let para = { start: 0, end: -1 };
+  let here: Change[] = [];
+  let tried: Line[] = [];
+  for (const p of off) {
+    if (p.start > para.end) {
+      const above = text.lastIndexOf("\n\n", p.start - 1);
+      const below = text.indexOf("\n\n", p.end);
+      para = { start: above === -1 ? 0 : above + 2, end: below === -1 ? text.length : below };
+      // Each part reads its paragraph again: past this size a press would hold up the box.
+      if (para.end - para.start > 20_000) return null;
+      here = [];
+      tried = [];
+    }
+    const words = text.slice(para.start, para.end);
+    tried.push({ start: p.start - para.start, end: p.end - para.start });
+    const made = markers.map((m) => put(text, spans, p, f, m).map((c) => ({ ...c, at: c.at - para.start }))).find((cs) => formatsWell(words, [...here, ...cs], tried, f));
+    if (!made) return null;
+    here.push(...made);
+    chosen.push(...made.map((c) => ({ ...c, at: c.at + para.start })));
+  }
+  return formatsWell(text, chosen, off, f) ? asEdit(text, chosen, sel) : null;
 }
 
-/** Whether one span of format `f` runs from the start of `w` to its end. */
-const wraps = (spans: readonly FormatSpan[], f: Format, w: Line) => spans.some((s) => s.kind === f && s.start === w.start && s.end === w.end);
+/** 1 for each character of `text` that is an inline format's marker, else 0. */
+function markersIn(text: string, spans: readonly FormatSpan[]): Uint8Array {
+  const out = new Uint8Array(text.length);
+  for (const s of spans) {
+    if (!isInline(s.kind)) continue;
+    out.fill(1, s.start, s.start + s.open);
+    out.fill(1, s.end - s.close, s.end);
+  }
+  return out;
+}
 
-function applied(text: string, changes: Change[]): string {
-  const edit = asEdit(text, changes, { start: 0, end: 0 });
-  return edit ? text.slice(0, edit.start) + edit.insert + text.slice(edit.end) : text;
+/** Whether `changes` put format `f` on every one of `parts` and nothing else on the page: each
+ *  character they put in reads as a format's marker, so none shows, each one already there reads as it
+ *  did (code shows its words as written, so not there), and each part's words are in `f`. */
+function formatsWell(text: string, changes: Change[], parts: Line[], f: InlineFormat): boolean {
+  const sorted = [...changes].sort((a, b) => a.at - b.at);
+  let now = "";
+  let from = 0;
+  const put: Line[] = [];
+  /** Where each character of `text` is in `now`, or -1 for one taken out. */
+  const place = new Int32Array(text.length);
+  const keep = (to: number) => {
+    for (let i = from; i < to; i++) place[i] = now.length + i - from;
+    now += text.slice(from, to);
+    from = to;
+  };
+  for (const c of sorted) {
+    keep(c.at);
+    put.push({ start: now.length, end: now.length + c.insert.length });
+    now += c.insert;
+    for (let i = c.at; i < c.at + c.remove; i++) place[i] = -1;
+    from = c.at + c.remove;
+  }
+  keep(text.length);
+  const spans = formatSpans(now);
+  const marker = markersIn(now, spans);
+  const inFormat = new Uint8Array(now.length);
+  for (const s of spans) if (s.kind === f) inFormat.fill(1, s.start, s.end);
+  if (f !== "code") {
+    const was = markersIn(text, formatSpans(text));
+    if (!place.every((at, i) => at < 0 || marker[at] === was[i])) return false;
+  }
+  // Code's markers can hold a space beside a backtick of its words', which doesn't show.
+  if (!put.every((p) => marker.subarray(p.start, p.end).every((on, i) => on || (f === "code" && now[p.start + i] === " ")))) return false;
+  return parts.every((p) => {
+    for (let i = p.start; i < p.end; i++) if (place[i] >= 0 && !inFormat[place[i]]) return false;
+    return true;
+  });
 }
 
 /** The changes that put `marker` around `p`. */

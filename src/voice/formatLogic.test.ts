@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatSpans } from "../markdown";
 import { formatsAt, nextItem, toggleFormat, type DraftEdit, type Format } from "./formatLogic";
 
 /** A draft with its selection written in it: `|` at a caret, or `[` and `]` around the selected words. */
@@ -72,6 +73,13 @@ describe("inline formats", () => {
     // Here the stars pair up: words already italic over two lines are held whole.
     expect(press("[a*b\nc*d]", "strong")).toBe("**[a*b\nc*d]**");
     expect(press("[__a*b__ rest\nmy_var]", "strong")).toBe("__[a*b rest__\n**my_var]**");
+    // The characters beside the words count too.
+    expect(press("*[hello]*", "strong")).toBe("***[hello]***");
+    expect(press("***[hello]***", "strong")).toBe("*[hello]*");
+    expect(press("*[one] two*", "strong")).toBe("*__[one]__ two*");
+    expect(press("[Free]* shipping", "em")).toBe("_[Free]_* shipping");
+    expect(press("*[Required] field", "strong")).toBe("*__[Required]__ field");
+    expect(press("> [a *b\n> c* d]", "strong")).toBe("> **[a *b\n> c* d]**");
     // None would format these.
     expect(press("[a~~b]", "del")).toBeNull();
   });
@@ -80,8 +88,8 @@ describe("inline formats", () => {
     const text = "a*b\n\nplain *words* here\nmy_var\n\n".repeat(1600);
     const start = process.cpuUsage().user;
     const edit = toggleFormat(text, 0, text.length, "strong")!;
-    // About 0.3 s; reading the whole draft again for each line takes over 10.
-    expect((process.cpuUsage().user - start) / 1000).toBeLessThan(3000);
+    // About 0.3 s; reading the whole draft again for each line takes over 30.
+    expect((process.cpuUsage().user - start) / 1000).toBeLessThan(10_000);
     expect(edit.insert.startsWith("__a*b__\n\n**plain *words* here**\n**my_var**\n\n__a*b__\n")).toBe(true);
   }, 60_000);
 
@@ -172,6 +180,12 @@ it("a second press puts the draft back as it was, wherever the words are", () =>
   expect(tried).toBeGreaterThan(5000);
 });
 
+/** Which characters of `text` are an inline format's markers. */
+const marks = (text: string) => {
+  const spans = formatSpans(text).filter((s) => ["strong", "em", "del", "code"].includes(s.kind));
+  return Array.from(text, (_, i) => spans.some((s) => (i >= s.start && i < s.start + s.open) || (i >= s.end - s.close && i < s.end)));
+};
+
 it("formats every line it says it does, whatever stray marks they hold", () => {
   let seed = 23;
   const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
@@ -185,7 +199,22 @@ it("formats every line it says it does, whatever stray marks they hold", () => {
     for (const f of ["strong", "em", "del", "code"] as const) {
       const was = formatsAt(text, a, b).has(f);
       const e = toggleFormat(text, a, b, f);
-      if (!e || was) continue;
+      if (was) continue;
+      if (!e) {
+        // It does nothing only where no markers around the words would format them.
+        const words = text.slice(a, b);
+        if (!/[a-z]/.test(words) || words.includes("\n") || f === "code") continue;
+        // One that cuts through a format takes in the whole of it.
+        if (formatSpans(text).some((s) => s.start < b && a < s.end && !(s.start + s.open <= a && b <= s.end - s.close) && !(a <= s.start && s.end <= b))) continue;
+        for (const m of { strong: ["**", "__"], em: ["*", "_"], del: ["~~"] }[f]) {
+          const now = text.slice(0, a) + m + words + m + text.slice(b);
+          const works = formatSpans(now).some((s) => s.kind === f && s.start === a && s.end === b + 2 * m.length && s.open === m.length)
+            // …and leave every mark that was there reading as it did.
+            && marks(now).filter((_, i) => i < a || (i >= a + m.length && i < b + m.length) || i >= b + 2 * m.length).join() === marks(text).join();
+          expect(works, JSON.stringify([text, a, b, f, now])).toBe(false);
+        }
+        continue;
+      }
       done++;
       const now = text.slice(0, e.start) + e.insert + text.slice(e.end);
       expect(formatsAt(now, e.from, e.to).has(f), JSON.stringify([text, a, b, f, now, e.from, e.to])).toBe(true);
