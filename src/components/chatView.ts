@@ -53,9 +53,10 @@ import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
-import { agentReviewBadge, reviewBadge } from "./reviewBadge";
+import { reviewBadge } from "./reviewBadge";
 import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
+import { waitingRoom } from "./waitingRoom";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
@@ -70,7 +71,7 @@ import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { openChatScreenshot } from "./chatScreenshot";
-import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
@@ -95,6 +96,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
+import { noAnswerYet } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -323,7 +325,6 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
-  const held = reviewLine();
   const s = scroller(p.id);
   const began = performance.now();
   const pendingRestore = s.restore;
@@ -503,7 +504,7 @@ export function chatView(p: Project): HTMLElement {
   // there, and Chromium drops a smooth scroll under way when it does.
   for (const name of main.getAttributeNames()) if (name !== "class") main.removeAttribute(name);
   main.className = main.classList.contains("narrow") ? "chat narrow" : "chat";
-  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, composer(p), terminalDrawer(p)]);
   return main;
 }
 
@@ -891,7 +892,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
-      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), agentReviewBadge(e.text), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
+      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
@@ -916,7 +917,6 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       lead,
       where && h("span", { class: "agent-chat-mac", title: where }, where),
       h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
-      agentReviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
   } else repaintAgentPills(p, [summary], rosterOf(p), projectRoster);
@@ -1462,7 +1462,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         who === HELP ? helpName() : h("b", {}, who),
         r.isFinal && !help ? answerRole(agentFor(target ?? p, t, r.from)) : null,
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
-        reviewBadge(r.text, r.review),
+        reviewBadge(r.review),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
         reactionAdd(p, replyKey),
         copyButton(copyReply, "Copy message"),
@@ -1521,6 +1521,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const wait = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
   // Shown above the wait it restarted, so the person sees their press took.
   const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped) : [];
+  // After a few of Yoke's own tries, in that line's place: that there is still no answer.
+  const none = wait === "working" || wait === "slow" ? noAnswerYet(t, Date.now()) : null;
+  const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
   if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(server.requests[t.id], name, t.answered) : null;
@@ -1536,7 +1539,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     }
   }
   else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
-  else if (wait === "working") f.append(...again, working(p, t, target, mine, name, grouped));
+  else if (told && none?.over) f.append(told);
+  // While Yoke looks for the answer, the wait goes on, with its Cancel.
+  else if (wait === "working" || (wait === "slow" && none)) f.append(...(told ? [told] : again), working(p, t, target, mine, name, grouped));
   else if (wait === "slow") {
     f.append(
       ...again,
@@ -1550,6 +1555,20 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     );
   }
   return f;
+}
+
+/** That there is no answer though Yoke has asked again a few times, with the press to ask now. It says
+ *  when Yoke last asked, not when it asks next: a try that falls due can still be held back. Once
+ *  stopped it speaks of that moment, since an answer that came later may not have been looked for. */
+function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAnswerYet>>, mine: boolean, name: string, grouped: boolean): HTMLElement {
+  const count = `${none.tries} times${t.askedByHand ? " since you did" : ""}`;
+  const answered = none.started ? "finished answering" : "answered";
+  return h(
+    "div",
+    { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.` }) },
+    none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
+    mine ? askAgainButton(p, t, name, grouped) : null,
+  );
 }
 
 /** The press that asks `name` again for an answer to `t`; held while that is under way. The host's
@@ -1702,6 +1721,9 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // Only this person's own messages; in a joined project the project owner's app drops it for them.
   const cancel = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest) ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
   if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
+  // After this long, none of "to pick it up", "has it" and "working on it" is still known: an agent can take a
+  // message and end its turn with no word, or be busy with another by now.
+  const long = waitState(t, Date.now()) === "slow";
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
     // Escape ended the turn this waits on, so no answer comes until the agent is told to go on.
@@ -1710,7 +1732,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // Idle after a word on it, it isn't working on it, but it did pick it up, or may have.
     const events = chat.threads.get(p.id) ?? [];
     const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said || long ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
     return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
@@ -1728,14 +1750,14 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // The host's own message is a ticket in the lead's queue; a guest's may still wait for the host.
   const readAt = target ? state.statusReadAt?.get(target.id) : undefined;
   const queued = readAt !== undefined && readAt >= t.at ? sous?.queued : null;
-  const lead = confirmed
+  const lead = confirmed && !long
     ? `${name} is working on it`
     : ahead
       ? `Queued behind ${authorName(ahead.author)}'s message`
-      : !sous || doubted || picked || unsure
+      : !sous || doubted || picked || unsure || long && sous.state !== "busy"
         ? `Waiting for ${name}`
         : sous.state === "busy"
-          ? isGuestIn(p.id) ? `Waiting for ${name}, who is busy` : busyLeadLine(name, queued)
+          ? isGuestIn(p.id) || long ? `Waiting for ${name}, who is busy` : busyLeadLine(name, queued)
           : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
   return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel);
@@ -1845,10 +1867,12 @@ export function memoryChip(key: string, project: string): HTMLElement {
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
-/** A new project's empty chat: what to ask, and the host's way to invite people. */
+/** A new project's empty chat: what to ask, and the host's way to invite people. In someone else's
+ *  project, what it waits for. */
 function startHere(p: Project): HTMLElement | null {
   const events = chat.threads.get(p.id);
-  if (isGuestIn(p.id) || !events || stillSending(p).length) return null;
+  if (isGuestIn(p.id)) return waitingRoom(p, "chat");
+  if (!events || stillSending(p).length) return null;
   // Questions asked about a selection stay in their Ask window, so they leave the chat empty.
   const asked = askWindowOnly(p);
   if (events.some((e) => !asked.has((e as { id?: string }).id ?? ""))) return null;
@@ -1892,7 +1916,7 @@ export function tickClocks() {
     el.textContent = retireText(left, el.dataset.show === "ring");
     // The ring beside the count drains with it, without a whole-window redraw.
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
-    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / autoRetire.delayMs));
+    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / Number(el.dataset.wait ?? autoRetire.delayMs)));
   }
 }
 
@@ -1964,8 +1988,11 @@ function facts(p: Project): HTMLElement {
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
   // Opened by the person (a redraw that rebuilds it open fires toggle too, so not on toggle): the
-  // limit is read again, so one changed elsewhere shows as it is now.
-  details.querySelector("summary")?.addEventListener("click", () => {
+  // limit is read again, so one changed elsewhere shows as it is now. The press is kept at once, as
+  // updatesFold does: a redraw held during it comes before the toggle event and rebuilds this.
+  details.querySelector("summary")?.addEventListener("click", (e) => {
+    if (e.defaultPrevented) return;
+    saved.factsOpen = !details.open;
     const cap = requestCaps.get(p.id);
     if (!details.open && cap) refreshRequestCap(cap);
   });

@@ -112,6 +112,7 @@ pub mod replacements;
 pub mod reply_review;
 pub mod report;
 pub mod request_cap;
+mod retire_finished;
 pub mod risk;
 pub mod room;
 pub mod rooms;
@@ -329,6 +330,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_press",
     "agent_prompts",
     "agent_retire",
+    "agent_retire_finished",
     "agent_type",
     "arci_list_set",
     "arci_lists",
@@ -3844,6 +3846,19 @@ async fn agent_thread_post(
     .await
 }
 
+/// `run`, then have the window read `id`'s channels again if that put a post in one: it read them
+/// before, and would show the post in General.
+fn placing<T>(app: &tauri::AppHandle, b: &KitchenBridge, id: &str, run: impl FnOnce() -> T) -> T {
+    use tauri::Emitter as _;
+    let placed = || channels::view(b.store().dir(), id).map_or(0, |v| v.placed.len());
+    let before = placed();
+    let done = run();
+    if placed() != before {
+        drop(app.emit("channels-changed", id));
+    }
+    done
+}
+
 /// Collect replies to the thread's open messages; returns what was recorded after cursor
 /// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
@@ -3901,30 +3916,24 @@ async fn chat_outbox(
     tauri::async_runtime::spawn_blocking(move || {
         reader.poll_every_activity(&bridge, &project, &|| halt.is_stopped())
     });
-    let (review_threads, review_bridge, review_thread) =
-        (Arc::clone(&t), Arc::clone(b.inner()), id.clone());
     let (sweep_bridge, sweep_stop) = (Arc::clone(b.inner()), Arc::clone(&stop));
     let result = blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
-        let mut polled = t
-            .outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
-            .refer_images(&id);
+        let deliver = || !stop.is_stopped() && may();
+        let mut polled = placing(&app, b, &id, || {
+            t.outbox_holding(b, &id, !may(), &deliver, since)
+        })?
+        .refer_images(&id);
         polled.errors.extend(t.activity_error(&id));
         Ok(polled)
     })
     .await;
-    // one-shot: one check of the replies published since the last poll.
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = review_threads.check_ready_replies(&review_bridge, &review_thread) {
-            crate::report::record(&format!("checking published replies: {error}"));
-        }
-    });
-    // Apart from the review queue's lock: its remote reads can wait on a slow Mac. At most hourly.
+    // Apart from the poll: its remote reads can wait on a slow Mac. At most hourly.
     // one-shot: one sweep, which does nothing while everything is stopped.
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = reply_review::sweep_if_due(&sweep_bridge, &|| sweep_stop.is_stopped()) {
-            crate::report::record(&format!("sweeping reply review records: {error}"));
+            crate::report::record(&format!("sweeping review records: {error}"));
         }
     });
     result
@@ -8025,20 +8034,50 @@ async fn agent_type(
 async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
     blocking(&b, move |b| {
         agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?;
-        // The cook is gone either way: a failed owner write mustn't say it isn't.
-        if let Err(e) = owners::retired(b.store(), &id, &cook) {
-            eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
-        }
-        if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
-            eprintln!("yoke: couldn't forget {cook}'s account: {e}");
-        }
-        // Its autonomy goes with it: a later agent of its name follows Settings.
-        if let Err(e) = agent_autonomy::forget(b.store().dir(), &id, &cook) {
-            eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
-        }
+        forget_retired(b, &id, &cook);
         Ok(())
     })
     .await
+}
+
+/// Auto-retire's look at an agent whose idle time is up (`retire_finished`).
+#[tauri::command]
+async fn agent_retire_finished(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    cook: String,
+    idle: u64,
+) -> R<retire_finished::Look> {
+    let t = Arc::clone(&t);
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let stopped = || stop.is_stopped();
+        let prs = &pull_requests::open_in;
+        let look = retire_finished::look(b, &t, &project, &cook, idle, &stopped, prs)?;
+        if look == retire_finished::Look::Retired {
+            forget_retired(b, &id, &cook);
+        }
+        Ok(look)
+    })
+    .await
+}
+
+/// Drops what Yoke kept for `cook`, which has just left the swarm.
+fn forget_retired(b: &KitchenBridge, id: &str, cook: &str) {
+    // The cook is gone either way: a failed owner write mustn't say it isn't.
+    if let Err(e) = owners::retired(b.store(), id, cook) {
+        eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
+    }
+    if let Err(e) = hired_on::retired(b.store(), id, cook) {
+        eprintln!("yoke: couldn't forget {cook}'s account: {e}");
+    }
+    // Its autonomy goes with it: a later agent of its name follows Settings.
+    if let Err(e) = agent_autonomy::forget(b.store().dir(), id, cook) {
+        eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
+    }
 }
 
 /// The red banner's button: move every agent paused on a usage limit to another signed-in
@@ -10105,6 +10144,7 @@ pub fn run() {
             agent_prompts,
             agent_answer,
             agent_retire,
+            agent_retire_finished,
             agent_hire,
             node_agent_start,
             node_macs,
@@ -12609,10 +12649,16 @@ async fn hands_list(b: State<'_, Bridge>) -> R<hands::Snapshot> {
     blocking(&b, |b| Ok(hands::read(b)?)).await
 }
 #[tauri::command]
-async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snapshot> {
-    let guest = Arc::clone(g.inner());
+async fn hands_refresh(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+) -> R<hands::Snapshot> {
+    let (threads, guest) = (Arc::clone(t.inner()), Arc::clone(g.inner()));
     blocking(&b, move |b| {
-        Ok(hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?)
+        Ok(hands::sync_tasks(b, &threads, &|| {
+            guest.mode() == guest::Mode::Host
+        })?)
     })
     .await
 }
