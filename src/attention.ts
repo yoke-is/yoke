@@ -364,6 +364,9 @@ export function showMessagesWith(f: (project: string, key: string) => void) {
   showMessage = f;
 }
 
+/** Bring message `key` into view in the chat, in its own channel. */
+export const bringIntoView = (project: string, key: string) => showMessage(project, key);
+
 let openTaskChat: (project: string, task: string) => void = () => {};
 /** How to open a task's chat on the Board, for a banner about the task. */
 export function openTaskChatWith(f: (project: string, task: string) => void) {

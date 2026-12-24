@@ -592,6 +592,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
+    "guest_channel_join",
     "guest_hire",
     "guest_invite",
     "guest_link",
@@ -1728,6 +1729,20 @@ async fn guest_hire(
 ) -> R<crate::guest::Hired> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
+}
+
+/// An invited person joins public channel `channel` of a joined project (`join`), or leaves it,
+/// which undoes it: the host's app checks they were let in, and does it.
+#[tauri::command]
+async fn guest_channel_join(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    channel: String,
+    join: bool,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.set_joined(&id, &channel, join))).await
 }
 
 /// This Mac's own agents that may still run, for their own person's window alone: each one's name
@@ -8841,8 +8856,8 @@ fn request_cap_host(g: &guest::Guest, project: &str) -> Result<(), UiError> {
     })
 }
 
-/// `project`'s limit on requests from other people each agent on the host's own subscription
-/// takes a day, for Project details.
+/// `project`'s limits on the requests each agent on the host's own subscription takes a day from
+/// people with each role, for Settings.
 #[tauri::command]
 async fn request_cap(
     b: State<'_, Bridge>,
@@ -8856,26 +8871,25 @@ async fn request_cap(
     .await
 }
 
-/// Save that limit (`None`: no limit), if it has had `expect` changes.
+/// Save those limits, if they have had `expect` changes.
 #[tauri::command]
 async fn request_cap_set(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
     project: String,
-    per_day: Option<u32>,
+    limit: request_cap::Limit,
     expect: usize,
 ) -> R<request_cap::View> {
     request_cap_host(&g, &project)?;
     blocking(&b, move |b| {
         let by = b.host_author().name;
-        let limit = request_cap::Limit { per_day };
         request_cap::set(b.store().dir(), &project, limit, &by, expect)
             .map_err(|e| bridge::BridgeError::Refused(e).into())
     })
     .await
 }
 
-/// Put that limit back as it was before its last change, if it has had `expect` changes.
+/// Put those limits back as they were before their last change, if they have had `expect` changes.
 #[tauri::command]
 async fn request_cap_undo(
     b: State<'_, Bridge>,
@@ -10561,6 +10575,7 @@ pub fn run() {
             guest_dismiss,
             guest_invite,
             guest_members,
+            guest_channel_join,
             guest_hire,
             guest_offer_agent,
             guest_withdraw_agent,
