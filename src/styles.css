@@ -448,11 +448,11 @@ input, select { font: inherit; color: inherit; }
 .view-toggle button[aria-pressed="true"] { background: var(--amber); color: var(--on-light); box-shadow: none; }
 .actions { display: flex; align-items: center; gap: 6px; }
 
-/* Chat view: one centred column, thread above the composer */
+/* Chat view: one column, thread above the composer */
 .window > main.chat { display: flex; flex-direction: column; overflow: hidden; }
-/* The messages, the notices and the message box share one column. It is centred between the channels'
+/* The messages, the notices and the message box share one column. It fills the space between the channels'
    border (`--chat-left` from the chat's left edge; none beside it when they run above) and the prompt
-   rail's line (`--chat-right` from its right edge), at least `--chat-inset` from each. The inset
+   rail's line (`--chat-right` from its right edge), `--chat-inset` from each. The inset
    leaves room before the rail for a message's menu button, which hangs 9px past the column.
    `--rail-w` is the rail's own width: none in the grid that runs the channels above the thread. */
 main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail-gap) + 9px); --chat-inset: 36px; --rail-w: 28px; }
@@ -641,7 +641,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .rail-card { position: absolute; right: 32px; width: 260px; z-index: 5; padding: 9px 12px; border-radius: 9px; background: var(--white); box-shadow: 0 6px 24px rgb(var(--shade) / 0.16), 0 0 0 1px var(--line); pointer-events: none; }
 .rail-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.45; }
 .rail-meta { margin-top: 4px; color: var(--faint); font-size: 11px; }
-.col { width: min(680px, 100%); margin-inline: auto; }
+.col { width: 100%; margin-inline: auto; }
 .facts { display: grid; grid-template-columns: 120px 1fr; gap: 8px 16px; margin: 0; font-size: 13.5px; }
 .facts dt { color: var(--faint); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
@@ -729,8 +729,8 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .ticket-error { margin: 0 auto 0 0; color: var(--danger); font-size: 12px; }
 .review-badge { color: var(--faint); border: 1px solid var(--rule); border-radius: var(--radius-chip); padding: 1px 5px; font-size: 11.5px; white-space: nowrap; }
 .msg .who span { color: var(--faint); font-size: 11.5px; }
-.msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; max-width: 62ch; white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg ul, .msg ol { margin: 0 0 6px; padding-left: 22px; font-size: 14px; line-height: 1.55; max-width: 62ch; }
+.msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg ul, .msg ol { margin: 0 0 6px; padding-left: 22px; font-size: 14px; line-height: 1.55; }
 .msg li { margin: 0 0 2px; overflow-wrap: anywhere; }
 /* Quoted words: an amber bar down their side sets them apart from the person's own (DESIGN.md, No left-edge accent bars). */
 .md-quote { margin: 0 0 6px; padding: 1px 0 1px 10px; border-left: 3px solid var(--amber); color: var(--ink-2); }
@@ -901,6 +901,7 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .code-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: bottom; }
 .code-chip code { min-width: 0; border-radius: 4px; padding: 0 4px; overflow-wrap: anywhere; }
 .code-block { position: relative; display: flex; align-items: flex-start; gap: 4px; max-width: 62ch; margin: 0 0 8px; }
+.msg .code-block { max-width: none; }
 .code-block pre { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 6px; overflow-x: auto; }
 .code-block pre code { white-space: pre; }
 .code-copy { position: relative; display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
@@ -969,9 +970,10 @@ button.person-mention[aria-pressed="true"] { background: rgb(var(--tint) / 0.14)
 .composer-wrap.sketching > .col > :not(.sketch-slot) { flex-shrink: 0; }
 main.chat:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box { min-height: 64px; }
 /* The canvas's tools need more room than the message box has beside the channels list and the Agents
-   panel, so an open sketch takes the chat's whole width, and the message box with it. */
+   panel, so an open sketch takes the chat's whole width, and the message box with it. In a wide window it
+   also keeps clear of the end of the prompt rail's line, 36px from the chat's edge. */
 .composer-wrap.sketching { padding-inline: 0; }
-.composer-wrap.sketching > .col { width: min(680px, 100% - 64px); }
+.composer-wrap.sketching > .col { width: min(100% - 64px, max(680px, 100% - 80px)); }
 .compact-guest .composer-wrap.sketching > .col { width: min(680px, 100% - 24px); }
 .composer-wrap .handoff { margin: 0 4px 6px; }
 .composer-wrap .composer-to { margin: 0 4px 6px; font-size: 12px; color: var(--muted); }
@@ -1006,7 +1008,7 @@ main.chat:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box { min-he
 .emoji-picker .emoji-name { min-height: 16px; margin: 6px 4px 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .mentions .mention-more { padding-left: 31px; font-size: 11.5px; color: var(--faint); }
 .mentions .mention-more[aria-selected="true"], .mentions .mention-more:hover { color: var(--ink); }
-main.chat > .notice { box-sizing: border-box; width: min(680px, 100% - var(--chat-left) - var(--chat-right) - 2 * var(--chat-inset)); align-self: center; position: relative; left: calc((var(--chat-left) - var(--chat-right)) / 2); margin: 0 0 8px; }
+main.chat > .notice { box-sizing: border-box; width: calc(100% - var(--chat-left) - var(--chat-right) - 2 * var(--chat-inset)); align-self: center; position: relative; left: calc((var(--chat-left) - var(--chat-right)) / 2); margin: 0 0 8px; }
 .notice { color: var(--muted); background: var(--side); border-radius: 7px; padding: 8px 12px; margin: 0 0 18px; }
 button.link { text-decoration: underline; font-weight: 500; }
 button.link-action { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }

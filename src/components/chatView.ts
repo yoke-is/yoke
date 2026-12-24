@@ -354,7 +354,7 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
 }
 
-/** Mockup A's centred column: the thread, then the composer. */
+/** The chat's one column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const s = scroller(p.id);
