@@ -550,27 +550,31 @@ const listedUnread = (p: Project, { root, sum }: MyThread) =>
 
 /** How many threads the list shows at first, and adds with each press of its last button. */
 const THREADS_PAGE = 50;
-let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; count: number } | null = null;
+/** `drawn`: the threads listed since it was opened, which stay however far down they are. */
+let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; count: number; drawn: Set<string> } | null = null;
 
 /** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
 export function threadsView(p: Project): HTMLElement {
   if (list?.project !== p.id) {
     const el = h("section", { class: "threads-list", "aria-label": "Threads" });
-    list = { project: p.id, main: h("main", { class: "chat" }), box: h("div", { class: "thread-box" }), el, count: THREADS_PAGE };
+    list = { project: p.id, main: h("main", { class: "chat" }), box: h("div", { class: "thread-box" }), el, count: THREADS_PAGE, drawn: new Set() };
   }
   const { main, box, el } = list;
   const now = list;
+  if (!main.isConnected) Object.assign(now, { count: THREADS_PAGE, drawn: new Set() });
   const all = myThreads(p);
   const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-  const shown = pageOf(all, now.count, (t) => threadWaits(t, answerIds) || listedUnread(p, t));
+  const upTo = (count: number) => pageOf(all, count, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
+  const shown = upTo(now.count);
+  for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.
   chatHidden();
   mount(el, sameAsBefore(el, [
     h("h2", {}, "Threads"),
     ...(all.length ? [] : [h("p", { class: "note" }, "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
     ...shown.map((t) => threadRow(p, t, answerIds)),
-    ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
+    ...(all.length > shown.length ? [button(`Show ${upTo(now.count + THREADS_PAGE).length - shown.length} more`, () => {
       now.count += THREADS_PAGE;
       render();
     }, "link threads-more")] : []),

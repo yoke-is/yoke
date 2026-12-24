@@ -22,9 +22,11 @@ async function run(engine, who) {
     const page = await browser.newPage({ viewport: { width: who === 'narrow' ? 760 : 1280, height: 860 }, deviceScaleFactor: 2 });
     const errors = [];
     page.on('pageerror', (e) => { if (!/access control/.test(e.message)) errors.push(e.message); });
-    const filler = Array.from({ length: 30 }, (_, i) => [sent(`f${i}`, 400 - i, `Question ${i}`, { author }), answer(`f${i}`, Date.now() - (300 - i) * 60_000, `Answer ${i}`)]).flat();
+    const filler = Array.from({ length: 60 }, (_, i) => [sent(`f${i}`, 400 - i, `Question ${i}`, { author }), answer(`f${i}`, Date.now() - (300 - i) * 60_000, `Answer ${i}`)]).flat();
     const events = [...filler, sent('g', 40, 'Can we ship the new pricing page this week?', { author }), answer('g', Date.now() - 35 * 60_000, 'Yes, two things are left.'),
       sent('o', 34, 'Only between others.', { author: { id: 'm9', name: 'Kim', role: 'guest' } }), answer('o', Date.now() - 33 * 60_000, 'Noted.')];
+    // The oldest has a reply not read yet; everything else was read.
+    await page.addInitScript((id) => { if (!localStorage.getItem(`yoke.threads-read.${id}`)) localStorage.setItem(`yoke.threads-read.${id}`, JSON.stringify({ since: Date.now(), at: { f0: 1 } })); }, ID);
     await page.addInitScript(([id, events]) => { if (!localStorage.getItem(`yoke-mock-thread-${id}`)) localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)); }, [ID, events]);
     await page.goto(`${process.env.YOKE_MOCK_URL}?demochannels&calm&silent&update=none&relay=up&${guest ? 'mode=guest' : 'members=3'}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
@@ -32,6 +34,8 @@ async function run(engine, who) {
     const record = (event) => page.evaluate(async ([id, event]) => { await (await import('/src/app.ts')).call('chat_record', { id, event }); }, [ID, event]);
     const launch = guest ? '01MSGLAUNCH2' : '01MSGLAUNCH1';
     await record(answer(launch, Date.now() - 10 * 60_000, 'The announcement is drafted.'));
+    // Rows listed once stay, so the list is opened after that answer is in.
+    await page.waitForFunction(async ([id, text]) => (await import('/src/chat.ts')).chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
 
     const row = page.locator('.threads-row');
     const items = page.locator('.threads-list .threads-item');
@@ -45,7 +49,21 @@ async function run(engine, who) {
     await row.click({ timeout: 10_000 });
     await until([[launch, '#launch', false], ['g', '#General', false]], 'both channels, the newest reply first');
     assert.equal(await page.locator('.threads-item[data-thread="o"]').count(), 0, "others' own thread isn't listed");
+    // Past the first 50, an unread thread is listed all the same, and stays once opened.
+    assert.equal(await page.locator('.threads-unread').innerText(), '1');
+    assert.equal(await items.count(), 51);
+    const old = page.locator('.threads-item[data-thread="f0"]');
+    assert.ok(await old.evaluate((el) => el.classList.contains('unread')));
+    await old.click();
+    await page.locator('.thread-panel [data-msg="f0"]').waitFor();
+    await page.locator('.thread-panel .side-panel-close').click();
+    await page.locator('.thread-panel').waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.thread), 'f0');
     assert.equal(await page.locator('.threads-unread').count(), 0);
+    assert.equal(await page.locator('.threads-more').innerText(), 'Show 11 more');
+    await page.locator('.threads-more').click();
+    assert.equal(await items.count(), 62);
+    await page.locator('.threads-list').evaluate((el) => { el.scrollTop = 0; });
     assert.equal(await page.locator('main .composer-wrap').count(), 0, 'no message box for a channel out of sight');
 
     await record(answer('g', Date.now(), 'Both are done. Ship it.'));
@@ -67,6 +85,19 @@ async function run(engine, who) {
     assert.equal(await page.locator('.threads-list').count(), 1, 'the list stays behind the thread');
     await until([['g', '#General', false], [launch, '#launch', false]], 'opening one marks it read');
     if (out) await page.screenshot({ path: `${out}/open-${name}.png` });
+    if (!guest) {
+      // A mention in the open thread is on screen, so nothing says so; one in its channel is not.
+      const sam = { id: 'm0', name: 'Sam', role: 'guest' };
+      const context = `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id: 'g', source: 'message|g', from: 'Me', text: 'Can we ship' })}\n[End quoted Yoke message]`;
+      const toasts = page.locator('.toast', { hasText: 'mentioned you' });
+      await record(sent('in-thread', 0, '@Me seen here', { author: sam, context }));
+      await panel.getByText('seen here').first().waitFor();
+      await page.waitForTimeout(1000);
+      assert.equal(await toasts.count(), 0, 'a mention in the open thread is on screen');
+      await record(sent('in-channel', 0, '@Me not seen here', { author: sam }));
+      await toasts.waitFor({ timeout: 15_000 });
+      assert.match(await toasts.innerText(), /in #General: @Me not seen here/);
+    }
     await panel.locator('.side-panel-close').click();
     await panel.waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(() => document.activeElement?.dataset.thread), 'g', 'closing goes back to its row');
