@@ -5128,39 +5128,6 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
     }
 
     #[test]
-    fn a_key_ssh_refuses_as_revoked_is_told_apart_from_an_unknown_one() {
-        use std::os::unix::fs::PermissionsExt;
-        let rig = Rig::new();
-        let ssh = rig.dir.path().join("ssh");
-        let said = [
-            ("@  WARNING: REVOKED HOST KEY DETECTED!  @\nHost key verification failed.", true),
-            ("Host key ED25519 SHA256:x revoked by file /r\nHost key verification failed.", true),
-            ("No ED25519 host key is known for m and you have requested strict checking.\nHost key verification failed.", false),
-        ];
-        for (words, revoked) in said {
-            fs::write(
-                &ssh,
-                format!("#!/bin/sh\ncat >&2 <<'E'\n{words}\nE\nexit 255\n"),
-            )
-            .unwrap();
-            fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
-            let reach = rig
-                .bridge
-                .worker_reach("mini.local", Duration::from_secs(20), &|| false)
-                .unwrap();
-            assert_eq!(
-                (reach.step, reach.revoked),
-                (ReachStep::HostKey, revoked),
-                "{words}"
-            );
-        }
-        // A Mac's own banner can talk of revoked keys; ssh's refusal always ends in this line.
-        assert!(!host_key_revoked(
-            "REVOKED HOST KEY DETECTED! Permission denied (password)."
-        ));
-    }
-
-    #[test]
     fn tailnet_reaches_a_mac_away_from_home_under_its_saved_host_key() {
         let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
         assert!(rig.bridge.list_kitchens("mini").is_ok());
@@ -5222,6 +5189,39 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
         // Nothing that failed is tried first next time.
         let _ = rig.bridge.list_kitchens("mini");
         assert_eq!(dialled(&rig)[3].0, "mini");
+    }
+
+    #[test]
+    fn a_key_ssh_refuses_as_revoked_is_told_apart_from_an_unknown_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let said = [
+            ("@  WARNING: REVOKED HOST KEY DETECTED!  @\nHost key verification failed.", true),
+            ("Host key ED25519 SHA256:x revoked by file /r\nHost key verification failed.", true),
+            ("No ED25519 host key is known for m and you have requested strict checking.\nHost key verification failed.", false),
+        ];
+        for (words, revoked) in said {
+            fs::write(
+                &ssh,
+                format!("#!/bin/sh\ncat >&2 <<'E'\n{words}\nE\nexit 255\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+            let reach = rig
+                .bridge
+                .worker_reach("mini.local", Duration::from_secs(20), &|| false)
+                .unwrap();
+            assert_eq!(
+                (reach.step, reach.revoked),
+                (ReachStep::HostKey, revoked),
+                "{words}"
+            );
+        }
+        // A Mac's own banner can talk of revoked keys; ssh's refusal always ends in this line.
+        assert!(!host_key_revoked(
+            "REVOKED HOST KEY DETECTED! Permission denied (password)."
+        ));
     }
 
     #[test]
