@@ -14,7 +14,7 @@ describe("markNarrowChat", () => {
     return { main, resize(to: number) { width = to; for (const cb of observed) cb(); } };
   }
 
-  it("marks a chat under 568px narrow, and keeps the mark through a redraw that resets its classes", () => {
+  it("marks a chat under 568px narrow, and puts the mark back when its classes were reset", () => {
     const { main, resize } = chat(900);
     markNarrowChat(main);
     expect(main.className).toBe("chat");

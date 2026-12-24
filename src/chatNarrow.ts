@@ -7,8 +7,8 @@ export const NARROW_CHAT = 568;
 const narrow = new WeakMap<HTMLElement, boolean>();
 
 /** Marks the chat `.narrow` while it is under NARROW_CHAT wide. Call it after each draw of the
- *  chat: the draw resets the chat's classes, and this puts the mark back from the last width the
- *  observer saw, so it never flickers. */
+ *  chat: it sets the mark from the last width the observer saw. The draw keeps the mark on
+ *  meanwhile (see chatView), so it never flickers. */
 export function markNarrowChat(main: HTMLElement): void {
   if (!main.classList.contains("chat")) return;
   if (!narrow.has(main)) {

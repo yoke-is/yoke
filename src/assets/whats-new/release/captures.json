@@ -1,60 +1,70 @@
 {
-  "version": "0.1.30",
-  "source": "70d2cde6c4759348b18023ce3155320d9b134555",
+  "version": "0.1.35",
+  "source": "f61b0d6f6c5742d92e44e18bf917884a09cc580f",
   "images": [
     {
-      "id": "board-facets",
-      "file": "board-facets.png",
-      "alt": "The Board filtered to high-risk tasks, with the choice shown as a purple pill on its filter button",
+      "id": "build-deploy-shipped",
+      "file": "build-deploy-shipped.png",
+      "alt": "The Discuss, Build, Ship and Use tabs in the top bar, with Chat and Sketch under Discuss",
       "steps": [
         {
-          "text": "Filter by size, priority or risk.",
-          "x": 40.5,
-          "y": 10.3
+          "text": "Chat and Sketch sit under Discuss. Click either one to switch.",
+          "x": 26.6,
+          "y": 10.4
         },
         {
-          "text": "Each choice shows on its button. Press × to drop it.",
-          "x": 55.6,
-          "y": 10.4
+          "text": "Ship shows how this project ships.",
+          "x": 64.6,
+          "y": 3.8
+        },
+        {
+          "text": "Use lists what your projects have deployed.",
+          "x": 70.3,
+          "y": 3.8
         }
       ]
     },
     {
-      "id": "invite-people",
-      "file": "invite-people.png",
-      "alt": "Share the project, with an email invite and someone waiting to be admitted",
+      "id": "help-ticket",
+      "file": "help-ticket.png",
+      "alt": "A support ticket open beside the chat, with its number and an answer from support",
       "steps": [
         {
-          "text": "Choose a role and enter the person’s email address.",
-          "x": 43.1,
-          "y": 70.3
+          "text": "Your ticket’s number. Click it to open the ticket’s page.",
+          "x": 76.4,
+          "y": 22.6
         },
         {
-          "text": "Select Email invite to prepare the single-use invitation.",
-          "x": 58.5,
-          "y": 70.3
+          "text": "Support’s answers show here, under what you wrote.",
+          "x": 80.1,
+          "y": 51.1
         },
         {
-          "text": "When the person joins, admitting them sends the project key.",
-          "x": 69.5,
+          "text": "Write here to answer.",
+          "x": 82.5,
           "y": 85.6
         }
       ]
     },
     {
-      "id": "agents-rows",
-      "file": "agents-rows.png",
-      "alt": "The Agents panel: one row per agent, with a caret to open it",
+      "id": "yoke-team-messages",
+      "file": "yoke-team-messages.png",
+      "alt": "A conversation with DROdio, the founder of Yoke, beside the chat",
       "steps": [
         {
-          "text": "Each agent is one row. Click its caret to see what it’s doing today.",
-          "x": 85.1,
-          "y": 24.9
+          "text": "yoke.is keeps this conversation, and your agents don’t see it.",
+          "x": 82.3,
+          "y": 76.6
         },
         {
-          "text": "Closed rows stay short, so you see every agent at once.",
-          "x": 86.1,
-          "y": 11.8
+          "text": "Answers show here, and in your Inbox.",
+          "x": 80.1,
+          "y": 42.8
+        },
+        {
+          "text": "Write your message here.",
+          "x": 82.5,
+          "y": 86.9
         }
       ]
     }

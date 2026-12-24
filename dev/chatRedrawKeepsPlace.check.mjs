@@ -1,7 +1,8 @@
 // python3 scripts/check-ui.py -- node dev/chatRedrawKeepsPlace.check.mjs
 // A reader scrolled up in a long chat, gliding with the wheel while messages arrive below. Every
 // arrival redraws the thread. The message they were reading must move exactly as far as their
-// wheel moved it, never more, in Chromium and WebKit, and no frame may throw the view to the top.
+// wheel moved it, never more, in Chromium and WebKit, no frame may throw the view to the top, and
+// the redraws must leave the message being read in place rather than replace it with a copy.
 // In WebKit a query container around the thread (main.chat's, for the narrow layout) reset the
 // thread's scroll position to 0 whenever a redraw replaced its messages, so the check also
 // replaces the thread's column itself and looks for a container among the thread's ancestors.
@@ -15,8 +16,7 @@ const STEPS = 24;
 const STEP_PX = -40;
 
 const events = Array.from({ length: TURNS }, (_, i) => [
-  { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
-  { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}\n\n${'And a second one. '.repeat(12)}` },
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}\n\n${'And a second one. '.repeat(12)}` },
 ]).flat();
 
 /** In the page: the message under the middle of the thread, and where its top is on screen. */
@@ -68,8 +68,15 @@ async function run(engine) {
     const swapped = await page.evaluate(() => new Promise((done) => {
       const t = document.querySelector('.thread');
       const before = t.scrollTop;
-      t.replaceChildren(t.firstElementChild.cloneNode(true));
-      requestAnimationFrame(() => requestAnimationFrame(() => done({ before, after: t.scrollTop })));
+      const col = t.firstElementChild;
+      t.replaceChildren(col.cloneNode(true));
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const after = t.scrollTop;
+        // The app's own column goes back, at the place the reader had.
+        t.replaceChildren(col);
+        t.scrollTop = before;
+        done({ before, after });
+      }));
     }));
     console.log(`${engine.name()}: swapping the thread's column, scrollTop ${swapped.before} -> ${swapped.after}`);
     assert.ok(Math.abs(swapped.after - swapped.before) <= 1, `${engine.name()}: swapping the thread's column moved scrollTop ${swapped.before} -> ${swapped.after}`);
@@ -77,6 +84,7 @@ async function run(engine) {
     const box = await page.locator('.thread').boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     const start = await page.evaluate(reading);
+    await page.evaluate((msg) => { window.__readNode = document.querySelector(`.thread [data-msg="${CSS.escape(msg)}"]`); }, start?.msg ?? '');
     assert.ok(start && start.scrollTop > 2000, `${engine.name()}: the reader starts well up the thread (${JSON.stringify(start)})`);
 
     // Messages arrive below while the wheel glides up; every frame is recorded.
@@ -98,6 +106,7 @@ async function run(engine) {
     const frames = await page.evaluate(() => { cancelAnimationFrame(window.__raf); return window.__frames; });
     const end = await page.evaluate(placeOf, start.msg);
     const arrived = await page.evaluate(() => document.querySelectorAll('.thread [data-msg^="arrive"]').length);
+    const sameNode = await page.evaluate((msg) => window.__readNode === document.querySelector(`.thread [data-msg="${CSS.escape(msg)}"]`), start.msg);
 
     const wheeled = -STEPS * STEP_PX;
     const lowest = Math.min(...frames.map((f) => f.scrollTop));
@@ -106,6 +115,7 @@ async function run(engine) {
     assert.ok(arrived >= 1, `${engine.name()}: the arrivals were drawn while the reader scrolled`);
     assert.ok(lowest > start.scrollTop - wheeled - 200, `${engine.name()}: no frame threw the view up the thread (lowest scrollTop ${lowest}, started at ${start.scrollTop})`);
     assert.equal(lost, 0, `${engine.name()}: the message being read stayed drawn in every frame`);
+    assert.ok(sameNode, `${engine.name()}: the arrivals redrew the thread without replacing the message being read`);
     assert.ok(Math.abs(end.top - (start.top + wheeled)) <= 1, `${engine.name()}: the message being read moved ${(end.top - start.top).toFixed(1)}px, the wheel ${wheeled}px`);
     assert.deepEqual(errors, [], `${engine.name()}: no page errors`);
   } finally {

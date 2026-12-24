@@ -1,3 +1,4 @@
+import { claims, decodeBase64Url, encodeBase64Url, freshSession, lastsAnother, renewFrom } from './shared-link-session.js';
 const main = document.querySelector('main');
 const status = document.querySelector('[role="status"]');
 const title = document.querySelector('h1');
@@ -27,15 +28,6 @@ let ownId = null;
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
 const shown = text => (blurred && text.includes('\uE000') ? redactedParts(text, document) : [text]);
-
-function decodeBase64Url(value) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
-  return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
-}
-
-function encodeBase64Url(bytes) {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
 
 function itemTarget({ kind, id }) {
   if (typeof id !== 'string' || id.length > 128) return null;
@@ -70,6 +62,58 @@ function showUnavailable(message = unavailable) {
 }
 
 let currentKey = null;
+/** The link's key as the fragment gave it, for the key of a member's full copy. */
+let linkBytes = null;
+
+/** Opens a sealed item and checks it is one; `bound` is what it was sealed beside, if anything. */
+async function openItem(key, sealed, bound) {
+  const bytes = decodeBase64Url(sealed);
+  if (bytes.length <= 28) throw new Error(); // An AES-GCM nonce and tag surround the item.
+  const cipher = { name: 'AES-GCM', iv: bytes.subarray(0, 12), ...(bound && { additionalData: bound }) };
+  const plain = await crypto.subtle.decrypt(cipher, key, bytes.subarray(12));
+  const item = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
+  if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
+      typeof item.text !== 'string') throw new Error();
+  return item;
+}
+
+/**
+ * A member's full copy of a link that hides sensitive data, or null, and then the page shows the
+ * hidden one. Its key needs the link's key and a half the relay gives only to members; it opens
+ * only for this link, beside the hidden copy `hidden` it was sealed with.
+ */
+async function readFull(token, hidden) {
+  try {
+    const response = await fetch(main.dataset.item + '/full', {
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + token },
+    });
+    if (!response.ok) return null;
+    const { sealed, half } = await response.json();
+    const halfBytes = decodeBase64Url(half);
+    if (!linkBytes || halfBytes.length !== 32) return null;
+    const words = new TextEncoder();
+    const both = new Uint8Array(64);
+    both.set(linkBytes);
+    both.set(halfBytes, 32);
+    const base = await crypto.subtle.importKey('raw', both, 'HKDF', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info: words.encode('yoke item full copy v1') },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
+    );
+    const id = words.encode(main.dataset.item.split('/').pop());
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', words.encode(hidden)));
+    const bound = new Uint8Array(id.length + digest.length);
+    bound.set(id);
+    bound.set(digest, id.length);
+    return await openItem(key, sealed, bound);
+  } catch {
+    return null;
+  }
+}
 
 async function readItem(key, token) {
   currentKey = key;
@@ -88,12 +132,12 @@ async function readItem(key, token) {
   if (!response.ok) throw new Error();
 
   const { sealed, member } = await response.json();
-  const bytes = decodeBase64Url(sealed);
-  if (bytes.length <= 28) throw new Error(); // An AES-GCM nonce and tag surround the item.
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, key, bytes.subarray(12));
-  const item = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
-  if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
-      typeof item.text !== 'string') throw new Error();
+  let item = await openItem(key, sealed);
+  if (member === true && token && item.level === 'full') {
+    // The full copy is the item as members see it, so its own level, with nothing hidden, draws it.
+    const full = await readFull(token, sealed);
+    if (full?.kind === item.kind) item = full;
+  }
 
   blurred = item.level === 'floor' || item.level === 'full';
   hiddenIds = item.level === 'full';
@@ -133,6 +177,7 @@ const COLOR = { backlog: '#807e77', blocked: '#b05e00', in_progress: '#2a8f52', 
 const NEEDS_YOU = '#a61b1b';
 /** The app's priority chiclets (PRIORITIES in src/boardLogic.ts); P4 is outlined. */
 const PRIORITY = [['Urgent', '#a61b1b'], ['High', '#7c3aed'], ['Medium', '#2563eb'], ['Low', '#6f6d66'], ['Someday', null]];
+// Lucide's layers and message-square icons (ISC, LICENSES/ISC-lucide.txt).
 const LAYERS = ['M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z',
   'M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12', 'M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17'];
 const MESSAGE = ['M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z'];
@@ -715,9 +760,6 @@ function offerApp(target) {
 }
 
 let signIn = null;
-/** The channel to the sign-in tab that brought the session. While that tab stays open it hands over
- *  a fresh session token when asked, since each one lasts only about a minute. */
-let refresher = null;
 /** The signed-in member's session, which posts their replies; none for anyone else. */
 let session = null;
 /** Set when a reply's post needed a fresh sign-in: the session it brings posts it. */
@@ -759,63 +801,11 @@ function signInHref(key) {
       const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
         .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
       channel.postMessage({ done: { links, note: status.textContent, reply: !!session } });
-      refresher?.close();
-      refresher = channel;
-    });
-    channel.addEventListener('message', event => {
-      if (event.data?.gone === true && refresher === channel) {
-        refresher = null;
-        channel.close();
-      }
+      renewFrom(channel);
     });
     window.addEventListener('pagehide', () => channel.close(), { once: true });
   }
   return '/s/auth/' + signIn.id;
-}
-
-/** A session token's claims, read without checking them (the relay does), or null. */
-function claims(token) {
-  try {
-    return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-  } catch {
-    return null;
-  }
-}
-
-/** Whether a session token's own expiry is more than `seconds` away. A token that isn't a readable JWT
- *  is taken as it is: the relay's answer says whether it still holds. */
-function lastsAnother(token, seconds) {
-  const exp = claims(token)?.exp;
-  return typeof exp !== 'number' || exp * 1000 > Date.now() + seconds * 1000;
-}
-
-/** A fresh session token from the sign-in tab, or null when it is closed or doesn't answer in time. */
-function freshSession(wait = 5000) {
-  const channel = refresher;
-  if (!channel) return Promise.resolve(null);
-  const ask = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
-  return new Promise(resolve => {
-    const finish = token => {
-      clearTimeout(timer);
-      channel.removeEventListener('message', heard);
-      resolve(token);
-    };
-    const heard = event => {
-      if (event.data?.gone === true) finish(null);
-      else if (event.data?.ask === ask) finish(typeof event.data.fresh === 'string' && event.data.fresh ? event.data.fresh : null);
-    };
-    // No answer: the tab went without saying so, and later posts don't wait on it again. A tab only
-    // slow to answer is dropped too; its member then signs in again, as before it was kept open.
-    const timer = setTimeout(() => {
-      if (refresher === channel) {
-        refresher = null;
-        channel.close();
-      }
-      finish(null);
-    }, wait);
-    channel.addEventListener('message', heard);
-    channel.postMessage({ ask });
-  });
 }
 
 function offerSignIn(key, required) {
@@ -1051,6 +1041,7 @@ async function openSharedItem() {
   try {
     const bytes = decodeBase64Url(encoded);
     if (bytes.length !== 32) throw new Error();
+    linkBytes = bytes;
     // Decrypts the item, and encrypts a member's reply for the host's Yoke.
     const key = await crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['decrypt', 'encrypt']);
     await readItem(key);

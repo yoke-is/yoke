@@ -54,13 +54,30 @@ it("puts this Mac's key on a plain address in one line, and offers none for any 
 });
 
 import { contactStep, firstSshCommand, hostKeyCommand, type WorkerContact } from "./workerSetupLogic";
-const contact = (step: WorkerContact["step"]): WorkerContact => ({ step, address: "Mini.local", fingerprint: "SHA256:abc", key_type: "ssh-ed25519", undo: [] });
+const contact = (step: WorkerContact["step"]): WorkerContact => ({ step, address: "Mini.local", fingerprint: "SHA256:abc", key_type: "ssh-ed25519", known_key: false, known_as: null, undo: [] });
 it("names the one-time step a new worker Mac needs, by the name it was picked by", () => {
   expect(contactStep(contact("trust"), "Studio Mac mini")?.title).toBe("Is this your Studio Mac mini?");
   expect(contactStep(contact("trust"), "Studio Mac mini")?.say).toContain("(Mini.local)");
   expect(contactStep(contact("changed"), "Studio Mac mini")?.say).toContain("won't connect");
+  expect(contactStep(contact("revoked"), "Studio Mac mini")).toEqual({
+    title: "Studio Mac mini's key is revoked on this Mac",
+    say: "A key Studio Mac mini (Mini.local) offers is marked revoked in this Mac's known_hosts, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys. Find out why it was revoked before you connect it.",
+  });
   expect(contactStep(contact("login"), "Studio Mac mini")?.say).toContain("isn't saved");
   expect([contactStep(contact("ready"), "x"), contactStep(contact("unreachable"), "x")]).toEqual([null, null]);
+});
+
+it("says where a key already trusted under another name is saved, and leaves the person to judge it's the same Mac", () => {
+  expect(contactStep({ ...contact("trust"), known_key: true, known_as: "100.64.0.7" }, "Studio Mac mini")).toEqual({
+    title: "Is this your Studio Mac mini?",
+    say: "The key Studio Mac mini (Mini.local) offers is already trusted here as 100.64.0.7. If 100.64.0.7 is this same Mac, trust it under this name too, once. If you're not sure, run the command below on Studio Mac mini: it shows the same key.",
+  });
+  expect(contactStep({ ...contact("trust"), known_key: true, known_as: "192.168.1.*" }, "Studio Mac mini")?.say).toBe(
+    "The key Studio Mac mini (Mini.local) offers is already trusted here for addresses matching 192.168.1.*. To be sure it's this Mac, run the command below on Studio Mac mini: it shows the same key. Then trust it under this name too, once.",
+  );
+  expect(contactStep({ ...contact("trust"), known_key: true, known_as: null }, "Studio Mac mini")?.say).toBe(
+    "The key Studio Mac mini (Mini.local) offers is already trusted here, under a name ssh keeps hashed. To be sure it's this Mac, run the command below on Studio Mac mini: it shows the same key. Then trust it under this name too, once.",
+  );
 });
 
 it("shows the command that prints the offered key's fingerprint on the worker Mac", () => {
@@ -74,4 +91,15 @@ it("gives a proxied Mac one copyable command that lets ssh itself confirm its ke
   expect(firstSshCommand("ana@studio.local")).toBe("ssh -- ana@studio.local true");
   expect(firstSshCommand("-oProxyCommand=x")).toBe("ssh -- '-oProxyCommand=x' true");
   expect(firstSshCommand("a b")).toBe("ssh -- 'a b' true");
+});
+
+it("says why a Mac Yoke won't send the password to has its key set up by the person", () => {
+  const own = (no_password: "proxied" | "not_own_key"): WorkerContact => ({ ...contact("own_key"), no_password });
+  expect(contactStep(own("proxied"), "Studio")).toEqual({
+    title: "Set up this Mac's key on Studio yourself",
+    say: "Your ssh config reaches Studio through another machine, so Yoke won't send your password there. Put this Mac's SSH key on Studio yourself (ssh-copy-id in Terminal does it), then go on.",
+  });
+  expect(contactStep(own("not_own_key"), "Studio")?.say).toBe(
+    "Yoke sends your password only to a Mac whose key is in your own known_hosts file, and Studio's isn't there; it may be only in this Mac's shared list. Put this Mac's SSH key on Studio yourself (ssh-copy-id in Terminal does it), then go on.",
+  );
 });

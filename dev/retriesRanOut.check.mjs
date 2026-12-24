@@ -1,6 +1,6 @@
 // Run with: python3 scripts/check-ui.py [--base origin/main] -- node dev/retriesRanOut.check.mjs OUT_DIR
-// Once Yoke's own retries of a message run out unanswered, the message says so under it, and a red
-// mark on the chat's rail takes the reader to it from further down the thread.
+// Once Yoke has stopped asking again about an unanswered message, a red mark on the chat's rail takes
+// the reader to it from further down the thread, beside the line under it that says so.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -25,9 +25,9 @@ try {
     sessionStorage.setItem('ran-out-seeded', '1');
     const now = Date.now();
     const min = 60_000;
-    const events = [{ type: 'sent', id: '01RANOUT', at: now - 80 * min, text: 'Ship the login fix to staging.', to: project, label: 'AD' }];
-    // Yoke's six retries, the last 11 minutes ago.
-    for (let retry = 1; retry <= 6; retry++) events.push({ type: 'asked_again', id: '01RANOUT', at: now - (17 - retry) * min, resent: false, ticket: `t${retry}`, retry, author: { role: 'notice', name: 'Yoke' } });
+    const events = [{ type: 'sent', id: '01RANOUT', at: now - 23 * 60 * min, text: 'Ship the login fix to staging.', to: project, label: 'AD' }];
+    // Yoke's thirteen retries, the last 11 minutes ago.
+    for (let retry = 1; retry <= 13; retry++) events.push({ type: 'asked_again', id: '01RANOUT', at: now - (24 - retry) * min, resent: false, ticket: `t${retry}`, retry, author: { role: 'notice', name: 'Yoke' } });
     // Enough answered messages after it that it scrolls out of view.
     for (let i = 0; i < 24; i++) {
       const id = `01FILLER${String(i).padStart(2, '0')}`;
@@ -50,11 +50,11 @@ try {
     return null;
   });
   console.log(`Under the message: ${JSON.stringify(line)}`);
-  assert.equal(line, 'No answer from AD despite 6 retries.Ask again');
+  assert.equal(line, 'AD hadn\'t answered when Yoke stopped asking. It asked again 13 times.Ask again');
 
   const mark = page.locator('.rail-answer.unanswered');
   assert.equal(await mark.count(), 1, 'One red mark for the message');
-  assert.match(await mark.getAttribute('aria-label'), /^No answer despite 6 retries: Ship the login fix to staging\./);
+  assert.match(await mark.getAttribute('aria-label'), /^No answer when Yoke stopped asking, despite 13 retries: Ship the login fix to staging\./);
   const red = await mark.evaluate((el) => getComputedStyle(el, '::after').backgroundColor);
   console.log(`Mark colour: ${red}`);
 
