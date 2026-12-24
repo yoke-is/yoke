@@ -1,6 +1,5 @@
 // The sidebar's bottom row: who is signed in (or Sign up or log in), and a menu above it with
 // Settings, Help, Sign out and Yoke's version and updates.
-import { cmdReturn, cmdReturnSends, setCmdReturnSends } from "../sendKey";
 import { Check, ChevronDown, ChevronRight, CloudOff, LogIn } from "lucide";
 import { call, render, setMode, state } from "../app";
 import { button, h } from "../dom";
@@ -14,6 +13,7 @@ import { menuFocusKey } from "./menuFocus";
 import { closeOnPressOutside } from "./pressOutside";
 import { browserGuest } from "../platform";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
+import { cmdReturn, cmdReturnSends, setCmdReturnSends } from "../sendKey";
 
 let open = false;
 /** The signed-in header's own actions (Remove this Mac, Delete account), folded until it is clicked. */

@@ -217,6 +217,9 @@ describe("@ a cook", () => {
       for (const k of ["a", "Shift", "Backspace"]) expect(key({ key: k })).toBe(false);
       expect(key({ key: "Enter", shiftKey: true })).toBe(false);
       expect(sends()).toBe(1);
+      // It still steers once the first is through.
+      land();
+      await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "the second", cook: "codex-1", steer: true }));
     } finally {
       call.mockImplementation(answer);
       land();
