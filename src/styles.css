@@ -1368,7 +1368,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .image-reactions { display: inline-flex; align-items: center; gap: 4px; margin-top: 5px; padding: 1px 6px; border-radius: 4px; background: var(--side); color: var(--ink); font-size: 12px; font-variant-numeric: tabular-nums; }
 .image-reactions .icon + span { margin-right: 4px; }
 .image-reactions span:last-child { margin-right: 0; }
-.image-scrim { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; background: rgb(var(--shade) / 0.80); padding: 24px; }
+/* The one row is the window's height, not its content's, so the dialog's max-height holds and a tall
+   picture gives way to the Share options under it. */
+.image-scrim { position: fixed; inset: 0; z-index: 10000; display: grid; grid-template-rows: minmax(0, 1fr); place-items: center; background: rgb(var(--shade) / 0.80); padding: 24px; }
 .image-dialog { display: flex; flex-direction: column; align-items: stretch; gap: 10px; max-width: 100%; max-height: 100%; min-width: min(320px, 100%); }
 .image-dialog > img { align-self: center; max-width: 100%; max-height: calc(100vh - 110px); object-fit: contain; border-radius: 6px; background: var(--sheet); }
 .viewer-head { display: flex; align-items: center; gap: 10px; color: #f4f3ef; font-size: 13px; }
