@@ -241,7 +241,6 @@ for Rust changes: main may have added a formatting gate since the branch was cre
 Confirm CI passes on that head, and have it reviewed, before it is queued.
 
 A hand review posts its verdict on the PR as a comment whose first line is exactly `Review by NAME of OWNER/REPO#N at FULL-SHA: PASS`, or the same ending `: FAIL`: every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
-FULL-SHA is the 40-character head it reviewed, and the line is plain text with nothing else on it; the backticks here aren't part of it.
-A PASS given while the PR is based on another PR's branch ends with ` (stacked, don't queue)`.
-Scripts read that line before a PR is queued: a FAIL stands until the same NAME posts a PASS at that head, and a PASS worded any other way never clears one.
+FULL-SHA is the 40-character head it reviewed. The line is plain text (the backticks here aren't part of it) with nothing else on it, except that an early PASS, given while the PR is still based on another PR's branch, ends with ` (stacked, don't queue)`.
+Scripts read that line before a PR is queued. A FAIL blocks its head until the same NAME posts a PASS in that form at that head; a new head needs its own PASS. A stacked PASS clears nothing, and a PASS worded any other way never clears a FAIL.
 Each finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over reads the finding itself, not a relay of it.
