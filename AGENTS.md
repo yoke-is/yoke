@@ -64,6 +64,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - A change that tightens a request's contract (a field it now requires, a value it now refuses) greps the method name across the whole repo, `dev/`, `scripts/` and tests included, and updates every caller in the same commit, not only those in the language you changed.
 - After a `git revert`, check that `git diff REVIEWED_SHA HEAD` shows only what you meant before you amend or push: a revert refused for a bad flag runs nothing, and an `--amend` chained after it relabels your fix commit.
 - A feature that reads an existing record type from a second source (another room, a cache, an older node) lists each field and asks whether that source can know it, and reuses the existing predicate instead of writing a new one (`let_in` in `src-tauri/src/room.rs` says whether a member is admitted and not revoked).
+- Code that acts on a stored record (a frame, a row, a file) lists every statement that deletes or trims that record, found by grep across the repo and not only in the lines you changed, and has a test that the record survives each one it must.
 
 ## How we work
 - Brainstorm, plan, test first, implement, review.
@@ -123,6 +124,7 @@ A task is not done until you have run the checks for what you touched and pasted
   A bead saying a check asserts nothing names the state the check runs in, from one run of it with the count printed.
   When one child of an epic decides and another enforces, both bodies name the call between them (inputs, output, what happens when it fails), and the enforcing child depends on the deciding one.
   Before building a bead, grep main for the code each half of its Done-when names, build only the halves something still needs, and say on the bead why you left a half out.
+- Two open PRs that want opposite behaviour are more than the overlap "One agent per worktree" allows: comment on both PRs, not only on the beads, with what each one does, and queue neither until a lead has picked one.
 
 ## Before you ask a person (Yoke's ladder applies to you too)
 1. Look it up: this file, README.md, REVIEW.md, docs/, `bd show`, `bd search`, git log. A question the repo could answer costs a person a round trip.
