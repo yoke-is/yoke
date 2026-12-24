@@ -85,6 +85,51 @@ it("merges main after the base PR squash-merged, keeping only the stack's own ed
   }
 });
 
+it("checks successive merges of main without flagging earlier main changes", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    const run = () => spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run().status).toBe(0);
+    for (const n of [2, 3]) {
+      git("switch", "-q", "main");
+      writeFileSync(join(dir, "mock.ts"), `mock, other PR ${n}\n`);
+      git("commit", "-qam", "another PR");
+      git("switch", "-q", "stack");
+      const merged = run();
+      expect(merged.stdout).not.toContain("not checked");
+      expect(merged.status, merged.stdout).toBe(0);
+      expect(git("diff", "--name-only", "main", "HEAD")).toBe("board.ts");
+      expect(run().status).toBe(0);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("flags only a hand-resolved line in a later merge of main", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    const run = () => spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run().status).toBe(0);
+    const board = readFileSync(join(dir, "board.ts"), "utf8");
+    writeFileSync(join(dir, "board.ts"), board.replace("5\n", "5, mine\n"));
+    git("commit", "-qam", "own later edit");
+    git("switch", "-q", "main");
+    writeFileSync(join(dir, "board.ts"), readFileSync(join(dir, "board.ts"), "utf8").replace("5\n", "5, theirs\n"));
+    git("commit", "-qam", "another PR");
+    git("switch", "-q", "stack");
+    expect(run().status).toBe(1);
+    writeFileSync(join(dir, "board.ts"), board.replace("5\n", "5, mine\n"));
+    git("add", "board.ts");
+    git("commit", "-q", "--no-edit");
+    const again = run();
+    expect(again.status).toBe(1);
+    expect(flaggedLines(again.stdout, dir)).toEqual(["< -5, theirs", "> -5"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("run again after a clean merge, finds the same work on top of main and exits 0", () => {
   const { dir, git, baseHead } = fixture({
     "board.ts": lines("top", "fn() {", "  a, reviewed", "  x", "  b", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom, other PR"),
