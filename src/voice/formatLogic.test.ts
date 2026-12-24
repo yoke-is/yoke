@@ -73,6 +73,9 @@ describe("inline formats", () => {
     // Here the stars pair up: words already italic over two lines are held whole.
     expect(press("[a*b\nc*d]", "strong")).toBe("**[a*b\nc*d]**");
     expect(press("[__a*b__ rest\nmy_var]", "strong")).toBe("__[a*b rest__\n**my_var]**");
+    expect(press("[x* y\nz* w]", "strong")).toBe("__[x* y__\n__z* w]__");
+    // Right after a code block with a blank line in it.
+    expect(press("```\nx\n\ny\n```\n[a*b\nmy_var]", "strong")).toBe("```\nx\n\ny\n```\n__[a*b__\n**my_var]**");
     // The characters beside the words count too.
     expect(press("*[hello]*", "strong")).toBe("***[hello]***");
     expect(press("***[hello]***", "strong")).toBe("*[hello]*");
@@ -84,13 +87,16 @@ describe("inline formats", () => {
     expect(press("[a~~b]", "del")).toBeNull();
   });
 
-  it("doesn't hold up the box over thousands of lines that need different markers", () => {
-    const text = "a*b\n\nplain *words* here\nmy_var\n\n".repeat(1600);
+  it.each([
+    ["lines apart", "a*b\n\nplain *words* here\nmy_var\n\n", "__a*b__\n\n**plain *words* here**\n**my_var**\n\n__a*b__\n"],
+    ["one long list", "- a*b\n- my_var\n", "__a*b__\n- **my_var**\n- __a*b__\n"],
+  ])("doesn't hold up the box over thousands of lines that need different markers: %s", (_, lines, starts) => {
+    const text = lines.repeat(2400);
     const start = process.cpuUsage().user;
     const edit = toggleFormat(text, 0, text.length, "strong")!;
-    // About 0.3 s; reading the whole draft again for each line takes over 30.
+    // Well under a second; reading the whole draft again for each line takes over 30.
     expect((process.cpuUsage().user - start) / 1000).toBeLessThan(10_000);
-    expect(edit.insert.startsWith("__a*b__\n\n**plain *words* here**\n**my_var**\n\n__a*b__\n")).toBe(true);
+    expect(edit.insert.startsWith(starts)).toBe(true);
   }, 60_000);
 
   it("does nothing in code, where markers would show as words", () => {
@@ -218,6 +224,11 @@ it("formats every line it says it does, whatever stray marks they hold", () => {
       done++;
       const now = text.slice(0, e.start) + e.insert + text.slice(e.end);
       expect(formatsAt(now, e.from, e.to).has(f), JSON.stringify([text, a, b, f, now, e.from, e.to])).toBe(true);
+      if (f !== "code") {
+        // Nothing put in shows, and what was there reads as it did, unless the press took it out.
+        const count = (t: string) => marks(t).filter((on, i) => !on && "*_~`".includes(t[i])).length;
+        expect(count(now), JSON.stringify([text, f, now])).toBe(count(text));
+      }
       expect(now.replace(/[*_~` ]/g, ""), JSON.stringify([text, now])).toBe(text.replace(/[*_~` ]/g, ""));
     }
   }

@@ -154,35 +154,21 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   if (parts.length && on.every(Boolean)) return asEdit(text, [...new Set(on as FormatSpan[])].flatMap(takeOff), sel);
   const off = parts.filter((_, i) => !on[i]);
   const markers = f === "code" ? ["`"] : MARKERS[f];
-  for (const m of markers) {
-    const changes = off.flatMap((p) => put(text, spans, p, f, m));
-    if (formatsWell(text, changes, off, f)) return asEdit(text, changes, sel);
-  }
-  if (off.length < 2 || markers.length < 2) return null;
-  // Parts that need different markers: each takes the first that works in its own paragraph, after
-  // the parts before it there.
-  const chosen: Change[] = [];
-  let para = { start: 0, end: -1 };
-  let here: Change[] = [];
-  let tried: Line[] = [];
-  for (const p of off) {
-    if (p.start > para.end) {
-      const above = text.lastIndexOf("\n\n", p.start - 1);
-      const below = text.indexOf("\n\n", p.end);
-      para = { start: above === -1 ? 0 : above + 2, end: below === -1 ? text.length : below };
-      // Each part reads its paragraph again: past this size a press would hold up the box.
-      if (para.end - para.start > 20_000) return null;
-      here = [];
-      tried = [];
+  // Every part starts with the same markers, and the ones that don't come out right take the next.
+  // A part can upset its neighbours, so each is judged again after a switch: a few reads of the
+  // draft in all, however many parts there are.
+  const was = markersIn(text, spans);
+  for (let first = 0; first < markers.length; first++) {
+    const pick = off.map(() => first);
+    for (let round = 0; round < 2 * markers.length; round++) {
+      const changes = off.map((p, i) => put(text, spans, p, f, markers[pick[i]]));
+      const { well, bad } = judge(text, was, changes, off, f);
+      if (well) return asEdit(text, changes.flat(), sel);
+      if (!bad.length || off.length < 2) break;
+      for (const i of bad) pick[i] = (pick[i] + 1) % markers.length;
     }
-    const words = text.slice(para.start, para.end);
-    tried.push({ start: p.start - para.start, end: p.end - para.start });
-    const made = markers.map((m) => put(text, spans, p, f, m).map((c) => ({ ...c, at: c.at - para.start }))).find((cs) => formatsWell(words, [...here, ...cs], tried, f));
-    if (!made) return null;
-    here.push(...made);
-    chosen.push(...made.map((c) => ({ ...c, at: c.at + para.start })));
   }
-  return formatsWell(text, chosen, off, f) ? asEdit(text, chosen, sel) : null;
+  return null;
 }
 
 /** 1 for each character of `text` that is an inline format's marker, else 0. */
@@ -196,14 +182,14 @@ function markersIn(text: string, spans: readonly FormatSpan[]): Uint8Array {
   return out;
 }
 
-/** Whether `changes` put format `f` on every one of `parts` and nothing else on the page: each
- *  character they put in reads as a format's marker, so none shows, each one already there reads as it
- *  did (code shows its words as written, so not there), and each part's words are in `f`. */
-function formatsWell(text: string, changes: Change[], parts: Line[], f: InlineFormat): boolean {
-  const sorted = [...changes].sort((a, b) => a.at - b.at);
+/** How the draft reads once `changes[i]` put format `f` on each `parts[i]`. A part is bad when a
+ *  marker put round it shows, when a word of it isn't in `f`, or when a character of it reads
+ *  another way than it did (code shows its words as written, so not there). It is well when no part
+ *  is bad and the characters outside them read as they did too. `was` is `markersIn` the draft. */
+function judge(text: string, was: Uint8Array, changes: Change[][], parts: Line[], f: InlineFormat): { well: boolean; bad: number[] } {
   let now = "";
   let from = 0;
-  const put: Line[] = [];
+  const added: Line[][] = [];
   /** Where each character of `text` is in `now`, or -1 for one taken out. */
   const place = new Int32Array(text.length);
   const keep = (to: number) => {
@@ -211,28 +197,32 @@ function formatsWell(text: string, changes: Change[], parts: Line[], f: InlineFo
     now += text.slice(from, to);
     from = to;
   };
-  for (const c of sorted) {
-    keep(c.at);
-    put.push({ start: now.length, end: now.length + c.insert.length });
-    now += c.insert;
-    for (let i = c.at; i < c.at + c.remove; i++) place[i] = -1;
-    from = c.at + c.remove;
+  for (const own of changes) {
+    const here: Line[] = [];
+    for (const c of [...own].sort((a, b) => a.at - b.at)) {
+      keep(c.at);
+      here.push({ start: now.length, end: now.length + c.insert.length });
+      now += c.insert;
+      place.fill(-1, c.at, c.at + c.remove);
+      from = c.at + c.remove;
+    }
+    added.push(here);
   }
   keep(text.length);
   const spans = formatSpans(now);
   const marker = markersIn(now, spans);
   const inFormat = new Uint8Array(now.length);
   for (const s of spans) if (s.kind === f) inFormat.fill(1, s.start, s.end);
-  if (f !== "code") {
-    const was = markersIn(text, formatSpans(text));
-    if (!place.every((at, i) => at < 0 || marker[at] === was[i])) return false;
-  }
-  // Code's markers can hold a space beside a backtick of its words', which doesn't show.
-  if (!put.every((p) => marker.subarray(p.start, p.end).every((on, i) => on || (f === "code" && now[p.start + i] === " ")))) return false;
-  return parts.every((p) => {
-    for (let i = p.start; i < p.end; i++) if (place[i] >= 0 && !inFormat[place[i]]) return false;
-    return true;
+  const same = (i: number) => f === "code" || place[i] < 0 || marker[place[i]] === was[i];
+  const bad = parts.flatMap((p, n) => {
+    for (const a of added[n]) {
+      // Code's markers can hold a space beside a backtick of its words', which doesn't show.
+      for (let i = a.start; i < a.end; i++) if (!marker[i] && !(f === "code" && now[i] === " ")) return [n];
+    }
+    for (let i = p.start; i < p.end; i++) if (!same(i) || (place[i] >= 0 && !inFormat[place[i]])) return [n];
+    return [];
   });
+  return { well: !bad.length && place.every((_, i) => same(i)), bad };
 }
 
 /** The changes that put `marker` around `p`. */
