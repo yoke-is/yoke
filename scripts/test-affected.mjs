@@ -334,7 +334,9 @@ function main() {
   const uiCantRun = ui.length > 0 && !hasPackages(root);
   if (uiCantRun && !values.anyway) {
     console.log(installAdvice(root));
-    const others = shell.length || integration.length || picked.rust.length || picked.voice.length || picked.binaries || picked.relay;
+    const relayCantRun = picked.relay && !hasPackages(join(root, "relay"));
+    if (relayCantRun) console.log(installAdvice(root, "relay/"));
+    const others = shell.length || integration.length || picked.rust.length || picked.voice.length || picked.binaries || (picked.relay && !relayCantRun);
     console.log(`\nNo tests were run.${others ? ` To run all but the UI tests as things are: npm run test:affected -- --anyway${values.base === "origin/main" ? "" : ` --base ${values.base}`}` : ""}`);
     return 1;
   }

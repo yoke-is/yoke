@@ -530,7 +530,22 @@ describe("on a real checkout", () => {
     expect(rest.stdout.slice(rest.stdout.lastIndexOf("\nFailed: UI tests\n"))).toContain("run `npm ci` here, then this again");
     expect(rest.status).toBe(1);
 
+    // Both folders' missing packages are told at once. The relay's tests alone aren't something --anyway can run.
+    git(dir, "rm", "-q", "-r", "scripts/tests");
+    git(dir, "commit", "-q", "-m", "no script tests");
+    git(dir, "branch", "-f", "main");
+    write(dir, { "src-tauri/src/links.rs": REPO["src-tauri/src/links.rs"], "relay/src/room.ts": "export const room = 2;" });
+    const both = run();
+    expect(both.stdout).toContain("run `npm ci` here, then this again");
+    expect(both.stdout).toContain("run `npm ci` in relay/, then this again");
+    expect(both.stdout).toMatch(/\nNo tests were run\.\n$/);
+    mkdirSync(join(dir, "relay/node_modules"));
+    const relay = run();
+    expect(relay.stdout).not.toContain("in relay/");
+    expect(relay.stdout).toContain("\nNo tests were run. To run all but the UI tests");
+
     // A package's change makes every UI test due.
+    write(dir, { "relay/src/room.ts": REPO["relay/src/room.ts"], "src-tauri/src/links.rs": "fn open() {}" });
     write(dir, { "package.json": '{"scripts":{"test":"echo ui: all"}}' });
     expect(run().stdout).not.toContain("\n$ ");
     // With no UI test due, missing packages stop nothing.
