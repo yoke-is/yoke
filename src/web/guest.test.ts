@@ -546,3 +546,15 @@ it('only accepts a registry for this room from its host after admission, indepen
   await g.onFrame({ ...hello, admitted: false });
   expect(g.view().registry).toBeUndefined();
 });
+
+it("sends an Owner's own agent's message in the shape the host's app reads", async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const wire: any[] = [];
+  const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm' }, { fetch, token: async () => 'test-access', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
+  await store.write('A', g.record); await g.connect(); socket.onopen!({} as Event);
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+  await g.send('@finch check the page', undefined, undefined, undefined, { member: 'm-dana', name: 'finch' });
+  const [frame] = wire.filter(f => f.type === 'send');
+  expect(JSON.parse(new TextDecoder().decode(open(key, 'guest', 'send', room, frame.body).plain))).toEqual({ text: '@finch check the page', agent: { member: 'm-dana', name: 'finch' } });
+});

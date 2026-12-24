@@ -4,10 +4,11 @@
 
 import { agentName, kindOf, type KindKey } from "./agentLogic";
 import type { AgentState, Project } from "./logic";
+import { isOwnerAgentMention } from "./ownerAgentsLogic";
 import { mentionKey, type Mentionable } from "./thread";
 
 export interface MentionedAgent {
-  /** The project whose agent it is; empty for a Plow chat's agent. */
+  /** The project whose agent it is; empty for a Plow chat's agent or an Owner's own. */
   project: string;
   /** Its roster entry, when its project's roster is read; null when it isn't, or for a Plow agent. */
   agent: AgentState | null;
@@ -36,6 +37,7 @@ export function mentionedAgent(here: Project, written: string, world: MentionWor
   if (own) return own;
   const key = mentionKey(typed);
   const hit = world.known.find((k) => mentionKey(k.handle) === key && !("person" in k) && !("group" in k));
+  if (hit && isOwnerAgentMention(hit)) return { project: "", agent: null, name: hit.handle, kind: kindOf(hit.owned.runtime)?.key ?? null };
   if (hit?.project) {
     const project = world.projects.find((p) => p.id === hit.project);
     if (!project) return null;

@@ -19,7 +19,7 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
@@ -57,6 +57,9 @@ import { reviewBadge } from "./reviewBadge";
 import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
 import { waitingRoom } from "./waitingRoom";
+import { listedOwnerAgents } from "./ownerAgents";
+import { isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
+import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
@@ -210,10 +213,12 @@ export function showAnswerInChat(item: InboxItem) {
 /** The @-names drawn in chat. Owners and Collaborators can address the room's agents,
  *  including its Concierge. The host can also address other projects, Plow chats and Help. */
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
-  // Agents' names first, then people's, then the groups in whatever names are left.
+  // Agents' names first, then people's, then the groups in whatever names are left, then the
+  // Owners' own agents, whose names their people picked.
   const withPeople = (agents: Mentionable[]) => {
     const people = peopleMentions(p, agents.map((k) => k.handle));
-    return [...agents, ...groupMentions(p.id, [...agents, ...people].map((k) => k.handle)), ...people];
+    const known = [...agents, ...groupMentions(p.id, [...agents, ...people].map((k) => k.handle)), ...people];
+    return [...known, ...(onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), known.map((k) => k.handle)))];
   };
   if (by === "guest") return withPeople([...(onServer(p.id) ? [] : mentionables([p])), ...cookMentionables(p.id, projectCooks(p))]);
   const joined = isGuestIn(p.id);
@@ -222,6 +227,8 @@ export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id)
 
 // The groups that send to every agent, unless a person has the name.
 agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reachesAgents(m.group)).map((m) => m.handle));
+
+ownerAgentsFrom((p) => knownMentions(p).filter(isOwnerAgentMention));
 
 // The viewer's own handles, as the chat marks them: none where an agent has the name. @all and
 // @all-people mention every person, the viewer included.
@@ -415,7 +422,7 @@ export function chatView(p: Project): HTMLElement {
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
-    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
+    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -1492,7 +1499,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   };
   for (const piece of foldReplies(t.replies)) {
     const nodes = piece.kind === "reply" ? replyNodes(piece.at, t.replies[piece.at]) : [updatesFold(piece.at.map((n) => `${p.id}|${t.replies[n].key}`), piece.at.map((n) => t.replies[n].from || name), piece.at.map((n) => agentFor(target ?? p, t, t.replies[n].from)), piece.at.flatMap((n) => replyNodes(n, t.replies[n])))];
-    if (answersInThread(t)) for (const node of nodes) inThread.add(node);
+    // Notes give a message no thread to open, so how an agent outside the project's own stands (waiting
+    // for its person, or why it didn't answer) stays under the message until something follows it.
+    const stands = !!t.bot && piece.kind === "reply" && piece.at === t.replies.length - 1 && !!t.replies[piece.at].note;
+    if (answersInThread(t) && !stands) for (const node of nodes) inThread.add(node);
     f.append(...nodes);
   }
   const ticket = pendingTicket(t);

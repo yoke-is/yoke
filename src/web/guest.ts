@@ -26,8 +26,8 @@ const canvasSealId = (part: Part) => part.id + '-' + part.part;
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const decode = (value: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(value));
 
-function encodeSend({ text, context, cook, channel }: Pending) {
-  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, channel }));
+function encodeSend({ text, context, cook, agent, channel }: Pending) {
+  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, agent, channel }));
 }
 
 export function parseLink(link: string, defaultRelay: string, trusted: string[], strictRelay = false) {
@@ -518,10 +518,11 @@ export class GuestRoom {
       this.readsLost = false;
     });
   }
-  async send(text: string, context?: unknown, cook?: string, channel?: string) {
+  /** `agent`: an Owner's own agent it goes to, in place of the project's. */
+  async send(text: string, context?: unknown, cook?: string, channel?: string, agent?: Pending['agent']) {
     if (!text.trim()) throw new Error('Say something first.');
     if (this.removed) throw new Error('The host removed you from this project.');
-    const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(channel && channel !== GENERAL ? { channel } : {}) };
+    const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(agent ? { agent } : {}), ...(channel && channel !== GENERAL ? { channel } : {}) };
     const bytes = encodeSend(pending).length;
     if (pending.id.length + 4 + Math.ceil((bytes + 40) * 4 / 3) > 256 * 1024) throw new Error("That's too long to send in one message.");
     let refusal: string | undefined;

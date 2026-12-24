@@ -315,8 +315,10 @@ export function bannerAboutTask(thread: string, title: string, body: string) {
  *  `admitted`: they're let in, without which Approve can't go. */
 export function tellAboutRequest(thread: string, news: string, admitted: boolean) {
   const name = state.projects.find((p) => p.id === thread)?.name;
-  const body = admitted ? "Approve or deny it in the Inbox." : "Admit them in Share first, or deny it in the Inbox.";
-  if (!inFront()) void call("notify", { thread, title: name ? `${news} · ${name}` : news, body, inbox: true }).catch(() => {});
+  // Someone who only joined projects has no Inbox: what waits for them is in the chat.
+  const inbox = state.role !== "guest";
+  const body = !inbox ? "Approve or deny it in the chat." : admitted ? "Approve or deny it in the Inbox." : "Admit them in Share first, or deny it in the Inbox.";
+  if (!inFront()) void call("notify", { thread, title: name ? `${news} · ${name}` : news, body, ...(inbox ? { inbox } : {}) }).catch(() => {});
   else if (!inboxShown()) toast(`${news}${name ? ` in ${name}` : ""}. ${body}`, { plain: true });
 }
 

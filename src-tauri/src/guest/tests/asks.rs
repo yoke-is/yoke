@@ -220,8 +220,10 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
     }
     assert_eq!(*node.asked_for.borrow(), [Some("node-1".to_string())]);
     t.trade();
-    // Under way, which the thread doesn't say.
-    assert_eq!(t.thread().len(), 1);
+    assert_eq!(
+        t.last(),
+        pair_of("note", "scout has this and will answer here.")
+    );
     node.answers("It is green.");
     t.step(&node);
     t.trade();
@@ -229,6 +231,11 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
         t.thread(),
         [
             ("me".into(), "me".into(), "how is the build?".to_string()),
+            (
+                "note".into(),
+                "scout (Sam's agent)".into(),
+                "scout has this and will answer here.".to_string()
+            ),
             (
                 "bot".into(),
                 "scout (Sam's agent)".into(),
@@ -239,7 +246,7 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
     let ids: Vec<String> = (t.sous.events.borrow().iter())
         .filter_map(|e| crate::channels::message_of(e).map(str::to_string))
         .collect();
-    assert_eq!(ids, [id.clone(), id]);
+    assert_eq!(ids, [id.clone(), id.clone(), id]);
     // Heard: neither side keeps it, and it doesn't run again.
     assert!(t.waiting().is_empty());
     assert_eq!(
@@ -248,7 +255,7 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
             .len(),
         0
     );
-    assert_eq!(t.thread().len(), 2);
+    assert_eq!(t.thread().len(), 3);
     t.step(&node);
     assert_eq!(node.words(), ["how is the build?"]);
     let log = t.log();
@@ -279,6 +286,15 @@ fn a_message_waits_for_the_agents_owner_who_approves_or_declines_it() {
     assert_eq!(node.words(), ["one"]);
     t.trade();
     assert_eq!(t.last(), pair_of("note", "Sam declined this for scout."));
+    let under_way = |t: &Two| {
+        (t.thread().iter())
+            .filter(|l| l.2 == "scout has this and will answer here.")
+            .count()
+    };
+    assert_eq!(under_way(&t), 1, "Approve says it started");
+    t.step(&node);
+    t.trade();
+    assert_eq!(under_way(&t), 1, "and only once");
     node.answers("done");
     t.step(&node);
     t.trade();
@@ -559,7 +575,11 @@ fn adding_an_agent_the_hosts_list_named_takes_this_macs_kind_and_needs_an_owner(
     let lines = log().lines().count();
     g.j.offers[0].chosen = false;
     g.j.access = Collaborator;
-    g.offer("scout", &mine).unwrap();
+    let refused = g.offer("scout", &mine).unwrap_err();
+    assert_eq!(
+        refused,
+        "Only an Owner who has been let in can bring their own agents."
+    );
     assert!(!g.j.offers[0].chosen, "no longer an Owner");
     assert_eq!(log().lines().count(), lines);
 
@@ -794,7 +814,10 @@ fn an_agent_that_cant_answer_says_why_without_its_macs_details() {
     for _ in 0..3 {
         t.step(&node);
         t.trade();
-        assert_eq!(t.last(), pair_of("me", "two"));
+        assert_eq!(
+            t.last(),
+            pair_of("note", "scout has this and will answer here.")
+        );
     }
     t.step(&node);
     t.trade();

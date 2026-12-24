@@ -28,6 +28,8 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
+const plain = call.getMockImplementation()!;
+
 describe("@-mentions in the composer", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -54,6 +56,36 @@ describe("@-mentions in the composer", () => {
     text.dispatchEvent(new Event("input", { bubbles: true }));
     expect(marks()).toEqual(["@improver", "@reviewer18"]);
     expect(document.querySelector(".vc-ghost-draft")!.textContent).toBe(text.value);
+  });
+  it("offers an Owner's own agent with whose it is: anywhere to the host, only at the start to a guest, never while it waits to join", async () => {
+    const own = (name: string, waiting?: boolean) => ({ member: "m-dana", owner: "Dana", name, runtime: "codex", waiting });
+    const offered = async (role: "host" | "guest", words: string) => {
+      const { composer } = await import("./composer");
+      // The host's list comes with the project's room, the guest's with its agents.
+      const { hostOwnerAgents } = await import("../room");
+      const state = app.state as unknown as Record<string, unknown>;
+      state.role = role;
+      state.joined = role === "guest" ? { room: "p", member: "m-kim", name: "Kim", access: "collaborator" } : undefined;
+      app.state.status.set("p", { agents: [], owner_agents: [own("finch"), own("finley", true)] });
+      state.relayUp = true;
+      call.mockImplementation(async (cmd) => (cmd === "room_view" ? { members: [], links: [], held: [], owner_agents: [own("finch"), own("finley", true)] } : null));
+      if (role === "host") await vi.waitFor(() => expect(hostOwnerAgents(p as never)).toHaveLength(2));
+      document.body.replaceChildren(composer(p as never));
+      const text = document.querySelector<TextBox>(".vc-text")!;
+      text.value = words;
+      text.selectionStart = text.selectionEnd = words.length;
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      return [...document.querySelectorAll(".mentions li")].map((li) => li.textContent);
+    };
+    try {
+      expect(await offered("host", "@fin")).toEqual(["@finch Dana's agent"]);
+      expect(await offered("host", "ask @fin")).toEqual(["@finch Dana's agent"]);
+      expect(await offered("guest", "@fin")).toEqual(["@finch Dana's agent"]);
+      expect(await offered("guest", "ask @fin")).toEqual([]);
+    } finally {
+      Object.assign(app.state, { role: "host", joined: undefined, relayUp: undefined });
+      call.mockImplementation(plain);
+    }
   });
   it("takes a whole pill away with one Backspace, and sends the words as typed", async () => {
     const { composer } = await import("./composer");

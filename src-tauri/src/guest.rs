@@ -643,12 +643,21 @@ pub enum OfferState {
 pub struct OfferView {
     pub name: String,
     pub runtime: String,
+    /// The person added it from this Mac. One known only from the host's list isn't: it takes no
+    /// messages here until they add it.
+    pub chosen: bool,
     #[serde(flatten)]
     pub state: OfferState,
 }
 
 /// Why Withdraw and Offer again don't go while everything is stopped.
 pub const OFFERS_STOPPED: &str = "Everything is stopped. Resume, then try again.";
+
+/// Why an Add doesn't go for an agent this Mac's node doesn't have.
+const NOT_RUNNING_HERE: &str = "That agent isn't running on this Mac.";
+
+/// Why an Add or Offer again doesn't go from anyone else.
+const ONLY_OWNERS_OFFER: &str = "Only an Owner who has been let in can bring their own agents.";
 
 /// Each offer, Withdraw and Offer again, beside the joined room's file.
 const OFFER_LOG: &str = "agent-offers.jsonl";
@@ -1203,6 +1212,7 @@ impl GuestRoom {
             .map(|o| OfferView {
                 name: o.name.clone(),
                 runtime: o.runtime.clone(),
+                chosen: o.chosen,
                 state: o.state.clone(),
             })
             .collect()
@@ -1237,15 +1247,22 @@ impl GuestRoom {
                     self.log_offer("offer", name, runtime);
                 }
                 self.persist();
+            } else if there && !o.chosen {
+                // Nothing came of this Add, so it can't look as if it had.
+                return Err(match self.may_offer() {
+                    true => NOT_RUNNING_HERE,
+                    false => ONLY_OWNERS_OFFER,
+                }
+                .into());
             }
             return self.offer_again(name);
         }
         if !self.may_offer() {
-            return Err("Only an Owner who has been let in can bring their own agents.".into());
+            return Err(ONLY_OWNERS_OFFER.into());
         }
         let (name, runtime) = (mine.iter())
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
-            .ok_or("That agent isn't running on this Mac.")?;
+            .ok_or(NOT_RUNNING_HERE)?;
         self.j.offers.push(Offer {
             name: name.clone(),
             runtime: runtime.clone(),
@@ -1336,7 +1353,7 @@ impl GuestRoom {
             return Ok(self.offers());
         }
         if !self.may_offer() {
-            return Err("Only an Owner who has been let in can bring their own agents.".into());
+            return Err(ONLY_OWNERS_OFFER.into());
         }
         if let Some(a) = self.j.offers[at].ask.take() {
             self.forget_ask(&a.id);
@@ -9566,6 +9583,14 @@ pub(crate) mod tests {
         let mut g = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
         g.hello(true, None, Some(Owner));
         assert_eq!(g.view(Instant::now()).offers[0].name, "scout");
+        // The window is told this Mac hasn't added it, and an Add that finds no such agent here says so.
+        let said = |o: &[OfferView]| serde_json::to_value(o).unwrap()[0]["chosen"].clone();
+        assert_eq!(said(&g.view(Instant::now()).offers), false);
+        let none = g.offer("scout", &[]).unwrap_err();
+        assert_eq!(none, "That agent isn't running on this Mac.");
+        assert_eq!(said(&g.view(Instant::now()).offers), false);
+        let mine = [("scout".to_string(), "claude".to_string())];
+        assert_eq!(said(&g.offer("scout", &mine).unwrap()), true);
         g.withdraw_offer("scout").unwrap();
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         assert!(h.owner_agents().is_empty());

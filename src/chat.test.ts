@@ -690,6 +690,83 @@ describe("sendMessage", () => {
   });
 });
 
+describe("a message to an Owner's own agent", () => {
+  const p = { id: "op", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "y" }, chief: "AD" };
+  const finch = { handle: "finch", project: "", label: "finch (Dana Ruiz's agent)", owned: { member: "m-dana", owner: "Dana Ruiz", name: "finch", runtime: "codex" } };
+  const wren = { handle: "wren", project: "", label: "wren (Ana's agent)", owned: { member: "m-ana", owner: "Ana", name: "wren", runtime: "claude" } };
+  const setUp = async (role: "host" | "guest", fail?: string) => {
+    const m = await import("./chat");
+    m.ownerAgentsFrom(() => [finch, wren]);
+    m.chat.sendError.clear();
+    m.chat.threads.delete("op");
+    const sent: unknown[] = [];
+    Object.assign(app.state, { role, joined: null, projects: [p], status: new Map([["op", { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] }]]) });
+    app.call.mockReset();
+    app.call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "owner_agent_ask") {
+        if (fail) throw { kind: "failed", message: fail };
+        sent.push(["owner", a!.member, a!.agent, a!.text]);
+      }
+      if (cmd === "chat_send") sent.push(["project", a!.cook ?? null, a!.text]);
+      return null;
+    });
+    return { ...m, sent };
+  };
+  const done = async () => {
+    (await import("./chat")).ownerAgentsFrom(() => []);
+    app.call.mockReset();
+    Object.assign(app.state, { role: "host" });
+  };
+
+  it("goes to that agent alone, from the host when it is the only one named and from a guest when it leads", async () => {
+    const host = await setUp("host");
+    for (const text of ["@finch check the page", "Hey @finch, check the page", "@app look at what @finch said", "@AD ask @finch", "hi @finch and @wren", "`@finch` is new"]) await host.sendMessage(p as never, text);
+    expect(host.sent).toEqual([
+      ["owner", "m-dana", "finch", "@finch check the page"],
+      ["owner", "m-dana", "finch", "Hey @finch, check the page"],
+      ["project", "app", "@app look at what @finch said"],
+      ["project", null, "@AD ask @finch"],
+      ["project", null, "hi @finch and @wren"],
+      ["project", null, "`@finch` is new"],
+    ]);
+    const guest = await setUp("guest");
+    for (const text of ["@finch check the page", "thanks @finch"]) await guest.sendMessage(p as never, text);
+    expect(guest.sent).toEqual([["owner", "m-dana", "finch", "@finch check the page"], ["project", null, "thanks @finch"]]);
+    await done();
+  });
+
+  it("says who it goes to while it's written, and no one when it would be refused", async () => {
+    const { draftRecipients } = await setUp("host");
+    expect(draftRecipients(p as never, "@finch check the page")).toEqual(["finch (Dana Ruiz's agent)"]);
+    expect(draftRecipients(p as never, "@finch")).toEqual([]);
+    expect(draftRecipients(p as never, "@finch yes", "quoted")).toEqual([]);
+    await done();
+  });
+
+  it("is refused with a quote, an attachment or no words, sending nothing", async () => {
+    const { sendMessage, chat, sent } = await setUp("host");
+    const said = async (...args: unknown[]) => {
+      expect(await (sendMessage as (...a: unknown[]) => Promise<boolean>)(p, ...args)).toBe(false);
+      return chat.sendError.get("op");
+    };
+    expect(await said("@finch")).toBe("Say something after @finch.");
+    expect(await said("@finch yes", "quoted")).toBe("@finch takes a message of its own, not a reply or a quote. Write to it in the channel without the quote.");
+    const words = "@finch runs on another Mac and takes words only. Remove what's attached.";
+    expect(await said("@finch look\n\nAttached:\n- /tmp/a.pdf", undefined, true, "@finch look")).toBe(words);
+    expect(await said("@finch look\n\n![a](data:image/png;base64,AAAA)", undefined, true, "@finch look")).toBe(words);
+    expect(await said("@finch look", undefined, true, "@finch look", ["sketch-1"])).toBe(words);
+    expect(sent).toEqual([]);
+    await done();
+  });
+
+  it("hands the words back with the reason when it doesn't go", async () => {
+    const { sendMessage, chat } = await setUp("host", "Dana Ruiz's agent can't take messages until Dana Ruiz opens the newest Yoke.");
+    expect(await sendMessage(p as never, "@finch hi")).toBe(false);
+    expect(chat.sendError.get("op")).toBe("Dana Ruiz's agent can't take messages until Dana Ruiz opens the newest Yoke.");
+    await done();
+  });
+});
+
 describe("messageAuthor", () => {
   it("names a person's message author by id and name, the host's as the host, and nothing for anything else", async () => {
     const { chat, messageAuthor } = await import("./chat");
