@@ -27,6 +27,10 @@ DAY = 24 * 60 * 60
 ARTIFACTS = ("src-tauri/target", "node_modules")
 # What Yoke writes in place of a task id's prefix (src/beadReferenceLogic.ts).
 KINDS = ("task", "epic", "bug", "feature", "chore")
+# What people write after one of those that names no task. A task's own letters can look like any other word.
+WORDS = frozenset("""alias assignee audit aware bar based branch change changes chat complete detail details discussion driven
+fix fixes flag flags free gated label level list lists media name only page panel pill related report request set specific
+sync title tracker wide x""".split())
 # The file each tool leaves in what it made. A directory without it may hold something a person put
 # there, whatever its name and .gitignore say, so it is kept.
 MADE_BY = {"src-tauri/target": "CACHEDIR.TAG", "node_modules": ".package-lock.json"}
@@ -455,9 +459,8 @@ class ProjectReader(Reader):
             word = match.group()
             known = next((word[:end] for end in range(len(word), 0, -1)
                           if word[:end] in ids and not re.match(r"[a-z0-9]|\.\d", word[end:])), None)
-            # People write feature-flag and bug-free too: with no digit, and in no tracker here, it's a word.
-            # A task can follow in it: feature-flag-app-a1.
-            if known is None and match[1] not in projects and not re.match(r"\w*[\d.]", words[match.end(1) + 1:match.end()]):
+            # A task can follow an ordinary word: feature-flag-app-a1.
+            if known is None and match[1] not in projects and re.match(r"\w+(?:\.\d+)*", words[match.end(1) + 1:])[0] in WORDS:
                 at = match.end(1) + 1
                 continue
             # Anything else shaped like a task counts as one: it may be open where this Mac can't look.

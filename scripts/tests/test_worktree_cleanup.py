@@ -1224,9 +1224,10 @@ class ProjectTest(unittest.TestCase):
                 self.assertEqual(self.reasons()[f"w{n}"], "would-remove")
         self.worktree("alone", "add a feature-flag")
         self.assertEqual(self.reasons()["alone"], "its commits cite no task")
-        # A task still counts beside such a word, inside it, or with no digit but in a tracker here.
+        # A task still counts beside such a word, inside it, or when it is all letters itself.
         for n, (words, why) in enumerate((("bug-free, see task-a1c", "its commits cite a task no tracker here has"),
-                                          ("task-zzz.2", "its commits cite a task no tracker here has"),
+                                          ("task-list.2", "its commits cite a task no tracker here has"),
+                                          ("task-qzkf", "its commits cite a task no tracker here has"),
                                           ("feature-flag-app-open", "work is not a closed task"),
                                           ("task-open", "work is not a closed task"))):
             with self.subTest(words):
