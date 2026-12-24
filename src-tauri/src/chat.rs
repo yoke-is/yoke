@@ -36,7 +36,6 @@ pub(crate) use pickup::phone_text;
 mod memory;
 mod reaction;
 pub use reaction::EMOJI as REACTIONS;
-mod review_queue;
 
 /// An agent as named in the project's roster, or a session connected to the project. Project ids
 /// disambiguate Macs.
@@ -57,7 +56,7 @@ pub struct AgentPeer {
 }
 
 /// Unanswered messages older than this are no longer polled.
-const POLL_FOR_MS: u64 = 24 * 60 * 60 * 1000;
+pub(crate) const POLL_FOR_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Whether the author is the host, a room guest, a peer agent, or internal maintenance.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -756,7 +755,6 @@ pub struct Threads {
     /// Projects whose agent activity is being read now; each is read by one poll at a time.
     audit: Mutex<HashSet<String>>,
     polling: Mutex<HashSet<String>>,
-    reply_checks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Messages being cancelled (thread/id), so a second cancel of one can't also tell the Concierge.
     cancelling: Mutex<HashSet<String>>,
     /// Each thread's last outbox error, so a kitchen that stays down is logged once.
@@ -782,6 +780,8 @@ pub struct Threads {
     desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
     activity_errors: Mutex<HashMap<String, String>>,
+    /// Threads whose last activity read failed for any reason, one the person isn't told of too.
+    activity_stale: Mutex<HashSet<String>>,
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
     sending: Mutex<HashMap<String, Arc<Going>>>,
@@ -805,7 +805,6 @@ impl Threads {
             write: Mutex::new(()),
             audit: Mutex::new(HashSet::new()),
             polling: Mutex::new(HashSet::new()),
-            reply_checks: Mutex::new(HashMap::new()),
             cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
@@ -818,6 +817,7 @@ impl Threads {
             closed_swarms: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
+            activity_stale: Mutex::new(HashSet::new()),
             sending: Mutex::new(HashMap::new()),
             retry_held: Mutex::new(HashMap::new()),
             retrying: Default::default(),
@@ -2456,7 +2456,7 @@ impl Threads {
                 .iter()
                 .map(|post| Outgoing {
                     file: post.file.clone(),
-                    text: crate::reply_review::published_text(bridge, &post.text),
+                    text: crate::reply_review::without_attention_markers(&post.text),
                 })
                 .collect();
             let shown: Vec<(String, String)> = published
@@ -2484,28 +2484,6 @@ impl Threads {
                         }
                     }
                 });
-                for event in &fresh {
-                    if let Event::Posted { file, .. } = event {
-                        if let Some(post) = ordinary.iter().find(|post| post.file == *file) {
-                            if let Err(error) = review_queue::stage(
-                                bridge,
-                                thread,
-                                project,
-                                event,
-                                &post.text,
-                                Some("sous"),
-                                true,
-                            ) {
-                                crate::report::record(&format!(
-                                    "couldn't save a pending reply check: {error}"
-                                ));
-                                failed.get_or_insert_with(|| {
-                                    BridgeError::Invalid(format!("Reply review: {error}"))
-                                });
-                            }
-                        }
-                    }
-                }
                 self.append(thread, &fresh)?;
                 posted_ids(events.iter().chain(&fresh), &shown)
             };
@@ -2521,6 +2499,26 @@ impl Threads {
         }
     }
 
+    /// Publishes what the agents of project `to` answered message `id`, in whichever thread holds
+    /// that message, however old it is. The reply files that thread has recorded, or None when no
+    /// thread holds the message.
+    pub(crate) fn publish_held(
+        &self,
+        bridge: &KitchenBridge,
+        to: &str,
+        id: &str,
+    ) -> Result<Option<Vec<String>>> {
+        for project in bridge.store().load_projects()?.unwrap_or_default() {
+            let holds = |e: &Event| matches!(e, Event::Sent { id: asked, .. } | Event::AgentChat { id: asked, .. } if asked == id);
+            if self.load(&project.id)?.iter().any(holds) {
+                self.poll_message(bridge, &project.id, id, to)?;
+                let events = self.load(&project.id)?;
+                return Ok(Some(events.iter().filter_map(file_of).collect()));
+            }
+        }
+        Ok(None)
+    }
+
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
         if self.poll_helper(bridge, &project, thread, id)? {
@@ -2531,23 +2529,10 @@ impl Threads {
         if raw.is_empty() {
             return Ok(());
         }
-        let sent = self.load(thread)?.into_iter().find_map(|e| match e {
-            Event::Sent {
-                id: asked,
-                author,
-                cook,
-                ..
-            } if asked == id => Some((
-                cook.unwrap_or_else(|| "sous".into()),
-                author.role == Role::Host,
-            )),
-            _ => None,
-        });
         let direct_answer = raw.iter().any(|reply| {
             reply.is_final && !reply.text.trim_start().starts_with(front_desk::HANDOFF)
         });
         let mut replies = Vec::new();
-        let mut original = HashMap::new();
         let mut failed = None;
         for mut reply in raw {
             if let Some(request) = reply.text.trim_start().strip_prefix(front_desk::HANDOFF) {
@@ -2567,31 +2552,8 @@ impl Threads {
                 }
                 continue;
             }
-            if sent.is_some() {
-                let shown = crate::reply_review::published_text(bridge, &reply.text);
-                original.insert(
-                    reply.file.clone(),
-                    std::mem::replace(&mut reply.text, shown),
-                );
-                replies.push(reply);
-                continue;
-            }
-            match crate::reply_review::candidate_text(
-                bridge,
-                self,
-                &project,
-                &format!("~/.yoke/replies/{}", reply.file),
-                &reply.text,
-            ) {
-                Ok(Some(text)) => {
-                    reply.text = text;
-                    replies.push(reply);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    failed.get_or_insert(error);
-                }
-            }
+            reply.text = crate::reply_review::without_attention_markers(&reply.text);
+            replies.push(reply);
         }
         if replies.is_empty() {
             return failed.map_or(Ok(()), Err);
@@ -2630,30 +2592,6 @@ impl Threads {
                                 file,
                             )?);
                             *is_final = false;
-                        }
-                    }
-                }
-            }
-            if let Some((sender, owner)) = sent {
-                for event in &fresh {
-                    if let Event::Reply { file, .. } = event {
-                        if let Some(text) = original.get(file) {
-                            if let Err(error) = review_queue::stage(
-                                bridge,
-                                thread,
-                                &project,
-                                event,
-                                text,
-                                Some(&sender),
-                                owner,
-                            ) {
-                                crate::report::record(&format!(
-                                    "couldn't save a pending reply check: {error}"
-                                ));
-                                failed.get_or_insert_with(|| {
-                                    BridgeError::Invalid(format!("Reply review: {error}"))
-                                });
-                            }
                         }
                     }
                 }
@@ -3128,6 +3066,7 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
         .collect()
 }
 
+/// A post's words without the review notice earlier versions put above them.
 fn post_body(text: &str) -> &str {
     text.strip_prefix("_Shown before review._\n\n")
         .or_else(|| text.strip_prefix("_Unreviewed: reply review is paused._\n\n"))
@@ -5651,6 +5590,26 @@ exit 5
         t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
             .unwrap();
         assert!(outbox.join("sent/note.md").exists());
+    }
+
+    #[test]
+    fn a_reply_to_a_message_its_thread_does_not_hold_shows_at_once() {
+        let r = crate::bridge::tests::Rig::new();
+        r.review_replies();
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let replies = r.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(replies.join("orphan.md"), "Done.").unwrap();
+        for _ in 0..2 {
+            t.poll_message(&r.bridge, &p.id, "orphan", &p.id).unwrap();
+        }
+        let events = t.load(&p.id).unwrap();
+        assert!(
+            matches!(&events[..], [Event::Reply { id, text, .. }] if id == "orphan" && text == "Done."),
+            "{events:?}"
+        );
+        assert!(!r.calls().iter().any(|call| call[0] == "ticket"));
     }
 
     #[test]
