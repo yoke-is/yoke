@@ -68,6 +68,17 @@ describe("a click on a message", () => {
     expect(opened()).toEqual([]);
   });
 
+  it("opens nothing on the press that closes an open menu", () => {
+    const menu = at(".msg-menu") as HTMLDetailsElement;
+    menu.open = true;
+    at(".msg p").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 10, clientY: 10 }));
+    menu.open = false;
+    at(".msg p").dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 10, clientY: 10, detail: 1 }));
+    expect(opened()).toEqual([]);
+    press(at(".msg p"));
+    expect(opened()).toEqual(["a"]);
+  });
+
   it("opens nothing once the chat has left the page", () => {
     press(at(".msg"));
     list.remove();

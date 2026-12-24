@@ -10,23 +10,25 @@ const DRAG_PX = 4;
 const PRESSED_ITSELF = "a, button, summary, input, textarea, select, label, form, img, video, audio, canvas, iframe, "
   + "[role=button], [role=link], [role=menu], [role=dialog], [contenteditable], [tabindex], .msg-menu, .reaction-picker";
 
+const OPEN_MENU = "details:is(.msg-menu, .reaction-add)[open]";
+
 const selecting = () => window.getSelection()?.isCollapsed === false;
 
 /** Calls `open` with the id of the message clicked in `list`. */
 export function opensOnClick(list: HTMLElement, open: (id: string) => void) {
-  let down: { x: number; y: number; selected: boolean } | null = null;
+  let down: { x: number; y: number; taken: boolean } | null = null;
   let waiting: ReturnType<typeof setTimeout> | undefined;
   list.addEventListener("pointerdown", (e) => {
     clearTimeout(waiting);
-    // A press that only lets go of selected words opens nothing either.
-    down = { x: e.clientX, y: e.clientY, selected: selecting() };
+    // A press that only lets go of selected words, or closes a menu, opens nothing either.
+    down = { x: e.clientX, y: e.clientY, taken: selecting() || !!document.querySelector(OPEN_MENU) };
   }, true);
   list.addEventListener("click", (e) => {
     clearTimeout(waiting);
     const from = down;
     down = null;
     if (e.defaultPrevented || e.button !== 0 || e.detail > 1 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    if (selecting() || from?.selected || (from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > DRAG_PX)) return;
+    if (selecting() || from?.taken || (from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > DRAG_PX)) return;
     const on = e.target as Element;
     const msg = on.closest<HTMLElement>("[data-msg]");
     const pressed = on.closest(PRESSED_ITSELF);

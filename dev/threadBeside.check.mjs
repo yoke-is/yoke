@@ -90,10 +90,36 @@ async function run(engine, who) {
     await close();
     if (who === 'host') assert.ok(await page.locator('.window > aside.panel').isVisible(), 'the agents panel is back');
 
+    // A press that only closes a message's menu opens nothing.
+    await msg.hover();
+    await msg.locator('.msg-menu > summary').click();
+    await feed.locator('[data-msg="g2#0"] p').first().click();
+    await stays('the press only closed the menu');
+    assert.equal(await feed.locator('.msg-menu[open]').count(), 0);
+
     // The keyboard: each message's Reply in thread button.
     await msg.locator('.message-reply').focus();
     await page.keyboard.press('Enter');
     await panel.locator('[data-msg="ask#0"]').waitFor();
+
+    // A task opened from beside the thread shows its details over both.
+    if (who === 'host') {
+      await page.evaluate(async (id) => {
+        const { openChatTask } = await import('/src/components/chatTaskPanel.ts');
+        openChatTask(id, 'yoke-1', null);
+        (await import('/src/app.ts')).render();
+      }, ID);
+      const task = page.locator('.window > .task-panel');
+      await task.locator('.drawer, .board-state').first().waitFor();
+      await shot('task');
+      const d = await task.boundingBox();
+      assert.ok(d.width > 900 && await task.evaluate((el) => getComputedStyle(el).position) === 'absolute', `laid over the chat (${JSON.stringify(d)})`);
+      await page.evaluate(async () => {
+        (await import('/src/components/chatTaskPanel.ts')).clearChatTask();
+        (await import('/src/app.ts')).render();
+      });
+      await task.waitFor({ state: 'detached' });
+    }
 
     // It gives way as the window narrows.
     for (const width of [1100, 980]) {
