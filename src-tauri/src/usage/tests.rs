@@ -330,6 +330,7 @@ fn a_post_reads_the_answer() {
     let answer = |status: &'static str| {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/batch/", l.local_addr().unwrap());
+        // one-shot: a stand-in server that answers one request.
         let t = std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
             let mut got = Vec::new();

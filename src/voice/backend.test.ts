@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { onCalled } from "../called";
 
 const native = vi.hoisted(() => ({ calls: [] as string[], handlers: new Set<(e: { payload: unknown }) => void>() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async (cmd: string) => (native.calls.push(cmd), "Mic") }));
@@ -25,7 +26,7 @@ describe("toVoiceError", () => {
 });
 
 describe("one mic between two message boxes", () => {
-  afterEach(() => { vi.useRealTimers(); native.calls.length = 0; native.handlers.clear(); });
+  afterEach(() => { vi.useRealTimers(); onCalled(null); native.calls.length = 0; native.handlers.clear(); });
   const emit = (e: VoiceEvent) => { for (const cb of [...native.handlers]) cb({ payload: e }); };
   const box = async () => {
     const heard: string[] = [];
@@ -36,6 +37,8 @@ describe("one mic between two message boxes", () => {
 
   it("lets the second open it only once the first has its last words, which go to the first alone", async () => {
     const [chat, card] = [await box(), await box()];
+    const heard: string[] = [];
+    onCalled((cmd) => heard.push(cmd));
     await chat.mic.start();
     emit({ type: "partial", text: "hello" });
     await chat.mic.stop();
@@ -45,6 +48,7 @@ describe("one mic between two message boxes", () => {
     emit({ type: "final", text: "hello" });
     await opened;
     expect(native.calls).toEqual(["voice_start", "voice_stop", "voice_start"]);
+    expect(heard, "each mic that opened is heard of once").toEqual(["voice_start", "voice_stop", "voice_start"]);
     emit({ type: "partial", text: "for the card" });
     // Locking the screen is news to both.
     emit({ type: "paused", reason: "lock" });
@@ -57,6 +61,8 @@ describe("one mic between two message boxes", () => {
   it("doesn't close another box's mic, and a start given up while it waited never opens it", async () => {
     const [chat, card] = [await box(), await box()];
     await chat.mic.start();
+    const heard: string[] = [];
+    onCalled((cmd) => heard.push(cmd));
     const waiting = card.mic.start().then(() => "opened", (e) => e.kind);
     await card.mic.stop();
     expect(native.calls).toEqual(["voice_start"]);
@@ -64,6 +70,7 @@ describe("one mic between two message boxes", () => {
     emit({ type: "final", text: "" });
     expect(await waiting).toBe("cancelled");
     expect(native.calls).toEqual(["voice_start", "voice_stop"]);
+    expect(heard, "a mic that never opened isn't heard of").toEqual(["voice_stop"]);
   });
 
   it("says the mic is in use when the other box never lets go", async () => {
