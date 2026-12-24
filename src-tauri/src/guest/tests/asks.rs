@@ -530,9 +530,21 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     // Another of Sam's Macs may have it: this one says nothing of it.
     t.trade();
     assert_eq!(t.thread().len(), 1);
-    // Once Sam adds the one on this Mac, it takes messages.
-    let mine = [("scout".to_string(), "claude".to_string())];
-    t.g.lock().unwrap().offer("scout", &mine).unwrap();
+    // Once Sam adds the one on this Mac, through the app's own call, it takes messages.
+    let app = Guest::new(t.d.path().join("guest"));
+    let kept = GuestRoom::load(&t.d.path().join("guest")).unwrap().unwrap();
+    let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
+    *app.live.lock().unwrap() = Some((Arc::clone(&g), Arc::default()));
+    let own = || vec![("scout".to_string(), "claude".to_string())];
+    let offers = app.offer_from(ROOM, "scout", own, || Some("node-1".into()));
+    assert_eq!(offers.unwrap()[0].state, OfferState::Approved);
+    // Added already: what this Mac runs isn't read again.
+    app.offer_from(ROOM, "scout", || panic!("read again"), || None)
+        .unwrap();
+    app.live.lock().unwrap().take();
+    t.g = Arc::into_inner(g).unwrap();
+    let node_id = t.g.lock().unwrap().j.offers[0].node.clone();
+    assert_eq!(node_id.as_deref(), Some("node-1"));
     t.kim_asks("now run this", None).unwrap();
     t.step(&node);
     assert_eq!(node.words(), ["now run this"]);

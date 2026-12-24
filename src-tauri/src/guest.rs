@@ -1225,9 +1225,12 @@ impl GuestRoom {
         mine: &[(String, String)],
     ) -> Result<Vec<OfferView>, String> {
         if let Ok(at) = self.offer_at(name) {
+            let o = &self.j.offers[at];
+            let there = matches!(o.state, OfferState::Approved | OfferState::Waiting);
             let here = (mine.iter()).find(|(n, _)| n.eq_ignore_ascii_case(name));
-            // Known until now only from the host's list: from this Add on it is theirs, from here.
-            if let Some((_, runtime)) = here.filter(|_| !self.j.offers[at].chosen) {
+            // The host has it, but it was known here only from its list: from this Add on it is
+            // the one on this Mac. In any other state it is offered afresh, below.
+            if let Some((_, runtime)) = here.filter(|_| there && !o.chosen && self.may_offer()) {
                 self.j.offers[at].chosen = true;
                 self.j.offers[at].runtime = runtime.clone();
                 self.log_offer("offer", name, runtime);
@@ -3708,12 +3711,31 @@ impl Guest {
         if self.halted.load(Ordering::SeqCst) {
             return Err(OFFERS_STOPPED.into());
         }
+        let home = crate::store::home();
+        self.offer_from(
+            room,
+            name,
+            || crate::node_local::own_agents(&home),
+            || crate::node_local::own_agent_id(&home, name),
+        )
+    }
+
+    /// [`Guest::offer_agent`], with what reads this Mac's own agents, and that one's id, passed in.
+    fn offer_from(
+        &self,
+        room: &str,
+        name: &str,
+        own: impl FnOnce() -> Vec<(String, String)>,
+        id: impl FnOnce() -> Option<String>,
+    ) -> Result<Vec<OfferView>, String> {
         // Read before the room is held: the node can take a while to answer.
-        let mine = match self.with(room, |r| r.offer_at(name).is_ok())? {
-            true => Vec::new(),
-            false => crate::node_local::own_agents(&crate::store::home()),
+        let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].chosen);
+        let mine = if self.with(room, added)? {
+            Vec::new()
+        } else {
+            own()
         };
-        let node = crate::node_local::own_agent_id(&crate::store::home(), name);
+        let node = id();
         self.with(room, |r| {
             let offers = r.offer(name, &mine)?;
             r.pin_offer(name, node);
