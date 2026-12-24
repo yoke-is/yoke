@@ -6026,9 +6026,11 @@ impl HostRoom {
             }
             self.room.placed_before = Some(before);
         }
-        // Which of the new events were written in private; the channels' people are in `view`.
+        // Which of the new events were written in private, or are for a message that was; the
+        // channels' people are in `view`.
         let written = match from < events.len() {
-            true => crate::channels::written(&self.store_dir, &self.room.project),
+            true => crate::channels::written(&self.store_dir, &self.room.project)
+                .map(|w| w.through(&view, events)),
             false => Ok(Default::default()),
         };
         let written = match written {
@@ -6095,7 +6097,8 @@ impl HostRoom {
     }
 
     /// The messages `member` can't read: those in private channels they aren't in, and those with
-    /// a line written while their channel, open to everyone now, was private without them.
+    /// a line written while their channel, open to everyone now, was private without them. A
+    /// message is hidden whole, so what came for one after the opening is too.
     fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
         let view = crate::channels::view(&self.store_dir, &self.room.project)?;
         let written = crate::channels::written(&self.store_dir, &self.room.project)?;
@@ -10522,6 +10525,16 @@ pub(crate) mod tests {
         for channel in [&theirs, &sams] {
             crate::channels::set_people(dir.path(), &project, channel, None, "Dan").unwrap();
         }
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+            panic!("an admitted Owner gets the host's Memory");
+        };
+        let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(got, ["general", "sams", "open", "another-id"]);
+
+        // So is what comes for it after.
+        crate::chat::Threads::new(dir.path())
+            .add_from_server(&project, &["s2", "s3", "s4"].map(line))
+            .unwrap();
         let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
             panic!("an admitted Owner gets the host's Memory");
         };

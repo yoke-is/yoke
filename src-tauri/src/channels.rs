@@ -17,7 +17,8 @@
 //! private channel's messages with that channel's own key, which only its people are handed
 //! (`HostRoom::broadcast` in `room.rs`): everyone else invited still receives them, and can't
 //! open them. What was written while it was private stays its people's once it is opened to
-//! everyone (`Private`), however late the room sends it.
+//! everyone (`Private`), however late the room sends it, and so does all that is written for such a
+//! message after: an answer can repeat its words (`Written::through`).
 //!
 //! Once the project has moved to its server, the channels are the server's (`project_channels.rs`):
 //! each change is made there first, then recorded here. A channel added before the move keeps its
@@ -99,7 +100,8 @@ struct Private {
     /// The earlier times it was private: where in the thread each began, and where it ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ended: Vec<(usize, usize)>,
-    /// Messages written in private that weren't in the thread yet when it was opened.
+    /// Messages written in private that weren't in the thread yet when it was opened. In a
+    /// `Written`, also those that were, once it has been `through` the thread.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     coming: BTreeSet<String>,
     /// Who it is for, or was for last.
@@ -119,11 +121,16 @@ impl Saved {
 }
 
 impl Private {
-    /// Whether `e`, line `at` of the thread, was written in private.
-    fn holds(&self, at: usize, e: &crate::chat::Event) -> bool {
+    /// Whether line `at` of the thread was written in private.
+    fn spans(&self, at: usize) -> bool {
         self.since.is_some_and(|since| at >= since)
             || (self.ended.iter()).any(|(from, to)| (*from..*to).contains(&at))
-            || says(e).is_some_and(|m| self.coming.contains(m))
+    }
+
+    /// Whether `e`, line `at` of the thread, was written in private, or belongs to a message that
+    /// was.
+    fn holds(&self, at: usize, e: &crate::chat::Event) -> bool {
+        self.spans(at) || message_of(e).is_some_and(|m| self.coming.contains(m))
     }
 }
 
@@ -277,6 +284,28 @@ pub fn view(dir: &Path, project: &str) -> Result<View> {
 /// What of each of a project's channels was written in private.
 #[derive(Default)]
 pub struct Written(BTreeMap<String, Private>);
+
+impl Written {
+    /// With the messages of the whole thread `events` that were written in private, so what
+    /// belongs to one is known as private wherever it is in the thread. A message was written
+    /// where its first line is: a later one, such as an answer, doesn't change whose it is.
+    pub fn through(mut self, view: &View, events: &[crate::chat::Event]) -> Written {
+        if self.0.is_empty() {
+            return self;
+        }
+        let mut seen = BTreeSet::new();
+        for (at, e) in events.iter().enumerate() {
+            let Some(m) = message_of(e) else { continue };
+            let Some(p) = view.placed.get(m).and_then(|c| self.0.get_mut(c)) else {
+                continue;
+            };
+            if seen.insert(m) && p.spans(at) {
+                p.coming.insert(m.into());
+            }
+        }
+        self
+    }
+}
 
 /// What of each of the project's channels was written in private. Read after the `View` it is used
 /// with: what was private stays in it, so a later one never lacks any.
@@ -912,7 +941,8 @@ pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Chan
 }
 
 /// The channel whose people alone may read `e`, line `at` of the thread: the private one it is in,
-/// or the one that was private when it was written and is open to everyone now.
+/// or the one that was private when it, or the message it belongs to, was written and is open to
+/// everyone now. Lines after the opening need a `written` that has been `through` the thread.
 pub fn private_at<'a>(
     view: &'a View,
     written: &Written,
@@ -1116,7 +1146,7 @@ mod tests {
             .unwrap();
         assert!(private(0, &answer("m1")).is_some());
         place(d.path(), "p1", "m2", &c.id).unwrap();
-        assert_eq!(private(1, &answer("m1")), None);
+        assert!(private(1, &answer("m1")).is_some());
         assert_eq!(private(2, &answer("m2")), None);
     }
 

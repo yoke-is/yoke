@@ -12122,18 +12122,104 @@ pub(crate) mod tests {
             let before = read(&["the plan", "a private answer", "on its way"]);
             assert_eq!(lines(&g), before);
 
-            // What is said there from now on is everyone's.
+            // What is said there from now on is everyone's, but not what answers a private message.
             crate::channels::place(&host_dir, "P", "s3", &plans).unwrap();
-            let after = [said("s3", "hello all"), replied("s1", "an open answer")];
+            let after = [
+                said("s3", "hello all"),
+                replied("s1", "a late answer"),
+                replied("s2", "another late answer"),
+                replied("s3", "an open answer"),
+            ];
             assert_eq!(
                 round(&host_dir, &mut h, &mut g, &mut seq, &after),
-                ["event", "event"]
+                ["event", SEALED, SEALED, "event"]
             );
+            let late = read(&["a late answer", "another late answer"]);
             assert_eq!(
                 lines(&g),
-                [before, vec!["hello all", "an open answer"]].concat()
+                [before, vec!["hello all"], late, vec!["an open answer"]].concat()
             );
             assert_eq!(channel_names(&g), ["General", "Plans"]);
+        }
+    }
+
+    #[test]
+    fn what_comes_for_a_private_message_after_its_channel_is_opened_stays_its_peoples() {
+        const SEALED: &str = crate::room::CHANNEL;
+        let progress = |id: &str| Event::Reply {
+            id: id.into(),
+            at: 3,
+            file: "1.md".into(),
+            seq: Some(1),
+            is_final: false,
+            text: "a progress note".into(),
+            from: None,
+        };
+        let cancel = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 3,
+            deleted: false,
+        };
+        let react = |id: &str| Event::Reaction {
+            id: format!("r-{id}"),
+            at: 3,
+            target: format!("message|{id}"),
+            emoji: "👍".into(),
+            on: true,
+            author: crate::chat::Author::default(),
+        };
+        let again = |id: &str| Event::AskedAgain {
+            id: id.into(),
+            at: 3,
+            resent: false,
+            ticket: None,
+            retry: None,
+            author: crate::chat::Author::default(),
+        };
+        // Ask again never leaves the host's Mac.
+        let cases = [
+            (progress("s1"), vec![SEALED], progress("s2"), vec!["event"]),
+            (cancel("s1"), vec![SEALED], cancel("s2"), vec!["event"]),
+            (again("s1"), vec![], again("s2"), vec![]),
+        ];
+        for (late, sealed, open, shared) in cases {
+            for (people, reads) in [(["m2"], false), (["m1"], true)] {
+                let d = tempfile::tempdir().unwrap();
+                let (mut h, mut g, plans) = private_channel(d.path(), &people);
+                let host_dir = d.path().join("host");
+                let mut seq = 0;
+                let set = |people| {
+                    crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+                };
+                crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+                let new = [said("s1", "the plan")];
+                round(&host_dir, &mut h, &mut g, &mut seq, &new);
+                set(None);
+                crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
+                let new = [said("s2", "hello all")];
+                round(&host_dir, &mut h, &mut g, &mut seq, &new);
+                // A private spell doesn't change whose a message from before it is.
+                set(Some(people.iter().map(|p| p.to_string()).collect()));
+                let new = [replied("s2", "said in private")];
+                round(&host_dir, &mut h, &mut g, &mut seq, &new);
+                set(None);
+                // Sam's Yoke hears it is open, and shows what it hid of it meanwhile.
+                round(&host_dir, &mut h, &mut g, &mut seq, &[]);
+
+                let shown = g.thread().len();
+                let new = [late.clone()];
+                let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
+                assert_eq!(kinds, sealed, "{late:?}");
+                let came = usize::from(reads && !sealed.is_empty());
+                assert_eq!(g.thread().len() - shown, came, "{late:?} for {people:?}");
+
+                let new = [open.clone()];
+                let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
+                assert_eq!(kinds, shared, "{open:?}");
+                // Whether or not reactions are shared, one to a private message isn't in the open.
+                let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &[react("s1")]);
+                assert!(!kinds.iter().any(|k| k == "event"), "{kinds:?}");
+            }
         }
     }
 
