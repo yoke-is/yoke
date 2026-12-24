@@ -84,6 +84,7 @@ impl World {
             view: &self.view,
             keys: &self.keys,
             chain: &self.chain,
+            waiting: &[],
             hosted: false,
         }
     }

@@ -437,6 +437,20 @@ impl DeviceKeys {
         self.announced.values().cloned().collect()
     }
 
+    /// Adds the announcements and keys `from` has and this doesn't, both of one room under one
+    /// host key. What is held here stays, and a key comes only for the epoch as announced here.
+    pub(super) fn add_missing(&mut self, from: &DeviceKeys) {
+        for (e, a) in &from.announced {
+            self.announced.entry(*e).or_insert_with(|| a.clone());
+        }
+        self.heard = self.heard.max(from.heard);
+        for (e, k) in &from.keys {
+            if self.announced.get(e) == from.announced.get(e) {
+                self.keys.entry(*e).or_insert_with(|| k.clone());
+            }
+        }
+    }
+
     fn key(&self, epoch: u64) -> Option<RoomKey> {
         RoomKey::decode(self.keys.get(&epoch)?).map(|k| k.at(epoch))
     }
