@@ -787,7 +787,10 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .thread .clamp .message-image img { max-height: 104px; }
 /* Read aloud, reached by the keyboard, or with a paste shown as text, the words show whole. */
 .thread .msg:has(> .who .listen-button.on) .clamp, .thread .clamp:has(.clamp-words :focus-visible), .thread .clamp:has(.paste-plain) { max-height: none; overflow-y: visible; }
-.thread .msg:has(> .who .listen-button.on) .clamp-more, .thread .clamp:has(.clamp-words :focus-visible) .clamp-more, .thread .clamp:has(.paste-plain) .clamp-more { display: none; }
+/* Under the whole words, Read more is still the keyboard's next stop, over the gap to what follows. */
+.thread .clamp:has(.clamp-words :focus-visible) .clamp-more { z-index: 1; top: 100%; height: clamp(0px, (100% - var(--tall)) * 999, 24px); background: none; }
+.thread .clamp:has(.clamp-words :focus-visible) .clamp-more > button { top: 0; bottom: auto; padding: 2px 6px 2px 0; background: var(--behind); }
+.thread .msg:has(> .who .listen-button.on) .clamp-more, .thread .clamp:has(.paste-plain) .clamp-more { display: none; }
 .msg .listen-button { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .listen-button::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--listen-icon) center / contain no-repeat; mask: var(--listen-icon) center / contain no-repeat; }
 .msg .listen-button.on::before { -webkit-mask-image: var(--listen-stop-icon); mask-image: var(--listen-stop-icon); }

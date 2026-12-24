@@ -86,9 +86,57 @@ async function run(engine) {
     // Reached by the keyboard, or read aloud, the words show whole, so none is reached unseen.
     const shown = (key) => msg(key).locator('.clamp').evaluate((el) => el.offsetHeight >= el.querySelector('.clamp-words').offsetHeight);
     assert.equal(await shown('code#0'), false);
+    // Where macOS's keyboard navigation is off, WebKit's Tab passes buttons by and Option-Tab stops at them.
+    const tab = await page.evaluate(() => {
+      const probe = document.createElement('div');
+      probe.id = 'tab-probe';
+      probe.innerHTML = '<button>1</button><button>2</button>';
+      document.body.append(probe);
+      probe.firstChild.focus();
+    }).then(() => page.keyboard.press('Tab')).then(() => page.evaluate(() => {
+      const plain = document.activeElement === document.querySelector('#tab-probe').lastChild;
+      document.querySelector('#tab-probe').remove();
+      return plain ? 'Tab' : 'Alt+Tab';
+    }));
+    // From the message before, through the block's own controls, to Read more, and on.
+    await more('long#0').focus();
+    const stops = [];
+    for (let i = 0; i < 30; i++) {
+      await page.keyboard.press(tab);
+      await page.waitForTimeout(50);
+      const stop = await page.evaluate(() => {
+        const el = document.activeElement;
+        const at = el.getBoundingClientRect();
+        const view = document.querySelector('.thread').getBoundingClientRect();
+        const clamp = el.closest('.clamp');
+        return {
+          msg: el.closest('[data-msg]')?.dataset.msg, words: !!el.closest('.clamp-words'), text: el.textContent, seen: at.height > 0 && at.top >= view.top && at.bottom <= view.bottom && el.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2)),
+          whole: !!clamp && clamp.offsetHeight >= clamp.querySelector('.clamp-words').offsetHeight,
+        };
+      });
+      if (stop.msg !== 'code#0') break;
+      stops.push(stop);
+    }
+    const inWords = stops.filter((s) => s.words);
+    assert.equal(inWords.length, 2, `${name}: ${tab} stops at the block's Copy and Run (${JSON.stringify(stops)})`);
+    assert.ok(inWords.every((s) => s.whole), `${name}: the block shows whole meanwhile`);
+    assert.deepEqual([stops.at(-1)?.text, stops.at(-1)?.words, stops.at(-1)?.seen], ['Read more', false, true], `${name}: then at Read more, on screen (${JSON.stringify(stops)})`);
+    await page.keyboard.press(`Shift+${tab}`);
+    await page.waitForTimeout(50);
+    assert.equal(await page.evaluate(() => document.activeElement.closest('[data-msg]')?.dataset.msg), 'code#0', `${name}: and back to it from the next message`);
+    await page.keyboard.press('Enter');
+    await page.locator('.thread-panel [data-msg="code#0"]').waitFor();
+    assert.equal(await more('code#0').evaluate((el) => el === document.activeElement), true, `${name}: Enter leaves the keyboard on Read more, as a thread bar does`);
+    await page.keyboard.press('Escape');
+    await page.locator('.thread-panel').waitFor({ state: 'detached' });
+    assert.equal(await more('code#0').evaluate((el) => el === document.activeElement), true, `${name}: and Escape back to Read more`);
+    // While the block has the keyboard, Read more is just under its last words; a short message has none.
     await msg('code#0').locator('.code-copy').first().focus();
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(tab);
     assert.equal(await shown('code#0'), true, `${name}: a control in the words has the keyboard`);
+    const gap = await msg('code#0').evaluate((el) => el.querySelector('.clamp-more > button').getBoundingClientRect().top - el.querySelector('.clamp-words').getBoundingClientRect().bottom);
+    assert.ok(gap >= 0 && gap < 8, `${name}: Read more is ${gap}px under the last words`);
+    await shot('keyboard');
     await page.evaluate(() => document.activeElement.blur());
     assert.equal(await shown('code#0'), false, `${name}: cut again once it leaves`);
     await msg('long#0').locator('.listen-button').evaluate((el) => el.classList.add('on'));
