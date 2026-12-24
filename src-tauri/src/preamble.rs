@@ -510,6 +510,9 @@ pub(crate) const HELP: &str =
   -->
 ";
 
+/// Ahead of a message's words when an earlier send of them may have arrived.
+pub(crate) const MAYBE_SENT: &str = "(Note from Yoke: this message may have reached you before. If it did, this is that same message, not a new request: do its work once.)";
+
 /// Whether `text` is addressed to Help: it starts with "@help" as a whole word.
 pub fn is_help(text: &str) -> bool {
     let t = text.trim_start();
@@ -831,7 +834,9 @@ pub fn render_with_risks(
     } else {
         String::new()
     };
-    let help = if is_help(text) { HELP } else { "" };
+    // Yoke's own note goes ahead of the person's words.
+    let words = text.strip_prefix(MAYBE_SENT).unwrap_or(text);
+    let help = if is_help(words) { HELP } else { "" };
     // Background reviews never provision the retro worker or its schedule.
     let improving =
         if project.improving && project.storage.tasks.is_none() && author.role != Role::Automatic {
