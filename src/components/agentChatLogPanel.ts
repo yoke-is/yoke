@@ -146,7 +146,8 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
   l.composer ??= composer(p.id);
   // Only the host posts here. Invited people never get the agents' thread: rooms leave it out.
   l.composer.hidden = isGuestIn(p.id);
-  return (l.panel ??= sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, icon: MessagesSquare, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list, l.composer));
+  // Closing keeps the box, with its words, for when the log opens again.
+  return (l.panel ??= sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, icon: MessagesSquare, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog, losing: { unsaved: () => false } }, l.list, l.composer));
 }
 
 /** The host's box for posting into `project`'s agent thread, to the agents its @mentions name. */

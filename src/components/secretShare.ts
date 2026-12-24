@@ -2,7 +2,7 @@ import { AlignLeft, Check, ChevronRight, Link, List, Mail, Shield } from "lucide
 import { button, h } from "../dom";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { LINK_COPIED_MS, writeClipboard } from "./copyButton";
-import { dismissible } from "./dismiss";
+import { dismissible, leave } from "./dismiss";
 import { defaultHide, hideSensitiveControl, hideSensitiveShown, rememberHide } from "./hideSensitive";
 import { icon, type Icon } from "./icons";
 import { streamEnds } from "../liveStreamLogic";
@@ -213,7 +213,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       ? "Everyone watching loses it, and its link never opens again."
       : "Anyone who has it loses access.")),
     h("footer", {}, h("div", {}, cancelRevoke, confirmRevoke)));
-  const close = button("Close", () => finish(), "btn");
+  const close = button("Close", () => leave(dialog), "btn");
   const heading = item.stream ? "Live stream this project" : "Share a secret link";
   const dialog = h("dialog", { class: "secret-share-dialog", "aria-label": heading },
     h("header", {},

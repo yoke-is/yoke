@@ -643,6 +643,34 @@ describe("a channel's settings panel", () => {
   };
   const pressed = (kind: string) => document.querySelector(`.channel-access-${kind}`)?.getAttribute("aria-pressed");
 
+  it("asks before Escape or the X drops choices not saved, also once a redraw has replaced the panel", async () => {
+    const { closeSidePanel } = await import("./sidePanel");
+    const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
+    const side = () => document.querySelector<HTMLElement>(".channel-settings-panel");
+    saved = { channels: [general, launch], placed: {} };
+    panel.choose("p", launch.id);
+    for (const leave of [() => void closeSidePanel(), () => side()!.querySelector<HTMLButtonElement>(".side-panel-close")!.click()]) {
+      drawBoth();
+      document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+      drawBoth();
+      leave();
+      drawBoth();
+      expect([asked(), side()], "nothing changed").toEqual([null, null]);
+      document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+      drawBoth();
+      document.querySelector<HTMLButtonElement>(".channel-access-private")!.click();
+      drawBoth();
+      leave();
+      const question = asked()!;
+      expect(question.querySelector("h2")!.textContent).toBe("Discard your changes?");
+      expect(side()).not.toBeNull();
+      drawBoth();
+      question.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+      drawBoth();
+      expect(side()).toBeNull();
+    }
+  });
+
   it("opens from the gear of the channel on screen, and makes it private for chosen people or public again", async () => {
     saved = { channels: [general, launch], placed: {} };
     panel.choose("p", "general");

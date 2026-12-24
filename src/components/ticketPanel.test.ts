@@ -29,3 +29,33 @@ it("says the draft is kept while its Send waits on a sign-in, then that the tick
   expect(ticketPanel(p)).toBe(panel);
   expect([note.hidden, note.textContent]).toEqual([false, "Ticket #42 is open here. To start another, copy its link, then close this panel."]);
 });
+
+it("asks before Escape in the box or the X loses a ticket being written, but not over its first words", async () => {
+  const { startTicket, closeTicket, openTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  const { closeSidePanel } = await import("./sidePanel");
+  const p = { id: "p1", name: "Site" } as never;
+  const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
+  const begin = () => {
+    closeTicket();
+    ticketPanel(p);
+    startTicket(p, "I need support for...");
+    const panel = ticketPanel(p)!;
+    document.body.replaceChildren(panel);
+    return { panel, box: panel.querySelector("textarea")! };
+  };
+  expect(closeSidePanel(begin().box)).toBe(true);
+  expect([asked(), openTicket()]).toEqual([null, null]);
+  for (const x of [false, true]) {
+    const { panel, box } = begin();
+    box.dispatchEvent(new Event("beforeinput", { bubbles: true }));
+    box.value = "My agents stopped";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    if (x) panel.querySelector<HTMLButtonElement>(".side-panel-close")!.click();
+    else closeSidePanel(box);
+    expect(asked()!.querySelector("h2")!.textContent).toBe("Discard what you typed?");
+    expect(openTicket()).not.toBeNull();
+    asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+    expect(openTicket()).toBeNull();
+  }
+});

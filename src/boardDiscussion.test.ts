@@ -189,7 +189,21 @@ it("drops a card's unsent post when the card closes, and keeps it while the card
   box().dispatchEvent(new Event("input"));
   window.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(box().value).toBe("unsent"));
-  el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
+  const { closeSidePanel } = await import("./components/sidePanel");
+  document.body.append(el);
+  for (const leave of [() => el.querySelector<HTMLButtonElement>(".drawer button.close")!.click(), () => void closeSidePanel(box())]) {
+    leave();
+    expect(asked()!.querySelector("h2")!.textContent).toBe("Discard what you typed?");
+    asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+    expect(box().value).toBe("unsent");
+  }
+  closeSidePanel(box());
+  // The card is drawn again while the question is up: Discard still closes it.
+  const drawer = el.querySelector(".drawer");
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(el.querySelector(".drawer")).not.toBe(drawer));
+  asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
   await openBead("demo-2");
   await vi.waitFor(() => expect(box()).not.toBeNull());

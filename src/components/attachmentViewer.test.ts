@@ -479,9 +479,11 @@ describe("the attachment viewer", () => {
       const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: async () => {}, download: async () => saves, chat: vi.fn() })!;
       viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
       vi.mocked(createViewerAnnotation).mock.lastCall![1](page(1));
-      viewer.click();
-      expect(asked()!.querySelector("h2")!.textContent).toBe("Discard your annotated image?");
-      asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+      for (const at of [viewer, viewer.querySelector<HTMLElement>('[aria-label="Close image"]')!]) {
+        at.click();
+        expect(asked()!.querySelector("h2")!.textContent).toBe("Discard your annotated image?");
+        asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+      }
       expect(viewer.isConnected).toBe(true);
       return viewer;
     };

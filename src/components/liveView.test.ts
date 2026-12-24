@@ -249,27 +249,23 @@ describe("live view", () => {
     lv.closeLive();
   });
 
-  it("Escape leaves the typing box first, keeping its line, then closes; nothing reaches the agent", async () => {
+  it("Escape and the X close it, also from its typing box, asking first over a half-typed line; nothing reaches the agent", async () => {
+    const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
     const { lv, el } = await open();
+    const { closeSidePanel } = await import("./sidePanel");
     const input = el.querySelector<HTMLInputElement>(".live-input")!;
     input.value = "half a line";
-    input.focus();
-    const esc = (t: EventTarget) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    esc(input);
-    expect([document.activeElement === input, input.value, lv.liveCook()]).toEqual([false, "half a line", { project: "p", cook: "app" }]);
-    esc(document.body);
-    expect(lv.liveCook()).toBeNull();
+    for (const leave of [() => void closeSidePanel(input), () => el.querySelector<HTMLButtonElement>('[aria-label="Close the live view"]')!.click()]) {
+      leave();
+      expect(asked()!.querySelector("h2")!.textContent).toBe("Discard what you typed?");
+      asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+      expect([input.value, lv.liveCook()]).toEqual(["half a line", { project: "p", cook: "app" }]);
+    }
+    input.value = "";
+    expect(closeSidePanel(input)).toBe(true);
+    expect([asked(), lv.liveCook()]).toEqual([null, null]);
     expect(call.mock.calls.map((c) => c[0])).not.toEqual(expect.arrayContaining(["agent_press"]));
     expect(call.mock.calls.map((c) => c[0])).not.toEqual(expect.arrayContaining(["agent_type"]));
-  });
-
-  it("leaves Escape to a field outside the panel", async () => {
-    const { lv } = await open();
-    const outside = document.createElement("textarea");
-    document.body.append(outside);
-    outside.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    expect(lv.liveCook()).not.toBeNull();
-    lv.closeLive();
   });
 
   it("types a line on Enter with no Take control step", async () => {

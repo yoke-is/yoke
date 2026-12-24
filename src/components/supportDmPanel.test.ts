@@ -23,6 +23,23 @@ describe("the Yoke team panel", () => {
     return { s, panel: () => supportDmPanel()! };
   }
 
+  it("closes without asking over words not sent, and has them when it opens again", async () => {
+    const { s, panel } = await load();
+    app.call.mockResolvedValueOnce(page([{ id: 4, as: "member", with: { name: "Bob" }, blocked: false, messages: [] }], "cs_00000000000000aa"));
+    await s.refreshSupport();
+    s.openSupportConversation(4);
+    const first = panel();
+    document.body.replaceChildren(first);
+    const box = first.querySelector("textarea")!;
+    box.value = "Half written";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const { closeSidePanel } = await import("./sidePanel");
+    expect(closeSidePanel(box)).toBe(true);
+    expect([document.querySelector("dialog.confirm-dialog"), panel()]).toEqual([null, null]);
+    s.openSupportConversation(4);
+    expect(panel().querySelector("textarea")!.value).toBe("Half written");
+  });
+
   it("never carries a draft to the founder into another person's conversation", async () => {
     const { s, panel } = await load();
     // A member of the team, with a writer's message waiting.

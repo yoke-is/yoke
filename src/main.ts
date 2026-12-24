@@ -119,7 +119,8 @@ function guestPaneButton(pane: GuestPane, target: HTMLElement) {
     guestPane = null;
     render();
     focusGuestPane(pane);
-  });
+    // The pane is only folded away, with what is typed in it.
+  }, { unsaved: () => false });
   return toggle;
 }
 

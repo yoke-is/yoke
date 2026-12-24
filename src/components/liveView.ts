@@ -5,7 +5,9 @@
 
 import { call, refreshProject, render, select, state } from "../app";
 import { SquareTerminal, X } from "lucide";
+import { leaveAround } from "./dismiss";
 import { iconButton } from "./icons";
+import { closesOnEscape } from "./sidePanel";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, heldTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { atTip } from "../agentPrompts";
@@ -100,12 +102,13 @@ export function openLive(p: Project, cook: string) {
   const popNote = h("p", { class: "live-error live-pop-note", role: "status" });
   const paused = h("p", { class: "live-paused", id: "live-paused", hidden: "" });
   const control = typeBox(p, cook, who);
+  const shut: HTMLButtonElement = iconButton(X, "Close the live view", () => leaveAround(shut), "live-close");
   const el = withContext(
     h(
       "section",
       // Re-renders move this element; only opening slides it in.
       { class: "live-view entering", "aria-label": `Live view of ${who}` },
-      h("header", {}, title, autonomy, popOut(p, cook, who, popNote), iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
+      h("header", {}, title, autonomy, popOut(p, cook, who, popNote), shut, header),
       screen,
       error,
       popNote,
@@ -114,6 +117,11 @@ export function openLive(p: Project, cook: string) {
     ),
     controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
   );
+  // Nothing typed here goes to the agent until Enter or Send.
+  closesOnEscape(el, () => {
+    closeLive();
+    render();
+  }, { unsaved: () => !!control.querySelector<HTMLInputElement>(".live-input")!.value.trim() });
   el.addEventListener("animationend", () => el.classList.remove("entering"), { once: true });
   live = { project: p, cook, el, screen, header, title, autonomy, error, paused, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
   live.timer = window.setInterval(() => void peek(), PEEK_MS);
@@ -132,21 +140,6 @@ async function freshStatus(l: Live) {
     paint();
   }
 }
-
-// Escape closes the panel. In its typing box the first Escape only leaves the box, keeping a
-// half-typed line; nothing is ever sent to the agent's terminal. A field elsewhere keeps its own.
-document.addEventListener("keydown", (ev) => {
-  if (ev.key !== "Escape" || !live || ev.defaultPrevented) return;
-  const t = ev.target instanceof HTMLElement ? ev.target : null;
-  const field = t?.matches("input, textarea, select, [contenteditable]");
-  if (field && !live.el.contains(t)) return;
-  ev.preventDefault();
-  if (field) t!.blur();
-  else {
-    closeLive();
-    render();
-  }
-});
 
 /** Close without rendering (callers that are mid-render or render next). */
 export function closeLive() {

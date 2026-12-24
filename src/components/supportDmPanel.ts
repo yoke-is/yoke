@@ -111,7 +111,8 @@ function make(key: string, prefill: string): Drawn {
   });
   const notice = h("p", { class: "note dm-notice support-dm-notice" }, SITE_READS);
   const form = h("div", { class: "dm-compose support-dm-compose" }, notice, box, h("div", { class: "dm-actions" }, error, d.send));
-  d.panel = sidePanel({ name: "support-dm", label: "Message to the Yoke team", kicker: "Yoke team", icon: MessageCircle, title: "", onClose: () => { closeSupport(); render(); } }, d.card, d.list, form);
+  // Words not sent are kept (`unsent`) for when it opens again.
+  d.panel = sidePanel({ name: "support-dm", label: "Message to the Yoke team", kicker: "Yoke team", icon: MessageCircle, title: "", onClose: () => { closeSupport(); render(); }, losing: { unsaved: () => false } }, d.card, d.list, form);
   d.panel.classList.add("dm-panel", "support-dm-panel");
   return d;
 }

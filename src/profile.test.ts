@@ -338,8 +338,8 @@ describe("the dialog", () => {
     expect(alerts()).toEqual(["You're signed out now. Close this, then log in again."]);
   });
 
-  it("asks before Escape or a click outside loses a typed name, also once a redraw has replaced the dialog", async () => {
-    for (const leave of [escape, () => document.querySelector<HTMLElement>(".whats-new-scrim")!.click()]) {
+  it("asks before Escape, a click outside or the X loses a typed name, also once a redraw has replaced the dialog", async () => {
+    for (const leave of [escape, () => document.querySelector<HTMLElement>(".whats-new-scrim")!.click(), () => dialog()!.querySelector<HTMLElement>(".dialog-x")!.click()]) {
       await open();
       leave();
       expect([asked(), dialog()]).toEqual([null, null]);

@@ -158,7 +158,7 @@ export function profileOverlay(): HTMLElement | null {
     const scrim = h(
       "div",
       { class: "whats-new-scrim" },
-      h("div", { class: "whats-new dialog signin edit-profile", role: "dialog", "aria-modal": "true", "aria-label": "Edit profile" }, closeX(close), h("h2", {}, "Edit profile"), ...body),
+      h("div", { class: "whats-new dialog signin edit-profile", role: "dialog", "aria-modal": "true", "aria-label": "Edit profile" }, closeX(), h("h2", {}, "Edit profile"), ...body),
     );
     return dismissible(scrim, {
       close,

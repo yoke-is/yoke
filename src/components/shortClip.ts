@@ -94,7 +94,7 @@ export function shortClipModal(): HTMLElement | null {
     h(
       "div",
       { class: "whats-new short-clip", role: "dialog", "aria-modal": "true", "aria-label": "Record a short" },
-      closeX(close),
+      closeX(),
       h("h2", {}, "Record a short"),
       h(
         "p",

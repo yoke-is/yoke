@@ -368,7 +368,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
   const dialog = h(
     "div",
     { class: "whats-new dialog draw-dialog", role: "dialog", "aria-modal": "true", "aria-label": "Canvas" },
-    closeX(() => leave()),
+    closeX(),
     h("h2", {}, "Canvas"),
     host,
     h("div", { class: "draw-foot" }, status, cancel, done),
@@ -381,9 +381,9 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
   let saved: string | null = null;
   /** Counts edits, so a picture saved while the drawing changed isn't kept as this drawing's. */
   let edits = 0;
-  /** Asked once whether to throw a drawing away; the next Cancel, close or Escape does. */
+  /** Asked once whether to throw a drawing away; the next Cancel does. */
   let confirming = false;
-  /** Cancel and the close button: a drawing is thrown away only when asked twice. */
+  /** Cancel: a drawing is thrown away only when asked twice. */
   function leave() {
     // While it is being attached, the drawing isn't Cancel's to throw away.
     if (busy) return;

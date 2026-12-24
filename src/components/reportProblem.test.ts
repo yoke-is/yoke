@@ -82,8 +82,8 @@ describe("report a problem", () => {
     await vi.waitFor(() => expect(mod.reportModal()!.querySelector(".status")!.textContent).toContain("Sent."));
   });
 
-  it("asks before Escape or a click outside loses what was typed, and closes an untouched form at once", async () => {
-    for (const leave of [escape, (el: HTMLElement) => el.click()]) {
+  it("asks before Escape, a click outside or the X loses what was typed, and closes an untouched form at once", async () => {
+    for (const leave of [escape, (el: HTMLElement) => el.click(), (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".dialog-x")!.click()]) {
       const mod = await import("./reportProblem");
       mod.openReport();
       const el = mod.reportModal()!;

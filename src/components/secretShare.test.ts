@@ -225,6 +225,19 @@ it("offers only the link when the item has no text block or headers", () => {
   expect(labels).not.toContain("Copy headers");
 });
 
+it("Close asks before an email address typed and not sent goes", () => {
+  const dialog = open({ ...item, link: { url, visibility: "members" } }, service());
+  const recipient = dialog.querySelector<HTMLInputElement>('input[type="email"]')!;
+  recipient.value = "reader@example.test";
+  recipient.dispatchEvent(new Event("input", { bubbles: true }));
+  button(dialog, "Close").click();
+  const asked = document.querySelector<HTMLDialogElement>("dialog.confirm-dialog")!;
+  expect(asked.querySelector("h2")!.textContent).toBe("Discard what you typed?");
+  expect(dialog.open).toBe(true);
+  asked.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+  expect(dialog.isConnected).toBe(false);
+});
+
 it("sends the current link and revokes it only after confirmation", async () => {
   const actions = service();
   const link: Link = { url, visibility: "members" };
