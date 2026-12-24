@@ -7314,7 +7314,10 @@ pub(crate) mod tests {
         ] {
             let d = tempfile::tempdir().unwrap();
             let g = shut_out(d.path(), shut);
-            g.with("", |r| r.j.folder = Some("/here".into())).unwrap();
+            g.with("", |r| {
+                (r.j.folder, r.j.folder_unused) = (Some("/here".into()), true)
+            })
+            .unwrap();
             let before = g.view().unwrap();
             let key = RoomKey::random().encode();
             let link = format!("yoke://join/{}#k={key}&i=s", before.room);
@@ -7339,7 +7342,8 @@ pub(crate) mod tests {
             let saved = GuestRoom::load(&g.dir).unwrap().unwrap();
             assert!(!saved.j.removed && saved.j.key == key);
             // Where their own agents here work is still known.
-            assert_eq!(saved.j.folder.as_deref(), Some("/here"));
+            let kept = (saved.j.folder.as_deref(), saved.j.folder_unused);
+            assert_eq!(kept, (Some("/here"), true));
         }
     }
 
