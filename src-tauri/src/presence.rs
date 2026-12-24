@@ -1174,7 +1174,11 @@ mod tests {
         for (asker, copied) in [("host", true), ("guest", false)] {
             let events = [line("me", asker), line("bot", "host")];
             let answer = feedback("p", &events, &events[1]);
-            assert_eq!(answer.is_some(), copied, "{asker}");
+            assert_eq!(
+                answer.map(|f| f.message),
+                copied.then_some("b1"),
+                "{asker}: its link opens the exchange"
+            );
         }
     }
 

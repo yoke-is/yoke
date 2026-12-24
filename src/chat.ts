@@ -10,6 +10,7 @@ import { agentActionError, requestActions } from "./agentRequestLogic";
 import { threadPostError } from "./agentThreadLogic";
 import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
+import { newMessageId } from "./messageIdLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { ONE_READING } from "./readingLogic";
 import { claimsOf } from "./agentLogic";
@@ -631,7 +632,7 @@ export async function goOn(p: Project, to: string, cook: string): Promise<boolea
  */
 export async function startHelp(p: Project | undefined): Promise<boolean> {
   if (!p || !conciergeUp(p, roleIn(p.id), state.status.get(p.id))) return (openReport(), true);
-  const id = `help${Date.now()}`;
+  const id = newMessageId();
   if (!(await record(p, { type: "bot", id, at: Date.now(), alias: "help", role: "me", from: "me", text: "@help" }))) return false;
   return record(p, helpLine(id, GREETING));
 }
@@ -675,7 +676,7 @@ export async function react(p: Project, target: string, emoji: string, on: boole
 
 /** Send to a Plow-chat bot and record the exchange in `p`'s thread as it happens. */
 async function sendBot(p: Project, alias: string, body: string, text: string): Promise<boolean> {
-  const id = `bot${Date.now()}`;
+  const id = newMessageId();
   const line = (role: "me" | "bot" | "note", from: string, t: string): ChatEvent => ({ type: "bot", id, at: Date.now(), alias, role, from, text: t });
   if (!(await record(p, line("me", "me", text)))) return false;
   chat.live.add(id);
