@@ -3,7 +3,8 @@
 // Yoke first sees the agent idle and starts over on any work it sees, and after
 // any gap in its readings (asleep, host unreachable) long enough to hide work.
 // The host app has the last look: an agent with a job still running, a task in progress or an open
-// pull request is kept, and looked at again every so often.
+// pull request is kept, and looked at again every so often. So is a build agent, for up to 2 hours,
+// while there is a task it could take.
 // Only agents of projects that opted in are retired.
 // A kept (pinned) agent and the Concierge are never retired, nor, while its project has Keep
 // improving on, the agent named improver: it sits idle between lessons by design, and kitchen

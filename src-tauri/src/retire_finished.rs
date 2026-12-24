@@ -1,7 +1,8 @@
 //! Auto-retire's last look at an idle agent. The window keeps the clock (`src/autoRetire.ts`) and
 //! knows which projects opted in; this decides whether the agent is finished. One with a job still
 //! running, a task in progress or an open pull request is not, however long it has been idle, and
-//! nor is one for which any of those can't be read. The swarm's lead is told of each retirement.
+//! nor is one for which any of those can't be read. A build agent is also kept for a while when the
+//! work order has a task it could take. The swarm's lead is told of each retirement.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::beads::{self, Bead};
-use crate::bridge::{BridgeError, KitchenBridge, Result, CHIEF_OF_STAFF};
+use crate::bridge::{AgentState, BridgeError, KitchenBridge, Result, CHIEF_OF_STAFF};
 use crate::chat::{AgentActivity, Event, Threads};
 use crate::pull_requests::OpenPr;
 use crate::store::Project;
@@ -142,6 +143,11 @@ const AWAY_TIMEOUT: Duration = Duration::from_secs(20);
 const AWAY_FRESH: Duration = Duration::from_secs(60);
 const AWAY_RETRY: Duration = Duration::from_secs(5 * 60);
 
+/// Whether a tracker read failed because the project has none.
+fn no_tracker(e: &BridgeError) -> bool {
+    matches!(e, BridgeError::Failed(why) | BridgeError::Parse(why) if why.contains("no beads database"))
+}
+
 /// A Board, None when it can't be read. Another Mac's is kept for a moment, so a look at each of
 /// several agents doesn't wait on the same Mac again.
 fn board(b: &KitchenBridge, p: &Project, timeout: Option<Duration>) -> Option<Vec<Bead>> {
@@ -168,11 +174,7 @@ fn board(b: &KitchenBridge, p: &Project, timeout: Option<Duration>) -> Option<Ve
     };
     let read = match read {
         Ok(board) => Some(board),
-        Err(BridgeError::Failed(why) | BridgeError::Parse(why))
-            if why.contains("no beads database") =>
-        {
-            Some(Vec::new())
-        }
+        Err(e) if no_tracker(&e) => Some(Vec::new()),
         Err(e) => {
             let why = format!("Reading {}'s Board to see who is finished: {e}", p.name);
             crate::applog::write(&why);
@@ -210,6 +212,29 @@ fn tasks(b: &KitchenBridge, project: &Project, names: &Names) -> Option<Vec<Bead
     mine.sort_by(|a, b| a.id.cmp(&b.id));
     mine.dedup_by(|a, b| a.id == b.id);
     Some(mine)
+}
+
+/// How long an idle build agent is kept for a task it could take. One still idle by then isn't
+/// getting it: its Mac has no room, or no idle check there hands out this project's work.
+const FOR_WORK_MS: u64 = 2 * 3_600_000;
+
+/// Whether `agent` is one the idle check hands work to (`keep_busy`) and the work order has a task
+/// it would claim. A work order that can't be read may have one.
+fn has_work_to_take(b: &KitchenBridge, project: &Project, agent: &AgentState) -> bool {
+    if agent.name.starts_with("improver") || !crate::autoscale::builder(agent) {
+        return false;
+    }
+    match beads::ready_work(b, project) {
+        Ok(ready) => crate::autoscale::ready(&ready) > 0,
+        Err(e) if no_tracker(&e) => false,
+        Err(e) => {
+            crate::applog::write(&format!(
+                "Reading {}'s work order to see who is finished: {e}",
+                project.name
+            ));
+            true
+        }
+    }
 }
 
 fn idle_for(ms: u64) -> String {
@@ -301,6 +326,11 @@ pub fn look(
     if left.iter().any(|t| t.status == "in_progress") {
         return Ok(Look::Waiting);
     }
+    if idle < FOR_WORK_MS
+        && (status.agents.iter()).any(|a| a.name == cook && has_work_to_take(b, project, a))
+    {
+        return Ok(Look::Waiting);
+    }
     let open = match open_prs(b, project) {
         Ok(open) => open,
         Err(e) => {
@@ -384,6 +414,11 @@ mod tests {
 
         fn board(&self, board: &str) {
             std::fs::write(self.rig.dir.path().join("list.json"), board).unwrap();
+        }
+
+        /// What the tracker says is ready.
+        fn ready(&self, tasks: &str) {
+            std::fs::write(self.rig.dir.path().join("ready.json"), tasks).unwrap();
         }
 
         fn open_pr(&self, number: u64, head: &str) {
@@ -539,6 +574,72 @@ mod tests {
             let s = Swarm::new(&format!("[{}]", task("my-run", "in_progress", by)));
             assert_eq!(s.look(WAITS[0]), Look::Retired, "{by}");
         }
+    }
+
+    const NEXT: &str = r#"[{"id":"p-1","title":"Next","issue_type":"task","status":"open"}]"#;
+
+    #[test]
+    fn a_build_agent_is_kept_while_the_work_order_has_a_task_it_can_take() {
+        let s = Swarm::new(EMPTY);
+        s.ready(NEXT);
+        assert_eq!(s.look(WAITS[0]), Look::Waiting);
+        assert_eq!(s.look(WAITS[1] - 1), Look::Waiting);
+        assert!(s.calls("clock-out").is_empty());
+        assert!(s.calls("ticket").is_empty());
+        // Once another agent takes that task, the usual two minutes apply.
+        s.ready(EMPTY);
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+        // Two hours of idle checks never gave it the task, so the task no longer keeps it.
+        let s = Swarm::new(EMPTY);
+        s.ready(NEXT);
+        assert_eq!(s.look(WAITS[1]), Look::Retired);
+    }
+
+    #[test]
+    fn work_no_agent_can_take_doesnt_keep_one() {
+        for label in ["one-reading", "needs-you", "needs-access", "risk:very-high"] {
+            let s = Swarm::new(EMPTY);
+            s.ready(&format!(
+                r#"[{{"id":"p-1","title":"Held","issue_type":"task","status":"open","labels":["{label}"]}}]"#
+            ));
+            assert_eq!(s.look(WAITS[0]), Look::Retired, "{label}");
+        }
+        // The hold may sit on the epic above it alone.
+        let s = Swarm::new(
+            r#"[{"id":"p-e","title":"Held","issue_type":"epic","status":"open","labels":["one-reading"]}]"#,
+        );
+        s.ready(
+            r#"[{"id":"p-1","title":"Next","issue_type":"task","status":"open","parent":"p-e"}]"#,
+        );
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+    }
+
+    #[test]
+    fn work_for_build_agents_doesnt_keep_a_reviewer_or_the_improver() {
+        let s = Swarm::with(
+            EMPTY,
+            r#"{"name":"ph-74","role":"reviewer","state":"idle"}"#,
+        );
+        s.ready(NEXT);
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+        let s = Swarm::with(EMPTY, r#"{"name":"improver","role":"cook","state":"idle"}"#);
+        s.ready(NEXT);
+        let (b, t, p) = (&s.rig.bridge, &s.threads, &s.project);
+        let look = look(b, t, p, "improver", WAITS[0], &|| false, &|_, _| Ok(vec![]));
+        assert_eq!(look.unwrap(), Look::Retired);
+    }
+
+    #[test]
+    fn a_work_order_that_cant_be_read_keeps_the_agent_for_two_hours() {
+        let s = Swarm::new(EMPTY);
+        s.ready("not json");
+        assert_eq!(s.look(WAITS[0]), Look::Waiting);
+        assert_eq!(s.look(WAITS[1]), Look::Retired);
+        // A project with no tracker has no work order, so there is nothing to wait for.
+        let s = Swarm::new(EMPTY);
+        s.rig
+            .kitchen_cases("  list|ready) echo 'Error: no beads database found' >&2; exit 1 ;;");
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
     }
 
     #[test]
