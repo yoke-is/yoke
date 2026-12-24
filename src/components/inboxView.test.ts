@@ -153,7 +153,73 @@ it("looking at a project's chat marks it read up to its newest message; another 
   expect(readCursors(HOST).p).toEqual({ k: "sent|s1", n: 1 });
   app.state.mode = { kind: "view" };
   noteInboxSeen();
-  expect(readCursors(HOST).p).toEqual({ k: "posted|q1", n: 2 });
+  expect(readCursors(HOST)).toEqual({ p: { k: "sent|s1", n: 1 }, "p#channel:general": { k: "posted|q1", n: 2 } });
+});
+
+const ana = { id: "m-ana", name: "Ana", role: "guest" as const };
+const inLaunch = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 1 }], placed: { l1: "c-launch", l2: "c-launch" } };
+const said = (id: string, at: number): ChatEvent => ({ type: "sent", id, at, text: `Line ${id}`, to: "p", label: "AD", author: ana });
+
+it("opening a channel clears that channel alone; the project's count adds up the rest, and Mark all read clears them", async () => {
+  app.state.projects = [{ id: "ch", name: "Channels", chief: "AD", kitchen: { host: "local" } }];
+  app.state.selected = "ch";
+  app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? inLaunch : "DROdio")) as never);
+  try {
+    chat.threads = new Map([["ch", [said("g0", 1), said("g1", 2), said("l1", 3), said("l2", 4)]]]);
+    localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { ch: { k: "sent|g0", n: 0 } } }));
+    const { inboxView, noteInboxSeen, unreadChannels, unreadCount } = await import("./inboxView");
+    const { choose } = await import("./channelsPanel");
+    await vi.waitFor(() => expect([...unreadChannels("ch")]).toEqual([["general", 1], ["c-launch", 2]]));
+    expect(unreadCount("ch", "chat")).toBe(3);
+    app.state.mode = { kind: "view" };
+    app.state.view = "chat";
+    noteInboxSeen();
+    expect([[...unreadChannels("ch")], unreadCount("ch", "chat")]).toEqual([[["c-launch", 2]], 2]);
+    choose("ch", "c-launch");
+    noteInboxSeen();
+    expect(unreadCount("ch", "chat")).toBe(0);
+    // One more in each: the open channel's is read, the other's waits.
+    chat.threads = new Map([["ch", [...chat.threads.get("ch")!, said("g2", 5), { ...said("l1", 6), type: "reply", file: "r", seq: null, is_final: true } as ChatEvent]]]);
+    noteInboxSeen();
+    expect([...unreadChannels("ch")]).toEqual([["general", 1]]);
+    // Mark all read is live while the Inbox lists something.
+    chat.threads = new Map([["ch", [...chat.threads.get("ch")!, { type: "posted", id: "q9", at: 7, file: "q", text: `${NEEDS_ANSWER_MARKER}\nShip?` }]]]);
+    [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+    expect(unreadCount("ch", "chat")).toBe(0);
+  } finally {
+    app.call.mockImplementation(async () => "DROdio");
+    app.state.projects = [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }];
+    app.state.selected = "p";
+  }
+});
+
+it("an invited person's channels are read one at a time too, under their own marks", async () => {
+  const st = app.state as typeof app.state & { joined?: unknown };
+  const me = { id: "sam", name: "Sam", role: "guest" as const };
+  st.role = "guest";
+  st.selected = "room";
+  st.joined = { room: "room", member: "sam", name: "Sam", outbox: [], channels: { ...inLaunch, names: {} } };
+  Object.assign(chat, { viewer: me });
+  try {
+    chat.threads = new Map([["room", [said("g0", 1), said("g1", 2), said("l1", 3), { ...said("l2", 4), author: me } as ChatEvent]]]);
+    localStorage.setItem("yoke.inbox.read", JSON.stringify({ "guest:sam": { room: { k: "sent|g0", n: 0 } } }));
+    const { noteInboxSeen, unreadChannels, unreadCount } = await import("./inboxView");
+    const { choose } = await import("./channelsPanel");
+    // Their own message, l2, is never new to them.
+    expect([...unreadChannels("room")]).toEqual([["general", 1], ["c-launch", 1]]);
+    app.state.mode = { kind: "view" };
+    app.state.view = "chat";
+    noteInboxSeen();
+    expect([[...unreadChannels("room")], unreadCount("room", "chat")]).toEqual([[["c-launch", 1]], 1]);
+    choose("room", "c-launch");
+    noteInboxSeen();
+    expect(unreadCount("room", "chat")).toBe(0);
+  } finally {
+    st.role = "host";
+    st.selected = "p";
+    delete st.joined;
+    Object.assign(chat, { viewer: { name: "", role: "host" } });
+  }
 });
 
 it("Mark all read never moves a cursor back over an older copy of a thread", async () => {

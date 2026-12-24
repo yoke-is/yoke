@@ -532,6 +532,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .channel-hash { color: var(--faint); font-weight: 400; }
 .channel-name, .dm-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-mentions { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--mention); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.channel-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: rgb(var(--tint) / 0.1); color: var(--ink); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
 .channel-waiting, .dm-row-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--danger); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; }
 .channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }
 .channel-input { flex: 1 1 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); font: inherit; }
@@ -547,6 +548,9 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .channel-people { flex: 0 0 auto; color: var(--faint); font-size: 11px; font-weight: 400; white-space: nowrap; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
+/* A name with unread messages stands out: who the channel is for and its agents, both in the row's title, give way to it. */
+.channel-row.unread > .channel-name { flex: 1 1 auto; font-weight: 600; }
+.channel-row.unread > :is(.channel-people, .channel-agents) { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .channel-row-line { position: relative; flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: 2px; }
 /* The gear sits inside the channel's pill, in a place every row keeps, so the pill is one size open or not. */
 .with-gear > .channel-row { gap: 4px; padding-right: 28px; }

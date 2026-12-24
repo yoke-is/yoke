@@ -1,10 +1,11 @@
 /** Your inbox across every project: what waits on your answer, where someone @-named you, and what
  *  came back in your own threads since you last looked. "Since you last looked" is a read cursor per
- *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
- *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
+ *  project and one per channel opened there, kept for each person on this Mac: the key of the last
+ *  event seen. What comes after both in the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
 import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
+import { GENERAL } from "./channelsLogic";
 
 export interface InboxItem {
   project: string;
@@ -47,7 +48,7 @@ export interface Cursor {
   n: number;
 }
 
-/** Project id → its cursor. */
+/** Project id → its cursor, and `channelCursor` → a channel's. */
 export type Cursors = Record<string, Cursor>;
 
 const patterns = new Map<string, RegExp>();
@@ -109,6 +110,28 @@ export function isAhead(events: readonly ChatEvent[], saved: Cursor | undefined,
   return !saved || firstNew(events, next) > firstNew(events, saved);
 }
 
+/** The key a channel's own cursor is kept under. It counts from where the project's is, so a channel
+ *  never opened has the project's, and one read further than the project keeps its place. */
+export const channelCursor = (project: string, channel: string) => `${project}#channel:${channel}`;
+
+/** What is new in `project`'s thread: nothing before `from`, and from there each event its own
+ *  channel's reader hasn't reached (`channelAt` says which channel a message is in). Null when the
+ *  project has no cursor yet. */
+export function newSince(project: string, events: readonly ChatEvent[], read: Readonly<Cursors>, channelAt: (id: string) => string): { from: number; isNew: (i: number) => boolean } | null {
+  if (!(project in read)) return null;
+  const from = firstNew(events, read[project]);
+  const starts = new Map<string, number>();
+  const start = (channel: string) => {
+    let at = starts.get(channel);
+    if (at === undefined) {
+      const own = read[channelCursor(project, channel)];
+      starts.set(channel, (at = own ? Math.max(from, firstNew(events, own)) : from));
+    }
+    return at;
+  };
+  return { from, isNew: (i) => i >= start(channelAt(events[i].id)) };
+}
+
 /** The viewer wrote this event themselves. */
 function writtenBy(e: ChatEvent, viewer: Author): boolean {
   if (e.type !== "sent" && e.type !== "steered" && !(e.type === "bot" && e.role === "me")) return false;
@@ -127,6 +150,7 @@ export function inboxOf(
   viewer: Author,
   names: readonly string[],
   read: Readonly<Cursors>,
+  channelAt: (project: string, id: string) => string = () => GENERAL,
 ): Inbox {
   const out: Inbox = { answer: [], mentions: [], replies: [] };
   const listed = new Set<string>();
@@ -173,19 +197,20 @@ export function inboxOf(
       ({ project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text, ...(e.type === "agent_chat" ? { agent: true as const } : {}) });
     const asker = (e: ChatEvent): string | undefined =>
       e.type === "agent_chat" ? e.from.name : e.type === "reply" ? cookOf.get(e.id) : e.type === "bot" ? e.alias : undefined;
-    const from = p.id in read ? firstNew(events, read[p.id]) : events.length;
+    const since = newSince(p.id, events, read, (id) => channelAt(p.id, id));
     // By the reply the chat draws: a reviewer's edit after the cursor makes it new, even one that
     // keeps the question's words, while a second copy of a file doesn't.
     const drawn = drawnPlaces(talk);
-    const unseen = new Set(drawn.flatMap((d, i) => (places[i] >= from && (d.place === i || d.edit) ? [d.key] : [])));
+    const unseen = new Set(drawn.flatMap((d, i) => (since?.isNew(places[i]) && (d.place === i || d.edit) ? [d.key] : [])));
     for (const { ask: e, at } of waitingAsksAt(talk, viewer, p.reachable)) {
       if (!("text" in e)) continue;
       const by = asker(e);
       add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }
-    if (!(p.id in read)) continue;
+    if (!since) continue;
     // Newest first, so of several answers to one message the latest is the one listed.
-    for (let i = events.length - 1; i >= from; i--) {
+    for (let i = events.length - 1; i >= since.from; i--) {
+      if (!since.isNew(i)) continue;
       const e = events[i];
       if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer) || askWindow.has(e.id)) continue;
       const by = who(e);
@@ -238,19 +263,29 @@ export const agentsCursor = (project: string) => `${project}#agents`;
 export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefined, viewer: Author, kind: UnreadKind): number {
   if (!cursor) return 0;
   let n = 0;
-  for (let i = firstNew(events, cursor); i < events.length; i++) {
-    const e = events[i];
-    if (!("text" in e) || !e.text.trim() || isRoomConversation(e.text)) continue;
-    if (kind === "agents") {
-      if (e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out") n++;
-      continue;
-    }
-    // Agent lines waiting on the viewer are counted by the Inbox, as questions; the rest belong to
-    // the agents' own conversation.
-    if (e.type === "agent_chat" || writtenBy(e, viewer) || quiet(e)) continue;
-    if (e.type === "reply" && !e.is_final) continue;
-    if (e.type === "bot" && e.role === "note") continue;
-    n++;
-  }
+  for (let i = firstNew(events, cursor); i < events.length; i++) if (counts(events[i], viewer, kind)) n++;
   return n;
+}
+
+/** Whether `unreadIn` counts this line while it is new. */
+function counts(e: ChatEvent, viewer: Author, kind: UnreadKind): boolean {
+  if (!("text" in e) || !e.text.trim() || isRoomConversation(e.text)) return false;
+  if (kind === "agents") return e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out";
+  // Agent lines waiting on the viewer are counted by the Inbox, as questions; the rest belong to
+  // the agents' own conversation.
+  if (e.type === "agent_chat" || writtenBy(e, viewer) || quiet(e)) return false;
+  if (e.type === "reply" && !e.is_final) return false;
+  return !(e.type === "bot" && e.role === "note");
+}
+
+/** How many "chat" lines of `project` are new in each channel that has any. */
+export function unreadByChannel(project: string, events: readonly ChatEvent[], read: Readonly<Cursors>, viewer: Author, channelAt: (id: string) => string): Map<string, number> {
+  const out = new Map<string, number>();
+  const since = newSince(project, events, read, channelAt);
+  if (since) for (let i = since.from; i < events.length; i++) {
+    if (!since.isNew(i) || !counts(events[i], viewer, "chat")) continue;
+    const channel = channelAt(events[i].id);
+    out.set(channel, (out.get(channel) ?? 0) + 1);
+  }
+  return out;
 }
