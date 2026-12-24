@@ -54,6 +54,13 @@ it("puts the caret back in a new field that says the same, and leaves it alone i
   expect(next).not.toBe(first);
   expect(document.activeElement).toBe(next);
   expect([next.selectionStart, next.selectionEnd]).toEqual([3, 8]);
+  // Selected backwards, its start is the end that moves next.
+  next.setSelectionRange(3, 8, "backward");
+  keepingFocus(() => void (next = draw("It ships by hand.")));
+  expect([next.selectionStart, next.selectionEnd, next.selectionDirection]).toEqual([3, 8, "backward"]);
+  // The same field, moved.
+  keepingFocus(() => document.body.replaceChildren(next));
+  expect([document.activeElement === next, next.selectionStart, next.selectionEnd, next.selectionDirection]).toEqual([true, 3, 8, "backward"]);
   let other = next;
   keepingFocus(() => void (other = draw("Cleared and written again.")));
   expect(document.activeElement).toBe(other);
