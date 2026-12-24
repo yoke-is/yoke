@@ -2,8 +2,8 @@
 //! knows which projects opted in; this decides whether the agent is finished. One with a job still
 //! running, a task in progress or an open pull request is not, however long it has been idle. Nor
 //! is one that `Threads::holds_message` says a person's message waits for, for up to a day, or one
-//! for which any of these can't be read. A build agent is also kept for a while when the work order
-//! has a task it could take. The swarm's lead is told of each retirement.
+//! for which any of these can't be read. A build agent is also kept while the work order has a task
+//! it could take. The swarm's lead is told of each retirement.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -215,10 +215,6 @@ fn tasks(b: &KitchenBridge, project: &Project, names: &Names) -> Option<Vec<Bead
     Some(mine)
 }
 
-/// How long an idle build agent is kept for a task it could take. One still idle by then isn't
-/// getting it: its Mac has no room, or no idle check there hands out this project's work.
-const FOR_WORK_MS: u64 = 2 * 3_600_000;
-
 /// Whether `agent` is one the idle check hands work to (`keep_busy`) and the work order has a task
 /// it would claim. A work order that can't be read may have one.
 fn has_work_to_take(b: &KitchenBridge, project: &Project, agent: &AgentState) -> bool {
@@ -332,9 +328,7 @@ pub fn look(
     if left.iter().any(|t| t.status == "in_progress") {
         return Ok(Look::Waiting);
     }
-    if idle < FOR_WORK_MS
-        && (status.agents.iter()).any(|a| a.name == cook && has_work_to_take(b, project, a))
-    {
+    if (status.agents.iter()).any(|a| a.name == cook && has_work_to_take(b, project, a)) {
         return Ok(Look::Waiting);
     }
     let open = match open_prs(b, project) {
@@ -597,21 +591,14 @@ mod tests {
     fn a_build_agent_is_kept_while_the_work_order_has_a_task_it_can_take() {
         let s = Swarm::new(EMPTY);
         s.ready(NEXT);
-        assert_eq!(s.look(WAITS[0]), Look::Waiting);
-        assert_eq!(s.look(WAITS[1] - 1), Look::Waiting);
-        assert!(s.calls("clock-out").is_empty());
-        assert!(s.calls("ticket").is_empty());
+        s.kept();
         // Once another agent takes that task, the usual two minutes apply.
         s.ready(EMPTY);
         assert_eq!(s.look(WAITS[0]), Look::Retired);
         // An older swarm doesn't say how much it has queued.
         let s = Swarm::with(EMPTY, r#"{"name":"ph-74","role":"eng","state":"idle"}"#);
         s.ready(NEXT);
-        assert_eq!(s.look(WAITS[0]), Look::Waiting);
-        // Two hours of idle checks never gave it the task, so the task no longer keeps it.
-        let s = Swarm::new(EMPTY);
-        s.ready(NEXT);
-        assert_eq!(s.look(WAITS[1]), Look::Retired);
+        s.kept();
     }
 
     #[test]
@@ -655,11 +642,10 @@ mod tests {
     }
 
     #[test]
-    fn a_work_order_that_cant_be_read_keeps_the_agent_for_two_hours() {
+    fn a_work_order_that_cant_be_read_keeps_the_agent() {
         let s = Swarm::new(EMPTY);
         s.ready("not json");
-        assert_eq!(s.look(WAITS[0]), Look::Waiting);
-        assert_eq!(s.look(WAITS[1]), Look::Retired);
+        s.kept();
         // A project with no tracker has no work order, so there is nothing to wait for.
         let s = Swarm::new(EMPTY);
         s.rig
