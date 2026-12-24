@@ -21,7 +21,7 @@ export interface AgentPrompt {
   /** An optional offer or tip of the agent's tool ("Not now", "Don't show again"): nothing waits on it. */
   optional?: boolean;
   /** Whether the project's lead has it or the person does (`prompt_route.rs`); none when no lead can take it. */
-  route?: { at: "lead" } | { at: "unanswered" } | { at: "escalated"; doing: string; why: string; recommendation: string };
+  route?: { at: "lead" } | { at: "escalated"; doing: string; why: string; recommendation: string };
 }
 
 /** Whether a prompt is the person's to answer now: not an optional tip, nor one the lead has. */
