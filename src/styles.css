@@ -873,9 +873,11 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 @media (hover: none) {
   .msg .who-tools > button, .msg .who-tools > details > summary { padding: 5px; opacity: 1; }
   .msg:hover > .who > .who-tools { background: none; box-shadow: none; }
-  /* Beside the time, which is short, so a long name keeps its row. */
-  main.chat.narrow .msg.spoken .who-tools { top: 15px; padding: 0; }
-  main.chat.narrow .msg.spoken > .who > .who-at { max-width: calc(100% - 156px); }
+  /* Beside the time, which is short, so a long name keeps its row. A thread's panel has its own
+     width, so it does this at any. */
+  :is(main.chat.narrow, .thread-panel) .msg.spoken .who-tools { position: absolute; top: 15px; right: 0; padding: 0; }
+  .thread-panel .msg.spoken > .who > .who-tools:has(.listen-notice) { position: static; }
+  :is(main.chat.narrow, .thread-panel) .msg.spoken > .who > .who-at { max-width: calc(100% - 156px); }
 }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. Above the
    expanded sketch (60) and the drag popovers (61), so what those do still shows; below the
