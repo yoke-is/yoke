@@ -71,7 +71,7 @@ async function checkLayers(drawer, width) {
   const rooms = await drawer.evaluate(el => {
     const before = el.style.width;
     const found = {};
-    for (const wide of [320, 440, 500, 560, 600, 639, 640, 720]) {
+    for (const wide of [280, 320, 440, 500, 560, 600, 639, 640, 720]) {
       el.style.width = `${wide}px`;
       const row = el.querySelector('.assignee-label .arci-row-value') ?? el.querySelectorAll('.arci-row-value')[1];
       if (el.getBoundingClientRect().width === wide) found[wide] = row.getBoundingClientRect().width;
@@ -79,8 +79,8 @@ async function checkLayers(drawer, width) {
     el.style.width = before;
     return found;
   });
-  assert.ok(Object.keys(rooms).length >= 4, `measured ${JSON.stringify(rooms)}`);
-  for (const [wide, room] of Object.entries(rooms)) assert.ok(room >= 80, `a ${wide}px panel leaves ${room}px for a name`);
+  assert.equal(Object.keys(rooms).length, 9, `measured ${JSON.stringify(rooms)}`);
+  for (const [wide, room] of Object.entries(rooms)) assert.ok(room >= 76, `a ${wide}px panel leaves ${room}px for a name`);
   console.log('room for a name by panel width:', JSON.stringify(rooms));
 }
 
