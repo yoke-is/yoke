@@ -34,6 +34,8 @@ async function run(engine, who) {
     const record = (event) => page.evaluate(async ([id, event]) => { await (await import('/src/app.ts')).call('chat_record', { id, event }); }, [ID, event]);
     const launch = guest ? '01MSGLAUNCH2' : '01MSGLAUNCH1';
     await record(answer(launch, Date.now() - 10 * 60_000, 'The announcement is drafted.'));
+    // An old thread waits on the host: its question came in after anything they wrote.
+    if (!guest) await record(answer('f1', Date.now() - 298 * 60_000, '<!-- yoke:needs-answer -->\nShall I go on?'));
     // Rows listed once stay, so the list is opened after that answer is in.
     await page.waitForFunction(async ([id, text]) => (await import('/src/chat.ts')).chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
 
@@ -51,7 +53,10 @@ async function run(engine, who) {
     assert.equal(await page.locator('.threads-item[data-thread="o"]').count(), 0, "others' own thread isn't listed");
     // Past the first 50, an unread thread is listed all the same, and stays once opened.
     assert.equal(await page.locator('.threads-unread').innerText(), '1');
-    assert.equal(await items.count(), 51);
+    const listed = () => items.evaluateAll((all) => all.map((x) => x.dataset.thread));
+    const first = await listed();
+    assert.ok(first.includes('f0') && !first.includes('f2') && first.length < 54, `the first page and what matters: ${first.length}`);
+    if (!guest) assert.match(await page.locator('.threads-item[data-thread="f1"]').innerText(), /Needs your answer/);
     const old = page.locator('.threads-item[data-thread="f0"]');
     assert.ok(await old.evaluate((el) => el.classList.contains('unread')));
     await old.click();
@@ -60,9 +65,12 @@ async function run(engine, who) {
     await page.locator('.thread-panel').waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(() => document.activeElement?.dataset.thread), 'f0');
     assert.equal(await page.locator('.threads-unread').count(), 0);
-    assert.equal(await page.locator('.threads-more').innerText(), 'Show 11 more');
+    assert.equal(await page.locator('.threads-more').innerText(), `Show ${62 - first.length} more`);
     await page.locator('.threads-more').click();
     assert.equal(await items.count(), 62);
+    await page.locator('[data-channel="general"]').click();
+    await row.click();
+    assert.ok(!(await listed()).includes('f2'), 'opened again, it starts from its first page');
     await page.locator('.threads-list').evaluate((el) => { el.scrollTop = 0; });
     assert.equal(await page.locator('main .composer-wrap').count(), 0, 'no message box for a channel out of sight');
 
