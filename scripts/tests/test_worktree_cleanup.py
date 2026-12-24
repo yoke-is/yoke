@@ -1421,6 +1421,14 @@ class ProjectTest(unittest.TestCase):
         (other / "src-tauri" / "target").symlink_to(str(path / "src-tauri" / "target").replace("/wt/done", "/WT/DONE"))
         self.assertEqual(self.reasons()["done"], "another worktree uses it")
 
+    def test_a_link_from_a_worktree_with_a_carriage_return_in_its_name_keeps_it(self):
+        path, made = self.worktree("done", "app-a1b"), self.worktree("other", "app-open")
+        other = made.with_name("o\rther")
+        self.git("worktree", "move", str(made), str(other))
+        shutil.rmtree(other / "src-tauri" / "target")
+        (other / "src-tauri" / "target").symlink_to(path / "src-tauri" / "target")
+        self.assertEqual(self.reasons()["done"], "another worktree uses it")
+
     def test_removing_takes_only_the_one_worktree_named_and_measures_its_disk(self):
         one, two = self.worktree("one", "app-a1b"), self.worktree("two", "app-a1b")
         manifest = self.home / "m.jsonl"

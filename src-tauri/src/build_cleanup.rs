@@ -157,11 +157,6 @@ enum Line {
     Ended {
         id: String,
     },
-    /// Which Mac this name led to, kept when that is new, for when it doesn't answer.
-    Mac {
-        host: String,
-        mac: String,
-    },
     Run(Run),
 }
 
@@ -262,15 +257,6 @@ fn latest(dir: &Path) -> Result<BTreeMap<Place, Run>> {
         }
     }
     Ok(last)
-}
-
-/// Which Mac each name last led to.
-fn macs(dir: &Path) -> Result<BTreeMap<String, String>> {
-    let named = lines(dir)?.into_iter().filter_map(|line| match line {
-        Line::Mac { host, mac } => Some((host, mac)),
-        _ => None,
-    });
-    Ok(named.collect())
 }
 
 fn lines(dir: &Path) -> Result<Vec<Line>> {
@@ -533,13 +519,13 @@ fn ask(
     };
     match serde_json::from_str::<Here>(&out.stdout) {
         Ok(here) if told(&here) => {
-            macs.insert(host.to_lowercase(), here.mac.clone());
+            macs.insert(host.into(), here.mac.clone());
             return Ok(Some(here));
         }
         _ => {}
     }
     if let Some(mac) = hardware(&out) {
-        macs.insert(host.to_lowercase(), mac.into());
+        macs.insert(host.into(), mac.into());
     }
     Err(match report(&out, "places") {
         Err(NoReport::Refused(e) | NoReport::Lost(e)) => e,
@@ -559,27 +545,27 @@ struct Group {
 
 /// Sorts the projects by the folder each is in, as the Macs themselves tell it; `None` when
 /// `cancelled` ended it. Two names of one folder, or of one Mac, can't be told to be that from here.
-/// `known` is which Mac each name last led to, and is brought up to date.
+/// What a Mac said before is no help: its name may lead to another one since.
 fn sort_out(
     world: &dyn World,
     saved: &[Saved],
-    known: &mut BTreeMap<String, String>,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Vec<Group>> {
     let folders: BTreeSet<&str> = saved.iter().map(|s| s.folder.as_str()).collect();
-    let mut macs: BTreeMap<String, Result<Here>> = BTreeMap::new();
+    // By each name as it is written: ssh may lead two that differ only in case to two Macs.
+    let mut macs: BTreeMap<&str, Result<Here>> = BTreeMap::new();
+    let mut known = BTreeMap::new();
     for s in saved {
-        let name = s.host.to_lowercase();
-        if let std::collections::btree_map::Entry::Vacant(mac) = macs.entry(name) {
+        if let std::collections::btree_map::Entry::Vacant(mac) = macs.entry(s.host.as_str()) {
             // Every Mac is asked about every folder, since any of them may be this one.
-            mac.insert(match ask(world, &s.host, &folders, known, cancelled) {
+            mac.insert(match ask(world, &s.host, &folders, &mut known, cancelled) {
                 Ok(None) => return None,
                 Ok(Some(here)) => Ok(here),
                 Err(e) => Err(e),
             });
         }
     }
-    let mac = |s: &Saved| macs[&s.host.to_lowercase()].as_ref();
+    let mac = |s: &Saved| macs[s.host.as_str()].as_ref();
     let at = |s: &Saved| {
         let here = mac(s).ok()?;
         let folder = here.folders.get(&s.folder)?.as_deref()?;
@@ -614,9 +600,9 @@ fn sort_out(
         {
             return Some("projects under two logins of that Mac use this folder".into());
         }
-        // It could be this same Mac under another name, unless that name led to another one.
+        // It could be this same Mac under another name, unless it just said it is another one.
         let other = saved.iter().find(|s| {
-            let named = known.get(&s.host.to_lowercase());
+            let named = known.get(&s.host);
             untold(s).is_some()
                 && named.is_none_or(|mac| *mac == here.mac)
                 && (here.unread.contains(&s.folder)
@@ -922,19 +908,7 @@ fn clean_due(
     if wanted.is_empty() {
         return Ok(());
     }
-    let before = macs(dir)?;
-    let mut known = before.clone();
-    let groups = sort_out(world, &saved, &mut known, paused);
-    // With one name there is no other it could be.
-    let several = saved
-        .iter()
-        .any(|s| !s.host.eq_ignore_ascii_case(&saved[0].host));
-    for (host, mac) in known {
-        if several && before.get(&host) != Some(&mac) {
-            append(dir, &Line::Mac { host, mac })?;
-        }
-    }
-    let Some(groups) = groups else {
+    let Some(groups) = sort_out(world, &saved, paused) else {
         return Ok(());
     };
     for group in groups {
@@ -957,10 +931,10 @@ fn clean_due(
 type Place = (String, String);
 
 /// A folder as its Mac's disk compares names: neither letter case nor how an accent is written
-/// counts, nor does case in a Mac's name.
+/// counts. A Mac's name is kept as it is, since ssh may lead another spelling of it to another Mac.
 fn place(host: &str, folder: &str) -> Place {
     let folded = folder.nfd().flat_map(char::to_lowercase).nfd().collect();
-    (host.to_lowercase(), folded)
+    (host.into(), folded)
 }
 
 pub struct Live<'a>(pub &'a KitchenBridge);
@@ -1833,13 +1807,12 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         rig.project("local", "", "/one");
         rig.project("local", "it's red", "/one");
         rig.project("box", "", "/one");
-        // The same folder and Mac, spelled another way.
-        rig.project("Box", "", "/One");
+        // The same folder, spelled another way.
+        rig.project("box", "", "/One");
         rig.project("box", "", "");
         let live = Live(&rig.bridge);
         let projects = live.projects().unwrap();
-        let sorted =
-            |saved: &[Saved]| sort_out(&live, saved, &mut BTreeMap::new(), &|| false).unwrap();
+        let sorted = |saved: &[Saved]| sort_out(&live, saved, &|| false).unwrap();
         let groups = sorted(&projects);
         let at: Vec<_> = groups
             .iter()
@@ -2035,36 +2008,43 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
     }
 
     #[test]
-    fn a_mac_known_to_be_another_holds_up_no_folder_here_while_it_doesnt_answer() {
+    fn a_mac_that_doesnt_answer_may_be_this_one_whatever_it_said_before() {
         let d = tempfile::tempdir().unwrap();
-        let both = |host: &str| Ok(places(host, 501, &[("/p", Some("7"))], &[]));
-        let asleep: fn(&str) -> Result<String> = |host| match host {
-            "local" => Ok(places("local", 501, &[("/p", Some("7"))], &[])),
-            _ => Err("asleep".into()),
-        };
         let looks = |here: fn(&str) -> Result<String>, now: i64| {
-            let mut w = fake(&[]);
-            w.targets = vec![target("local", "/p"), target("Studio", "/p")];
+            let mut w = fake(&["/a"]);
+            w.targets = vec![target("local", "/p"), target("studio", "/p")];
             w.here = Some(here);
             w.tick(d.path(), now).unwrap();
-            w.calls()
+            w.calls().contains(&"local /a".to_string())
         };
-        // Until it has answered once, it could be this one.
-        assert!(looks(asleep, 1000).is_empty());
-        let mut now = 1000 + DAY;
-        assert_eq!(looks(both, now), ["local look", "Studio look"]);
-        now += DAY;
-        assert_eq!(looks(asleep, now), ["local look"]);
-        // Its name leads to this Mac now, and then doesn't answer.
-        now += DAY;
-        let one: fn(&str) -> Result<String> =
-            |_| Ok(places("local", 501, &[("/p", Some("7"))], &[]));
-        assert_eq!(looks(one, now), ["local look"]);
-        now += DAY;
-        assert!(looks(asleep, now).is_empty());
-        // Kept only when it changes.
-        let log = fs::read_to_string(d.path().join(LOG)).unwrap();
-        assert_eq!(log.matches(r#""event":"mac""#).count(), 3, "{log}");
+        // Another Mac says so, and Yoke clears the folder here.
+        assert!(looks(
+            |host| Ok(places(host, 501, &[("/p", Some("7"))], &[])),
+            1000
+        ));
+        // Its name may lead to this Mac since.
+        assert!(!looks(
+            |host| match host {
+                "local" => Ok(places("local", 501, &[("/p", Some("7"))], &[])),
+                _ => Err("asleep".into()),
+            },
+            1000 + DAY
+        ));
+    }
+
+    #[test]
+    fn two_names_that_differ_only_in_case_can_be_two_macs() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&[]);
+        w.targets = vec![target("Mini", "/p"), target("mini", "/p")];
+        w.here = Some(|host| match host {
+            "Mini" => Ok(places(host, 501, &[("/p", Some("7"))], &[])),
+            _ => Ok(places(host, 502, &[("/p", Some("8"))], &[])),
+        });
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(w.calls(), ["Mini look", "mini look"]);
+        let shown = shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+        assert_eq!((shown.folders, shown.runs.len()), (2, 2));
     }
 
     #[test]

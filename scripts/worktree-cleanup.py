@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import fcntl
 import functools
+import io
 import json
 import os
 from pathlib import Path
@@ -38,9 +39,10 @@ class Partway(SystemExit):
 
 
 def run(args, cwd):
-    return subprocess.run(args, cwd=cwd, env={**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, "GIT_OPTIONAL_LOCKS": "0"},
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                          timeout=30, check=True).stdout
+    out = subprocess.run(args, cwd=cwd, env={**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, "GIT_OPTIONAL_LOCKS": "0"},
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True).stdout
+    # Decoded as text, but a carriage return stays one: git may name a path that holds it.
+    return io.TextIOWrapper(io.BytesIO(out), newline="").read()
 
 
 def worktrees(text):
