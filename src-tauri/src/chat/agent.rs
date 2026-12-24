@@ -781,7 +781,8 @@ impl Threads {
                             &why,
                             deliver,
                         );
-                    } else if !message.from.person {
+                    } else if !message.from.person && resend_of.is_none() {
+                        // A host's resend has no file of the sender's to leave this beside.
                         tell_session(
                             bridge,
                             source,
@@ -1368,6 +1369,24 @@ mod tests {
             matches!(&events[..], [Event::AgentChat { id, .. }, Event::Posted { text, .. }] if !threads.dispatch_confirmed(id) && text.starts_with("<!-- yoke:urgent -->\nYoke could not confirm delivery"))
         );
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
+    }
+
+    #[test]
+    fn a_failed_deliverys_reason_is_one_short_line_without_keys() {
+        let key = format!("ghp_{}", "aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zA1bC2");
+        let error = BridgeError::NotDelivered(format!(
+            "kitchen peek on box:\n  token {key}\n{}",
+            "word ".repeat(200)
+        ));
+        let why = undelivered_why("AP", &error);
+        assert!(
+            why.starts_with("Agent message was not delivered to AP: kitchen peek on box: token "),
+            "{why}"
+        );
+        assert!(!why.contains(&key), "{why}");
+        assert_eq!(why.lines().count(), 1);
+        let around = undelivered_why("AP", &BridgeError::NotDelivered(String::new()));
+        assert!(why.chars().count() <= around.chars().count() + REASON_MAX);
     }
 
     #[test]
