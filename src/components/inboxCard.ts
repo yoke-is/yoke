@@ -14,10 +14,11 @@ import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel"
 import { GENERAL } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
-import { button, h, type Child } from "../dom";
+import { button, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, citedMessages, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
 import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logic";
+import type { Child } from "../dom";
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { readingMarker } from "../readingLogic";

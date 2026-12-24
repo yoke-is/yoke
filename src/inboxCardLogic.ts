@@ -69,7 +69,9 @@ export function askCard(text: string, below = false): InboxCard {
   if (several) {
     // One line of several asks would misstate what's needed: the whole message says it.
     return {
-      needs: `More than one answer. The whole message is in ${below ? "the conversation below" : "the chat"}.`,
+      needs: below
+        ? `More than one answer. The whole message is in the conversation below${IMAGE.test(text) ? ", except its pictures, which this card can't show" : ""}.`
+        : "More than one answer. The whole message is in the chat.",
       why: why || "The agent can't go on without your answers.",
       recommend: `Answer each one ${below ? "below" : "in the chat"}.`,
       approve: false,

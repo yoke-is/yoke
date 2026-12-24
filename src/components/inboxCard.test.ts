@@ -598,15 +598,6 @@ it("shows every pull request a merge approval names, and offers Approve only onc
   expect(buttonNamed(await shown(), "Approve")).toBeDefined();
 });
 
-it("reads no more than five pull requests for one card, and then offers no Approve", async () => {
-  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? { ...detail, comments: [{ author: "app", text: "Unblock: approve merging #1, #2, #3, #4, #5 and #6.\n", created_at: "2026-12-17T10:00:00Z" }] } : null));
-  const { openInboxCard } = await import("./inboxCard");
-  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge them" }, discuss: vi.fn() });
-  await vi.waitFor(async () => expect((await shown()).textContent).toContain("More than 5, too many to check here"));
-  expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
-  expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
-});
-
 /** The card's buttons as drawn, its lead first, then whether each looks like the lead. */
 const actions = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>(".inbox-card-actions button")].map((b) => [b.textContent, b.className]);
 const MSG = "01MAMSQCNJYYXRXE45Z0TJJ6WP";
@@ -867,6 +858,16 @@ it("an answer about a step's pull request that comes after another card opened d
   expect(actions(await shown())[0]).toEqual(["Open PR #902", ""]);
 });
 
+it("an answer about a merge that comes after another card opened doesn't touch that one's merge", async () => {
+  let answer!: (x: unknown) => void;
+  await openWithPrs("Approve merging PR #901.", () => new Promise((r) => (answer = r)));
+  await openWithPrs("Approve merging PR #902.", () => new Promise(() => {}));
+  answer({ repo: "yoke-is/yoke", state: "open", url: "" });
+  await new Promise((r) => setTimeout(r));
+  expect(actions(await shown())[0]).toEqual(["Checking…", ""]);
+  expect((await shown()).textContent).toContain("#902 · checking on GitHub");
+});
+
 it("links each pull request it lists while its state isn't known, or when there are too many to check", async () => {
   for (const [answer, said] of [
     [() => new Promise(() => {}), "checking on GitHub"],
@@ -935,6 +936,7 @@ it("a question asked inside another card never says it is in the chat", async ()
   const about = { card: "ask:p:q7", about: "vale asks: Shall I merge now?" };
   for (const [text, said] of [
     ["1. Which colour?\n2. Which size?", ["The whole message is in the conversation below.", "Answer each one below."]],
+    ["1. Which colour?\n2. Which size?\n![a](a.png)", ["in the conversation below, except its pictures, which this card can't show."]],
     ["Which of these?\n![a](a.png)", ["It has a picture, which this card can't show."]],
     ["Which one?\nI recommend A.\nI also recommend B.", ["Pick one below."]],
   ] as const) {
@@ -946,4 +948,13 @@ it("a question asked inside another card never says it is in the chat", async ()
     expect(body).not.toContain("the chat shows");
     closeInboxCard();
   }
+});
+
+it("reads no more than five pull requests for one card, and then offers no Approve", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? { ...detail, comments: [{ author: "app", text: "Unblock: approve merging #1, #2, #3, #4, #5 and #6.\n", created_at: "2026-12-17T10:00:00Z" }] } : null));
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge them" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("More than 5, too many to check here"));
+  expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
+  expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
 });
