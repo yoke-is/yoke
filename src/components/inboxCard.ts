@@ -1,5 +1,7 @@
 // The card an Inbox item opens, like a Hands list entry: what is needed from the person, why it waits
-// on them, the recommended action, then Approve and Discuss. Approve answers in place: a question
+// on them, the recommended action, then the one step it needs: Approve when an approval is all that's
+// left, else the place the step is done (the chat, a pull request, the Board). Where the item lives is
+// always one press away, and Discuss is a link after them. Approve answers in place: a question
 // gets "Approved. Go ahead." sent to the agent that asked, a blocked task gets it as a comment on
 // the task with the Concierge told, as the Board's Approve does. Discuss opens a conversation with
 // the project lead inside the card, kept out of the main chat until the person takes it there.
@@ -12,14 +14,18 @@ import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel"
 import { GENERAL } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
-import { button, h } from "../dom";
+import { button, h, type Child } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
-import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
+import { askCard, approvalMessage, citedMessages, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
 import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logic";
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
+import { readingMarker } from "../readingLogic";
+import { showInChat } from "./chatView";
 import { closeX } from "./closeX";
 import { leaveInboxFor } from "./inboxArrival";
+import { messageReferences } from "./messageReference";
+import { prPill, prText } from "./prPill";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
  *  `card` is set on a question asked inside another card's conversation: it opens that one. */
@@ -29,7 +35,7 @@ export type CardSource =
 
 let open: CardSource | null = null;
 /** A blocked task's card, read from its project; a string while it couldn't be. */
-let task: { detail: BeadDetail; card: InboxCard | null } | string | null = null;
+let task: { detail: BeadDetail; card: InboxCard | null; inChat: boolean } | string | null = null;
 /** Each pull request a blocked task's merge approval names, as GitHub confirmed it in the task's own
  *  project: `checking` until read, `unchecked` when it can't be read from this Mac (an invited
  *  person's), `stopped` while everything is, `missing` when GitHub didn't confirm it there. */
@@ -95,7 +101,10 @@ export function openInboxCard(source: CardSource) {
   if (source.kind === "task") {
     // Its own blockers aren't loaded here; the Unblock note is what says what the person can do.
     void call<BeadDetail>("bead_show", { id: source.news.project, bead: source.news.id })
-      .then((detail) => ({ detail, card: taskCard(unblockPlan(detail.bead, new Map([[detail.bead.id, detail.bead]]), detail.comments)) }))
+      .then((detail) => {
+        const plan = unblockPlan(detail.bead, new Map([[detail.bead.id, detail.bead]]), detail.comments);
+        return { detail, card: taskCard(plan), inChat: !!plan?.inChat };
+      })
       .then(
         (read) => {
           if (at !== opening) return;
@@ -106,7 +115,7 @@ export function openInboxCard(source: CardSource) {
         },
         () => {
           if (at !== opening) return;
-          task = "This task couldn't be read. Discuss opens it on the Board.";
+          task = "This task couldn't be read.";
           render();
         },
       );
@@ -137,35 +146,43 @@ function checkMerge(projectId: string, prs: { repo: string | null; number: numbe
   });
 }
 
+/** A confirmed pull request as a link, in the state the card's own check read: read again, it could
+ *  say something else than the Approve beside it was offered for. */
+function checkedPill(c: Extract<MergeCheck, { status: "confirmed" }>): HTMLElement {
+  const answer = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> =>
+    cmd === "pull_request" ? ({ repo: c.repo, state: c.state, url: "" } as T) : call<T>(cmd, args);
+  return prPill({ kind: "pr", text: `${c.repo} #${c.number}`, repo: c.repo, number: c.number }, null, answer);
+}
+
 /** What the card says of each pull request its approval names, and whether Approve may be offered:
  *  only once each is confirmed in this project, and, when it names just one, while that one is open. */
 function mergeLines(checks: MergeCheck[] | "many" | null): { lines: HTMLElement[]; approvable: boolean; only: number | null } {
   if (!checks) return { lines: [], approvable: true, only: null };
-  if (checks === "many") return { lines: [part("Pull requests it names", `More than ${MAX_CHECKED}, too many to check here. Discuss it before approving.`)], approvable: false, only: null };
+  if (checks === "many") return { lines: [part("Pull requests it names", `More than ${MAX_CHECKED}, too many to check here. Look at each before approving.`)], approvable: false, only: null };
   const one = checks.length === 1;
-  const said = checks.map((c) => {
+  const said = checks.map((c): { text: Child[]; ok: boolean } => {
     const named = c.repo ? `${c.repo} #${c.number}` : `#${c.number}`;
     switch (c.status) {
       case "checking":
-        return { text: `${named} · checking on GitHub…`, ok: false };
+        return { text: [`${named} · checking on GitHub…`], ok: false };
       case "confirmed":
         // A merged or closed one has nothing left to approve. Of several, the words don't say which
         // is the one to merge, so each one's state is shown for the person to weigh.
-        return one && c.state !== "open" ? { text: `${named} · ${c.state}, so there's nothing to merge`, ok: false } : { text: `${named} · ${c.state}`, ok: true };
+        return one && c.state !== "open" ? { text: [checkedPill(c), ", so there's nothing to merge"], ok: false } : { text: [checkedPill(c)], ok: true };
       // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
       case "unchecked":
-        return { text: `${named} · only the owner's Mac reads GitHub, so it isn't checked here`, ok: true };
+        return { text: [`${named} · only the owner's Mac reads GitHub, so it isn't checked here`], ok: true };
       case "stopped":
-        return { text: `${named} · not checked on GitHub while everything is stopped`, ok: false };
+        return { text: [`${named} · not checked on GitHub while everything is stopped`], ok: false };
       case "missing":
-        return { text: `${named} · GitHub didn't confirm it for this project just now. Check it, or Discuss it, before approving; opening the card again checks again.`, ok: false };
+        return { text: [`${named} · GitHub didn't confirm it for this project just now. Check it before approving; opening the card again checks again.`], ok: false };
     }
   });
   const approvable = said.every((x) => x.ok);
   const only = one && checks[0].status === "confirmed" && approvable ? checks[0].number : null;
   const lines = one
-    ? [part("Pull request", said[0].text)]
-    : [h("div", { class: "inbox-card-part" }, h("strong", {}, "Pull requests it names"), ...said.map((x) => h("p", {}, x.text)))];
+    ? [part("Pull request", ...said[0].text)]
+    : [h("div", { class: "inbox-card-part" }, h("strong", {}, "Pull requests it names"), ...said.map((x) => h("p", {}, ...x.text)))];
   return { lines, approvable, only };
 }
 
@@ -215,7 +232,7 @@ export async function approve(source: CardSource): Promise<boolean> {
     if (source.kind === "ask") {
       const channel = await cardChannel(p, source);
       reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false, undefined, [], channel);
-      if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
+      if (!ok) note = "The approval wasn't sent. Try again, or answer in the chat.";
     } else if (bead) {
       const comments = task && typeof task !== "string" ? task.detail.comments : [];
       // The note unblockPlan reads, found the same way.
@@ -226,7 +243,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       untold.set(key, actor);
       reached = await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
       if (reached) untold.delete(key);
-      if (!reached) note = "Approved on the task, but the Concierge wasn't told. Discuss it on the Board so its agent sees it.";
+      if (!reached) note = "Approved on the task, but the Concierge wasn't told. Open it on the Board and tell its agent.";
     }
   } catch (e) {
     note = isUnconfirmed(e)
@@ -363,8 +380,67 @@ function drawTalk(source: CardSource) {
   );
 }
 
-function part(title: string, text: string): HTMLElement {
-  return h("div", { class: "inbox-card-part" }, h("strong", {}, title), h("p", {}, text));
+function part(title: string, ...text: Child[]): HTMLElement {
+  return h("div", { class: "inbox-card-part" }, h("strong", {}, title), h("p", {}, ...text));
+}
+
+const inThread = (projectId: string) => (id: string) => threadTurns(projectId).some((t) => t.id === id);
+
+/** Leave the Inbox for a message in the project's chat, or for the chat alone. */
+function openChat(projectId: string, key?: string) {
+  closeInboxCard();
+  leaveInboxFor(projectId);
+  setMode({ kind: "view" });
+  select(projectId);
+  if (key) showInChat(projectId, key);
+  else setView("chat");
+}
+
+/** The card's words, with the messages in this chat and, unless the card lists its pull requests
+ *  apart (`prs` false), the pull requests they name as links. */
+function linked(text: string, projectId: string, prs: boolean): Child[] {
+  const words = (t: string): Child[] => (citedMessages(t).every(inThread(projectId)) ? messageReferences(t, (id) => openChat(projectId, id)) : [t]);
+  return prs ? prText(text, projectId, words) : words(text);
+}
+
+/** Open a pull request on GitHub, asking which repository a bare number is in. */
+async function openPr(projectId: string, pr: { repo: string | null; number: number }) {
+  const at = opening;
+  problem = "";
+  try {
+    const repo = pr.repo?.includes("/") ? pr.repo : (await call<{ repo: string } | null>("pull_request", { id: projectId, repo: pr.repo, number: pr.number, destinationOnly: true }))?.repo;
+    if (!repo) throw new Error("no repository");
+    await call("open_url", { url: `https://github.com/${repo}/pull/${pr.number}` });
+  } catch {
+    if (at === opening) problem = `PR #${pr.number} couldn't be opened. Open the task on the Board instead.`;
+  }
+  if (at === opening) render();
+}
+
+/** Where a card that Approve doesn't settle sends the person. `wait` while that isn't known yet. */
+type Lead = { kind: "wait" } | { kind: "chat"; key?: string } | { kind: "pr"; repo: string | null; number: number } | { kind: "place" };
+
+function leadOf(source: CardSource, card: InboxCard | null): Lead {
+  if (source.kind === "ask") return { kind: "place" };
+  if (task === null) return { kind: "wait" };
+  const { project: id } = source.news;
+  if (!card || typeof task === "string" || !project(id)) return { kind: "place" };
+  // An invited person's Yoke can't ask GitHub which repository a bare number is in.
+  const reachable = (pr: { repo: string | null }) => !!pr.repo?.includes("/") || !isGuestIn(id);
+  if (Array.isArray(merge)) {
+    if (merge.some((c) => c.status === "checking")) return { kind: "wait" };
+    // The one GitHub didn't confirm is the one to look at; a merged or closed one needs nothing there.
+    const look = merge.find((c) => c.status !== "confirmed" && reachable(c));
+    return look ? { kind: "pr", repo: look.repo, number: look.number } : { kind: "place" };
+  }
+  if (task.inChat) {
+    const names = [source.news.id, beadLabel(source.news.id, false), beadLabel(source.news.id, true)];
+    const asked = threadTurns(id).flatMap((t) => t.replies).filter((r) => names.includes(readingMarker(r.text)?.bead ?? "")).at(-1);
+    return { kind: "chat", ...(asked ? { key: asked.key } : {}) };
+  }
+  const step = stepPlace(card.needs, inThread(id));
+  if (step?.kind === "message") return { kind: "chat", key: step.id };
+  return step?.kind === "pr" && reachable(step) ? step : { kind: "place" };
 }
 
 function cardOf(source: CardSource): { title: string; where: string; card: InboxCard | null; note: string } {
@@ -406,32 +482,40 @@ export function inboxCardOverlay(): HTMLElement | null {
   // GitHub), and only while the project is still in Yoke.
   const checked = source.kind === "task" ? mergeLines(merge) : { lines: [], approvable: true, only: null };
   const known = source.kind !== "task" || !!project(source.news.project);
-  const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk, merge, known]);
+  const lead = leadOf(source, card);
+  const id = projectOf(source);
+  const cited = card ? citedMessages([card.needs, card.why, card.recommend].join("\n")).map(inThread(id)) : [];
+  const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk, merge, known, lead, cited]);
   if (key !== drawn) {
     drawn = key;
     // A question asked inside a card's conversation is answered there, not with Approve.
     const approveButton = card?.approve && !done && !inOtherCard(source) && checked.approvable && known
       ? Object.assign(button(posting === opening ? "Approving…" : checked.only !== null ? `Approve merge #${checked.only}` : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
       : null;
-    // Discuss opens the conversation in the card; once it is open, the item's place in the chat
-    // or on the Board is a press away.
-    const discuss = inOtherCard(source)
-      ? null
-      : talk
-      ? button(source.kind === "ask" ? "Show in the chat" : "Open on the Board", () => { closeInboxCard(); source.discuss(); })
-      : button("Discuss", () => startTalk(source));
+    const leads = !approveButton && !done;
+    // Held in the lead's place until it is known, so no button turns into Approve under a press.
+    const step = !leads || inOtherCard(source) ? null
+      : lead.kind === "wait" ? Object.assign(button("Checking…", () => {}), { disabled: true })
+      : lead.kind === "chat" ? button("Show in the chat", () => openChat(id, lead.key))
+      : lead.kind === "pr" ? button(`Open PR #${lead.number}`, () => void openPr(id, lead))
+      : null;
+    // The item's own place is on every card but one asked inside another card's conversation.
+    const place = inOtherCard(source) ? null
+      : button(source.kind === "ask" ? "Show in the chat" : "Open on the Board", () => { closeInboxCard(); source.discuss(); }, leads && !step ? "" : "second");
+    const discuss = inOtherCard(source) || talk ? null : button("Discuss", () => startTalk(source), "link");
     // A redraw replaces the button that had focus; focus stays in the card, so Escape still closes it.
     const hadFocus = shown.contains(document.activeElement);
     queueMicrotask(() => {
-      if (hadFocus && shown?.isConnected && !shown.contains(document.activeElement)) (approveButton && !approveButton.disabled ? approveButton : discuss ?? talk?.box)?.focus({ preventScroll: true });
+      if (hadFocus && shown?.isConnected && !shown.contains(document.activeElement)) ([approveButton, step, place].find((b) => b && !b.disabled) ?? talk?.box)?.focus({ preventScroll: true });
     });
+    const say = (text: string) => (known ? linked(text, id, !checked.lines.length) : [text]);
     shown.querySelector(".inbox-card-body")!.replaceChildren(
       h("h2", {}, title),
       h("p", { class: "muted" }, where),
-      ...(card ? [part("What it needs from you", card.needs), ...checked.lines, part("Why it's waiting", card.why), part("Recommended", card.recommend)] : []),
+      ...(card ? [part("What it needs from you", ...say(card.needs)), ...checked.lines, part("Why it's waiting", ...say(card.why)), part("Recommended", ...say(card.recommend))] : []),
       ...(note ? [h("p", { class: "muted" }, note)] : []),
       ...[done, problem].filter(Boolean).map((text) => h("p", { class: "notice", role: "status" }, text)),
-      h("div", { class: "inbox-card-actions" }, ...[approveButton, discuss].filter((b): b is HTMLButtonElement => !!b)),
+      h("div", { class: "inbox-card-actions" }, ...[approveButton, step, place, discuss].filter((b): b is HTMLButtonElement => !!b)),
     );
   }
   return shown;

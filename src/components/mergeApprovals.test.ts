@@ -89,7 +89,7 @@ it("lists a task asking for a merge under Merge approvals, once, with its projec
   expect(inboxBadge()).toBe(before);
 });
 
-it("Review opens the approval card, whose Discuss opens the task; the list itself approves nothing", async () => {
+it("Review opens the approval card, whose Open on the Board opens the task; the list itself approves nothing", async () => {
   const { inboxView } = await inbox();
   const ask = inboxView().querySelectorAll(".merge-ask")[1];
   expect(text(ask)).not.toContain("Approve");

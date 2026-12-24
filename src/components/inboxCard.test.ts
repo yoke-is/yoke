@@ -26,6 +26,8 @@ const channels = vi.hoisted(() => ({
   showChannel: vi.fn(),
 }));
 vi.mock("./channelsPanel", () => channels);
+const chatView = vi.hoisted(() => ({ showInChat: vi.fn() }));
+vi.mock("./chatView", () => chatView);
 const arrival = vi.hoisted(() => ({ leaveInboxFor: vi.fn() }));
 vi.mock("./inboxArrival", () => arrival);
 
@@ -36,6 +38,7 @@ const detail: BeadDetail = {
 
 beforeEach(() => {
   arrival.leaveInboxFor.mockReset();
+  chatView.showInChat.mockReset();
   app.call.mockReset();
   app.render.mockReset();
   app.select.mockReset();
@@ -113,7 +116,7 @@ it("Approve on a question sends the approval to the agent that asked; Show in th
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("Approved. Sent to vale."));
   el = await shown();
   // The redraw replaced the focused button; focus stays in the card, so Escape still reaches it.
-  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Discuss"));
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Show in the chat"));
   // Escape closes the card and is marked handled, so the window's Escape doesn't also leave the Inbox.
   const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
   document.activeElement!.dispatchEvent(escape);
@@ -600,4 +603,142 @@ it("reads no more than five pull requests for one card, and then offers no Appro
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("More than 5, too many to check here"));
   expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
   expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
+});
+
+/** The card's buttons as drawn, its lead first, then whether each looks like the lead. */
+const actions = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>(".inbox-card-actions button")].map((b) => [b.textContent, b.className]);
+const MSG = "01MAMSQCNJYYXRXE45Z0TJJ6WP";
+const openTaskAsking = async (note: string, title = "A task", labels = ["needs-you"]) => {
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "bead_show") return { bead: { ...detail.bead, labels }, comments: note ? [{ author: "vale", text: `Unblock: ${note}\n`, created_at: "2026-12-17T10:00:00Z" }] : [] };
+    if (cmd === "pull_request") return { repo: "yoke-is/yoke", state: "open", url: "" };
+    return null;
+  });
+  const discuss = vi.fn();
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title }, discuss });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+  return discuss;
+};
+
+it("a question leads with Approve when that is all it needs, else with Show in the chat; Discuss is a link after them", async () => {
+  const { openInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const discuss = vi.fn();
+  const item = { project: "p", projectName: "Yoke", key: "q1", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." };
+  openInboxCard({ kind: "ask", item, discuss });
+  expect(actions(await shown())).toEqual([["Approve", "approve"], ["Show in the chat", "second"], ["Discuss", "link"]]);
+  openInboxCard({ kind: "ask", item: { ...item, text: "Which name do you want?" }, discuss });
+  const el = await shown();
+  expect(actions(el)).toEqual([["Show in the chat", ""], ["Discuss", "link"]]);
+  buttonNamed(el, "Show in the chat")!.click();
+  expect(discuss).toHaveBeenCalledTimes(1);
+  expect(inboxCardOverlay()).toBeNull();
+});
+
+it("a blocked task whose step is on a pull request leads with opening it, and stays open for its context", async () => {
+  await openTaskAsking("Review PR #12 and say which layout you want.");
+  let el = await shown();
+  expect(actions(el)).toEqual([["Open PR #12", ""], ["Open on the Board", "second"], ["Discuss", "link"]]);
+  // The pull request it names is a link too, with its state.
+  await vi.waitFor(() => expect(el.querySelector(".inbox-card-part .pr-pill")!.textContent).toBe("PR #12 · open"));
+  buttonNamed(el, "Open PR #12")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/12" }));
+  // A bare number's repository is the task's own project's.
+  expect(app.call).toHaveBeenCalledWith("pull_request", { id: "p", repo: null, number: 12, destinationOnly: true });
+  el = await shown();
+  expect(el.textContent).toContain("which layout you want");
+});
+
+it("a pull request that can't be opened says so, and the Board is still a press away", async () => {
+  const discuss = await openTaskAsking("Review PR #12.");
+  app.call.mockImplementation(async () => { throw { kind: "stopped" }; });
+  buttonNamed(await shown(), "Open PR #12")!.click();
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("PR #12 couldn't be opened. Open the task on the Board instead."));
+  buttonNamed(await shown(), "Open on the Board")!.click();
+  expect(discuss).toHaveBeenCalled();
+});
+
+it("a blocked task whose step is in a chat message leads there, only while this project's chat holds it", async () => {
+  chat.threadTurns.mockReturnValue([{ id: MSG, replies: [] }]);
+  await openTaskAsking(`Check the two shots in msg-${MSG}, then review PR #12.`);
+  let el = await shown();
+  expect(actions(el)[0]).toEqual(["Show in the chat", ""]);
+  expect(el.querySelector(".inbox-card-part .msg-pill")!.textContent).toBe("msg-0TJJ6WP");
+  buttonNamed(el, "Show in the chat")!.click();
+  expect(chatView.showInChat).toHaveBeenCalledWith("p", MSG);
+  expect(app.select).toHaveBeenCalledWith("p");
+  // The chat it opens names its project, noted while the Inbox was still the page.
+  expect(arrival.leaveInboxFor.mock.invocationCallOrder[0]).toBeLessThan(app.setMode.mock.invocationCallOrder[0]);
+  expect((await import("./inboxCard")).inboxCardOverlay()).toBeNull();
+
+  chat.threadTurns.mockReturnValue([]);
+  await openTaskAsking(`Check the two shots in msg-${MSG}, then review PR #12.`);
+  el = await shown();
+  expect(actions(el)[0]).toEqual(["Open PR #12", ""]);
+  expect(el.querySelector(".msg-pill")).toBeNull();
+});
+
+it("a blocked task that names no place leads with the Board", async () => {
+  // The pull request only explains the wait; it isn't where the step is done.
+  await openTaskAsking("\nThe blocker: PR #12 needs a key from the portal.\nProposed fix: Make one there.\nWhat you can do: Sign in to the portal.");
+  await vi.waitFor(async () => expect((await shown()).querySelector(".pr-pill")!.textContent).toBe("PR #12 · open"));
+  expect(actions(await shown())).toEqual([["Open on the Board", ""], ["Discuss", "link"]]);
+});
+
+it("a task held for one reading leads to the Concierge's card in the chat", async () => {
+  const b = "01MAMRY7QHME9Q8NTPMW1WD7Q8";
+  chat.threadTurns.mockReturnValue([{ id: "t1", replies: [{ key: "t1#0", text: `Two asks.\n<!-- yoke:one-reading bead=yoke-9 a=msg-${MSG} b=msg-${b} -->` }] }]);
+  await openTaskAsking("", "A task", ["one-reading"]);
+  buttonNamed(await shown(), "Show in the chat")!.click();
+  expect(chatView.showInChat).toHaveBeenCalledWith("p", "t1#0");
+  // Without that card, the chat itself.
+  chatView.showInChat.mockReset();
+  chat.threadTurns.mockReturnValue([]);
+  await openTaskAsking("", "A task", ["one-reading"]);
+  buttonNamed(await shown(), "Show in the chat")!.click();
+  expect(chatView.showInChat).not.toHaveBeenCalled();
+  expect(app.setView).toHaveBeenCalledWith("chat");
+});
+
+it("holds the lead's place until a merge is checked, so no button becomes Approve under a press", async () => {
+  let answer!: (x: unknown) => void;
+  app.call.mockImplementation((cmd: string) => {
+    if (cmd === "bead_show") return Promise.resolve({ ...detail, comments: [{ author: "app", text: "Unblock: approve merging PR #77.\n", created_at: "2026-12-17T10:00:00Z" }] });
+    if (cmd === "pull_request") return new Promise((r) => (answer = r));
+    return Promise.resolve(null);
+  });
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
+  const held = [["Checking…", ""], ["Open on the Board", "second"], ["Discuss", "link"]];
+  expect(actions(await shown())).toEqual(held);
+  expect(buttonNamed(await shown(), "Checking…")!.disabled).toBe(true);
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("checking on GitHub"));
+  expect(actions(await shown())).toEqual(held);
+  answer({ repo: "yoke-is/yoke", state: "open", url: "" });
+  await vi.waitFor(async () => expect(actions(await shown())).toEqual([["Approve merge #77", "approve"], ["Open on the Board", "second"], ["Discuss", "link"]]));
+  // The merge it approves is a link, in the state that check read.
+  await vi.waitFor(async () => expect((await shown()).querySelector(".pr-pill")!.textContent).toBe("yoke-is/yoke #77 · open"));
+});
+
+it("holds the lead's place while the task itself is read", async () => {
+  let read!: (x: unknown) => void;
+  app.call.mockImplementation((cmd: string) => (cmd === "bead_show" ? new Promise((r) => (read = r)) : Promise.resolve(null)));
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+  expect(actions(await shown())).toEqual([["Checking…", ""], ["Open on the Board", "second"], ["Discuss", "link"]]);
+  read(detail);
+  await vi.waitFor(async () => expect(actions(await shown())).toEqual([["Approve", "approve"], ["Open on the Board", "second"], ["Discuss", "link"]]));
+});
+
+it("a merge GitHub didn't confirm leads with looking at it, and one already merged with the Board", async () => {
+  for (const [state, lead] of [[null, "Open PR #77"], ["merged", "Open on the Board"]] as const) {
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "bead_show") return { ...detail, comments: [{ author: "app", text: "Unblock: approve merging PR #77.\n", created_at: "2026-12-17T10:00:00Z" }] };
+      if (cmd === "pull_request") return { repo: "yoke-is/yoke", state, url: "" };
+      return null;
+    });
+    const { openInboxCard } = await import("./inboxCard");
+    openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
+    await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual([lead, ""]));
+  }
 });

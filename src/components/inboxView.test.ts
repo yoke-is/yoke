@@ -107,7 +107,7 @@ it("starts each project read up to now, so only what comes after shows; a questi
   expect(inboxView().textContent).not.toContain("Yoke knows your name");
 });
 
-it("a question opens its card, whose Discuss opens it in the chat", async () => {
+it("a question opens its card, whose Show in the chat opens it there", async () => {
   const { inboxView } = await import("./inboxView");
   inboxView().querySelector<HTMLButtonElement>("section[aria-label='Needs you'] .inbox-item")!.click();
   expect(app.setMode).not.toHaveBeenCalled();

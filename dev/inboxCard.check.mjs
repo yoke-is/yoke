@@ -1,11 +1,13 @@
 // Headless check: an Inbox question and a blocked task each open a card saying what they need, why,
-// and what's recommended; Approve records the approval and Discuss opens a conversation in the card.
+// and what's recommended, and leads with the one step it needs: Approve records the approval, and a
+// task whose step is a review or a chat message leads there. Discuss is a link after them.
 //   python3 scripts/check-ui.py -- node dev/inboxCard.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+const names = (card) => card.locator('.inbox-card-actions button').allTextContents();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
   const errors = [];
@@ -31,6 +33,11 @@ try {
   assert.match(await card.innerText(), /24 h or 7 days\?/);
   assert.match(await card.innerText(), /I recommend 24 h/);
   await card.screenshot({ path: `${out}/inbox-card-approval.png` });
+  assert.deepEqual(await names(card), ['Approve', 'Show in the chat', 'Discuss']);
+  // The lead stands out; Discuss reads as a link.
+  const looks = await card.locator('.inbox-card-actions button').evaluateAll((bs) => bs.map((b) => [getComputedStyle(b).backgroundColor, getComputedStyle(b).textDecorationLine]));
+  assert.equal(looks[0][0], 'rgb(255, 178, 0)');
+  assert.deepEqual(looks.slice(1), [['rgba(0, 0, 0, 0)', 'none'], ['rgba(0, 0, 0, 0)', 'underline']]);
   await card.getByRole('button', { name: 'Approve' }).click();
   await card.getByText('Approved. Sent to').waitFor();
   await card.screenshot({ path: `${out}/inbox-card-approval-approved.png` });
@@ -48,7 +55,7 @@ try {
   if (process.env.SHOT_TAG !== 'before') {
     // The card names the project with where its swarm runs, and the pull request as GitHub has it.
     assert.match(text, / on this Mac/);
-    assert.match(text, /yoke-is\/yoke #49 · open/);
+    assert.match(text, /yoke-is\/yoke #49\s+· open/);
   }
   await card.getByRole('button', { name: 'Approve' }).click();
   await card.getByText('Approved. Posted on the task.').waitFor();
@@ -59,10 +66,38 @@ try {
   });
   assert.ok(posted.includes('Approved. Go ahead.'), posted.join(' | '));
   await card.screenshot({ path: `${out}/inbox-card-blocked-task-approved.png` });
-  await card.getByRole('button', { name: 'Discuss' }).click();
-  await card.locator('.card-chat textarea').waitFor();
   await card.getByRole('button', { name: 'Open on the Board' }).click();
   await page.locator('.board-view').waitFor();
+
+  // A task whose step is a review leads with the pull request, a link with its state in its words too.
+  const openAsking = async (bead, note) => {
+    await page.evaluate(async ([id, text]) => {
+      const app = await import('/src/app.ts');
+      const project = app.state.projects[0].id;
+      await app.call('bead_write', { id: project, bead: id, write: { kind: 'status', status: 'blocked' } });
+      await app.call('bead_write', { id: project, bead: id, write: { kind: 'comment', text } });
+      app.setMode({ kind: 'inbox' });
+      (await import('/src/components/inboxCard.ts')).openInboxCard({ kind: 'task', news: { project, id, title: 'Pick the layout' }, discuss: () => {} });
+    }, [bead, note]);
+    await card.getByText('What it needs from you').waitFor();
+  };
+  await openAsking('yoke-m1', 'Unblock: Review PR #49 and say which layout you want.');
+  assert.deepEqual(await names(card), ['Open PR #49', 'Open on the Board', 'Discuss']);
+  await card.locator('.pr-pill[data-state=open]').waitFor();
+  await card.screenshot({ path: `${out}/inbox-card-review.png` });
+  await page.keyboard.press('Escape');
+
+  // One whose step is in a chat message goes straight to it, highlighted. `?filed` has that message.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?filed&merge=49&signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  const id = '01M9MAJBPEPKKS6V7RJBGMYF46';
+  await openAsking('yoke-m1', `Unblock: Check the two shots in msg-${id}.`);
+  assert.deepEqual(await names(card), ['Show in the chat', 'Open on the Board', 'Discuss']);
+  await card.screenshot({ path: `${out}/inbox-card-message.png` });
+  await card.getByRole('button', { name: 'Show in the chat' }).click();
+  await card.waitFor({ state: 'detached' });
+  await page.locator(`main.chat [data-msg="${id}"]`).first().waitFor();
+  await page.screenshot({ path: `${out}/inbox-card-message-shown.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {

@@ -1158,7 +1158,7 @@ export const SCENES = {
     query: 'asks',
     steps: [
       { text: 'Click an Inbox item: a card says what it needs from you, why, and what’s recommended.', at: '.inbox-card .inbox-card-part strong' },
-      { text: 'Approve sends the answer. Discuss talks it over with the project lead, inside the card.', at: '.inbox-card .inbox-card-actions button' },
+      { text: 'The first button is the step it needs: here, Approve sends the answer. Show in the chat opens the question there.', at: '.inbox-card .inbox-card-actions button' },
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));

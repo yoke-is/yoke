@@ -45,7 +45,7 @@ it("builds a blocked task's card from its Unblock plan", () => {
   expect(taskCard({ blocked: true, why: "needs you", how: "Approve merging the PR.", blockers: [], approve: true, blocker: "Merges at very high risk wait for you.", proposal: "Merge it after CI." }))
     .toEqual({ needs: "Approve merging the PR.", why: "Merges at very high risk wait for you.", recommend: "Merge it after CI.", approve: true, recommended: true });
   expect(taskCard({ blocked: true, why: "waits on task-1", how: "Finish task-1.", blockers: ["yoke-1"], approve: false }))
-    .toEqual({ needs: "Finish task-1.", why: "waits on task-1", recommend: "Discuss it with the project lead.", approve: false, recommended: false });
+    .toEqual({ needs: "Finish task-1.", why: "waits on task-1", recommend: "No recommendation was given.", approve: false, recommended: false });
 });
 
 it("approves to the agent that asked, or to the Concierge, naming the recommendation approved", () => {
@@ -78,7 +78,7 @@ it("offers no Approve for lettered options, shown as pictures the card leaves ou
   expect(askCard(`${NEEDS_ANSWER_MARKER}\nWhich banner?\n**A:** a thin bar\n**B:** a card\nI recommend B.`).approve).toBe(false);
   const pictured = askCard(`${NEEDS_ANSWER_MARKER}\nShall I ship it? Here is the plan: ![plan](p.png)`);
   expect(pictured.approve).toBe(false);
-  expect(pictured.needs).toBe("Shall I ship it? It has a picture the card can't show. Discuss it to see it.");
+  expect(pictured.needs).toBe("Shall I ship it? It has a picture, which the chat shows.");
 });
 
 it("reads a time or a version at the start of a line as prose, not a list", () => {
@@ -90,7 +90,7 @@ it("offers no Approve when two sentences recommend, as either may be the one mea
   const card = askCard(`${NEEDS_ANSWER_MARKER}\nShall I merge? I recommend yes. Recommended because it's cheaper.`);
   expect(card.approve).toBe(false);
   expect(card.needs).toBe("Shall I merge?");
-  expect(card.recommend).toBe("More than one recommendation. Discuss it to pick one.");
+  expect(card.recommend).toBe("More than one recommendation. Pick one in the chat.");
   expect(card.recommended).toBe(false);
 });
 
@@ -164,4 +164,16 @@ it("lists every pull request a merge approval names, once, only when it asks abo
   expect(mergePrs(card("Approve the release; merge window opens Monday, see #12."))).toBeNull();
   expect(mergePrs(card("Approve release, PR #12 is mergeable."))).toBeNull();
   expect(mergePrs(card("Approve the merger announcement, see #12."))).toBeNull();
+});
+
+it("finds the place a step names first, a message only when the chat holds it", async () => {
+  const { stepPlace } = await import("./inboxCardLogic");
+  const id = "01MAMSQCNJYYXRXE45Z0TJJ6WP";
+  const pr = { kind: "pr", repo: null, number: 12 };
+  expect(stepPlace(`Review PR #12, asked in msg-${id}.`, () => true)).toEqual(pr);
+  expect(stepPlace(`Answer msg-${id} about PR #12.`, () => true)).toEqual({ kind: "message", id });
+  expect(stepPlace(`Answer msg-${id} about PR #12.`, () => false)).toEqual(pr);
+  expect(stepPlace("Review yoke-is/yoke-site#7.", () => true)).toEqual({ kind: "pr", repo: "yoke-is/yoke-site", number: 7 });
+  // A bare number that nothing calls a pull request may be anything.
+  expect(stepPlace("Pick option #2.", () => true)).toBeNull();
 });
