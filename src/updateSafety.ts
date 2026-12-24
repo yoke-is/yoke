@@ -6,11 +6,14 @@ import { hasComposerDrafts } from "./components/composer";
 import { messageFor } from "./components/attachments";
 import { memoryBlocksRestart } from "./components/memoryView";
 import { voiceBlocksRestart } from "./voice/composer";
-import { focusedWords } from "./typing";
 import type { UpdateSafety } from "./updateSafetyLogic";
 
 /** Read all conversations and parked drafts, not just the chat currently on screen. */
 export function updateSafety(): UpdateSafety {
+  const active = document.activeElement;
+  const focusedWords = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
+    ? !["checkbox", "radio", "button", "submit"].includes(active.type) && !!active.value.trim()
+    : active instanceof HTMLElement && active.isContentEditable && !!active.textContent?.trim();
   // A reaction is feedback: no answer to it, nor a failed check for one, is a reply under way.
   const all = [...chat.threads.values()].flatMap(events => turns(events));
   const reactions = new Set(all.filter(isReaction).map(t => t.id));
@@ -21,7 +24,7 @@ export function updateSafety(): UpdateSafety {
     dialog: !!document.querySelector('[role="dialog"]:not(.update-prompt), dialog[open]'),
     replying: chat.live.size > 0 || [...chat.pollError.keys()].some(id => !reactions.has(id)) || state.projects.some(p => !chat.threads.has(p.id)) ||
       all.some(turn => !turn.answered && !turn.cancelled && !isReaction(turn)),
-    editing: !state.loaded || state.setup || state.role === "fresh" || state.mode.kind !== "view" || focusedWords() ||
+    editing: !state.loaded || state.setup || state.role === "fresh" || state.mode.kind !== "view" || focusedWords ||
       !!document.querySelector('.canvas-host, .is-stopped'),
     focused: document.hasFocus() && !document.hidden,
   };

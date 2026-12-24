@@ -734,6 +734,22 @@ describe("opening a shared project with no name on the account", () => {
     expect(asked()).toBe(true);
   });
 
+  it("doesn't take a slider or a link to copy, which always hold something, for typing", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const slider = document.body.appendChild(document.createElement("input"));
+    const link = document.body.appendChild(document.createElement("input"));
+    slider.type = "range";
+    slider.value = "50";
+    link.readOnly = true;
+    link.value = "https://example.com/";
+    for (const field of [slider, link]) {
+      field.focus();
+      openedAgain(askNameOnOpen);
+      await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull(), { timeout: 200 });
+      document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+    }
+  });
+
   it("leaves the keyboard out of the name field, so a letter typed as it opens is no name", async () => {
     const askNameOnOpen = await signIn(nameless);
     document.body.appendChild(document.createElement("textarea")).focus();
