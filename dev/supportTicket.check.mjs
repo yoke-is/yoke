@@ -215,13 +215,19 @@ try {
   await panel.getByRole('button', { name: 'Create ticket' }).click();
   await pill.waitFor();
   const dead = panel.locator('.ticket-error').filter({ hasText: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." });
-  await page.evaluate(async () => (await import('/src/supportTicket.ts')).refreshTicket());
-  await dead.waitFor();
-  assert.equal(await panel.locator('.ticket-line').count(), 1, 'the conversation stays');
+  // The answer first: nothing has failed yet, so the words can only be about it.
+  assert.equal(await panel.locator('.ticket-error').isVisible(), false);
   await box.fill('Any news?');
   await box.press('Enter');
   await dead.waitFor();
   assert.equal(await box.inputValue(), 'Any news?');
+  const readError = await page.evaluate(async () => {
+    const t = await import('/src/supportTicket.ts');
+    await t.refreshTicket();
+    return t.openTicket().readError;
+  });
+  assert.match(readError, /^This ticket's link no longer works\./);
+  assert.equal(await panel.locator('.ticket-line').count(), 1, 'the conversation stays');
   await page.screenshot({ path: `${out}/ticket-9-link-replaced${tag}.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });

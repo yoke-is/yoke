@@ -202,6 +202,7 @@
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   support=fail        Help's Create ticket fails: yoke.is support can't be reached
+//   support=replaced    a ticket's link stops working once it is made, as after Replace link on yoke.is
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
