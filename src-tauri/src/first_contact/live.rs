@@ -223,11 +223,11 @@ fn resolve(
         let mut out = run(ssh, args, None)?;
         if !out.success() && out.stderr.contains("Could not resolve host") {
             // A config that canonicalizes names fails for one that isn't on this network now. What
-            // it sets for the name as written can still be read.
+            // it sets for the name as written can still be read, `Match canonical` blocks too.
             let mut args = args.clone();
             let as_written = [
                 "-o",
-                "CanonicalizeHostname=no",
+                "CanonicalizeFallbackLocal=yes",
                 "-o",
                 "CanonicalizePermittedCNAMEs=none",
             ];
@@ -513,18 +513,29 @@ fn readings(value: &str) -> Vec<PathBuf> {
     found
 }
 
-/// The config's lists of revoked keys in one `ssh -G` value: every reading that exists, and each
-/// path that is part of none of those, since ssh refuses every Mac while a list is missing.
+/// The config's lists of revoked keys in one `ssh -G` value: every reading that exists and, unless
+/// those can account for the whole value, each path that doesn't, since ssh refuses every Mac
+/// while a list is missing.
 fn revoked_lists(value: &str) -> Vec<PathBuf> {
     if value.is_empty() || value == "none" {
         return vec![];
     }
     let mut lists = readings(value);
-    for list in known_files(value).unwrap_or_else(|| vec![value.into()]) {
-        let part = format!(" {} ", path_arg(&list));
-        let read = |l: &PathBuf| format!(" {} ", path_arg(l)).contains(&part);
-        if !lists.iter().any(read) {
-            lists.push(list);
+    let words: Vec<&str> = value.split(' ').collect();
+    // Whether the words before each place can all be paths that exist.
+    let mut read_to = vec![false; words.len() + 1];
+    read_to[0] = true;
+    for first in 0..words.len() {
+        for last in first..words.len() {
+            let path = Path::new("/").join(words[first..=last].join(" "));
+            read_to[last + 1] |= read_to[first] && lists.contains(&path);
+        }
+    }
+    if !read_to[words.len()] {
+        for list in known_files(value).unwrap_or_else(|| vec![value.into()]) {
+            if !lists.contains(&list) {
+                lists.push(list);
+            }
         }
     }
     lists
@@ -1103,9 +1114,11 @@ mod tests {
 
     #[test]
     fn a_name_that_doesnt_resolve_here_still_has_its_settings_read() {
-        let config = "CanonicalizeHostname yes\nCanonicalDomains nowhere.invalid\nCanonicalizeFallbackLocal no\nCanonicalizePermittedCNAMEs *.invalid:*.invalid\nHost mini\n RevokedHostKeys /u/list\n";
-        let t = resolved(config, "127.0.0.1", &["mini"], None);
-        assert_eq!(t.revoked_lists, [PathBuf::from("/u/list")]);
+        for block in ["Host mini", "Match canonical originalhost mini"] {
+            let config = format!("CanonicalizeHostname yes\nCanonicalDomains nowhere.invalid\nCanonicalizeFallbackLocal no\nCanonicalizePermittedCNAMEs *.invalid:*.invalid\n{block}\n RevokedHostKeys /u/list\n");
+            let t = resolved(&config, "127.0.0.1", &["mini"], None);
+            assert_eq!(t.revoked_lists, [PathBuf::from("/u/list")], "{block}");
+        }
     }
 
     /// Whether the ssh here takes two lists of revoked keys, as macOS 13's may not.
@@ -1166,6 +1179,12 @@ mod tests {
         );
         std::fs::write(&one, "").unwrap();
         assert_eq!(lists(), [one, two]);
+        // A missing list whose name starts another's.
+        let (lst, lst2) = (dir.path().join("lst"), dir.path().join("lst 2"));
+        std::fs::write(&lst2, "").unwrap();
+        let config = format!("RevokedHostKeys {} \"{}\"\n", lst.display(), lst2.display());
+        let t = resolved(&config, "mini.local", &[], None);
+        assert_eq!(t.revoked_lists, [lst2, lst]);
     }
 
     #[test]
