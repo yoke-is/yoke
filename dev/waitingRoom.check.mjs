@@ -19,30 +19,42 @@ async function check(name, engine) {
         await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=${access}`);
         await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
         await page.locator('main.chat').waitFor();
+        // Sets what the project has sent, draws it and looks, all in one step: a read in the
+        // background fills the thread and the agents again, and redraws, at any time after. The
+        // chat is told not to wait for the reader's scroll first, as in the unit tests.
         const show = (view, over) => page.evaluate(async ([view, over]) => {
           const { state, render } = await import('/src/app.ts');
           const { chat } = await import('/src/chat.ts');
+          (await import('/src/scrollStill.ts')).STILL.ms = 0;
           Object.assign(state.joined, over);
           chat.threads.set(state.joined.room, []);
           state.status.delete(state.joined.room);
           state.view = view;
           render();
+          const main = document.querySelector('main:not(.sidebar)');
+          const box = (el) => { const { left, right, height } = el.getBoundingClientRect(); return { left, right, height }; };
+          const said = [...main.querySelectorAll('[role=status]')];
+          return {
+            main: box(main),
+            waiting: said.filter((el) => el.textContent.includes('Waiting to be let in')).map((el) => ({ text: el.textContent, words: box(el.querySelector('p')) })),
+            loading: said.filter((el) => el.textContent === 'Loading the chat…').map(box),
+            page: document.body.textContent,
+          };
         }, [view, over]);
-        const main = page.locator('main:not(.sidebar)').first();
         for (const view of ['chat', 'board', 'library']) {
-          await show(view, { admitted: false });
-          const note = main.getByRole('status').filter({ hasText: 'Waiting to be let in' });
-          await note.waitFor({ timeout: 10_000 });
-          assert.equal(await note.count(), 1, `${where} ${view}: said once`);
-          assert.equal(await page.getByText('Waiting for the host to let you in').count(), 0, `${where} ${view}: no second notice`);
-          const [text, around] = await Promise.all([note.locator('p').boundingBox(), main.boundingBox()]);
-          assert.ok(text.x - around.x >= 12 && around.x + around.width - (text.x + text.width) >= 12, `${where} ${view}: the words keep clear of the edges`);
-          assert.equal(await note.getByText('You can write a message now').count(), view === 'chat' && access === 'collaborator' ? 1 : 0, `${where} ${view}: what they can do`);
+          const { main, waiting, page: all } = await show(view, { admitted: false });
+          assert.equal(waiting.length, 1, `${where} ${view}: said once`);
+          assert.ok(!all.includes('Waiting for the host to let you in'), `${where} ${view}: no second notice`);
+          const [{ text, words }] = waiting;
+          assert.ok(words.height > 0, `${where} ${view}: it can be seen`);
+          assert.ok(words.left - main.left >= 12 && main.right - words.right >= 12, `${where} ${view}: the words keep clear of the edges`);
+          assert.equal(text.includes('You can write a message now'), view === 'chat' && access === 'collaborator', `${where} ${view}: what they can do`);
           if (out) await page.screenshot({ path: `${out}/waiting-${view}-${access}-${size}-${name}${tag}.png` });
         }
-        await show('chat', { admitted: true });
-        await main.getByText('Loading the chat…', { exact: true }).waitFor({ timeout: 10_000 });
-        assert.equal(await page.getByText('Waiting to be let in').count(), 0, `${where}: the notice goes once let in`);
+        const { loading, page: all } = await show('chat', { admitted: true });
+        assert.equal(loading.length, 1, `${where}: once let in, the chat says it is loading`);
+        assert.ok(loading[0].height > 0, `${where}: that can be seen`);
+        assert.ok(!all.includes('Waiting to be let in'), `${where}: the notice goes once let in`);
         await page.close();
       }
     }
