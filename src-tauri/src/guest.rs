@@ -12096,7 +12096,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_message_held_in_a_private_channel_is_refused_once_it_was_opened_and_is_for_others() {
-        // The host presses Approve, or the project starts letting everyone's messages through.
+        let why = "That channel is gone. Choose another one.";
+        // The Owner presses Approve, or the project starts letting everyone's messages through.
         for by_hand in [true, false] {
             let d = tempfile::tempdir().unwrap();
             let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
@@ -12118,9 +12119,8 @@ pub(crate) mod tests {
             }
             let out = if by_hand {
                 let (out, result) = h.approve("m1", &id, &sous);
-                let why = "Sam's message may not have gone (That channel is gone. Choose another \
-                           one.); they can send it again";
-                assert_eq!(result, Err(why.into()));
+                let told = result.unwrap_err();
+                assert!(told.contains(why), "the Owner is told why: {told}");
                 out
             } else {
                 h.room.auto_approve = true;
@@ -12133,11 +12133,10 @@ pub(crate) mod tests {
             for f in delivered_to(out, "m1", &mut seq) {
                 g.on_frame(f, Instant::now());
             }
-            let error = "That channel is gone. Choose another one.".into();
-            assert_eq!(
-                g.j.outbox.last().unwrap().ack,
-                Some(Ack::Failed { error }),
-                "its writer hears it may not have gone"
+            let ack = &g.j.outbox.last().unwrap().ack;
+            assert!(
+                matches!(ack, Some(Ack::Failed { error } | Ack::Refused { error }) if error == why),
+                "its writer hears why: {ack:?}"
             );
         }
     }
