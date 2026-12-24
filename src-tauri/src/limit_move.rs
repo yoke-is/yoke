@@ -21,7 +21,7 @@ mod remote;
 pub use remote::{remote_accounts, remote_hosts, Remote};
 
 const LOG: &str = "limit-moves.jsonl";
-const TICKET_ROUTES: &str = "limit-move-tickets.json";
+pub(crate) const TICKET_ROUTES: &str = "limit-move-tickets.json";
 /// The agents the person keeps paused on a limit: neither the watcher nor Move paused agents
 /// moves them.
 const KEPT: &str = "limit-keep-paused.json";
@@ -1325,20 +1325,6 @@ pub(crate) fn record_ticket_move(
     Ok(write_json(&path, &all)?)
 }
 
-/// Find the agent now responsible for a handed-over ticket, including repeated moves.
-pub(crate) fn ticket_route(store: &Store, project: &str, original: &str) -> Option<TicketRoute> {
-    let all: TicketRoutes = read_json(&store.dir().join(TICKET_ROUTES)).ok()??;
-    let routes = all.get(project)?;
-    let mut route = routes.get(original)?;
-    for _ in 0..routes.len() {
-        let Some(next) = routes.get(&route.ticket) else {
-            return Some(route.clone());
-        };
-        route = next;
-    }
-    None
-}
-
 /// The tickets that moves have handed to `cook`, including those that reached it by way of others.
 pub(crate) fn tickets_moved_to(
     store: &Store,
@@ -1355,6 +1341,20 @@ pub(crate) fn tickets_moved_to(
             .any(|r| r.cook == cook)
     };
     Ok(routes.keys().filter(|t| reaches(t)).cloned().collect())
+}
+
+/// Find the agent now responsible for a handed-over ticket, including repeated moves.
+pub(crate) fn ticket_route(store: &Store, project: &str, original: &str) -> Option<TicketRoute> {
+    let all: TicketRoutes = read_json(&store.dir().join(TICKET_ROUTES)).ok()??;
+    let routes = all.get(project)?;
+    let mut route = routes.get(original)?;
+    for _ in 0..routes.len() {
+        let Some(next) = routes.get(&route.ticket) else {
+            return Some(route.clone());
+        };
+        route = next;
+    }
+    None
 }
 
 /// The reported ids of `project`'s tickets that moves have handed to a replacement.

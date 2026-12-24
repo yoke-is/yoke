@@ -328,8 +328,16 @@ pub fn look(
     let named = if reviews {
         Vec::new()
     } else {
-        let moved = crate::limit_move::tickets_moved_to(b.store(), &project.id, cook)?;
-        named(&history, cook, &moved)
+        match crate::limit_move::tickets_moved_to(b.store(), &project.id, cook) {
+            Ok(moved) => named(&history, cook, &moved),
+            Err(e) => {
+                let name = &project.name;
+                crate::applog::write(&format!(
+                    "Reading {name}'s moved tickets to see who is finished: {e}"
+                ));
+                return Ok(Look::Waiting);
+            }
+        }
     };
     if (open.iter()).any(|pr| names.branch(&pr.head) || named.contains(&pr.number)) {
         return Ok(Look::Waiting);
@@ -758,6 +766,16 @@ mod tests {
         // The open pull requests.
         let s = Swarm::new(EMPTY);
         *s.prs.borrow_mut() = None;
+        s.kept();
+        // The record of tickets moved between agents.
+        let s = Swarm::new(EMPTY);
+        let routes = s
+            .rig
+            .bridge
+            .store()
+            .dir()
+            .join(crate::limit_move::TICKET_ROUTES);
+        std::fs::write(routes, "not json").unwrap();
         s.kept();
         // The agents' reports: this swarm's status isn't one the activity read understands.
         let s = Swarm::new(EMPTY);
