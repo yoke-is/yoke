@@ -395,6 +395,10 @@ it("narrows to messages with the toggles and modifiers together, and Clear remov
   openCommandPalette(); search("launch");
   expect(pill("Clear").hidden).toBe(true);
   expect(shownKeys()).toEqual(["Launch lunch", "Launch looks good", "Launch plan https://plow.co/plan"]);
+  // A modifier still being typed changes nothing yet.
+  search("launch with:@");
+  expect(shownKeys()).toHaveLength(3);
+  expect(document.querySelector('[aria-label="Inbox"]')!.textContent).toContain("Search the Inbox for “launch”");
   search("launch is:thread");
   expect(pressed()).toEqual(["Threads only"]);
   expect(shownKeys()).toEqual(["Launch looks good", "Launch plan https://plow.co/plan"]);

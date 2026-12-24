@@ -5,7 +5,7 @@ import { normalized, type MessageHit } from "./commandPaletteLogic";
 import { isHelpTurn } from "./help";
 import { mentionsAny } from "./peopleMentionLogic";
 import { answersInThread, groupTurns, threadsIn } from "./threadLogic";
-import { authorName, isMine, turns, yokeSentAsHost, type Author, type ChatEvent, type Turn } from "./thread";
+import { authorName, drawnPlaces, isMine, turns, yokeSentAsHost, type Author, type ChatEvent, type Turn } from "./thread";
 
 export type Toggle = "mine" | "me" | "link" | "thread" | "inbox";
 /** Each toggle as it is drawn, with what it keeps. */
@@ -95,15 +95,18 @@ function placesIn(events: ChatEvent[], view: ChannelsView): Map<string, Place> {
 const turnOf = (key: string) => key.split("#")[0];
 const isReply = (key: string) => key.includes("#");
 
-/** The messages the Inbox's `items` stand for, as ⌘K keys them. */
-function listedKeys(items: Viewpoint["inbox"], byId: ReadonlyMap<string, Place>): Set<string> {
+/** The messages the Inbox's `items` stand for, as ⌘K keys them. An item is an event of the thread;
+ *  a reviewer's edit is found as the reply it is drawn in place of. */
+function listedKeys(items: Viewpoint["inbox"], events: ChatEvent[], byId: ReadonlyMap<string, Place>): Set<string> {
   const keys = new Set<string>();
-  for (const { key, at } of items) {
-    const t = byId.get(key)?.turn;
-    if (!t) continue;
-    const n = t.replies.findIndex((r) => !r.note && r.at === at);
-    keys.add(n < 0 ? t.id : `${t.id}#${n}`);
-  }
+  if (!items.length) return keys;
+  const listed = new Set(items.map((i) => `${i.key} ${i.at}`));
+  const replies = new Map<string, string>();
+  for (const { turn } of byId.values()) turn.replies.forEach((r, n) => replies.set(r.key, `${turn.id}#${n}`));
+  const drawn = drawnPlaces(events);
+  events.forEach((e, i) => {
+    if (listed.has(`${e.id} ${e.at}`)) keys.add(replies.get(drawn[i].key) ?? e.id);
+  });
   return keys;
 }
 
@@ -122,7 +125,7 @@ export function keeps(f: Filters, events: ChatEvent[], messages: readonly Messag
   if (f.on.has("link")) tests.push((m) => /https?:\/\/[^\s/?#]/i.test(m.text));
   if (f.on.has("thread")) tests.push((m) => rootOf(m) !== null);
   if (f.on.has("inbox")) {
-    const listed = listedKeys(v.inbox, byId);
+    const listed = listedKeys(v.inbox, events, byId);
     tests.push((m) => listed.has(m.key));
   }
   if (f.on.has("me")) {
@@ -133,9 +136,10 @@ export function keeps(f: Filters, events: ChatEvent[], messages: readonly Messag
   }
   if (f.with.length) {
     const namesOf = (m: MessageHit): string[] => {
-      if (isReply(m.key)) return [nameKey(m.who)];
+      const { author, bot, cook, replies } = byId.get(turnOf(m.key))!.turn;
+      // An agent answers to its @-handle as well as to the name shown.
+      if (isReply(m.key)) return [m.who, ...(replies[Number(m.key.split("#")[1])]?.from ? [] : [cook ?? ""]), bot ?? ""].map(nameKey).filter(Boolean);
       if (yokes.has(m.key)) return [];
-      const { author } = byId.get(turnOf(m.key))!.turn;
       return [authorName(author), ...v.names(author), ...(mine(m) ? ["me"] : [])].map(nameKey);
     };
     const said = messages.map((m) => ({ root: rootOf(m), names: namesOf(m) }));

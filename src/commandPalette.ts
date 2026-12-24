@@ -208,7 +208,7 @@ function draw(current: Palette, keepSelection = true) {
   const filtering = isFiltering(filters);
   drawFilters(current, filters);
   // A filter is about messages, so only they are listed under one.
-  const words = filtering ? parseSearch(current.input.value).words : current.input.value;
+  const words = parseSearch(current.input.value).words;
   const ranked = filtering ? [] : byKind(paletteMatches(current.entries, words));
   const messages = messageResults(words, filtering ? filters : undefined);
   const overflow = new Set(messages.length ? ranked.filter((e) => e.target.kind === "task").slice(TASK_PREVIEW).map((e) => e.id) : []);

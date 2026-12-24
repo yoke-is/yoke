@@ -65,6 +65,18 @@ it("keeps the very answer the Inbox lists, and nothing it doesn't", () => {
   expect(find(events, { on: ["inbox"] }, "", { inbox: [{ key: "q", at: done }, { key: "gone", at: 1 }] })).toEqual(["q#1"]);
   expect(find(events, { on: ["inbox"] }, "", { inbox: [{ key: "r", at: events[3].at }] })).toEqual(["r"]);
 });
+it("finds an answer or a post the Inbox lists by its reviewer's edit", () => {
+  const early = "_Shown before review._\n\n";
+  const answer = [sent("q", dan, "Which plan?"), reply("q", `${early}Team`, { file: "a.md" }), reply("q", "_Reviewer edit: names it_\n\nTeam plan\n\n<!-- yoke:reviews a.md -->", { file: "b.md" })];
+  expect(find(answer, { on: ["inbox"] }, "", { inbox: [{ key: "q", at: answer[2].at }] })).toEqual(["q#0"]);
+  const post = (id: string, text: string) => ({ type: "posted", id, at: ++at, file: `${id}.md`, text }) as ChatEvent;
+  const posts = [post("t", `${early}Out`), post("e", "_Reviewer edit: says what_\n\nThe site is out\n\nReply check for msg-t.")];
+  expect(find(posts, { on: ["inbox"] }, "", { inbox: [{ key: "e", at: posts[1].at }] })).toEqual(["t#0"]);
+});
+it("finds a renamed agent by its handle as by its name", () => {
+  const events = [sent("q", dan, "Status?", { cook: "fern", label: "Release captain" }), reply("q", "Done")];
+  for (const who of ["fern", "release-captain"]) expect(find(events, { with: [who] })).toEqual(["q", "q#0"]);
+});
 it("lists a message sent to several agents once, and takes a thread channel by channel", () => {
   const twice = [sent("x", dan, "Both of you", { group_id: "g" }), sent("y", dan, "Both of you", { group_id: "g" })];
   expect(find(twice, { on: ["mine"] })).toEqual(["x"]);
