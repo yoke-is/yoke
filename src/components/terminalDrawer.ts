@@ -324,6 +324,30 @@ export function syncTerminalIcon(b: HTMLElement, p: Project) {
   b.setAttribute("aria-pressed", String(drawer.open && drawer.tabs[drawer.active]?.project === p.id));
 }
 
+/** Draw the drawer `px` high. Its height as drawn: the chat column holds it lower when the message
+ *  box or the thread above it needs the room. */
+function size(el: HTMLElement, px: number): number {
+  const want = clampHeight(px, window.innerHeight);
+  el.style.height = `${want}px`;
+  return Math.round(el.getBoundingClientRect().height) || want;
+}
+
+/** Resize from `was`, the height on screen, to `px`. Where nothing moves, because the chat holds the
+ *  drawer there, it keeps `picked`, the height to go back to once there is room. */
+function resize(el: HTMLElement, px: number, was: number, picked: number) {
+  const drawn = size(el, px);
+  drawer.height = drawn === was ? picked : drawn;
+  size(el, drawer.height);
+  sayHeight(el);
+}
+
+/** The grip's height for a screen reader, as drawn: read once the drawer is on the page. */
+function sayHeight(el: HTMLElement) {
+  const now = Math.round(el.getBoundingClientRect().height) || clampHeight(drawer.height, window.innerHeight);
+  const range = { now, min: clampHeight(0, window.innerHeight), max: clampHeight(Infinity, window.innerHeight) };
+  for (const [k, v] of Object.entries(range)) el.querySelector(".term-grip")!.setAttribute(`aria-value${k}`, String(v));
+}
+
 let built: { el: HTMLElement; tabs: HTMLElement; body: HTMLElement; note: HTMLElement } | null = null;
 
 /** The drawer for the chat of `p`, or null while it is closed. */
@@ -333,7 +357,7 @@ export function terminalDrawer(p: Project): HTMLElement | null {
   // Each draw moves the drawer into the new chat view, which takes the keyboard away from the
   // shell before the window could note where it was: give it back after.
   const typing = built.el.contains(document.activeElement);
-  built.el.style.height = `${clampHeight(drawer.height, window.innerHeight)}px`;
+  size(built.el, drawer.height);
   built.note.textContent = drawer.note;
   built.tabs.replaceChildren(
     ...drawer.tabs.map((t, i) => {
@@ -350,6 +374,7 @@ export function terminalDrawer(p: Project): HTMLElement | null {
   const tab = drawer.tabs[drawer.active];
   queueMicrotask(() => {
     if (!tab.host.isConnected) return;
+    sayHeight(built!.el);
     if (!tab.mounted) void start(tab);
     else tab.fit.fit();
     if (drawer.focus || typing) tab.term.focus();
@@ -367,39 +392,44 @@ function build() {
   }, "term-hide");
   const grip = h("div", { class: "term-grip", role: "separator", "aria-orientation": "horizontal", "aria-label": "Resize the terminal", title: "Resize the terminal", tabindex: "0" });
   const body = h("div", { class: "term-body" });
-  const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, h("header", { class: "term-head" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide), body);
+  const head = h("header", { class: "term-head", "data-resize-handle": "" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide);
+  const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, head, body);
   // Holding ⌘ here is a shortcut in the shell (⌘C, ⌘V), and the talk key (Fn←, ⌥→) is one too:
   // neither is ever Push to talk.
   el.addEventListener("keydown", (e) => {
     if (e.key === "Meta" || isTalkKey(e)) e.stopPropagation();
   });
-  grip.addEventListener("pointerdown", (down) => {
-    if (down.button !== 0) return;
+  // The bar drags as well as its thin top edge; its buttons keep their own presses.
+  const drag = (down: PointerEvent) => {
+    if (down.button !== 0 || (down.target as Element).closest("button")) return;
     down.preventDefault();
-    const [y0, h0] = [down.clientY, el.getBoundingClientRect().height];
-    grip.setPointerCapture?.(down.pointerId);
+    const [y0, picked, was] = [down.clientY, drawer.height, size(el, drawer.height)];
+    // Captured, so a release outside the window still arrives. Listened for on the window: a
+    // render mid-drag moves the drawer, which ends the capture.
+    (down.currentTarget as HTMLElement).setPointerCapture?.(down.pointerId);
     document.body.classList.add("resizing-rows");
-    const move = (e: PointerEvent) => {
-      drawer.height = clampHeight(h0 + (y0 - e.clientY), window.innerHeight);
-      el.style.height = `${drawer.height}px`;
-    };
-    const up = () => {
+    const move = (e: PointerEvent) => resize(el, was + (y0 - e.clientY), was, picked);
+    const ends = ["pointerup", "pointercancel", "blur"] as const;
+    const end = () => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
+      for (const t of ends) window.removeEventListener(t, end);
       document.body.classList.remove("resizing-rows");
     };
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  });
+    for (const t of ends) window.addEventListener(t, end);
+  };
+  grip.addEventListener("pointerdown", drag);
+  head.addEventListener("pointerdown", drag);
   grip.addEventListener("keydown", (e) => {
     const step = e.key === "ArrowUp" ? 24 : e.key === "ArrowDown" ? -24 : 0;
     if (!step) return;
     e.preventDefault();
-    drawer.height = clampHeight(drawer.height + step, window.innerHeight);
-    el.style.height = `${drawer.height}px`;
+    const was = size(el, drawer.height);
+    resize(el, was + step, was, drawer.height);
   });
   // Refit the shown tab whenever the drawer changes size (the window, the grip, the panes).
   new ResizeObserver(() => {
+    if (el.isConnected) sayHeight(el);
     const t = drawer.tabs[drawer.active];
     if (t?.mounted && t.host.isConnected) t.fit.fit();
   }).observe(body);

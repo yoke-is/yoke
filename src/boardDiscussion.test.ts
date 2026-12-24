@@ -245,3 +245,17 @@ it.each([["epic", "demo-ep"], ["task", "demo-2"]])("shows the %s's description u
   expect([...panel.querySelectorAll(".task-compose .vc-row button")].map((b) => b.textContent!.trim())).toEqual(expect.arrayContaining(["Send", "Speak"]));
   expect(panel.querySelector(".task-compose .vc-row")!.textContent).toMatch(/to talk/);
 });
+
+it("marks a message on its way as Sending…, then gives it its pill once it has gone", async () => {
+  const waiting: DiscussionLine = { ...lines[0], sending: true };
+  let shown = [waiting];
+  const { el, ready } = open({ discussion: () => shown, discuss: async () => null });
+  await ready;
+  const line = () => el.querySelector<HTMLElement>(".drawer .discussion-line")!;
+  expect(line().querySelector('[role="status"]')?.textContent).toBe("Sending…");
+  expect(line().querySelector(".msg-pill")).toBeNull();
+  shown = [lines[0]];
+  boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
+  expect(line().textContent).not.toContain("Sending…");
+  expect(line().querySelector(".msg-pill")).not.toBeNull();
+});

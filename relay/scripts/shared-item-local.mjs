@@ -1,4 +1,5 @@
-// Run the shared item page's browser check (dev/sharedItem.check.mjs) against this relay on loopback,
+// Run the shared item and shared video pages' browser checks (dev/sharedItem.check.mjs and
+// dev/sharedVideo.check.mjs, or only the one named, as in `-- sharedVideo`) against this relay on loopback,
 // with the fake Clerk. Everything it starts or writes is gone when it ends, passed, failed or
 // interrupted, except the check's screenshots (YOKE_SCREENSHOTS names their folder).
 import assert from "node:assert/strict";
@@ -66,15 +67,18 @@ async function check(dir) {
     .replace(/^routes = .*custom_domain.*\n/m, "")
     .replace('main = "src/index.ts"', `main = ${JSON.stringify(join(relay, "src/index.ts"))}`);
   assert(!/^[^#\n]*custom_domain/m.test(config), "wrangler.toml's custom domain is left out");
-  await writeFile(join(dir, "wrangler.toml"), config);
+  // Videos need a bucket, which wrangler.toml doesn't name yet; this one is a folder under `dir`.
+  await writeFile(join(dir, "wrangler.toml"), config + '\n[[r2_buckets]]\nbinding = "VIDEOS"\nbucket_name = "yoke-videos-local"\n');
   const worker = start(["node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--env=", "-c", join(dir, "wrangler.toml"),
     "--env-file", join(dir, "relay.env"), "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0",
     "--persist-to", join(dir, "state"), "--show-interactive-dev-session=false"], ["ignore", "pipe", "pipe"],
     { WRANGLER_SEND_METRICS: "false", CLOUDFLARE_CF_FETCH_ENABLED: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false", TMPDIR: dir });
   await until("The relay", worker, () => fetch(origin + "/api/health", { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false));
 
-  const ended = await start(["../dev/sharedItem.check.mjs", origin, dir], "inherit").ended;
-  assert.equal(ended, 0, "dev/sharedItem.check.mjs failed");
+  for (const name of process.argv[2] ? [process.argv[2]] : ["sharedItem", "sharedVideo"]) {
+    const ended = await start([`../dev/${name}.check.mjs`, origin, dir], "inherit").ended;
+    assert.equal(ended, 0, `dev/${name}.check.mjs failed`);
+  }
 }
 
 const dir = await mkdtemp(join(tmpdir(), "yoke-shared-item-"));
