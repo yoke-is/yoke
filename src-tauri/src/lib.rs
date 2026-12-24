@@ -7733,7 +7733,8 @@ fn message_preview(
 
 /// Change who can open an item's link and whether it hides sensitive data. A message's link that
 /// would be sealed at another level for anyone with it is made again, from the words the window
-/// sends, and the old one revoked: the Mac keeps no copy of a message's text.
+/// sends, and the old one revoked once the new one is published: the Mac keeps no copy of a
+/// message's text.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn item_share_visibility(
@@ -7770,13 +7771,14 @@ async fn item_share_visibility(
             .item_share_room(&id, false, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
         let hide = hide.unwrap_or(true);
+        // A link made again earlier whose old one the relay hadn't yet confirmed revoked.
+        shares.finish_replaced(&id, &target, &room, &api)?;
         if shares.needs_new_link(&id, &target, visibility, hide, &room)? {
             if words.text.is_empty() {
                 return Err(MESSAGE_GONE.into());
             }
             let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
-            shares.revoke(&id, &target, &room, &api)?;
-            return shares.create(
+            return shares.replace(
                 &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
             );
         }
