@@ -6,7 +6,7 @@ import { SOON } from "../renderSoon";
 import { beginAccountsRead, type AccountView } from "../accounts";
 import { agents } from "../agents";
 import { button, focusKeyed, h } from "../dom";
-import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type KeptCook, type LastMove, LEAD_PENDING_FOR_SEC, type LimitLevel, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, signedOutBanner, type UsageLimitBanner, withHeldStep } from "../limitBannerLogic";
+import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type KeptCook, type LastMove, LEAD_PENDING_FOR_SEC, type LimitLevel, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, signedOutBanner, type UsageLimitBanner, withPlanStep } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { withSettingsLinks } from "../settingsLink";
 import { stop } from "../stop";
@@ -33,8 +33,8 @@ let failures: HandoffFailure[] = [];
 let switchAt: number | null = null;
 let switchRevision = 0;
 let expanded = false;
-/** Which agents a move would take and how, read only while the usage banner names a destination. */
-let movePlan: PlannedAgent[] = [];
+/** Which agents a move would take and how, read only while the usage banner names a destination; null until read. */
+let movePlan: PlannedAgent[] | null = null;
 
 /** Use a saved Settings change immediately, even if an older poll is still running. */
 export function setLimitSwitchAt(percent: number): void {
@@ -94,7 +94,7 @@ export async function refreshLimits(): Promise<void> {
   const nowSec = Math.floor(Date.now() / 1000);
   // A failed read keeps the last plan, as the move log does.
   if (limitBanner(accounts, nowSec, usageSwitchAt())?.moveFrom) movePlan = await call<PlannedAgent[]>("agent_move_plan").catch(() => movePlan);
-  else movePlan = [];
+  else movePlan = null;
   if (!pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, false, kept, movePaused) && !movedLine(lastMove, nowSec)) problem = null;
   render(SOON);
 }
@@ -126,7 +126,7 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   // A closed paused banner keeps its Move button, which is offered nowhere else.
   const pausedClosed = pausedNow?.key !== undefined && pausedStillClosed(closedAs(PAUSED), pausedNow.key);
   const paused = pausedClosed ? null : pausedNow;
-  const usageNow = withHeldStep(limitBanner(accounts, nowSec, usageSwitchAt(), stopped), movePlan);
+  const usageNow = withPlanStep(limitBanner(accounts, nowSec, usageSwitchAt(), stopped), movePlan);
   const usage = usageNow?.key !== undefined && isClosed(USAGE, usageNow.key) ? null : usageNow;
   const outNow = signedOutBanner(accounts, nowSec);
   if (!outNow) forgetBanner(SIGNED_OUT);
@@ -194,7 +194,7 @@ function usageDetails(b: UsageLimitBanner): HTMLElement[] {
     focusSettingsSection("Accounts");
   }, "btn limit-settings"), "limit-settings", "limit-chip");
   const reading = [b.reset, b.room].filter(Boolean).join(" · ");
-  const agents = b.moveFrom ? planLines(movePlan, b.moveFrom, planNames()) : [];
+  const agents = b.moveFrom ? planLines(movePlan ?? [], b.moveFrom, planNames()) : [];
   const details = h("div", { id: "limit-details", class: `limit-details ${tone}` },
     h("div", { class: "limit-copy" },
       h("div", { class: "limit-reading" }, h("strong", {}, ...withSettingsLinks(b.text)), reading ? h("span", {}, reading) : null),
@@ -219,7 +219,7 @@ const projectName = (id: string) => state.projects.find((x) => x.id === id)?.nam
 
 /** Agents in the plan, with their project when the plan spans more than one. */
 function planNames(): AgentNames {
-  const several = new Set(movePlan.map((x) => x.project)).size > 1;
+  const several = new Set(movePlan?.map((x) => x.project)).size > 1;
   return { given: givenName, project: (id) => (several ? projectName(id) : null) };
 }
 

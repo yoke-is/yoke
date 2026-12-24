@@ -97,7 +97,7 @@ describe("limitBar", () => {
       count: "2 of 4 accounts near limit",
       room: "1 Claude account has room",
       plan: "Move eligible Claude agents to Work one at a time.",
-      action: "What you can do · You don’t need to do anything. To give agents more room, add another Claude account in Settings → Accounts. This Claude account’s 5-hour limit resets in 1h.",
+      action: "What you can do · To give agents more room, add another Claude account in Settings → Accounts. This Claude account’s 5-hour limit resets in 1h.",
     },
     {
       when: "with only a Codex spare signed in",
@@ -140,13 +140,21 @@ describe("limitBar", () => {
     setLimitSwitchAt(90);
     const agent = (how: string, account: string) => ({ project: "p", cook: `${how}-${account}`, account, how });
     const plan = [agent("held", "w"), agent("replaced", "claude-default")];
-    call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [reading(91), work] : cmd === "agent_move_plan" ? plan : null));
+    let answer = (_: typeof plan) => {};
+    let read = new Promise<typeof plan>((ok) => (answer = ok));
+    call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [reading(91), work] : cmd === "agent_move_plan" ? read : null));
     const said = () => details(limitBar(NOW * 1000)!).querySelector(".limit-plan")!.textContent;
     vi.spyOn(Date, "now").mockReturnValue(NOW * 1000);
     try {
-      await refreshLimits();
+      const first = refreshLimits();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_move_plan"));
+      // Whether anything waits for the person isn't known until the plan is read.
+      expect(said()).toContain("What you can do · To give agents more room");
+      expect(live().textContent).not.toContain("You don’t need to do anything");
+      answer([...plan]);
+      await first;
       expect(said()).toContain("What you can do · You don’t need to do anything.");
-      plan.push(agent("held", "claude-default"));
+      read = Promise.resolve([...plan, agent("held", "claude-default")]);
       await refreshLimits();
       expect(said()).toContain("What you can do · If an agent waiting for you pauses on its limit, press Move paused agents. To give agents more room, add another Claude account");
       expect(live().textContent).toContain("What you can do. If an agent waiting for you pauses");

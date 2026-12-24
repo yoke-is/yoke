@@ -130,10 +130,9 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   const timing = switchAt && w.used_percent < switchAt ? `At ${switchAt}%, ` : "";
   const condition = switchAt ? "one at a time" : "if they pause on a limit";
   // The banner starts at 80% use, so choosing 80% moves agents now.
-  const more = timing ? "To move agents sooner, choose 80% in Settings → Usage limits."
+  const action = timing ? "To move agents sooner, choose 80% in Settings → Usage limits."
     : switchAt ? "To give agents more room, add another Claude account in Settings → Accounts."
     : "To move agents before they pause, choose 80% in Settings → Usage limits.";
-  const action = `${NOTHING_NEEDED} ${more}`;
   const target = known[0];
   if (target) {
     const move = timing ? `${timing}move` : "Move";
@@ -156,13 +155,12 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   };
 }
 
-const NOTHING_NEEDED = "You don’t need to do anything.";
-
-/** `b` once the move plan is read: an agent on its account that waits for the person moves only by
- * Move paused agents, so the banner says that instead of that nothing is needed. */
-export function withHeldStep(b: UsageLimitBanner | null, plan: PlannedAgent[]): UsageLimitBanner | null {
-  if (!b?.action || !plan.some((p) => p.how === "held" && p.account === b.moveFrom)) return b;
-  return { ...b, action: b.action.replace(NOTHING_NEEDED, "If an agent waiting for you pauses on its limit, press Move paused agents.") };
+/** `b` with whether its moves need the person, which only the move plan says: an agent that waits
+ * for them moves only by Move paused agents. Nothing is said of it until the plan is read (null). */
+export function withPlanStep(b: UsageLimitBanner | null, plan: PlannedAgent[] | null): UsageLimitBanner | null {
+  if (!b?.moveFrom || !plan) return b;
+  const held = plan.some((p) => p.how === "held" && p.account === b.moveFrom);
+  return { ...b, action: `${held ? "If an agent waiting for you pauses on its limit, press Move paused agents." : "You don’t need to do anything."} ${b.action}` };
 }
 
 /** How the core's `agent_move_plan` says a move would treat an agent, or why it stays. */

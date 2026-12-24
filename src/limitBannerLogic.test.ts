@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, signedOutBanner, worstWindow } from "./limitBannerLogic";
+import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, signedOutBanner, worstWindow, withPlanStep } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -165,7 +165,7 @@ describe("limitBanner", () => {
     const work = acct("b", "Work", [["5h", 20]]);
     const codex = acct("c", "Codex", [["7d", 91]], { provider: "codex" });
     const steps = (accounts: AccountView[], switchAt = 90, stopped = false) => {
-      const b = limitBanner(accounts, NOW, switchAt, stopped)!;
+      const b = withPlanStep(limitBanner(accounts, NOW, switchAt, stopped), [])!;
       return [b.action, b.resets];
     };
     const sooner = "You don’t need to do anything. To move agents sooner, choose 80% in Settings → Usage limits.";
