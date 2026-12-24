@@ -1,5 +1,5 @@
-// Headless check: after an update, a host at YOLO is told once whose requests wait now, once
-// What's new is closed; the card opens Settings → Autonomy and doesn't come back.
+// Headless check: after an update, a host with invited people is told once how far agents go
+// for them, once What's new is closed; the card opens Settings → Autonomy and doesn't come back.
 //   python3 scripts/check-ui.py -- node dev/roleAutonomyNotice.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -20,11 +20,11 @@ try {
   url.searchParams.set('updated', '1');
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const card = page.getByRole('region', { name: 'Requests that wait for you now' });
+  const card = page.getByRole('region', { name: 'What agents do for people you invited' });
   await page.locator('.whats-new').getByRole('button', { name: /close/i }).first().click();
   await card.waitFor();
   const text = await card.innerText();
-  assert.match(text, /Team leads' and Collaborators' now wait for your Approve/);
+  assert.match(text, /Team leads' and Collaborators' wait for your Approve/);
   await page.screenshot({ path: `${out}/role-autonomy-notice.png` });
   await card.getByRole('button', { name: 'Open Autonomy settings' }).click();
   await page.locator('section.autonomy').waitFor();

@@ -4909,6 +4909,8 @@ struct SettingsView {
     autonomy_instructions_error: Option<String>,
     /// Agents set to YOLO whose owner's level is lower, each with its project's name.
     agents_held_from_yolo: Vec<String>,
+    /// Whether anyone invited is let in to a project hosted here.
+    people_invited: bool,
     replacements: Vec<replacements::Replacement>,
     /// Set when `replacements.json` couldn't be read and was moved aside to this file.
     replacements_moved: Option<String>,
@@ -5015,12 +5017,17 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
                 Err(_) => (Vec::new(), Some("Saved autonomy instructions could not be read. Fix or remove autonomy-instructions.json in Yoke's folder; agents' messages wait until then.".to_string())),
             };
         let mut agents_held_from_yolo = Vec::new();
+        let mut people_invited = false;
         for p in b.store().load_projects()?.unwrap_or_default() {
             match autonomy_policy::held_from_yolo(b.store().dir(), &p.id, &c.user_name) {
                 Ok(agents) => agents_held_from_yolo
                     .extend(agents.into_iter().map(|a| format!("{a} ({})", p.name))),
                 Err(e) => eprintln!("yoke: agents set to YOLO in {}: {e}", p.name),
             }
+            people_invited |= room::HostRoom::load(b.store().dir(), &p.id)
+                .ok()
+                .flatten()
+                .is_some_and(|h| h.room.members.iter().any(|m| m.admitted));
         }
         Ok(SettingsView {
             bots: bots::load(b.store())?,
@@ -5040,6 +5047,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             autonomy_instructions,
             autonomy_instructions_error,
             agents_held_from_yolo,
+            people_invited,
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
             instructions: instructions::default_text(b.store())?,

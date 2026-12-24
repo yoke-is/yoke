@@ -1554,6 +1554,9 @@ const DENIAL_NOT_LOGGED: &str =
 /// Why a sender's cancel of their waiting message did nothing.
 const CANCEL_NOT_LOGGED: &str =
     "Yoke couldn't write your cancel to this project's audit log, so the message is still waiting. Try again";
+/// Why Approve sends nothing yet while its sender's place in the project can't be told.
+pub const PLACE_UNREAD: &str =
+    "Yoke is checking who is in this project, so it hasn't gone yet. Press Approve again in a few seconds.";
 /// Why the host turns down a steer while it approves guests' messages first.
 pub const STEER_HELD: &str =
     "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
@@ -1899,9 +1902,14 @@ impl HostRoom {
         })
     }
 
-    /// Whether the relay's member list was read on this connection.
-    pub(crate) fn members_read(&self) -> bool {
-        self.unlisted.is_some()
+    /// Whether the relay's member list has to be read again before everyone's place is certain:
+    /// it wasn't read on this connection, a leave is unchecked, or a waiting request is from
+    /// someone the last one left out.
+    pub(crate) fn list_due(&self) -> bool {
+        let waits = |h: &Held| self.let_in(&h.member) && self.doubted(&h.member);
+        self.unlisted.is_none()
+            || !self.unchecked_leaves.is_empty()
+            || self.room.held.iter().any(waits)
     }
 
     /// `member`'s role while their place here is certain: let in, on the relay's member list as
@@ -5631,10 +5639,7 @@ impl HostRoom {
         // A new agent, or an Owner's own joining, goes only on the host's own Approve.
         let ahead: BTreeMap<(String, String), Approval> = (self.room.held.iter())
             .filter(|h| h.hire.is_none() && h.offer.is_none())
-            .filter(|h| {
-                self.member(&h.member)
-                    .is_some_and(|m| m.admitted && m.role != RoomRole::Viewer)
-            })
+            .filter(|h| (self.current_role(&h.member)).is_some_and(|r| r != RoomRole::Viewer))
             .filter(|h| !self.still_capped(h, sous))
             .filter_map(|h| {
                 let approval = (h.approved.clone())
@@ -5732,6 +5737,12 @@ impl HostRoom {
             .is_some_and(|d| matches!(&d.ack, Ack::Refused { error } if error == CHAT_MOVED))
         {
             return (frames, Err(HELD_MOVED.into()));
+        }
+        // Their agent would be told to answer only, whatever the host approved.
+        let message = |h: &&Held| h.hire.is_none() && h.offer.is_none();
+        let asked = (self.room.held.iter()).find(|h| h.member == member && h.id == id);
+        if asked.filter(message).is_some() && self.current_role(member).is_none() {
+            return (frames, Err(PLACE_UNREAD.into()));
         }
         let name = sous.host_name();
         let approved = Approval::ApprovedBy { name };
@@ -8900,7 +8911,9 @@ pub(crate) mod tests {
         let hi = serde_json::json!({"text": "hi", "cook": "app"});
         let out = h.on_frame(send(&h, 1, "ana", "c1", hi), &sous, &without);
         assert!(!matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+        assert!(h.list_due());
         h.admit("ana", &sous, &all).1.unwrap();
+        assert!(!h.list_due());
         assert_eq!(sous.to_cook.borrow().len(), 1);
     }
 
@@ -8937,6 +8950,10 @@ pub(crate) mod tests {
             assert_eq!(acks(&h, &out), [Ack::Held { error: None }], "{way}");
             assert!(h.release_passing(&sous).is_empty(), "{way}");
             assert!(sous.to_cook.borrow().is_empty(), "{way}");
+            // Nor on the host's Approve, which says why.
+            let (_, done) = h.approve("ana", "c1", &sous);
+            assert_eq!(done, Err(PLACE_UNREAD.to_string()), "{way}");
+            assert_eq!(held_ids(&h), ["c1"], "{way}");
             // The list read, it goes on its own.
             h.refresh(&all).unwrap();
             let out = h.release_passing(&sous);
@@ -9123,6 +9140,10 @@ pub(crate) mod tests {
         // another press.
         let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
         *sous.day.borrow_mut() = Some("2026-12-21".into());
+        // Not before Yoke knows they are still in the project.
+        assert!(h.release_passing(&sous).is_empty());
+        assert_eq!(h.room.held.len(), 1);
+        h.refresh(&sam()).unwrap();
         let out = h.release_passing(&sous);
         assert!(
             matches!(acks(&h, &out)[..], [Ack::Sent { .. }]),
@@ -11772,6 +11793,7 @@ pub(crate) mod tests {
         let left =
             r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
         h.on_frame(relay_frame(left), &sous, &down);
+        assert!(h.list_due());
         // Still unread: their message waits for the host rather than going to an agent.
         let out = h.on_frame(
             send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})),

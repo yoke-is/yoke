@@ -4,13 +4,13 @@
 //! for all their agents. An agent's owner can pick another level for one agent here, from the
 //! same five. An agent with no level of its own follows the host's, read at each request, so a
 //! change there reaches every agent that follows it at once. YOLO is followed only when the host
-//! picked it: an older install whose saved merge threshold merely works out to YOLO doesn't let
-//! others' requests through. The Concierge has no level of its own, so it always follows. A new
-//! agent with a name used before starts with nothing here.
+//! picked it, not where an older install's merge threshold merely works out to it. The Concierge
+//! has no level of its own, so it always follows. A new agent with a name used before starts with
+//! nothing here.
 //!
-//! What it decides ([`decide`]): a request from someone else to an agent at YOLO, or from a person
-//! its owner let through for that agent, goes ahead; every other request waits for the owner's
-//! Approve. While this file can't be read, every request waits.
+//! What someone else's request may do is [`crate::autonomy_policy`]'s to say: there an agent's
+//! own level only lowers what its owner's allows. A person let through here ([`lets_through`])
+//! reaches the agent without the owner's Approve, and the agent works at the policy's level.
 //!
 //! Kept on the Mac where the agent's owner runs Yoke, in `agent-autonomy.json`. Each change is a
 //! line in `agent-autonomy.jsonl` with the agent's setting before and after, so it can be undone.

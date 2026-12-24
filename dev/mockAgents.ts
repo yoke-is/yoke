@@ -224,7 +224,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       const now = (): AutonomySetting => log[log.length - 1]?.after ?? {};
       if (cmd !== "agent_autonomy" && x.expect !== log.length) throw { kind: "refused", message: "This agent's autonomy changed since you opened it. Its current setting is shown now." };
       if (cmd === "agent_autonomy_set") {
-        if (x.setting.level === "yolo" && now().level !== "yolo" && !x.responsible) throw { kind: "invalid", message: "At YOLO this agent runs other people's requests without asking you, and you stay responsible for what it runs. Tick that you understand to turn it on." };
+        if (x.setting.level === "yolo" && now().level !== "yolo" && !x.responsible) throw { kind: "invalid", message: "While Settings is at YOLO too, this agent runs Owners' requests without asking you, and you stay responsible for what it runs. Tick that you understand to turn it on." };
         log.push({ before: now(), after: x.setting });
       }
       if (cmd === "agent_autonomy_undo") {

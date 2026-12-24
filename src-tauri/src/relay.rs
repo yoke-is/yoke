@@ -40,8 +40,8 @@ const PRESENCE_EVERY: Duration = Duration::from_secs(15);
 const PRESENCE_ANSWER_GAP: Duration = Duration::from_secs(1);
 /// How often the host's app reads the requests to join, while the room is connected.
 const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
-/// How often a member list that couldn't be read is asked for again. Until it is read, every
-/// invited person's message waits.
+/// How often the member list is read again while someone's place in the project is uncertain
+/// (`HostRoom::list_due`), since their requests wait until it is read.
 const MEMBERS_AGAIN: Duration = Duration::from_secs(10);
 /// How often a room's key change that stopped is tried again while its socket stays up.
 const KEY_CHANGE_EVERY: Duration = Duration::from_secs(60);
@@ -1928,12 +1928,16 @@ fn session(
                 return end(greeted, Err(e.to_string()));
             }
         }
-        if greeted && listed.elapsed() >= MEMBERS_AGAIN && !lock().members_read() {
+        if greeted && listed.elapsed() >= MEMBERS_AGAIN && lock().list_due() {
             listed = Instant::now();
             read_members(room, members);
-            if lock().members_read() {
-                out.queue.extend(lock().release_passing(sous));
-                changed();
+            // Everything may have been stopped while it was read.
+            if !stop.load(Ordering::Relaxed) {
+                let released = lock().release_passing(sous);
+                if !released.is_empty() || !lock().list_due() {
+                    changed();
+                }
+                out.queue.extend(released);
             }
         }
         if greeted && polled.elapsed() >= JOIN_REQUESTS_EVERY {
@@ -3552,36 +3556,43 @@ mod tests {
         assert!(seen.contains(&(1, false)), "{seen:?}");
     }
 
-    #[test]
-    fn a_member_list_that_couldnt_be_read_on_connecting_is_read_again_and_waiting_requests_go() {
-        /// Sam's relay, whose first member list doesn't arrive.
-        struct LateList(std::cell::Cell<bool>);
-        impl Members for LateList {
-            fn list(&self) -> Result<Vec<crate::room::Member>, String> {
-                if self.0.replace(true) {
-                    sam().list()
-                } else {
-                    Err("relay down".into())
-                }
+    /// Sam's relay, whose first member list doesn't arrive; `stops` is set as the second does.
+    struct LateList<'a> {
+        asked: std::cell::Cell<bool>,
+        stops: Option<&'a AtomicBool>,
+    }
+
+    impl Members for LateList<'_> {
+        fn list(&self) -> Result<Vec<crate::room::Member>, String> {
+            if !self.asked.replace(true) {
+                return Err("relay down".into());
             }
-            fn admit(&self, member: &str) -> Result<(), String> {
-                sam().admit(member)
+            if let Some(stop) = self.stops {
+                stop.store(true, Ordering::Relaxed);
             }
-            fn revoke(&self, member: &str) -> Result<bool, String> {
-                sam().revoke(member)
-            }
-            fn drop_invite(&self, id: &str) -> Result<bool, String> {
-                sam().drop_invite(id)
-            }
-            fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
-                sam().invite(role)
-            }
+            sam().list()
         }
+        fn admit(&self, member: &str) -> Result<(), String> {
+            sam().admit(member)
+        }
+        fn revoke(&self, member: &str) -> Result<bool, String> {
+            sam().revoke(member)
+        }
+        fn drop_invite(&self, id: &str) -> Result<bool, String> {
+            sam().drop_invite(id)
+        }
+        fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
+            sam().invite(role)
+        }
+    }
+
+    /// Connects a room with a request of Sam's held since its last connection, over a
+    /// [`LateList`], everything stopped as the list arrives if `stopping`. How many requests went.
+    fn sent_after_a_late_list(stopping: bool) -> usize {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
         h.admit("m1", &sous, &sam()).1.unwrap();
-        // Held as the last connection was lost; no message comes on the next one.
         h.lost_track();
         let hi = serde_json::json!({"text": "hi"});
         let down = crate::room::tests::FakeMembers(vec![]);
@@ -3594,19 +3605,23 @@ mod tests {
         let room = Mutex::new(h);
         let (_tx, rx) = mpsc::channel();
         let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
-        let got = std::thread::scope(|s| {
-            let served = s.spawn(|| {
-                let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let members = LateList {
+            asked: Default::default(),
+            stops: stopping.then_some(&stop),
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // Stopped, no ack comes and the stand-in fails; what went is what counts.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     serve(&l, "host-1", 101, &[], 1)
                 }));
                 stop.store(true, Ordering::Relaxed);
-                got
             });
             run(
                 &room,
                 &sous,
                 None,
-                &LateList(Default::default()),
+                &members,
                 &tokens(),
                 &url,
                 &rx,
@@ -3614,13 +3629,20 @@ mod tests {
                 &online,
                 &|| {},
             );
-            served
-                .join()
-                .unwrap()
-                .unwrap_or_else(|e| std::panic::resume_unwind(e))
         });
-        let h = room.lock().unwrap();
-        assert!(matches!(acks(&h, &got)[..], [Ack::Sent { .. }]));
+        assert!(members.asked.get());
+        let sent = sous.sent.borrow().len();
+        sent
+    }
+
+    #[test]
+    fn a_member_list_that_couldnt_be_read_on_connecting_is_read_again_and_waiting_requests_go() {
+        assert_eq!(sent_after_a_late_list(false), 1);
+    }
+
+    #[test]
+    fn a_waiting_request_doesnt_go_once_everything_is_stopped_while_the_list_is_read() {
+        assert_eq!(sent_after_a_late_list(true), 0);
     }
 
     #[test]
