@@ -533,7 +533,7 @@ mod tests {
         };
         assert_eq!(ids(), ["choice", "merged", "sign-in", "unanswered"]);
 
-        let reply = r#"Checked [all] of them.
+        let reply = r#"Checked [all] of them, in the form [{"id":"merged","verdict":"person","line":"..."}].
 ```json
 [{"id":"merged","verdict":"settled","line":"The pull request merged."},
  {"id":"choice","verdict":"decided","line":"Kept the default."},
@@ -585,7 +585,9 @@ mod tests {
                 .into_iter()
                 .map(|e| serde_json::from_value(e).unwrap())
                 .collect();
-            open_questions(&events)
+            let open = open_questions(&events);
+            assert!(open.iter().all(|q| q.text == "Ship it?"));
+            open.into_iter().map(|q| q.id).collect::<Vec<_>>()
         };
         assert_eq!(
             open(vec![
@@ -961,24 +963,33 @@ fn settle_answered_replies(bridge: &KitchenBridge) -> Result<()> {
     Ok(())
 }
 
-/// The most items one scheduled review rechecks, and how much of each one's steps it carries. The
-/// rest go in the next review, those not rechecked for longest first.
-const MAX_ASKS: usize = 60;
-const MAX_ASK_STEPS: usize = 600;
+/// How much of an item's steps, or of a question, a scheduled review carries.
+const MAX_ASK_TEXT: usize = 600;
+fn excerpt(text: &str) -> String {
+    text.chars().take(MAX_ASK_TEXT).collect()
+}
 
 /// An open checklist item for the project's scheduled review to recheck.
 #[derive(Clone, Serialize)]
 pub(crate) struct Ask {
     pub id: String,
-    title: String,
-    steps: String,
+    pub title: String,
+    pub steps: String,
     /// The reply or post it came from.
-    from: String,
+    pub from: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    task: Option<String>,
+    pub task: Option<String>,
 }
 
-/// The project's open items that came from a reply or a post. A task's own item follows its task,
+/// A question of the Concierge's that still waits: its message, and how it starts.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct Question {
+    pub id: String,
+    pub text: String,
+}
+
+/// The project's open items that came from a reply or a post, those not rechecked for longest
+/// first. A task's own item follows its task,
 /// which the same review reads on the Board. One a person put back with Undo is theirs to close.
 pub(crate) fn to_recheck(bridge: &KitchenBridge, project: &str) -> Result<Vec<Ask>> {
     let saved = load(bridge)?;
@@ -990,17 +1001,10 @@ pub(crate) fn to_recheck(bridge: &KitchenBridge, project: &str) -> Result<Vec<As
     open.sort_by(|a, b| (a.checked, &a.id).cmp(&(b.checked, &b.id)));
     Ok(open
         .into_iter()
-        .take(MAX_ASKS)
         .map(|i| Ask {
             id: i.id.clone(),
             title: i.need.title.clone(),
-            steps: i
-                .need
-                .steps
-                .join("\n")
-                .chars()
-                .take(MAX_ASK_STEPS)
-                .collect(),
+            steps: excerpt(&i.need.steps.join("\n")),
             from: i.source.clone(),
             task: i.task.clone(),
         })
@@ -1019,10 +1023,10 @@ fn rechecks(saved: &Saved, item: &Item) -> bool {
 /// host hasn't written to it since, and it hasn't marked them resolved. `events` may start
 /// partway through the chat. Another agent's question is left out, as only that agent can mark it,
 /// and so is an answer to a message from before `events`, which may be another agent's.
-pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<String> {
+pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<Question> {
     use crate::chat::{Event, Role};
     let mut to_concierge = BTreeSet::new();
-    let mut open: Vec<&str> = Vec::new();
+    let mut open: Vec<(&str, &str)> = Vec::new();
     for event in events {
         let (id, text) = match event {
             Event::Sent { cook: Some(_), .. } => continue,
@@ -1053,15 +1057,24 @@ pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<String> {
             _ => continue,
         };
         let lines = || text.lines().map(str::trim);
-        open.retain(|asked| {
+        open.retain(|(asked, _)| {
             let resolved = format!("<!-- yoke:resolved msg-{asked} -->");
             !lines().any(|line| line == resolved)
         });
         if lines().any(|line| line == "<!-- yoke:needs-answer -->") {
-            open.push(id);
+            open.push((id, text));
         }
     }
-    open.into_iter().map(Into::into).collect()
+    open.into_iter()
+        .map(|(id, text)| {
+            let words = |line: &&str| !line.trim().starts_with("<!-- yoke:");
+            let said: Vec<&str> = text.lines().filter(words).collect();
+            Question {
+                id: id.into(),
+                text: excerpt(said.join("\n").trim()),
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -1083,11 +1096,11 @@ pub(crate) struct Recheck {
     line: String,
 }
 
-/// The answers in a review's reply: its first JSON array that holds any. One that can't be read
-/// doesn't lose the others.
+/// The answers in a review's reply: its last JSON array that holds any, as it may quote the
+/// example before them. One that can't be read doesn't lose the others.
 pub(crate) fn answers_in(reply: &str) -> Vec<Recheck> {
     reply
-        .match_indices('[')
+        .rmatch_indices('[')
         .filter_map(|(at, _)| {
             serde_json::Deserializer::from_str(&reply[at..])
                 .into_iter::<Vec<serde_json::Value>>()
