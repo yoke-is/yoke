@@ -159,6 +159,9 @@ try {
     });
     assert.ok(moved.redraws > 0, `${where}: the window was drawn again`);
     assert.equal(moved.moved, 0, `${where}: a redraw leaves the alert where it is`);
+    await page.keyboard.press('Escape');
+    await step.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), where === 'window' ? 'Sign up or log in' : 'Join', `${where}: closing gives focus back to the button that opened the step`);
     await context.close();
   }
 
