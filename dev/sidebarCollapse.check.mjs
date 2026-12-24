@@ -72,18 +72,27 @@ try {
   }
   await page.emulateMedia({ colorScheme: 'light' });
   await page.locator('html[data-theme="light"]').waitFor({ state: 'attached' });
-  // Pointed at, a project keeps its icon in full, and its shortcut shows beside the rail.
-  const iconBox = await projects.nth(1).locator('.mono').boundingBox();
-  // Inside the icon's rounded corners, which show the row's hover.
-  const icon = { x: iconBox.x + 3, y: iconBox.y + 3, width: iconBox.width - 6, height: iconBox.height - 6 };
-  const beside = { x: rail, y: iconBox.y, width: 40, height: iconBox.height };
+  // Pointed at, each control with a shortcut keeps its icon in full, and the shortcut shows beside the rail.
   const shot = (clip) => page.screenshot({ clip });
-  await page.mouse.move(640, 790);
-  const [iconBefore, besideBefore] = [await shot(icon), await shot(beside)];
-  await projects.nth(1).hover();
-  await page.waitForTimeout(300);
-  assert.ok((await shot(icon)).equals(iconBefore), 'nothing covers the icon');
-  assert.ok(!(await shot(beside)).equals(besideBefore), 'the shortcut shows beside the rail');
+  for (const [what, control, picture] of [
+    ['Add project', page.locator('nav.side .add-proj'), 'svg'],
+    ['Memory', page.locator('nav.side .add[data-shortcut]'), 'svg'],
+    ['a project', projects.nth(1), '.mono'],
+  ]) {
+    // Only what the icon draws: hovering also changes the row's shade and an outline icon's own.
+    const box = await control.locator(picture).boundingBox();
+    const beside = { x: rail, y: box.y, width: 30, height: box.height };
+    await page.mouse.move(640, 790);
+    const before = await shot(beside);
+    await control.hover();
+    await page.waitForTimeout(300);
+    assert.ok(!(await shot(beside)).equals(before), `${what}: the shortcut shows beside the rail`);
+    const withPill = await shot(box);
+    const keys = await control.getAttribute('data-shortcut');
+    await control.evaluate((el) => el.removeAttribute('data-shortcut'));
+    assert.ok((await shot(box)).equals(withPill), `${what}: the shortcut covers none of the icon`);
+    await control.evaluate((el, keys) => el.setAttribute('data-shortcut', keys), keys);
+  }
   await page.screenshot({ path: join(output, `sidebar-collapsed-shortcut${tag}.png`) });
   await page.mouse.move(640, 790);
   // The account menu opens whole beside the rail.
