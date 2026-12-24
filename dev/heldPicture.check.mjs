@@ -68,8 +68,12 @@ async function check(name, engine, place, width) {
     await page.evaluate(async () => (await import('/src/app.ts')).render());
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Enlarge Totals.png', `${at}: a redraw keeps the keyboard's place`);
     await open.click();
-    await page.locator('dialog[open] img[alt="Totals.png"], [role=dialog] img[alt="Totals.png"]').last().waitFor();
-    console.log(`${at}: the picture shows, ${was.width}x${was.height}, holds still and opens`);
+    await page.locator('.image-scrim img[alt="Totals.png"]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.image-scrim').waitFor({ state: 'detached' });
+    assert.equal(await row.count(), 1, `${at}: Escape closes only the picture`);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Enlarge Totals.png', `${at}: closing the picture goes back to it`);
+    console.log(`${at}: the picture shows, ${was.width}x${was.height}, holds still, opens and closes alone`);
   } finally {
     await browser.close();
   }

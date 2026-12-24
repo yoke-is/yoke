@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [] } }));
@@ -14,4 +15,12 @@ it("leaves a message without a picture as it was written", () => {
 it("draws each picture in its place among the words", () => {
   expect(read(`![a.png](${png})`)).toEqual([png]);
   expect(read(`  One\n\n![a.png](${png})\n\n![b.png](${png})\n\nTwo\nThree`)).toEqual(["  One", png, png, "Two\nThree"]);
+});
+
+// The agent reads the message by these rules once it is approved (chatFences.test.ts, chat.rs).
+const cases = JSON.parse(readFileSync("test-fixtures/chat-fences.json", "utf8")) as { name: string; text: string; drawn: string[] }[];
+
+it.each(cases)("draws what the thread will: $name", ({ text, drawn }) => {
+  const shown = heldWords(text, "p", "s").flatMap((x) => (typeof x === "string" ? [] : [x.querySelector("img")!.alt]));
+  expect(shown).toEqual(drawn);
 });
