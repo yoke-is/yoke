@@ -999,9 +999,10 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .panel-title h2 { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; }
 .panel-title h2 .panel-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .panel-title h2 > *:not(.panel-name) { flex: none; }
-/* Folded away, the panel's button in the bar keeps its counts beside the icon, and a mark when a
-   Mac's agents can't be read. */
+/* Folded away, the panel's button at the far end of the chat's bar keeps its counts beside the icon,
+   and a mark when a Mac's agents can't be read. */
 .agents-panel-open { align-items: center; gap: 6px; }
+.build-bar > .agents-panel-open { margin-left: auto; }
 .agents-panel-open .agent-counts { font-size: 11px; }
 .agents-unread-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
 /* A narrow guest window opens and closes its Agents pane from the bar, so the panel has no fold there. */

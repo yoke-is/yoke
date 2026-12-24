@@ -86,20 +86,32 @@ try {
   await host.page.locator('.dialog[aria-label^="Add agents"]').waitFor({ timeout: 5000 });
   await host.page.keyboard.press('Escape');
 
-  // Folding the panel away, across a reload, and opening it again.
+  // Folding the panel away, across a reload, and opening it again: the counts stay on their row,
+  // one below the app bar.
+  const oneRowDown = async (when) => {
+    const at = await host.page.evaluate(() => {
+      const box = (q) => { const { top, bottom } = document.querySelector(q).getBoundingClientRect(); return { top, bottom }; };
+      return { bar: box('header.app-bar'), row: box('main.chat > .build-bar'), counts: box('button.agents-panel-open .agent-counts') };
+    });
+    console.log(when, JSON.stringify(at));
+    assert.ok(at.counts.top >= at.bar.bottom && at.counts.bottom <= at.row.bottom, `${when}: the counts sit on the row below the app bar`);
+  };
   await host.page.locator('aside.panel > .panel-head button.agents-collapse').click();
   await host.page.locator('aside.panel').waitFor({ state: 'detached' });
-  const reopen = host.page.locator('header.app-bar button.agents-panel-open');
+  const reopen = host.page.locator('button.agents-panel-open');
   await reopen.waitFor();
   assert.ok(await reopen.evaluate((b) => b === document.activeElement), 'the keyboard goes on from the button that opens it');
   // Its button keeps the panel's total, so an agent that needs the person still shows.
   assert.match(await reopen.getAttribute('aria-label'), /^Open the agents panel: \d+ working, \d+ idle.* need/);
   assert.ok(await reopen.locator('.agent-count.count-red').count(), 'the red count shows on the button');
   await host.page.screenshot({ path: `${out}/2-folded-${tag}.png` });
+  await oneRowDown('folded');
   await host.page.reload();
   await host.page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await reopen.waitFor({ timeout: 15000 });
   assert.equal(await host.page.locator('aside.panel').count(), 0, 'a reload keeps it folded');
+  await host.page.screenshot({ path: `${out}/2-folded-reopened-${tag}.png` });
+  await oneRowDown('reopened');
   // On the Board, which has no agents panel, the bar has no button for it.
   await host.page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
   await host.page.locator('main.board').waitFor();

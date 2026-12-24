@@ -1,7 +1,7 @@
 // python3 scripts/check-ui.py -- node dev/agentsFoldArrival.check.mjs
 // With the agents panel folded away, messages arriving here and in another project leave one
-// button in the bar to open it again: a redraw that keeps the bar from the last draw doesn't add a
-// second, and one that draws it anew still has it.
+// button in the chat's bar to open it again: a redraw that keeps the chat from the last draw doesn't
+// add a second, and one that draws it anew still has it.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 
@@ -25,9 +25,9 @@ try {
   await page.locator('.agents-panel-open').waitFor();
   await page.waitForTimeout(2000);
   const openers = () => page.locator('.agents-panel-open').count();
-  // The bar the button sits in, marked so a redraw that replaces it shows.
+  // The button, marked so a redraw that replaces it shows.
   const bar = () => page.evaluate(() => {
-    const b = document.querySelector('.agents-panel-open').parentElement.closest('#app > .window > *');
+    const b = document.querySelector('main.chat > .build-bar > .agents-panel-open');
     // A property, not an attribute: the redraw compares attributes to decide what it keeps.
     const kept = b.__foldMark === true;
     b.__foldMark = true;
@@ -46,14 +46,14 @@ try {
     kept[tag] = await bar();
   }
   console.log(JSON.stringify(counts));
-  // A draw of the whole window makes the bar anew, with its one button.
+  // A draw of the whole window makes the button anew.
   await page.evaluate(() => import('/src/app.ts').then(({ render }) => render()));
   counts.drawn = await openers();
   kept.drawn = await bar();
-  console.log(`bar kept: ${JSON.stringify(kept)}`);
+  console.log(`button kept: ${JSON.stringify(kept)}`);
   assert.deepEqual(counts, { folded: 1, near: 1, again: 1, far: 1, drawn: 1 });
-  // A message leaves the bar as it was, here or in another project; a full draw replaces it.
-  assert.deepEqual(kept, { near: true, again: true, far: true, drawn: false });
+  // A message in another project leaves the chat, and the button on it, as it was; one here draws both anew.
+  assert.deepEqual(kept, { near: false, again: false, far: true, drawn: false });
   assert.equal(await page.locator('aside.panel').count(), 0, 'the panel stays folded');
   assert.deepEqual(errors, []);
   console.log('ok');
