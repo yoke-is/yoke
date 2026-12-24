@@ -15,6 +15,11 @@ const U1: &str = "01V1AAAAAAAAAAAAAAAAAAAAAA";
 const S1: &str = "01S1AAAAAAAAAAAAAAAAAAAAAA";
 const S2: &str = "01S2AAAAAAAAAAAAAAAAAAAAAA";
 
+/// The id of the ask for `project`'s task `b-1`, which nothing asks any more.
+fn answered(project: &str) -> String {
+    crate::asks::task_ask(project, "b-1", "Which one?").id
+}
+
 /// A shared file of lines: each line, and whether it is `p-1`'s.
 fn lines() -> Vec<(&'static str, Vec<(Value, bool)>)> {
     let by_project = |extra: &str| {
@@ -84,6 +89,18 @@ fn lines() -> Vec<(&'static str, Vec<(Value, bool)>)> {
                     json!({"command": {"op": "answer", "ask": "pk2", "text": "two's"}}),
                     false,
                 ),
+                (
+                    json!({"command": {"op": "answer", "ask": answered("p-1"), "text": "one's"}}),
+                    true,
+                ),
+                (
+                    json!({"command": {"op": "answer", "ask": answered("p-2"), "text": "two's"}}),
+                    false,
+                ),
+                (
+                    json!({"project": "p-1", "command": {"op": "answer", "ask": "t", "text": "one's"}}),
+                    true,
+                ),
                 (json!({"command": {"op": "stop"}}), false),
             ],
         ),
@@ -151,7 +168,7 @@ fn lines() -> Vec<(&'static str, Vec<(Value, bool)>)> {
 
 /// A shared file that is one document: the whole, `p-1`'s part, and what is left without it.
 fn documents() -> Vec<(&'static str, Value, Value, Value)> {
-    let item = |p: &str| json!({"project": p, "need": {"title": format!("{p}'s step")}});
+    let item = |p: &str| json!({"project": p, "source": format!("task/{p}/b-1"), "need": {"title": format!("{p}'s step")}});
     let change = |id: &str| json!({"id": id, "done": true, "reason": id});
     let review = |id: &str| json!({"signature": "s", "pending": id, "retired": [{"id": id}]});
     let entry = |p: &str| json!({"project": p, "body": format!("{p}'s message")});
@@ -290,8 +307,12 @@ fn a_mac(dir: &Path) -> Vec<Source> {
         let path = format!("data/reply-reviews/{}.json", name.repeat(64));
         put(dir, &path, review.to_string());
     }
-    put(dir, "yoke/replies/shown/notes.md.msg", M1);
-    put(dir, "yoke/replies/shown/plan.md.msg", M2);
+    put(
+        dir,
+        "yoke/replies/shown/notes.md.msg",
+        format!("msg-{M1}\n"),
+    );
+    put(dir, "yoke/replies/shown/plan.md.msg", format!("msg-{M2}\n"));
     let agents =
         json!({"a-1": {"project": "p-1"}, "a-2": {"project": "p-2"}, "a-3": {"project": "room-1"}});
     put(dir, "yoke/yoked/agents/agents.json", agents.to_string());
@@ -582,12 +603,32 @@ fn a_line_cut_short_goes_with_the_project_it_names_and_any_other_stays() {
 }
 
 #[test]
-fn a_shared_document_that_doesnt_read_fails_the_copy_by_name() {
+fn a_file_that_says_whose_things_are_and_doesnt_read_is_an_error_by_name() {
+    for path in [
+        "data/hands.json",
+        "data/control.json",
+        "data/unblock-reviews.json",
+        "data/reply-reviews/damaged.json",
+        "yoke/yoked/agents/agents.json",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        a_mac(d.path());
+        put(d.path(), path, "{\"items\": {\"i1\"");
+        let why = with_roots(d.path(), |r| {
+            project_sources(r, "p-1", "acct-1", Some("room-1")).unwrap_err()
+        });
+        let at = d.path().join("mac").join(path);
+        assert!(
+            why.starts_with(&format!("couldn't read {}: ", at.display())),
+            "{why}"
+        );
+    }
+    // One read only when it is cut fails the copy.
     let (d, keys, disk, p) = stand_ins();
     a_mac(d.path());
-    put(d.path(), "data/hands.json", "{\"items\": {\"i1\"");
+    put(d.path(), "data/jobs.json", "{");
     let why = copy_in(&p, &keys, &disk, "p-1", &listed(d.path())).unwrap_err();
-    let at = d.path().join("mac/data/hands.json");
+    let at = d.path().join("mac/data/jobs.json");
     assert!(
         why.starts_with(&format!("couldn't read {}: ", at.display())),
         "{why}"
@@ -595,29 +636,37 @@ fn a_shared_document_that_doesnt_read_fails_the_copy_by_name() {
 }
 
 #[test]
-fn unsent_words_in_a_joined_project_go_in_the_accounts_own_image_without_its_key() {
+fn unsent_words_in_joined_projects_go_in_the_accounts_own_image_without_their_keys() {
     let (d, keys, disk, _) = stand_ins();
     a_mac(d.path());
-    let joined =
-        |outbox: Value| json!({"room": "room-1", "key": "secret", "outbox": outbox, "events": {}});
-    let unsent = json!([{"id": "m", "text": "not sent yet"}]);
-    put(
-        d.path(),
-        "data/guest.json",
-        joined(unsent.clone()).to_string(),
-    );
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
-    let sources = |room| with_roots(d.path(), |r| direct_sources(r, "room-1", Some(room))).unwrap();
-    // Nothing of it for another room.
-    drop(copy_in(&direct, &keys, &disk, "room-1", &sources("room-2")).unwrap());
-    assert!(read(&direct.at.join("incoming")).is_empty());
-    drop(copy_in(&direct, &keys, &disk, "room-1", &sources("room-1")).unwrap());
-    let at = direct.at.join("incoming/room-1/app/guest.json");
-    let kept: Value = serde_json::from_slice(&std::fs::read(at).unwrap()).unwrap();
-    assert_eq!(kept, json!({"room": "room-1", "outbox": unsent}));
-    std::fs::rename(direct.at.join("incoming/room-1"), direct.at.join("files")).unwrap();
-    take_out(&direct, &disk, &sources("room-1")).unwrap();
-    let left = std::fs::read(d.path().join("mac/data/guest.json")).unwrap();
-    let left: Value = serde_json::from_slice(&left).unwrap();
-    assert_eq!(left, joined(json!([])));
+    let joined = |room: &str, outbox: Value| json!({"room": room, "key": "secret", "outbox": outbox, "events": {}});
+    let sources =
+        |room: &str| with_roots(d.path(), |r| direct_sources(r, room, Some(room))).unwrap();
+    std::fs::create_dir_all(d.path().join("mac/data")).unwrap();
+    // One after the other: a Mac is in one joined project at a time.
+    for room in ["room-1", "room-2"] {
+        let unsent = json!([{"id": "m", "text": format!("not sent yet in {room}")}]);
+        put(
+            d.path(),
+            "data/guest.json",
+            joined(room, unsent.clone()).to_string(),
+        );
+        // Nothing of it is another room's.
+        let other = copy_in(&direct, &keys, &disk, "room-3", &sources("room-3")).unwrap();
+        assert_eq!(other.files, 0);
+        drop(other);
+        drop(copy_in(&direct, &keys, &disk, room, &sources(room)).unwrap());
+        let to = format!("app/guest/{room}.json");
+        let kept = std::fs::read(direct.at.join("incoming").join(room).join(&to)).unwrap();
+        let kept: Value = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(kept, json!({"room": room, "outbox": unsent}));
+        let used = direct.at.join("files").join(&to);
+        std::fs::create_dir_all(used.parent().unwrap()).unwrap();
+        std::fs::rename(direct.at.join("incoming").join(room).join(&to), used).unwrap();
+        take_out(&direct, &disk, &sources(room)).unwrap();
+        let left = std::fs::read(d.path().join("mac/data/guest.json")).unwrap();
+        let left: Value = serde_json::from_slice(&left).unwrap();
+        assert_eq!(left, joined(room, json!([])));
+    }
 }

@@ -414,7 +414,9 @@ fn compare(incoming: &Path, sources: &[Source]) -> Result<Vec<u64>, String> {
 /// the disk, and what writes the originals must be stopped. Each original is replaced in one step, so
 /// a stop anywhere leaves it whole or without the project's part, which the image has by then. The
 /// next run, with the files listed afresh, does the rest. Do this before any whole file is deleted:
-/// the project's thread and reviews say which replies are its own.
+/// the project's thread and reviews say which replies are its own. The node must stay stopped until
+/// they are deleted too: its log no longer says it has the replies and posts still in their folders,
+/// so it would write them there again.
 pub fn take_out(place: &Place, disk: &dyn Disk, sources: &[Source]) -> Result<(), String> {
     take_out_until(place, disk, sources, &|_| Ok(()))
 }

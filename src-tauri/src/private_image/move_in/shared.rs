@@ -140,7 +140,8 @@ impl Cut {
                 crate::site_deploy::project_of(preview) == ids.project
             }
             Shape::Phone => {
-                ids.project(&line["command"]["project"])
+                ids.project(&line["project"])
+                    || ids.project(&line["command"]["project"])
                     || ids.project(&line["undo"]["project"])
                     || has(&ids.asks, &line["command"]["ask"])
             }
@@ -245,11 +246,13 @@ fn names(root: &Path, path: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// The JSON in `path` of `root`, null when it isn't there or doesn't read.
+/// The JSON in `path` of `root`, null when it isn't there. One that doesn't read is an error: what it
+/// says is the project's would be left behind without a word.
 fn document(root: &Path, path: &str) -> Result<Value, String> {
     let at = root.join(path);
     match there(&at)? {
-        true => Ok(serde_json::from_slice(&read(&at)?).unwrap_or_default()),
+        true => serde_json::from_slice(&read(&at)?)
+            .map_err(|e| format!("couldn't read {}: {e}", at.display())),
         false => Ok(Value::Null),
     }
 }
@@ -334,6 +337,16 @@ pub(super) fn sources(
         announced.filter(|a| ids.project(&a[1])).map(|a| &a[0]),
     ));
 
+    // An answered task is asked about no more, but stays on the checklist.
+    let checklist = document(roots.app, "hands.json")?;
+    let items = checklist["items"].as_object().into_iter().flatten();
+    let task = format!("task/{project}/");
+    ids.asks.extend(
+        items
+            .filter_map(|(_, i)| i["source"].as_str()?.strip_prefix(&task))
+            .map(|bead| crate::asks::task_ask(project, bead, "").id),
+    );
+
     let agents = document(roots.yoke, "yoked/agents/agents.json")?;
     let agents = agents.as_object().into_iter().flatten();
     ids.agents = agents
@@ -352,7 +365,11 @@ pub(super) fn sources(
             let note = roots.yoke.join(folder).join(format!("{file}.msg"));
             // Beside a reply, the message it was shown under, when its name doesn't say.
             let of = match !ids.reply(file) && there(&note)? {
-                true => String::from_utf8_lossy(&read(&note)?).trim().to_string(),
+                true => {
+                    let note = read(&note)?;
+                    let id = String::from_utf8_lossy(&note);
+                    id.trim().trim_start_matches("msg-").to_string()
+                }
                 false => String::new(),
             };
             if ids.reply(file) || ids.replies.contains(&of) {
@@ -404,7 +421,7 @@ pub(super) fn sources(
         Ok::<_, String>(())
     };
     for (path, shape) in [
-        // Before the screens: they say whose the prompts it answers were.
+        // Before the screens and the checklist: they say whose what it answers was.
         ("phone-actions.jsonl", Shape::Phone),
         ("prompt-screens.jsonl", Shape::Lines),
         ("readings.jsonl", Shape::Lines),
@@ -443,6 +460,8 @@ pub(super) fn unsent(roots: &Roots, project: &str, room: &str) -> Result<Vec<Sou
     });
     let mut all = under(roots.app, "app", ["guest.json".to_string()])?;
     for s in &mut all {
+        // The account's image has one of these for each project they joined.
+        s.to = Path::new("app/guest").join(format!("{room}.json"));
         s.cut = Some(Cut {
             shape: Shape::Unsent,
             ids: ids.clone(),

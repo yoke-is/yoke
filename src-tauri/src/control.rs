@@ -826,6 +826,8 @@ impl Control {
                 let Some(a) = self.asks.iter().find(|a| a.id == ask).cloned() else {
                     return (Ack::AlreadyHandled, Vec::new());
                 };
+                // The ask's id doesn't say whose it is once it is answered.
+                self.note = Some(serde_json::json!({ "project": a.project }));
                 match a.kind {
                     Kind::Prompt => {
                         if a.multi_select {
@@ -858,7 +860,8 @@ impl Control {
                         };
                         let expect: String = p.anchor.chars().take(EXPECT_MAX).collect();
                         self.note = Some(serde_json::json!({
-                            "agent": agent, "question": p.question, "pressed": p.options[n - 1],
+                            "project": a.project, "agent": agent, "question": p.question,
+                            "pressed": p.options[n - 1],
                         }));
                         match host.press(&a.project, &agent, &expect, &n.to_string()) {
                             Ok(()) => {
@@ -3770,6 +3773,12 @@ mod tests {
         );
         assert_eq!(acks(&c, &out)[0]["status"], "done");
         assert_eq!(h.calls(), ["comment P yoke-9 Done, I logged in"]);
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            last["project"], "P",
+            "the ask's id alone doesn't say whose it was"
+        );
         // The label comes off: the ask closes.
         *h.beads.borrow_mut() = serde_json::json!([]);
         let out = c.tick(&h);
