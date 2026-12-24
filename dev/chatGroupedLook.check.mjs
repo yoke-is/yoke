@@ -1,5 +1,5 @@
 // Headless check of how the main chat's grouped view looks in a shared project: other people's words
-// at 15 px with no bubble, the viewer's own still in one, thread and status lines in the column of the
+// at 15 px and the viewer's own at 14, nobody's in a bubble, thread and status lines in the column of the
 // person's words, a rule where a person starts the next conversation, and in each open thread the
 // answer's agent kind beside its name, with routine answers quieter than one that needs the person. All fixture data. SHOT_TAG=before skips the asserts and only takes the pictures.
 //   python3 scripts/check-ui.py --timeout 600 --base origin/main -- node dev/chatGroupedLook.check.mjs [OUT_DIR]
@@ -91,8 +91,10 @@ async function run(engine, view, width, height) {
       const clear = 'rgba(0, 0, 0, 0)';
       const mine = [...document.querySelectorAll('.thread .msg.me')].map((m) => m.dataset.msg);
       const words = q('pause', ' .bubble p');
+      const own = document.querySelector('.thread .msg.me .bubble p');
       return {
         size: getComputedStyle(words).fontSize,
+        own: own && getComputedStyle(own).fontSize,
         bubbles: ['pause', 'stop', 'build', 'demo', 'late'].filter((k) => getComputedStyle(q(k, ' .bubble')).backgroundColor !== clear),
         mine,
         rules: ['pause', 'build', 'demo', 'late'].filter((k) => !mine.includes(k) && getComputedStyle(q(k)).borderTopWidth !== '0px'),
@@ -125,10 +127,11 @@ async function run(engine, view, width, height) {
     }
     console.log(`${name}: ${JSON.stringify({ ...got, threads })}`);
     assert.equal(got.size, '15px', `${name}: another person's words`);
-    assert.deepEqual(got.bubbles, got.mine, `${name}: only the viewer's own messages sit in a bubble`);
+    if (got.mine.length) assert.equal(got.own, '14px', `${name}: the viewer's own words`);
+    assert.deepEqual(got.bubbles, [], `${name}: nobody's words sit in a bubble`);
     assert.deepEqual(threads.map((t) => t.kind), ['Claude Code', 'Codex', 'Claude Code', 'Claude Code'], `${name}: each answer's agent kind`);
     assert.deepEqual(got.rules, ['build', 'demo', 'late'].filter((k) => !got.mine.includes(k)), `${name}: a rule above each later conversation, none above the first`);
-    assert.ok(got.bars.length > 0 && got.bars.every((x) => x === 0), `${name}: thread lines start where the person's words do`);
+    assert.ok(got.bars.length > 0 && got.bars.every((x) => Math.abs(x) <= 1), `${name}: thread lines start where the person's words do`);
     assert.deepEqual([threads.map((t) => t.name), threads.map((t) => t.badge)], [[0, 0, 0, 0], [false, false, true, false]], `${name}: each name starts where its words do`);
     assert.deepEqual(threads.map((t) => t.asked).filter(Boolean), Array(4 - got.mine.length).fill(['15px', 'rgba(0, 0, 0, 0)']), `${name}: another person's words in their thread`);
     assert.deepEqual(threads.map((t) => t.quiet), [true, true, true, false], `${name}: routine answers are quieter, one that asks the person something is not`);

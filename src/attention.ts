@@ -211,6 +211,9 @@ export interface Channels {
   of(project: string, id: string): string | undefined;
   /** The channel on screen; null when the chat shows the whole thread. */
   shown(project: string): string | null;
+  /** Where the list of threads is shown instead of a channel: whether message `id` is in the thread open
+   *  beside it. Null where a channel is shown. */
+  listed?(project: string): ((id: string) => boolean) | null;
   name(project: string, channel: string): string;
   /** Read the channels again. */
   refresh(project: string): Promise<void>;
@@ -235,7 +238,9 @@ const onScreen = (thread: string): OnScreen => (i) => {
   const shown = channels?.shown(thread) ?? null;
   if (shown === null) return true;
   const place = placeOf(thread, i);
-  return place === undefined ? undefined : place === shown;
+  if (place === undefined) return undefined;
+  const inOpen = channels?.listed?.(thread);
+  return inOpen ? inOpen(idOf(i)) : place === shown;
 };
 
 /** Each thread whose channels are being read: the messages that read is for, those that came since
