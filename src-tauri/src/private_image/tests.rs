@@ -568,7 +568,7 @@ fn an_image_left_unlocked_and_busy_for_a_moment_still_opens_and_is_still_found_m
     make(&p, &keys, &disk).unwrap();
     let left_unlocked = || {
         disk.attached.borrow_mut().insert(p.bundle.clone());
-        disk.held.set(2);
+        disk.held.set(5);
     };
     left_unlocked();
     assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
