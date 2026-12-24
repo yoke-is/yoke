@@ -7,7 +7,7 @@ import type { Project } from "../logic";
 import { openViewer, type Viewed } from "./attachmentViewer";
 import { pngViewerActions } from "./pngViewerActions";
 import { toast } from "./toast";
-import { stepFailed } from "./viewerSteps";
+import { stepFailed, type Step } from "./viewerSteps";
 
 /** Room delivery can re-encode a kept screenshot. The shared viewer saves and copies PNG. */
 async function asPng(picture: string): Promise<string> {
@@ -23,9 +23,12 @@ async function asPng(picture: string): Promise<string> {
   return canvas.toDataURL("image/png");
 }
 
-export function openChatScreenshot(project: Project, message: string, image: Viewed, opener: () => HTMLElement | null): void {
+export function openChatScreenshot(project: Project, message: string, image: Viewed, opener: () => HTMLElement | null, step: Step | null = null): void {
   const display = (png: string) => {
-    if (selectedProject()?.id !== project.id || !opener()?.isConnected) return;
+    if (selectedProject()?.id !== project.id || !opener()?.isConnected) {
+      if (step) stepFailed(step);
+      return;
+    }
     openViewer({ ...image, picture: png }, opener, pngViewerActions(image.name, (picture) => {
       const current = selectedProject();
       const anchor = opener();
@@ -49,12 +52,11 @@ export function openChatScreenshot(project: Project, message: string, image: Vie
       };
       document.addEventListener("pointerdown", outside, true);
       document.addEventListener("keydown", escape, true);
-    }));
+    }), step);
   };
   if (image.picture.startsWith(PNG_URL)) display(image.picture);
   else void asPng(image.picture).then(display).catch(() => {
     toast("Couldn't prepare the screenshot.");
-    const button = opener();
-    if (button) stepFailed(button);
+    if (step) stepFailed(step);
   });
 }

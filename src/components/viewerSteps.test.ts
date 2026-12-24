@@ -147,3 +147,53 @@ it("doesn't open a picture that arrives after the viewer closed, and opens it wh
   open(msg, 1);
   expect(now()).toEqual(["late.png", "2 of 2"]);
 });
+
+it("opens nothing after closing, though a step to a picture still on its way was pressed twice or left", async () => {
+  const msg = message(shot(1), shot(2), messageImage(ref(4), "far.png", "p"));
+  open(msg, 1);
+  press("ArrowRight");
+  press("ArrowRight");
+  press("Escape");
+  await arrive(4, png(3));
+  expect(dialog()).toBeNull();
+  const again = message(shot(1), shot(2), messageImage(ref(5), "far.png", "p"));
+  open(again, 1);
+  press("ArrowRight");
+  press("ArrowLeft");
+  press("Escape");
+  await arrive(5, png(3));
+  expect(dialog()).toBeNull();
+});
+
+it("stays on a picture whose caption or annotation was begun while the next one was on its way", async () => {
+  open(message(shot(1), messageImage(ref(6), "far.png", "p")), 0);
+  press("ArrowRight");
+  dialog()!.querySelector("textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
+  await arrive(6, png(2));
+  expect(now()).toEqual(["1.png", "1 of 2"]);
+  press("Escape");
+  const msg = message(shot(1), messageImage(ref(7), "far.png", "p"));
+  openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), { copy: vi.fn(), download: vi.fn(), chat: vi.fn() });
+  press("ArrowRight");
+  dialog()!.querySelector<HTMLElement>('[aria-label="Annotate"]')!.click();
+  await arrive(7, png(2));
+  expect(now()).toEqual(["1.png", "1 of 2"]);
+  finish();
+});
+
+it("goes on loading a PDF's pages after a step away and back before the first ones came", async () => {
+  let give = (_: unknown) => {};
+  let watched = 0;
+  vi.stubGlobal("IntersectionObserver", class { observe(el: Element) { if (el.matches(".viewer-more")) watched++; } unobserve() {} disconnect() {} });
+  useViewerBackend(async () => ({ call: (() => new Promise((r) => (give = r))) as never, host: true }));
+  open(message(attachmentTile({ name: "deck.pdf", picture: png(1), pdf: true, path: "/tmp/deck.pdf" }), attachmentTile({ name: "a.png", picture: png(2), pdf: false })), 0);
+  await new Promise((r) => setTimeout(r, 0));
+  press("ArrowRight");
+  give({ total: 9, pages: [1, 2, 3, 4].map(png) });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(watched).toBe(1);
+  press("ArrowLeft");
+  expect(dialog()!.querySelector(".viewer-detail")!.textContent).toBe("PDF · 9 pages");
+  expect(dialog()!.querySelectorAll(".viewer-pages img")).toHaveLength(4);
+  expect(dialog()!.querySelector(".viewer-more")).not.toBeNull();
+});

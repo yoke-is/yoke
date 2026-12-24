@@ -1,7 +1,7 @@
 import { h } from "../dom";
 import { imageData, imageRef, isUnshowable, loadedImage, markUnshowable } from "../chatImages";
 import { openViewer } from "./attachmentViewer";
-import { stepFailed, steppingTo } from "./viewerSteps";
+import { stepFailed, stepTo } from "./viewerSteps";
 
 /** Fetch each referenced image once it comes within a screen of view. As a `scrollMargin` it reaches
  *  inside the chat's scroll box; Safari before 26 doesn't know that, and loads an image once it shows. */
@@ -81,9 +81,13 @@ export function messageImage(src: string, alt: string, project: string | null, t
   );
   if (lazy) whenNear(button, () => void load());
   button.addEventListener("click", () => {
-    const open = () => shown !== null && openViewer({ name: alt || "Image", picture: shown }, button);
+    const step = stepTo(button);
+    const open = () => {
+      if (shown !== null) openViewer({ name: alt || "Image", picture: shown }, button, undefined, step);
+      else if (step) stepFailed(step);
+    };
     // Stepped to in the viewer before it came near the view.
-    if (shown === null && steppingTo(button)) void load().then(() => open() || stepFailed(button));
+    if (shown === null && step) void load().then(open);
     else open();
   });
   return media;

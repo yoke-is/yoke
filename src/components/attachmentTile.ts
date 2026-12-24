@@ -9,10 +9,10 @@ import { icon } from "./icons";
 import { openViewer, type Viewed } from "./attachmentViewer";
 import { whenNear } from "./messageImage";
 import { toast } from "./toast";
-import { stepFailed, steppingTo } from "./viewerSteps";
+import { stepFailed, stepTo, type Step } from "./viewerSteps";
 import type { UiError } from "../logic";
 
-type OpenImage = (image: Viewed, opener: () => HTMLElement | null) => void;
+type OpenImage = (image: Viewed, opener: () => HTMLElement | null, step: Step | null) => void;
 
 export interface Tile {
   name: string;
@@ -53,18 +53,22 @@ export function attachmentTile(t: Tile): HTMLElement {
   );
   if (!shown) whenNear(tile, () => void load());
   open.addEventListener("click", () => {
+    const step = stepTo(open);
+    // Stepped to in the viewer before it came near the view.
+    if (!t.large && !shown && step) void load().then(() => (shown ? show(step) : stepFailed(step)));
+    else show(step);
+  });
+  const show = (step: Step | null) => {
     const picture = t.large ?? shown;
-    if (!picture) {
-      // Stepped to in the viewer before it came near the view.
-      if (steppingTo(open)) void load().then(() => (shown ? open.click() : stepFailed(open)));
-      return;
-    }
+    if (!picture) return;
     // A redraw while the viewer is open replaces this tile: focus goes back to the one in its place.
     const msg = tile.closest("[data-msg]")?.getAttribute("data-msg");
     const scope = msg ? `[data-msg="${CSS.escape(msg)}"]` : ".vc-box";
     const opener = () => (open.isConnected || !t.path ? open : [...document.querySelectorAll<HTMLElement>(`${scope} .attach-tile`)].find((x) => x.dataset.path === t.path)?.querySelector<HTMLElement>(".attach-open") ?? null);
-    (t.view ?? openViewer)({ name: t.name, picture, ...(t.pdf ? { pdf: { path: t.path } } : {}) }, opener);
-  });
+    const viewed = { name: t.name, picture, ...(t.pdf ? { pdf: { path: t.path } } : {}) };
+    if (t.view) t.view(viewed, opener, step);
+    else openViewer(viewed, opener, undefined, step);
+  };
   return tile;
 }
 

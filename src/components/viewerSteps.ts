@@ -25,59 +25,57 @@ const HOLDERS = ".msg, .vc-box, .task-media-grid";
 /** A quoted message's picture isn't one of the message that quotes it. */
 const QUOTE = ".reply-quote-media";
 
+/** A press on the button of the picture beside the one on screen, which may have to be fetched
+ *  before it can open. */
+export interface Step {
+  button: HTMLElement;
+  by: -1 | 1;
+}
+
 interface Shown extends StepView, StepControls {}
 interface Steps {
   buttons: HTMLElement[];
   /** The button of the picture on screen. */
   at: HTMLElement;
   views: Map<HTMLElement, Shown>;
-  /** The button pressed for a step, until its picture opens: it may have to be fetched first. */
-  to: HTMLElement | null;
+  /** The step whose picture hasn't opened yet. */
+  to: Step | null;
   by: -1 | 1;
   /** An arrow was pressed, so the focus stays on that arrow. */
   onArrow: boolean;
 }
 let steps: Steps | null = null;
-/** A picture still being fetched for a step when the viewer closed. */
-let late: HTMLElement | null = null;
+/** The step whose press on `button` is being answered; null when the person pressed it themselves. */
+export const stepTo = (button: HTMLElement): Step | null => (steps?.to?.button === button ? steps.to : null);
 
-/** Whether `button` was pressed for a step whose picture hasn't opened. */
-export const steppingTo = (button: HTMLElement) => steps?.to === button;
+/** Whether `step` is still wanted: not once the viewer closed, another step was taken, or the
+ *  person began something in the viewer on screen. */
+export const wanted = (step: Step) => steps?.to === step;
 
-/** Whether a viewer opening from `opener` takes the place of the one on screen. */
-export function opensAsStep(opener: HTMLElement | null): boolean {
-  // A redraw may have replaced the button that was pressed.
-  return !!steps?.to && !!opener && (steps.to === opener || !steps.to.isConnected);
+/** Stay on the picture on screen, though the next one is still being fetched. */
+export function cancelStep() {
+  if (steps) steps.to = null;
 }
 
-/** Whether `opener`'s picture arrived for a step the person has since closed the viewer on. */
-export function cameLate(opener: HTMLElement | null): boolean {
-  if (!late || late !== opener) return false;
-  late = null;
-  return true;
-}
-
-/** `button`'s picture couldn't be shown: go on to the one after it. */
-export function stepFailed(button: HTMLElement) {
-  if (late === button) late = null;
-  if (!steps || steps.to !== button) return;
+/** The picture of `step` couldn't be shown: go on to the one after it. */
+export function stepFailed(step: Step) {
+  if (!steps || !wanted(step)) return;
   steps.to = null;
-  if ((button as HTMLButtonElement).disabled) step(steps.by);
+  if ((step.button as HTMLButtonElement).disabled) go(step.by);
   refresh();
 }
 
 /** The viewer closed: the ones put aside go with it. */
 export function endSteps() {
-  late = steps?.to ?? null;
   steps = null;
 }
 
 /** The arrows and count for the viewer that is opening from `opener`, or null when its picture
  *  stands alone. `step`: it takes the place of the one on screen. */
-export function joinSteps(opener: HTMLElement | null, view: StepView, step: boolean): StepControls | null {
-  if (step && steps?.to) {
+export function joinSteps(opener: HTMLElement | null, view: StepView, step: Step | null): StepControls | null {
+  if (step && steps) {
     steps.views.get(steps.at)?.park();
-    steps.at = steps.to;
+    steps.at = step.button;
     steps.to = null;
   } else {
     const holder = opener?.matches(BUTTONS) && !opener.closest(QUOTE) ? opener.closest(HOLDERS) : null;
@@ -103,16 +101,17 @@ export function focusArrow(): boolean {
 
 const usable = (buttons: HTMLElement[]) => buttons.filter((b) => !(b as HTMLButtonElement).disabled);
 
-function step(by: -1 | 1) {
+function go(by: -1 | 1) {
   if (!steps) return;
   const list = usable(steps.buttons);
   const next = list[list.indexOf(steps.at) + by];
-  if (!next) return;
+  // Held down, a key repeats while the picture is on its way.
+  if (!next || steps.to?.button === next) return;
   steps.by = by;
   steps.onArrow = !!document.activeElement?.matches(".viewer-step");
   const kept = steps.views.get(next);
   if (!kept) {
-    steps.to = next;
+    steps.to = { button: next, by };
     next.click();
     return;
   }
@@ -124,8 +123,8 @@ function step(by: -1 | 1) {
 }
 
 function controls(): StepControls {
-  const arrow = (by: -1 | 1) => iconButton(by < 0 ? ChevronLeft : ChevronRight, by < 0 ? "Previous" : "Next", () => step(by), `viewer-step ${by < 0 ? "previous" : "next"}`);
-  return { count: h("span", { class: "viewer-count" }), arrows: [arrow(-1), arrow(1)], step };
+  const arrow = (by: -1 | 1) => iconButton(by < 0 ? ChevronLeft : ChevronRight, by < 0 ? "Previous" : "Next", () => go(by), `viewer-step ${by < 0 ? "previous" : "next"}`);
+  return { count: h("span", { class: "viewer-count" }), arrows: [arrow(-1), arrow(1)], step: go };
 }
 
 /** Say where the picture on screen stands now, and offer only the ways there is a picture. */
