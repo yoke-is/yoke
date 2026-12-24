@@ -2319,7 +2319,8 @@ impl HostRoom {
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
                     self.room.left_domain.retain(|l| l.id != *id);
-                    self.joined(id, name, f.photo.clone(), role, f.joined.clone());
+                    self.came_in(id, f.joined.clone());
+                    self.joined(id, name, f.photo.clone(), role);
                     // An email invite or a sharing domain is made only by the project's creator,
                     // on the project server, which lets its address's owner, or someone with a
                     // verified mailbox at the domain, in with no Admit. Neither carries a room key.
@@ -4435,7 +4436,8 @@ impl HostRoom {
             if (m.returning || unrecorded) && fresh {
                 self.came_back(&m.id);
             }
-            self.joined(&m.id, &m.name, m.photo, m.role, m.joined);
+            self.came_in(&m.id, m.joined);
+            self.joined(&m.id, &m.name, m.photo, m.role);
             if fresh && !m.admitted {
                 if let Some(x) = self.room.members.iter_mut().find(|x| x.id == m.id) {
                     x.admitted = false;
@@ -4935,23 +4937,22 @@ impl HostRoom {
         }
     }
 
-    /// A member the relay reports, unadmitted until the host admits them. Reported again, they
-    /// keep their place under the name, photo and role the relay now gives.
-    fn joined(
-        &mut self,
-        id: &str,
-        name: &str,
-        photo: Option<String>,
-        role: RoomRole,
-        came: Option<Came>,
-    ) {
+    /// How a member the relay reports came in, which it says only while they have no name.
+    fn came_in(&mut self, id: &str, came: Option<Came>) {
         if self.room.revoked.iter().any(|r| r == id) {
             return;
         }
-        // The relay says it only while they have no name.
         match came {
             Some(c) => drop(self.room.came.insert(id.into(), c)),
             None => drop(self.room.came.remove(id)),
+        }
+    }
+
+    /// A member the relay reports, unadmitted until the host admits them. Reported again, they
+    /// keep their place under the name, photo and role the relay now gives.
+    fn joined(&mut self, id: &str, name: &str, photo: Option<String>, role: RoomRole) {
+        if self.room.revoked.iter().any(|r| r == id) {
+            return;
         }
         let name = crate::chat::display_name(name);
         let mut old = None;
@@ -14221,7 +14222,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
-        h.joined("user_ana", "Ana", None, RoomRole::Owner, None);
+        h.joined("user_ana", "Ana", None, RoomRole::Owner);
         // Ana, an Owner, makes the Viewer link and later revokes it; the host makes Collaborator's.
         h.link_by(
             RoomRole::Viewer,
@@ -14329,7 +14330,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
-        h.joined("user_ana", "Ana", None, RoomRole::Owner, None);
+        h.joined("user_ana", "Ana", None, RoomRole::Owner);
         h.keyless_invite_by("i1", "s", Maker::Owner("user_ana".into()));
         h.keyless_invite("i2", "s");
         relay.held.borrow_mut().extend([
@@ -15260,7 +15261,7 @@ pub(crate) mod tests {
     fn a_moved_room_keeps_its_key_and_members_and_none_of_the_old_invites() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
-        h.joined("user_a", "Ana", None, RoomRole::Owner, None);
+        h.joined("user_a", "Ana", None, RoomRole::Owner);
         h.room.invites.push("old-invite".into());
         h.room.last_seq = 40;
         let r = h.room.moved_to(
