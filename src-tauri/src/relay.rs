@@ -1578,6 +1578,7 @@ fn keep_connected(
 ) {
     let mut out = Outgoing::default();
     let mut backoff = Duration::from_secs(1);
+    (room.lock().unwrap_or_else(|e| e.into_inner())).went_offline();
     while !stop.load(Ordering::Relaxed) {
         let (greeted, r) = session(
             room, sous, reads, members, token, url, outbox, stop, online, changed, &mut out,
@@ -1588,7 +1589,7 @@ fn keep_connected(
         }
         let ended = {
             let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
-            h.lost_track();
+            h.went_offline();
             h.is_closed() || h.is_cut_off()
         };
         if online.swap(false, Ordering::Relaxed) || ended {

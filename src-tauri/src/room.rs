@@ -1568,9 +1568,6 @@ const DENIAL_NOT_LOGGED: &str =
 /// Why a sender's cancel of their waiting message did nothing.
 const CANCEL_NOT_LOGGED: &str =
     "Yoke couldn't write your cancel to this project's audit log, so the message is still waiting. Try again";
-/// Why a Send to agents didn't go once the window drew it.
-const CANVAS_HELD: &str =
-    "Their Send to agents waits for your Approve now: what they may do here changed while it was drawn";
 /// Why Approve sends nothing: the relay ended this Mac's hosting of the project.
 const HOSTING_ENDED: &str =
     "This Mac no longer shares this project, so the request can't go. It is still waiting.";
@@ -1690,6 +1687,8 @@ pub struct HostRoom {
     name_refused: Option<String>,
     /// Reads of the requests to join that failed since the last one that went through.
     join_read_failures: u32,
+    /// The relay's connection is down, so a member list read meanwhile misses what comes after it.
+    offline: bool,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -1893,6 +1892,7 @@ impl HostRoom {
             key_failed: None,
             name_refused: None,
             join_read_failures: 0,
+            offline: false,
         })
     }
 
@@ -1954,7 +1954,10 @@ impl HostRoom {
     /// `member`'s role while their place here is certain: let in, on the relay's member list as
     /// read on this connection, and with no leave still unchecked.
     fn current_role(&self, member: &str) -> Option<RoomRole> {
-        if self.closed || self.cut_off || self.room.item_shares_only || !self.let_in(member) {
+        if self.closed || self.cut_off || self.offline {
+            return None;
+        }
+        if self.room.item_shares_only || !self.let_in(member) {
             return None;
         }
         self.member(member)
@@ -1988,6 +1991,13 @@ impl HostRoom {
         if !self.closed {
             current(|rooms| rooms.remove(&self.path));
         }
+    }
+
+    /// The relay's connection isn't up: no one invited counts until the next one's `hello`, and a
+    /// read of its member list, whatever is read before.
+    pub(crate) fn went_offline(&mut self) {
+        self.offline = true;
+        self.lost_track();
     }
 
     /// Stop handling anything and saving, and keep the record: another room now writes it.
@@ -2215,6 +2225,7 @@ impl HostRoom {
         // The relay's own frames: `hello`'s seq is the room's newest, not this frame's.
         match f.kind.as_str() {
             "hello" => {
+                self.offline = false;
                 self.lost_track();
                 self.backlog_until = f.seq;
                 self.library_unicast = f.library_unicast == Some(true);
@@ -4221,7 +4232,8 @@ impl HostRoom {
                 };
                 let frames = vec![self.ack(id, &ack)];
                 self.room.held.push(h);
-                (frames, Err(CANVAS_HELD.into()))
+                // No failure: the window refuses a canvas it is told failed, which would end this one.
+                (frames, Ok(()))
             }
             (Ok((dir, picture)), Some(m)) => {
                 let bead = h.canvas.as_ref().map_or("", |c| c.bead.as_str());
@@ -5429,6 +5441,11 @@ impl HostRoom {
         if verdict == Verdict::Allowed {
             return Some(Approval::Yolo { by: host });
         }
+        // Their agent couldn't be told what they may do, so nothing could go.
+        if let Err(e) = crate::risk::for_ticket(dir) {
+            eprintln!("yoke: the owner's Autonomy settings: {e}; asking the owner");
+            return None;
+        }
         let lets = crate::agent_autonomy::lets_through(dir, project, cook, member)
             .inspect_err(|e| eprintln!("yoke: agent autonomy: {e}; asking the owner"));
         lets.unwrap_or(false).then(|| Approval::Rule {
@@ -5864,6 +5881,7 @@ impl HostRoom {
         if asked.filter(message).is_some() && self.current_role(member).is_none() {
             let why = match &self.unlisted {
                 _ if self.closed || self.cut_off => HOSTING_ENDED,
+                _ if self.offline => PLACE_UNREAD,
                 None => PLACE_UNREAD,
                 Some(_) => PLACE_UNSURE,
             };
@@ -9053,7 +9071,7 @@ pub(crate) mod tests {
                 _ => h.lost_track(),
             }
             let (out, done) = h.canvas_answered(who, "a1", drawn(), &sous);
-            assert!(done.is_err(), "{way}");
+            assert_eq!(done, Ok(()), "{way}");
             assert_eq!(acks(&h, &out), [Ack::Held { error: None }], "{way}");
             assert_eq!(held_ids(&h), ["a1"], "{way}");
             assert!(sous.sent.borrow().is_empty(), "{way}");
@@ -9082,7 +9100,7 @@ pub(crate) mod tests {
         h.on_frame(canvas_ask(&h, 1, "ana", "a1", None), &sous, &all);
         assert!(full("2026-12-20"));
         h.lost_track();
-        assert!(h.canvas_answered("ana", "a1", drawn(), &sous).1.is_err());
+        h.canvas_answered("ana", "a1", drawn(), &sous).1.unwrap();
         assert!(!full("2026-12-20"));
         // The day's one request is still its own.
         h.refresh(&all).unwrap();
@@ -9094,7 +9112,7 @@ pub(crate) mod tests {
         h.on_frame(send(&h, 2, "ana", "c2", hi), &sous, &all);
         assert!(full("2026-12-21"));
         h.lost_track();
-        assert!(h.canvas_answered("ana", "a1", drawn(), &sous).1.is_err());
+        h.canvas_answered("ana", "a1", drawn(), &sous).1.unwrap();
         assert!(full("2026-12-21"));
     }
 
@@ -9152,6 +9170,55 @@ pub(crate) mod tests {
         h.release_passing(&sous);
         assert_eq!(h.current_role("m1"), Some(RoomRole::Owner));
         assert_eq!(sous.to_cook.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_list_read_while_the_connection_is_down_lets_nothing_go() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, all) = one_of_each(d.path(), &sous);
+        let hi = serde_json::json!({"text": "hi"});
+        h.on_frame(send(&h, 1, "ana", "c1", hi), &sous, &all);
+        host_at(d.path(), crate::risk::Autonomy::Yolo);
+        h.went_offline();
+        // Share, opened now, reads the list.
+        h.refresh(&all).unwrap();
+        assert_eq!(h.current_role("ana"), None);
+        assert!(h.release_passing(&sous).is_empty());
+        let (_, done) = h.approve("ana", "c1", &sous);
+        assert_eq!(done, Err(PLACE_UNREAD.to_string()));
+        let hello = r#"{"v":1,"seq":9,"from":"relay","type":"hello"}"#;
+        h.on_frame(relay_frame(hello), &sous, &all);
+        assert_eq!(h.current_role("ana"), None);
+        h.refresh(&all).unwrap();
+        h.release_passing(&sous);
+        assert!(h.room.held.is_empty());
+    }
+
+    #[test]
+    fn someone_let_through_waits_while_the_autonomy_settings_cant_be_read() {
+        for file in ["risk-levels.json", "autonomy-instructions.json"] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let (mut h, all) = one_of_each(d.path(), &sous);
+            let lets_cal = crate::agent_autonomy::Setting {
+                level: None,
+                approves: vec![crate::agent_autonomy::Person {
+                    id: "cal".into(),
+                    name: "cal".into(),
+                }],
+            };
+            let risks = Default::default();
+            crate::agent_autonomy::set(d.path(), &risks, "P", "app", lets_cal, "Dan", false, 0)
+                .unwrap();
+            std::fs::write(d.path().join(file), "{bad").unwrap();
+            let hi = serde_json::json!({"text": "hi", "cook": "app"});
+            h.on_frame(send(&h, 1, "cal", "c1", hi), &sous, &all);
+            assert_eq!(held_ids(&h), ["c1"], "{file}");
+            std::fs::remove_file(d.path().join(file)).unwrap();
+            h.release_passing(&sous);
+            assert!(h.room.held.is_empty(), "{file}");
+        }
     }
 
     #[test]
