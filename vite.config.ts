@@ -92,7 +92,13 @@ export default defineConfig({
   // worktrees share, and in its default place (node_modules/.vite) another checkout's run
   // re-optimizes it mid-check, so this one's dev server answers 504 Outdated Optimize Dep.
   cacheDir: ".vite",
-  server: { port: 1420, strictPort: true },
+  server: {
+    port: 1420,
+    strictPort: true,
+    // Vite reloads every open page when any HTML file changes, so a web, phone or relay build run
+    // beside a browser check would reload the page under it. dist/ it leaves alone by itself.
+    watch: { ignored: ["**/dist-web/**", "**/dist-mobile/**", "**/relay/.wrangler/**"] },
+  },
   build: { target: "safari16", outDir: "dist" },
   plugins: [canvasFonts(), checkoutRoot()],
   optimizeDeps: { esbuildOptions: { plugins: [noCdnPrebundle] } },

@@ -29,7 +29,7 @@ const isShellTest = (f) => /^scripts\/tests\/[^/]+\.test\.sh$/.test(f);
 const isCheck = (f) => /^dev\/[^/]+\.check\.mjs$/.test(f);
 const isBinary = (f) => f === `${RUST}main.rs` || f.startsWith(`${RUST}bin/`);
 const isRelay = (f) => f.startsWith("relay/");
-const isPhone = (f) => f.startsWith("src-tauri-ios/");
+const inPhone = (f) => f.startsWith("src-tauri-ios/");
 const readsFolders = (text) => /readdirSync|import\.meta\.glob|ls-files|grep -r.* src-tauri |scripts\/tests\/\*/.test(text);
 const runsAllUi = (f) => /^(package(-lock)?\.json|\.nvmrc|tsconfig[^/]*\.json|vite[^/]*\.config\.ts|scripts\/vitest-slot\.mjs)$/.test(f);
 const runsAllRust = (f) => /^(src-tauri\/(Cargo\.(toml|lock)|build\.rs|tauri[^/]*\.json|capabilities\/.+)|\.cargo\/.+|rust-toolchain(\.toml)?)$/.test(f);
@@ -138,6 +138,10 @@ export function pick(files, read, changed, diff = "") {
   // These are compiled only into the voice build, so the usual one would pass without testing them.
   const voice = new Set([...read(`${RUST}lib.rs`).matchAll(/#\[cfg\(feature = "voice"\)\]\s*(?:pub )?mod (\w+);/g)].map((m) => m[1]));
   const changedHere = new Set(changed.map(moduleOf));
+  // The phone's crate also compiles files of the Mac's, which it names by path.
+  const phoneShares = new Set(files.filter((f) => inPhone(f) && f.endsWith(".rs"))
+    .flatMap((f) => [...read(f).matchAll(/^\s*#\[path\s*=\s*"([^"]+)"\]/gm)].map((m) => path.join(path.dirname(f), m[1]))));
+  const isPhone = (f) => inPhone(f) || phoneShares.has(f);
   const isTested = (f) => [...reach([f])].some((u) => isUiTest(u) || isShellTest(u) || isRelay(u) || integrationTest(u) || u.startsWith("rust:"));
   return {
     ui: changed.some(runsAllUi) ? "all" : tests(isUiTest),

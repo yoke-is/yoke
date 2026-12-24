@@ -21,6 +21,7 @@ import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type Cle
 import { Room, randomHex, type SharePreview } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 import { jsonWithin } from "./body";
+import { senderAddress } from "./senderAddress";
 import { myProjects } from "./projects";
 import { NodeHub, nodes, type NodeEnv } from "./nodes";
 import { NodeData } from "./nodeData";
@@ -60,7 +61,7 @@ const json = (data: unknown, status = 200) =>
 
 async function createRoom(request: Request, env: Env): Promise<Response> {
   if (env.ROOMS_RL) {
-    const key = request.headers.get("cf-connecting-ip") ?? "unknown";
+    const key = senderAddress(request);
     if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
   }
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
@@ -268,7 +269,7 @@ const handler = {
     if (m) {
       // Asking to join needs no invite, so each address gets a budget of asks across every room.
       if (env.ROOMS_RL && request.method === "POST" && /^\/shares\/[0-9a-f]{32}\/join$/.test(m[2])) {
-        const key = `join:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        const key = `join:${senderAddress(request)}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       // Each new video link can bring hundreds of writes to the bucket.
@@ -278,7 +279,7 @@ const handler = {
       }
       // Each one asks Clerk, so each address gets a budget of them too.
       if (env.ROOMS_RL && request.method === "POST" && m[2] === "/profile-changed") {
-        const key = `profile-changed:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        const key = `profile-changed:${senderAddress(request)}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       const url = new URL(request.url);
