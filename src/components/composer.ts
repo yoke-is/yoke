@@ -281,6 +281,8 @@ interface Going {
   /** It came back, and its words aren't in the box again yet. */
   returning: boolean;
   over: Promise<void>;
+  /** Ends the wait for it. */
+  end: () => void;
 }
 /** The channel or thread the message box is asked to write in. */
 let shownPlace = "";
@@ -834,7 +836,8 @@ export function dropComposers(keep: Set<string>) {
   for (const id of restored) if (gone(id)) {
     restored.delete(id);
     drops.set(id, dropsOf(id) + 1);
-    if (going.delete(id)) movedOn();
+    going.get(id)?.end();
+    going.delete(id);
   }
   // One on its way to another project lets go of its words there (`switchTo`).
   if (built && current && gone(current.id) && !switching) {
@@ -1127,7 +1130,7 @@ function build(): Built {
         wroteIn(p.id);
         waitingSends += 1;
         try {
-          while (going.has(p.id)) await going.get(p.id)!.over;
+          while (dropsOf(p.id) === since && going.has(p.id)) await going.get(p.id)!.over;
         } finally {
           waitingSends -= 1;
         }
@@ -1167,7 +1170,7 @@ function build(): Built {
       const chosen = replyFor(p.id);
       const place = placeOf(p.id);
       const reply = answering(p);
-      mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
+      mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)), end: () => over() };
       going.set(p.id, mine);
       // What is written while it goes is the next message's, unless it was already there: an earlier
       // message this one waited for may have come back to the box.

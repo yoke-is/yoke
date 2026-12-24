@@ -1939,6 +1939,9 @@ describe("unsent words, after Yoke quits and opens again", () => {
     await enter();
     const sent = [["Deleted", "general"], ["Hello again", "general"]];
     expect(went()).toEqual(sent);
+    type("And more");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(saved()).toContain("And more");
     first(null);
     await flush();
     take(null);
