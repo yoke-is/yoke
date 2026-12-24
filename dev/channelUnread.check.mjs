@@ -69,6 +69,30 @@ try {
     console.log(`${who}: launch and design stood out, and opening launch cleared only launch`);
     await context.close();
   }
+  // Opening a mention from the Inbox clears the channel it is in, not the one that was open before.
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.on('pageerror', (e) => errors.push(`mention: ${e.message}`));
+  await page.addInitScript(() => { Document.prototype.hasFocus = () => true; });
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&calm&update=none&demochannels&people&relay=up&signedin=1`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.locator('.channel-row[data-channel="c-design"]').click();
+  await page.locator('.channel-row[data-channel="c-design"].current').waitFor();
+  await page.locator('nav.side > button', { hasText: 'Inbox' }).click();
+  await page.locator('.channel-row').first().waitFor({ state: 'detached' });
+  await page.evaluate(async () => {
+    const project = (await import('/src/app.ts')).state.selected;
+    window.__agentMentions(project, 'The icon is ready.', 'c-design');
+    await new Promise((r) => setTimeout(r, 5));
+    window.__agentMentions(project, '@Me the copy is ready for you.', 'c-launch');
+  });
+  await page.locator('.inbox-item', { hasText: 'the copy is ready for you' }).first().click({ timeout: 10_000 });
+  await page.locator('.channel-row[data-channel="c-launch"].current').waitFor();
+  const left = () => page.locator('.channel-row').evaluateAll((rows) => Object.fromEntries(rows.flatMap((r) => { const n = r.querySelector('.channel-unread'); return n ? [[r.dataset.channel, n.textContent]] : []; })));
+  await page.waitForTimeout(1500);
+  assert.deepEqual(await left(), { 'c-design': '2' }, 'the mention opened launch, so design still waits');
+  await page.locator('.channel-row[data-channel="c-design"]').click();
+  await page.locator('.channel-row.unread').waitFor({ state: 'detached', timeout: 3000 });
+  console.log('mention: opening one in launch from the Inbox left design unread, and picking design cleared it');
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {

@@ -394,6 +394,8 @@ export function sendingIn(project: string, channel: string) {
 
 /** The jump already revealed, so a jump opens its channel once and the person can then leave it. */
 let revealed: object | null = null;
+/** The project whose last jump found its channels unread. */
+let waitsFor: string | null = null;
 
 /** Show the channel message `key` (a message id, or a reply's `id#n`) is in, once per `jump`, for
  *  a jump to it from elsewhere (the Inbox, a mention). False while the channels are being read:
@@ -403,12 +405,20 @@ export function revealChannel(project: string, key: string, jump: object): boole
   if (revealed === jump) return true;
   if (!known(project)) {
     channelsOf(project);
-    if (loading.has(project)) return false;
+    if (loading.has(project)) {
+      waitsFor = project;
+      return false;
+    }
   }
+  waitsFor = null;
   revealed = jump;
   moveTo(project, channelOf({ id: key.split("#")[0] }, channelsOf(project)));
   return true;
 }
+
+/** Whether a jump into `project` still waits for its channels to be read, so the channel on screen
+ *  isn't yet the one it opens. */
+export const revealWaits = (project: string): boolean => waitsFor === project && loading.has(project);
 
 /** Show `channel` after something else the person did; what they were writing stays for its own. */
 export function showChannel(project: string, channel: string) {

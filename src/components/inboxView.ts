@@ -5,7 +5,8 @@ import { button, h } from "../dom";
 import { agentsCursor, channelCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadByChannel, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { channelOf, type ChannelsView } from "../channelsLogic";
-import { channelsOf, currentChannel } from "./channelsPanel";
+import { channelsOf, currentChannel, revealWaits } from "./channelsPanel";
+import { SOON } from "../renderSoon";
 import { isRemoteAgent, projectLabel } from "../logic";
 import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine, REF_LINE } from "../attention";
@@ -230,19 +231,46 @@ function markSeen(threads: Iterable<[string, readonly ChatEvent[]]>, viewer = ch
   if (Object.keys(to).length) saveCursors(viewer, to);
 }
 
-/** Mark the channel on screen in `project` seen to the thread's end, and no other. */
-function markChannelSeen(project: string, events: readonly ChatEvent[]) {
+/** Mark the channel on screen in `project` seen to the thread's end, and no other. True when that
+ *  moved its mark. */
+function markChannelSeen(project: string, events: readonly ChatEvent[]): boolean {
   const viewer = viewerIn(project);
   const read = readCursors(viewer);
   const next = seenAll(events);
   if (!read[project]) {
     saveCursors(viewer, { [project]: next });
-    return;
+    return false;
   }
   const key = channelCursor(project, currentChannel(project));
-  if (read[key]?.k === next.k || read[project].k === next.k) return;
-  if (isAhead(events, read[project], next) && isAhead(events, read[key], next)) saveCursors(viewer, { [key]: next });
+  if (read[key]?.k === next.k || read[project].k === next.k) return false;
+  if (!isAhead(events, read[project], next) || !isAhead(events, read[key], next)) return false;
+  saveCursors(viewer, { [key]: next });
+  return true;
 }
+
+/** The project whose chat the person has arrived in: from then on, what its open channel shows is
+ *  seen at each draw. */
+let arrivedIn: string | null = null;
+let arriving = false;
+
+/** The chat was just opened from somewhere else. One press can draw it several times on its way to
+ *  a message in another channel, so the channel is marked once the press is over. */
+function arriveInChat() {
+  if (arriving) return;
+  arriving = true;
+  queueMicrotask(() => {
+    arriving = false;
+    const project = chatShown();
+    const events = project && savedThread(project);
+    // Still on its way: the draw that follows the channels' read comes here again.
+    if (!project || !events || revealWaits(project)) return;
+    arrivedIn = project;
+    if (markChannelSeen(project, events)) render(SOON);
+  });
+}
+
+/** The project whose chat is on screen; null in any other view. */
+const chatShown = (): string | null => (state.mode.kind === "view" && state.view === "chat" ? state.selected : null);
 
 /** Whether the host's name is known, so mentions of them can be found. */
 const nameKnown = () => !!myName;
@@ -513,12 +541,14 @@ export function noteInboxSeen() {
     if (field) field.value = "";
   }
   if (!inInbox) visit = null;
+  if (chatShown() !== arrivedIn) arrivedIn = null;
   if (state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
   const events = savedThread(state.selected);
   if (!events) return;
-  if (state.view === "chat") markChannelSeen(state.selected, events);
+  if (arrivedIn) markChannelSeen(arrivedIn, events);
+  else if (state.view === "chat") arriveInChat();
   // The agents' conversation is read in its log, which stays open beside any project view.
   if (agentChatLogOpen(state.selected)) markSeen([[agentsCursor(state.selected), events]], viewerIn(state.selected));
 }
