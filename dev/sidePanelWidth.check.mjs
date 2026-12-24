@@ -44,23 +44,29 @@ for (const engine of [chromium, webkit]) {
       assert.deepEqual(at.over, [], `${name}: nothing of the view is drawn over it`);
       return at;
     };
+    // The sidebar's width follows the window in its resize event, which comes before a frame is drawn.
+    const resize = async (width) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForFunction((w) => innerWidth === w, width);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    };
     // The width picked in a large window, then opened in smaller ones: part of the view shows, the whole
     // panel is on screen, and the first small drag narrows it.
     const smaller = async (name, selector, view) => {
       for (const width of [1280, 760]) {
-        await page.setViewportSize({ width, height: 900 });
+        await resize(width);
         const small = await see(selector, view);
         if (engine === chromium) await page.screenshot({ path: `${out}/${name}-${width}${tag}.png` });
         assert.deepEqual([small.showing, small.inWindow, small.over], [64, true, []], `${name}: in a ${width}px window it leaves some of the view`);
       }
-      await page.setViewportSize({ width: 1280, height: 900 });
+      await resize(1280);
       const before = await see(selector, view);
       const handle = page.locator(`${selector} .side-panel-resize`);
       const b = await handle.boundingBox();
       await drag(handle, b.x + b.width / 2 + 40);
       const after = await see(selector, view);
       assert.equal(before.width - after.width, 40, `${name}: the first drag narrows it by as much as the pointer moved`);
-      await page.setViewportSize({ width: 1920, height: 900 });
+      await resize(1920);
     };
 
     await page.locator('.person-pill', { hasText: 'Priya Nair' }).first().click();
