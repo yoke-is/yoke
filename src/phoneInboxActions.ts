@@ -147,8 +147,8 @@ export function phoneChat(item: InboxItem, section: string, discussion: CardChat
   const { text: _text, ...metadata } = item;
   const card = askCard(item.text);
   const conversation = discussion ?? { card: `ask:${item.project}:${item.key}`, about: `${item.who} asks: ${stripMarkers(item.text).slice(0, 400)}` };
-  const history = section === "Needs you" ? cardLines(cardTurns(threadTurns(item.project), conversation.card)).map((line) => `${line.who}: ${line.text}`).join("\n\n") : "";
   const origin = [...(savedThread(item.project) ?? [])].reverse().find((e) => "id" in e && e.id === item.key && "text" in e && e.text === item.text);
+  const history = (section === "Needs you" || origin?.type === "agent_chat") ? cardLines(cardTurns(threadTurns(item.project), conversation.card)).map((line) => `${line.who}: ${line.text}`).join("\n\n") : "";
   const send = async (text: string, approve = false) => {
     const p = state.projects.find((p) => p.id === item.project);
     if (!p) throw new Error("This project is no longer on the Mac.");

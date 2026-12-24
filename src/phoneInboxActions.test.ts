@@ -114,6 +114,14 @@ it("comments on an agent-log mention through its source Inbox discussion", async
   expect(chat.sendToLead).toHaveBeenCalledWith(app.state.projects[0], "Use Tuesday.", expect.any(String), "private");
   expect(decodeCardChat(chat.sendToLead.mock.calls[0][2] as string)).toEqual({ card: "ask:p:q1", about: "Fern asks: @Sam: which planting date?" });
   expect(chat.sendMessage).not.toHaveBeenCalled();
+  chat.threadTurns.mockReturnValue([{
+    id: "comment1", at: 2, text: "Use Tuesday.", author: { role: "host", name: "Sam" },
+    context: chat.sendToLead.mock.calls[0][2],
+    replies: [{ key: "answer1", at: 3, from: "Fern", text: "Tuesday is booked.", isFinal: true }],
+  } as unknown as import("./thread").Turn]);
+  const updated = phoneChat({ ...item, text: source.text, agent: true }, "Mentions");
+  expect(updated.body, "the mention must show its sent comment").toContain("Use Tuesday.");
+  expect(updated.body).toContain("Tuesday is booked.");
 });
 
 it("names embedded images before shortening message and DM preview titles", async () => {
