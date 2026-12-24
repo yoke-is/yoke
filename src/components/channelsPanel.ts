@@ -3,13 +3,14 @@
 // them (`state.joined.channels`), and can't change them.
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import type { ChatEvent } from "../thread";
 import { Settings, Lock, Hash } from "lucide";
-import { icon } from "./icons";
+import { closeThreadList, listThreads, setThread, threadsListed } from "../threadOpen";
+import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
@@ -283,6 +284,18 @@ export const boxEmptied = (project: string) => void written.delete(project);
 
 /** Show `channel` where the person did something else than choose it for their words. */
 function moveTo(project: string, channel: string) {
+  closeThreadList();
+  turnTo(project, channel);
+}
+
+/** Open the thread under `root` in `channel` beside the list of threads, which stays. */
+export function openListed(project: string, channel: string, root: string) {
+  turnTo(project, channel);
+  setThread(project, root);
+  render();
+}
+
+function turnTo(project: string, channel: string) {
   if (channel !== currentChannel(project)) leaving(project);
   chosen.set(project, channel);
   // Before the draw, so a panel the settings covered shows in it.
@@ -419,6 +432,7 @@ export function showChannel(project: string, channel: string) {
 /** The person chose `channel`: the chat shows it, and what they are writing goes there. */
 export function choose(project: string, channel: string) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
+  closeThreadList();
   chosen.set(project, channel);
   if (written.has(project)) written.set(project, [channel]);
   unplaced.place(project);
@@ -518,12 +532,14 @@ async function undoChange(project: string, last: Change) {
  *  mark each channel that holds one, so none of them is out of sight; `mentioned` (ids of
  *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
- *  can be for. An invited person only reads it: adding a channel and changing one are the host's. */
-export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set()): HTMLElement {
+ *  can be for. `unreadThreads` counts the threads they are in with new replies. An invited person only reads it: adding a channel and changing one are the host's. */
+export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set(), unreadThreads = 0): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
-  const current = currentChannel(p.id);
+  const listed = threadsListed(p.id);
+  // Behind the list of threads, no channel is on screen.
+  const current = listed ? null : currentChannel(p.id);
   const counts = waitingByChannel(turns, view, waiting);
   const mentions = waitingByChannel(turns, view, mentioned);
   // Until the project's agents are read, none of a channel's can be said to have left.
@@ -568,12 +584,28 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   plus.setAttribute("aria-label", "Add a channel");
   plus.setAttribute("aria-expanded", String(open));
   return h("nav", { class: "channels", "aria-label": "Channels" },
+    threadsRow(p.id, listed, unreadThreads),
     dmSection(p.id),
     h("div", { class: "channels-head" }, h("span", {}, "Channels"), invited ? null : plus),
     h("ul", {}, ...rows),
     form,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );
+}
+
+/** Above everything, the way to the threads the person is in, in every channel. */
+function threadsRow(project: string, listed: boolean, unread: number): HTMLElement {
+  const said = `${unread} ${unread === 1 ? "thread has" : "threads have"} new replies`;
+  const row = focusKeyed(button(
+    [icon(ThreadIcon, 14), h("span", { class: "threads-name" }, "Threads"), unread ? h("span", { class: "threads-unread", role: "img", title: said, "aria-label": said }, unread > 99 ? "99+" : String(unread)) : null],
+    () => {
+      listThreads(project);
+      render();
+    },
+    listed ? "threads-row current" : "threads-row",
+  ), `threads:${project}`);
+  if (listed) row.setAttribute("aria-current", "true");
+  return row;
 }
 
 /** This project's direct-message conversations, above its channels; each opens beside the chat. */
