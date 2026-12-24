@@ -1047,7 +1047,7 @@ impl Runner {
             let hosts = world.snapshot(&state)?;
             let mut pools = hosts.iter().flat_map(|h| &h.pools);
             if pools.any(|p| p.project.id == c.project && p.holding.contains(&c.name)) {
-                return Err("A person's message still waits for that agent. Undo its addition once that is answered or cancelled.".into());
+                return Err("A person's message may still wait for that agent. Undo its addition once that is answered or cancelled.".into());
             }
             let safe = hosts.iter().flat_map(|h| &h.pools).any(|p| {
                 p.project.id == c.project
@@ -2635,7 +2635,7 @@ mod tests {
         r.save(&s).unwrap();
         assert_eq!(
             r.undo(&Held, 200).err().unwrap(),
-            "A person's message still waits for that agent. Undo its addition once that is answered or cancelled."
+            "A person's message may still wait for that agent. Undo its addition once that is answered or cancelled."
         );
         assert!(r.state().unwrap().last.is_some());
     }
