@@ -5,6 +5,8 @@
  *  threads given are the backend's saved copies, which only grow. */
 import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
+import { mentionsAny } from "./peopleMentionLogic";
+import { decodeReply } from "./replyLogic";
 
 export interface InboxItem {
   project: string;
@@ -38,6 +40,9 @@ export interface InboxProject {
   concierge: string;
   /** The agents the viewer can write to there (see `waitingAsks`). */
   reachable: ReadonlySet<string>;
+  /** Someone else's project, which the viewer joined: who they are there, and the handles that
+   *  @-mention them there. */
+  joined?: { viewer: Author; handles: readonly string[] };
 }
 
 /** Where someone stopped reading a thread: the key of the last event they saw ("" when it was
@@ -120,6 +125,8 @@ function writtenBy(e: ChatEvent, viewer: Author): boolean {
  * The viewer's inbox. A project with no cursor shows nothing new (see `startCursors`). Questions
  * waiting on the viewer show whatever the cursor says; an item is listed once, in the first section
  * it belongs to. Room conversation, which the chat never shows, is left out. Newest first.
+ * In a project the viewer joined, a person's reply to one of their messages is listed too, and a
+ * question to them only as the reply or mention it is: the project's light says that one waits.
  */
 export function inboxOf(
   projects: readonly InboxProject[],
@@ -139,6 +146,8 @@ export function inboxOf(
   for (const p of projects) {
     const events = (threads.get(p.id) ?? []) as ChatEvent[];
     const { talk, at: places } = talkIn(events);
+    const me = p.joined?.viewer ?? viewer;
+    const namesMe = (text: string) => (p.joined ? mentionsAny(text, p.joined.handles) : mentions(text, names));
     // Each of the viewer's own messages, by id: who answers it is the agent or bot it went to.
     const mine = new Map<string, string>();
     const sentTo = new Map<string, string>();
@@ -151,7 +160,7 @@ export function inboxOf(
         sentTo.set(e.id, e.label);
         cookOf.set(e.id, e.cook);
       }
-      if (writtenBy(e, viewer)) mine.set(e.id, e.type === "sent" ? (e.cook ? e.label : p.concierge) : e.type === "bot" ? e.alias : p.concierge);
+      if (writtenBy(e, me)) mine.set(e.id, e.type === "sent" ? (e.cook ? e.label : p.concierge) : e.type === "bot" ? e.alias : p.concierge);
     }
     const who = (e: ChatEvent): string | null => {
       switch (e.type) {
@@ -178,24 +187,40 @@ export function inboxOf(
     // keeps the question's words, while a second copy of a file doesn't.
     const drawn = drawnPlaces(talk);
     const unseen = new Set(drawn.flatMap((d, i) => (places[i] >= from && (d.place === i || d.edit) ? [d.key] : [])));
-    for (const { ask: e, at } of waitingAsksAt(talk, viewer, p.reachable)) {
+    for (const { ask: e, at } of p.joined ? [] : waitingAsksAt(talk, viewer, p.reachable)) {
       if (!("text" in e)) continue;
       const by = asker(e);
       add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }
     if (!(p.id in read)) continue;
+    const skip = p.joined ? notShownOnce(events) : null;
     // Newest first, so of several answers to one message the latest is the one listed.
     for (let i = events.length - 1; i >= from; i--) {
       const e = events[i];
-      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer) || askWindow.has(e.id)) continue;
+      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, me) || askWindow.has(e.id) || skip?.has(e.id)) continue;
       const by = who(e);
       if (!by) continue;
-      if (mentions(e.text, names)) add(out.mentions, item(e, by));
+      if (namesMe(e.text)) add(out.mentions, item(e, by));
       const answers = (e.type === "reply" && e.is_final) || (e.type === "bot" && e.role === "bot");
       if (answers && mine.has(e.id)) add(out.replies, item(e, e.type === "bot" ? by : mine.get(e.id)!));
+      else if (p.joined && e.type === "sent" && mine.has(decodeReply(e.context)?.id ?? "")) add(out.replies, item(e, by));
     }
   }
   for (const list of [out.answer, out.mentions, out.replies]) list.sort((a, b) => b.at - a.at);
+  return out;
+}
+
+/** The messages that aren't there to open, or are there under another id: each one cancelled, and
+ *  every delivery after the first of a message sent to several agents, which the chat draws as one. */
+function notShownOnce(events: readonly ChatEvent[]): Set<string> {
+  const out = new Set<string>();
+  const groups = new Set<string>();
+  for (const e of events) {
+    if (e.type === "cancelled") out.add(e.id);
+    if (e.type !== "sent" || !e.group_id) continue;
+    if (groups.has(e.group_id)) out.add(e.id);
+    groups.add(e.group_id);
+  }
   return out;
 }
 

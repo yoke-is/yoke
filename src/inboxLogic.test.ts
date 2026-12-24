@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { firstNew, inboxCount, inboxOf, inboxUnread, isAhead, mentions, seenAll, startCursors, unreadIn, withoutOwnName } from "./inboxLogic";
+import { encodeReply } from "./replyLogic";
 import { HOST, NEEDS_ANSWER_MARKER, QUIET_MARKER, ROOM_MARKER, URGENT_MARKER, eventKey, type ChatEvent } from "./thread";
 
 const ask = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
@@ -294,5 +295,60 @@ describe("an Inbox line that opens by naming the viewer", () => {
     for (const text of ["DROdio is right about the relay.", "Ask @DROdio before merging.", "@DROdios, all of you", "@Ana, should the relay keep frames?", "@DROdio", "Should the relay keep frames?"])
       expect(withoutOwnName(text, names)).toBe(text);
     expect(withoutOwnName("@DROdio, merge?", [])).toBe("@DROdio, merge?");
+  });
+});
+
+describe("inboxOf in a project the viewer joined", () => {
+  const me = { id: "m-ana", name: "Ana", role: "guest" as const };
+  const lena = { name: "Lena", role: "host" as const };
+  const raj = { id: "m-raj", name: "Raj", role: "guest" as const };
+  const quoting = (id: string) => encodeReply({ id, source: `sent|${id}`, from: "Someone", text: "Quoted" });
+  const sent = (id: string, at: number, text: string, author: typeof me | typeof lena | typeof raj, more = {}): ChatEvent => ({ type: "sent", id, at, text, to: "r", label: "AD", author, ...more });
+  const joined = (events: ChatEvent[], from = -1) =>
+    inboxOf([{ ...project("r"), joined: { viewer: me, handles: ["ana", "all"] } }], new Map([["r", events]]), HOST, ["DROdio"], { r: from < 0 ? { k: "", n: 0 } : { k: eventKey(events[from]), n: from } });
+  const keys = (inbox: ReturnType<typeof joined>) => [inbox.answer, inbox.mentions, inbox.replies].map((l) => l.map((i) => [i.key, i.who]));
+
+  it("lists mentions of them and answers to them, by who they are there, not who they are on this Mac", () => {
+    const events = [
+      sent("a1", 1, "Is the page live?", me),
+      { type: "reply", id: "a1", at: 2, file: "f", seq: 1, is_final: true, text: "It is." } as ChatEvent,
+      sent("l1", 3, "@Ana look at this", lena),
+      sent("l2", 4, "@all standup now", lena),
+      sent("l3", 5, "@DROdio, hello", raj),
+      sent("l4", 6, "Ship it", lena),
+      { type: "reply", id: "l4", at: 7, file: "g", seq: 1, is_final: true, text: "Shipped, @ana can check." } as ChatEvent,
+      sent("a2", 8, "@Ana remember this", me),
+    ];
+    expect(keys(joined(events))).toEqual([[], [["l4", "AD"], ["l2", "Lena"], ["l1", "Lena"]], [["a1", "AD"]]]);
+    expect(keys(joined(events, 7))).toEqual([[], [], []]);
+  });
+
+  it("lists a person's reply to one of their messages, once however many agents it went to, and not one to someone else", () => {
+    const events = [
+      sent("a1", 1, "Is the page live?", me),
+      sent("l1", 2, "Not yet", lena, { context: quoting("a1"), group_id: "g" }),
+      sent("l2", 2, "Not yet", lena, { context: quoting("a1"), group_id: "g" }),
+      sent("r1", 3, "Why not?", raj, { context: quoting("l1") }),
+      sent("a2", 4, "Adding to mine", me, { context: quoting("a1") }),
+    ];
+    expect(keys(joined(events))).toEqual([[], [], [["l1", "Lena"]]]);
+  });
+
+  it("leaves out what was cancelled, and lists a question still waiting on them as the reply it is", () => {
+    const events = [
+      sent("a1", 1, "Ship it", me),
+      { type: "reply", id: "a1", at: 2, file: "f", seq: 1, is_final: true, text: ask("Today or tomorrow?") } as ChatEvent,
+      sent("l1", 3, "@Ana never mind", lena),
+      sent("l2", 4, "Not that one", lena, { context: quoting("a1") }),
+      { type: "cancelled", id: "l1", at: 5, deleted: true } as ChatEvent,
+      { type: "cancelled", id: "l2", at: 6 } as ChatEvent,
+    ];
+    expect(keys(joined(events))).toEqual([[], [], [["a1", "AD"]]]);
+    expect(keys(joined(events.slice(0, 2)))).toEqual([[], [], [["a1", "AD"]]]);
+  });
+
+  it("changes nothing in the viewer's own projects: a person's reply there isn't listed", () => {
+    const events: ChatEvent[] = [{ type: "sent", id: "s1", at: 1, text: "Ship it", to: "p", label: "AD" }, { ...sent("x1", 2, "Done", raj, { context: quoting("s1") }) }];
+    expect(inboxOf([project("p")], new Map([["p", events]]), HOST, [], { p: { k: "", n: 0 } }).replies).toEqual([]);
   });
 });
