@@ -393,4 +393,83 @@ mod tests {
         let body = crate::waiting::kept(dir, &id).unwrap().body;
         assert!(body.contains("> Ship on Tuesday"), "{body}");
     }
+    #[test]
+    fn a_cook_reads_the_edit_in_its_own_copy_as_said_to_it() {
+        let rig = Rig::with_status(COOKS);
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let id = to_cook(&rig, &threads, &p, "cx", None);
+        threads
+            .edit(&rig.bridge, &p.id, &id, "Ship on Tuesday", None, &any)
+            .unwrap();
+        let notices = told(&rig);
+        assert!(
+            notices[0].contains("Tell cx to go by the new words"),
+            "{notices:?}"
+        );
+        let kept = crate::waiting::kept(rig.bridge.store().dir(), &id).unwrap();
+        assert_eq!(kept.agent, "cx");
+        assert!(kept.body.contains("> Ship on Tuesday"), "{}", kept.body);
+        assert!(
+            !kept.body.contains("your cook") && !kept.body.contains("Tell cx"),
+            "{}",
+            kept.body
+        );
+    }
+
+    #[test]
+    fn an_edit_that_reached_only_one_agent_is_finished_by_the_same_words() {
+        let rig = Rig::with_status(COOKS);
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let first = to_cook(&rig, &threads, &p, "cx", Some("G"));
+        to_cook(&rig, &threads, &p, "dee", Some("G"));
+        let half = Event::Edited {
+            id: first.clone(),
+            at: now_ms(),
+            text: "Ship on Tuesday".into(),
+        };
+        threads.append(&p.id, &[half]).unwrap();
+        assert_eq!(sent(&threads, &p.id), ["Ship on Tuesday", "Ship on Monday"]);
+        threads
+            .edit(&rig.bridge, &p.id, &first, "Ship on Tuesday", None, &any)
+            .unwrap();
+        assert_eq!(
+            sent(&threads, &p.id),
+            ["Ship on Tuesday", "Ship on Tuesday"]
+        );
+        let notices = told(&rig);
+        assert!(
+            notices.len() == 1 && notices[0].contains("your cook dee"),
+            "{notices:?}"
+        );
+    }
+
+    const COOKS: &str = r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"cx","role":"eng","state":"idle"},{"name":"dee","role":"eng","state":"idle"}]}"#;
+
+    fn to_cook(
+        rig: &Rig,
+        threads: &Threads,
+        p: &Project,
+        cook: &str,
+        group: Option<&str>,
+    ) -> String {
+        let group = group.map(str::to_string);
+        let e = threads.send_from_host(
+            &rig.bridge,
+            &p.id,
+            p,
+            Some(cook),
+            "Ship on Monday",
+            None,
+            group,
+            &[],
+            false,
+            None,
+        );
+        match e.unwrap() {
+            Event::Sent { id, .. } => id,
+            other => panic!("{other:?}"),
+        }
+    }
 }

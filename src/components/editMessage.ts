@@ -4,8 +4,9 @@ import { toast } from "./toast";
 import "./editMessage.css";
 
 /** Ask for a sent message's new words. `save` answers why they weren't saved, and the box then stays
- *  open with them in it. `from`: where focus goes back to. */
-export function editMessageDialog(o: { words: string; carries: boolean; from: HTMLElement | null; save: (words: string) => Promise<string | null> }): void {
+ *  open with them in it. `unfinished`: they are
+ *  already in some of the sends of it but not all, so they can be saved as they are. `from`: where focus goes back to. */
+export function editMessageDialog(o: { words: string; carries: boolean; unfinished?: boolean; from: HTMLElement | null; save: (words: string) => Promise<string | null> }): void {
   if (document.querySelector("dialog.edit-message")) return;
   const dialog = h("dialog", { class: "edit-message", "aria-labelledby": "edit-message-title", "aria-describedby": "edit-message-detail" });
   const box = h("textarea", { rows: "6", "aria-label": "Message" }) as HTMLTextAreaElement;
@@ -21,7 +22,7 @@ export function editMessageDialog(o: { words: string; carries: boolean; from: HT
   };
   const cancel = button("Cancel", finish);
   const yes = button("Save", () => void save(), "edit-message-save");
-  const ready = () => { yes.disabled = saving || !box.value.trim() || box.value.trim() === o.words.trim(); };
+  const ready = () => { yes.disabled = saving || !box.value.trim() || (!o.unfinished && box.value.trim() === o.words.trim()); };
   const save = async () => {
     ready();
     if (yes.disabled) return;

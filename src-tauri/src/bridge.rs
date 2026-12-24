@@ -2508,7 +2508,12 @@ impl KitchenBridge {
         )?;
         // The agent has the new words by now, so a copy that can't be brought up to date fails nothing.
         if let Some(mut kept) = crate::waiting::kept(dir, e.id) {
-            kept.body = format!("{}\n\n{notice}", kept.body);
+            // A cook reads its own copy, so there it is told itself, not through the Concierge.
+            let own = match kept.agent == agent {
+                true => notice,
+                false => edit_notice(&Edit { cook: None, ..*e }),
+            };
+            kept.body = format!("{}\n\n{own}", kept.body);
             let mut done = crate::waiting::keep(dir, kept.clone()).map_err(BridgeError::from);
             if !kept.own_ticket() || kept.copy != crate::waiting::Copied::No {
                 done = done.and(self.write_waiting(

@@ -1423,9 +1423,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       edit: mayChange ? {
         allowed: editable,
         run: (from) => {
-          const said = sends()[0].text;
+          const now = sends();
+          // An edit that failed partway left some sends with the newer words: those are what to finish.
+          const { text: said } = now.reduce((a, b) => ((b.edited ?? 0) > (a.edited ?? 0) ? b : a));
           const words = wordsOf(said);
-          editMessageDialog({ words, carries: words.length < said.trimEnd().length, from, save: (now) => editMessage(p, t.id, now) });
+          editMessageDialog({ words, carries: words.length < said.trimEnd().length, unfinished: now.some((x) => wordsOf(x.text).trim() !== words.trim()), from, save: (now) => editMessage(p, t.id, now) });
         },
       } : null,
       remove: mayChange ? {
