@@ -673,7 +673,7 @@ export function answeredCook(thread: Turn[], here: string, viewer: Author, reply
   if (reply && (inThread || !reply.source.startsWith("message|"))) {
     const quoted = thread.find((t) => t.id === reply.id);
     // Words sent to several at once are no one agent's to go on with.
-    if (quoted?.groupId && reply.source.startsWith("message|") && thread.some((t) => t !== quoted && t.groupId === quoted.groupId)) return undefined;
+    if (quoted?.group_id && reply.source.startsWith("message|") && thread.some((t) => t !== quoted && t.group_id === quoted.group_id)) return undefined;
     return quoted?.to === here ? quoted.cook : undefined;
   }
   let last: Turn | undefined;
