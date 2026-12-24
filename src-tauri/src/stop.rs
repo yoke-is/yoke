@@ -1200,6 +1200,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_link_lasts", "invite someone"),
     ("room_move", "move a project's sharing"),
     ("screen_video_reveal", "show a video in Finder"),
+    ("screen_video_share", "share a video"),
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
     ("set_environment", "change the project environment"),
@@ -1244,8 +1245,10 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
-    // Reads one picture out of a video on this Mac.
+    // Read or copy a saved video on this Mac without posting it.
+    "screen_video_copy",
     "screen_video_frame",
+    "screen_video_preview",
     // Stop ends a video at once; these only say whether it still records and how it ended.
     "screen_video_recording",
     "screen_video_stop",

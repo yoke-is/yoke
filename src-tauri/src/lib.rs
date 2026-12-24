@@ -123,6 +123,7 @@ pub mod rooms;
 pub mod roundtrip;
 pub mod rule_check;
 pub mod said;
+mod saved_video;
 mod screen_video;
 pub mod seal;
 mod secrets;
@@ -604,8 +605,11 @@ const GUEST_SAFE: &[&str] = &[
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
+    "screen_video_copy",
+    "screen_video_preview",
     "screen_video_recording",
     "screen_video_reveal",
+    "screen_video_share",
     "screen_video_start",
     "screen_video_stop",
     "selection_capture",
@@ -9183,6 +9187,66 @@ async fn screen_video_reveal(b: State<'_, Bridge>, path: String) -> R<()> {
     .await
 }
 
+/// Approve only this recording for local playback; no folder-wide file access is granted.
+#[tauri::command]
+async fn screen_video_preview(
+    app: tauri::AppHandle,
+    b: State<'_, Bridge>,
+    path: String,
+) -> R<String> {
+    blocking(&b, move |b| {
+        let path = saved_video::file(
+            &b.store().dir().join("screen-videos"),
+            std::path::Path::new(&path),
+        )?;
+        #[cfg(target_os = "macos")]
+        {
+            use tauri::Manager;
+            app.asset_protocol_scope()
+                .allow_file(&path)
+                .map_err(|_| BridgeError::Failed("Couldn't prepare the video preview.".into()))?;
+            Ok(path.to_string_lossy().into_owned())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app, path);
+            Err(BridgeError::Invalid("Playing a saved video needs macOS.".into()).into())
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn screen_video_copy(b: State<'_, Bridge>, path: String, caption: String) -> R<()> {
+    blocking(&b, move |b| {
+        let path = saved_video::file(
+            &b.store().dir().join("screen-videos"),
+            std::path::Path::new(&path),
+        )?;
+        Ok(saved_video::copy(&path, &caption)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn screen_video_share(
+    window: tauri::WebviewWindow,
+    b: State<'_, Bridge>,
+    path: String,
+    caption: String,
+    rect: selection_image::Rect,
+) -> R<()> {
+    let path = blocking(&b, move |b| {
+        Ok(saved_video::file(
+            &b.store().dir().join("screen-videos"),
+            std::path::Path::new(&path),
+        )?)
+    })
+    .await?;
+    saved_video::caption(&caption)?;
+    Ok(share_image::show_file(window, path, caption, rect).await?)
+}
+
 /// The first frame of a saved screen video, as a picture for its Share dialog.
 #[tauri::command]
 async fn screen_video_frame(b: State<'_, Bridge>, path: String) -> R<String> {
@@ -9623,8 +9687,15 @@ fn ui_line(line: &str) -> String {
     )
 }
 
+/// Construct once so startup and configuration tests use the same embedded resources.
+fn app_context() -> tauri::Context<tauri::Wry> {
+    let mut context = tauri::generate_context!();
+    saved_video::configure(&mut context);
+    context
+}
+
 pub fn run() {
-    let context = tauri::generate_context!();
+    let context = app_context();
     // Before anything opens a window or touches the app's data.
     if tauri::is_dev() {
         if let Some(why) = context.config().build.dev_url.as_ref().and_then(|u| {
@@ -10613,6 +10684,9 @@ pub fn run() {
             selection_capture,
             share_image,
             short_clip_record,
+            screen_video_copy,
+            screen_video_preview,
+            screen_video_share,
             screen_video_frame,
             screen_video_recording,
             screen_video_reveal,

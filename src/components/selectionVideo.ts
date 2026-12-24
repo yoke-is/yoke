@@ -2,12 +2,14 @@
 // own windows there, with the microphone, until the person presses Stop here or the cap ends it.
 // The file stays on the Mac unless the person presses Share; Show in Finder is how they reach it.
 import { button, h } from "../dom";
+import { openSavedVideo } from "./savedVideo";
+import { onStop } from "../stopSignal";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 export interface PageRect { left: number; top: number; right: number; bottom: number }
 
-/** The bar on screen, if any, and whether its video is still starting or recording. */
-let current: { bar: HTMLElement; live: boolean } | null = null;
+/** The recording view or saved preview, and whether capture is still starting or recording. */
+let current: { live: boolean; dismiss: () => void } | null = null;
 
 /** How often the bar asks whether the video still records: the cap, the global Stop or a failure
  *  can end it without this window's Stop. */
@@ -31,14 +33,16 @@ export function startRefusal(e: unknown): string {
 
 /** Start recording `rect` of the page. `say` shows a refusal. A finished bar gives way to the
  *  next video; one still starting or recording is left as it is. `share` opens Share for the saved
- *  file; without it (a project someone else hosts) the bar has no Share. */
+ *  file as a project link; local sharing is also available without it. */
 export async function startSelectionVideo(call: Call, rect: PageRect, say: (text: string) => void, share?: (path: string) => void): Promise<void> {
   if (current?.live) return;
-  current?.bar.remove();
+  current?.dismiss();
   const bar = h("div", { class: "screen-video-bar", role: "status" }, h("span", {}, "Starting the video…"));
   document.body.append(bar);
-  const mine = { bar, live: true };
+  const mine = { live: true, dismiss: () => bar.remove() };
   current = mine;
+  let everythingStopped = false;
+  const unobserve = onStop(() => { everythingStopped = true; });
   const close = button("Close", () => {
     bar.remove();
     if (current === mine) current = null;
@@ -50,6 +54,7 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
   } catch (e) {
     bar.remove();
     current = null;
+    unobserve();
     say(startRefusal(e));
     return;
   }
@@ -82,18 +87,19 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
       const saved = await call<{ path: string; early: boolean } | null>("screen_video_stop");
       if (saved === null) {
         bar.replaceChildren(h("span", {}, "Everything was stopped, so the recording ended. Nothing was kept."), close);
+      } else if (everythingStopped) {
+        bar.replaceChildren(h("span", {}, "Everything was stopped. The saved video is still on this Mac."), close);
       } else {
-        const { path, early } = saved;
-        const name = path.split("/").pop() ?? path;
-        const said = h("span", {}, early ? `macOS stopped the recording early. Video saved: ${name}` : `Video saved: ${name}`);
-        const show = button("Show in Finder", () => {
-          call("screen_video_reveal", { path }).catch(() => { said.textContent = `Couldn't show ${name} in Finder.`; });
-        }, "btn screen-video-show");
-        bar.replaceChildren(said, ...(share ? [button("Share", () => share(path), "btn primary screen-video-share")] : []), show, close);
+        bar.remove();
+        const panel = openSavedVideo(call, saved, share, () => {
+          if (current === mine) current = null;
+        });
+        mine.dismiss = panel.close;
       }
     } catch {
       bar.replaceChildren(h("span", {}, "Couldn't save the video."), close);
     } finally {
+      unobserve();
       mine.live = false;
     }
   }

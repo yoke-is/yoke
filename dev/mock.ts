@@ -246,7 +246,7 @@ import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import gateEntries from "../test-fixtures/audit-gate.json";
 import roomTaskChanges from "../test-fixtures/room-task-changes.json";
@@ -1634,6 +1634,12 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
   }
   throw new Error(`mock: unknown ${cmd}`);
 }
+
+// Native playback uses a scoped file URL; the mock serves its existing silent video fixture.
+mockConvertFileSrc("macos");
+const files = window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (path: string, protocol?: string) => string } };
+const localFile = files.__TAURI_INTERNALS__.convertFileSrc;
+files.__TAURI_INTERNALS__.convertFileSrc = (path, protocol) => path.startsWith("/tmp/yoke-videos/") ? "/test-fixtures/blue.mp4" : localFile(path, protocol);
 
 mockIPC(async (cmd, args) => {
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
@@ -3692,6 +3698,10 @@ mockIPC(async (cmd, args) => {
       return mockStop.stopped ? null : { path: `/tmp/yoke-videos/Yoke-video-${++shots}.mp4`, early: false };
     case "screen_video_recording":
       return !mockStop.stopped;
+    case "screen_video_preview":
+      return a.path;
+    case "screen_video_copy":
+    case "screen_video_share":
     case "screen_video_reveal":
       return null;
     // Sharing one: its upload moves on by a quarter with each read, and `videofull` refuses it.

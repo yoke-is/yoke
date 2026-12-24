@@ -28,8 +28,8 @@ async function saved(query, viewport = { width: 1024, height: 900 }, colorScheme
   await page.mouse.move(x + width - 2, y + height - 2, { steps: 5 });
   await page.mouse.up();
   await page.getByRole("dialog", { name: "Selection" }).getByRole("button", { name: "Video", exact: true }).click();
-  const bar = page.locator(".screen-video-bar");
-  await bar.getByRole("button", { name: "Stop", exact: true }).click();
+  await page.locator(".screen-video-bar").getByRole("button", { name: "Stop", exact: true }).click();
+  const bar = page.getByRole("dialog", { name: "Saved video", exact: true });
   await bar.getByRole("button", { name: "Share", exact: true }).waitFor();
   return { page, bar, dialog: page.getByRole("dialog", { name: "Share this video" }) };
 }
@@ -38,6 +38,7 @@ try {
   const { page, bar, dialog } = await saved();
   await bar.screenshot({ path: `${out}/video-saved-bar.png` });
   await bar.getByRole("button", { name: "Share", exact: true }).click();
+  await bar.getByRole("button", { name: "Create a project link", exact: true }).click();
   await dialog.waitFor();
   await dialog.getByRole("img", { name: "First frame of the video" }).waitFor();
   assert.equal(await dialog.getByLabel("Visibility").inputValue(), "members");
@@ -73,6 +74,7 @@ try {
 
   const narrow = await saved("videofull", { width: 480, height: 800 }, "dark");
   await narrow.bar.getByRole("button", { name: "Share", exact: true }).click();
+  await narrow.bar.getByRole("button", { name: "Create a project link", exact: true }).click();
   await narrow.dialog.getByRole("button", { name: "Share video", exact: true }).click();
   await narrow.dialog.getByRole("status").filter({ hasText: "5 GB, or 500 videos" }).waitFor();
   assert.ok(await narrow.dialog.evaluate((d) => d.scrollWidth <= d.clientWidth), "fits a narrow window");
