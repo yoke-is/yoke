@@ -304,7 +304,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     focusGuestPane("projects");
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
   // The fold's button is part of the bar before it is compared with the last draw's. A task or a
-  // thread is laid over the panel's place, so what it opens couldn't be seen.
+  // thread is laid over the panel's place and hides what it opens, or most of it.
   const freshBar = toolbar();
   if (folded && p && !taskPanel && !thread) (freshBar.querySelector(".bar-end") ?? freshBar).append(agentsPanelOpener(p));
   if (folded && p) freshBar.append(...foldedRestarts(p));
