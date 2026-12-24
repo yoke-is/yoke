@@ -1,7 +1,5 @@
 # Project sharing
 
-Each project has exactly one **Owner**, the person who created it. Invited people can be **Admins**, **Collaborators** or **Viewers**. An Admin is not the project’s Owner. Existing invites to the role previously called Owner grant Admin access; their permissions have not changed.
-
 The first person signing in receives a Clerk organization with the creator role (org:admin). Clerk automatic first-organization creation must be enabled. The hosted page also prepares an organization for an existing signed-in user who has no memberships, activates it, and only then resumes OAuth consent. It reuses an existing active organization or membership instead of creating another.
 
 OAuth fixes organization grants at consent time. Refreshing an earlier token cannot add org_id. A saved session without an organization continues authorization using the existing browser session; it never creates an org-less room or tells the person to ask an owner. The relay verifies the owner's current Clerk organization membership. New project rooms explicitly use project-scoped admission: a valid single-use link plus a verified Clerk profile grants only a room membership. It never grants Clerk organization membership. Removing an invited person revokes their room access, including sockets. Clerk profiles use the existing five-minute membership cache. Invited people whose accounts are banned, locked or deleted lose access once it expires; an identity-provider outage fails closed for stale profiles. Older rooms without the `guest_scope` marker retain their original organization membership rules. Phone control rooms retain their existing same-owner rules.
@@ -10,11 +8,11 @@ Invite people continues directly into the Share dialog after authorization. It o
 
 New invite links include the project and offered role in the address, as in `/join/arcanist/editor/<room>` for a Collaborator invite. The join server receives that path. The invite secret stays in the fragment after `#`. The fragment names a relay only when it differs from the link's host. The relay grants the role stored for the invite secret, and existing links still open.
 
-## Project registry
+## Project details
 
-Select a project and open **Project registry** in the sidebar. The Owner can use **Edit repositories** to list up to 64 GitHub repositories, one `owner/repo` per line. **Undo last change** restores the previous list. The list starts empty so sharing a folder never automatically publishes its Git remotes. The other fields come from [project storage](project-storage.md). JSONL stays on the Owner’s Mac even when chat is also archived.
+When a project is shared, Yoke sends the people invited to it, and its agents' tickets, the project's ID, the GitHub repositories listed for it and which storage it uses ([project storage](project-storage.md)). The repository list starts empty, so sharing a folder never publishes its Git remotes. JSONL stays on the Owner’s Mac even when chat is also archived.
 
-Share the project through **Invite people**. Opening the same checkout separately creates a separate Yoke project. To check a connection, compare both the **Project ID** and **Room ID**. The project ID identifies the Owner’s project and scopes storage. The room ID identifies the current shared space and changes if the Owner recreates or moves it. A matching name or GitHub repository alone cannot confirm a match. Have a teammate choose **Copy for an agent** and paste their details into **Compare with a teammate**. Yoke checks both IDs and the copied settings locally.
+Share the project through **Invite people**. Opening the same checkout separately creates a separate Yoke project. The Owner finds the project's ID under **Project details** in its chat, with a button to copy it. The ID identifies the Owner's project and scopes storage; a matching name or GitHub repository alone doesn't confirm two people are in the same project.
 
 The Owner’s Yoke includes project details in new agent tickets. Guests send work to that same swarm. **Copy for an agent** gives a separate assistant the IDs, repos and provider names for comparison. The copy does not join a room or grant access to GitHub or a storage provider. Use your own authorized accounts.
 
@@ -48,7 +46,7 @@ The other route is a dev build beside the installed app, in the same user (see [
 - A dev build has no Clerk settings built in by default, so it can't sign in or join until `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID` are set when it starts (or written to `clerk.json`, as the README says).
 - Paste the original invite link into the dev build's Join with a link field. Don't click it in the browser: `yoke://` links open the installed app, which is signed in as the Owner and can't join its own project.
 - The browser still holds the Owner's Clerk session. On the sign-in page pick Use a different account, or sign in from a Private window.
-- Each instance has its own Stop and its own `stopped.json`: the invited person's Stop halts only their own connection. Use the Stop button in the window you mean, since the two compete for ⌃⌥⌘.
+- Each instance has its own Stop and its own `stopped.json`: the invited person's Stop halts only their own connection. Press ⌘. in the window you mean, since the two compete for ⌃⌥⌘.
 
 ### Without the app
 

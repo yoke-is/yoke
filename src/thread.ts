@@ -94,7 +94,7 @@ export type ChatEvent =
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
-  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; author?: Author };
+  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -132,6 +132,8 @@ export interface Turn {
   answered: boolean;
   /** A front desk handoff has an outcome. The desk is no longer working this turn. */
   handedOff?: boolean;
+  /** When a researcher's findings came for a message the lead handed it: the lead answers from then. */
+  foundAt?: number;
   /** Set for a message to a bot (its alias); `to` is then empty. */
   bot?: string;
   /** Set for a message to one of `to`'s cooks (its kitchen name); `label` is how it's shown. */
@@ -149,8 +151,11 @@ export interface Turn {
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
   interrupted?: boolean;
-  /** The latest time someone asked again for an answer, and whether the words went again. */
-  askedAgain?: { at: number; resent: boolean };
+  /** The latest time someone asked again for an answer, and whether the words went again.
+   *  `retry`: Yoke asked on its own, and this was its retry number, from 1. */
+  askedAgain?: { at: number; resent: boolean; retry?: number };
+  /** When a person last asked again for its answer. */
+  askedByHand?: number;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -175,7 +180,7 @@ export function authorPlace(a: Author): string {
 /**
  * The message `mine` waits behind, only when the thread shows it is ahead in the same agent's
  * line (an agent takes its tickets in order): the earliest one someone else sent that agent
- * before it that is still open. Not one handed off, one past the 10 minutes the thread calls
+ * before it that is still open. Not one handed off, or handed back since, one past the 10 minutes the thread calls
  * slow, one that needs no answer (`answerless`, such as a reaction), or one the agent moved past
  * by answering a later message. A message whose agent isn't known yet (`to` unset, as one still
  * in the outbox) waits behind nobody Yoke can name.
@@ -185,7 +190,7 @@ export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: 
   const sameAgent = (t: Turn) => !t.bot && !t.posted && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
   const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
   return before.find((t, i) =>
-    !t.answered && !t.cancelled && !t.handedOff && !isMine(t, viewer) && now - t.at < SLOW_MS
+    !t.answered && !t.cancelled && !t.handedOff && (t.foundAt ?? 0) <= mine.at && !isMine(t, viewer) && now - Math.max(t.at, t.foundAt ?? 0) < SLOW_MS
     && !before.slice(i + 1).some((later) => later.answered && !later.steered && !later.interrupted),
   ) ?? null;
 }
@@ -193,7 +198,8 @@ export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: 
 /** How the front desk's handoff receipt starts: the desk is no longer working the message. */
 const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 
-/** After this long with no answer the thread says so and offers "Ask again". */
+/** After this long with no answer the thread says so and offers "Ask again", if Yoke's own tries
+ *  haven't made it say so already (`noAnswerYet`). */
 export const SLOW_MS = 10 * 60 * 1000;
 
 export function turns(events: ChatEvent[]): Turn[] {
@@ -232,6 +238,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       // No ticket, so no report: nothing waits on an answer.
       out.push(part(e, { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST }));
     } else if (e.type === "posted") {
+      if (onlyExpired(e, e.text)) continue;
       const edit = postedEdit(e, e.text);
       const target = edit && posts.get(edit.of);
       if (edit && target && applyEdit(target.replies[0], e, edit.words)) continue;
@@ -250,7 +257,8 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
     if (e.type === "asked_again") {
       const asked = byId.get(e.id);
-      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent };
+      if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
+      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
       continue;
     }
     if (e.type === "cancelled") {
@@ -271,6 +279,8 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     } else {
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}) }));
       t.answered ||= e.is_final;
+      // A researcher's findings on what the lead handed it: the message waits for the lead again.
+      if (e.from && !e.is_final) [t.handedOff, t.foundAt] = [false, e.at];
     }
   }
   // Progress notes in order, the answer last.
@@ -308,25 +318,51 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
+/** What a busy lead's waiting line says about a message sent to it that no word yet shows it
+ *  started on. `queued` is how many tickets its swarm says wait behind its current turn, from a read
+ *  that began after the message was sent (`null` when there is none yet). That count is the lead's,
+ *  not the message's place: its current turn may be this very message, so the line says what the
+ *  count says about the lead and nothing about which ticket comes next. */
+export function busyLeadLine(name: string, queued: number | null | undefined): string {
+  if (queued && queued > 0) return `${name} has it, busy with ${queued} ${queued === 1 ? "ticket" : "tickets"} waiting`;
+  return `${name} has it and is busy`;
+}
+
+/** How many times Yoke asks again on its own for an unanswered message (`RETRIES` in
+ *  src-tauri/src/chat/ask_again.rs). */
+export const AUTO_RETRIES = 13;
+/** After this many the thread says there is no answer: about five minutes after the message. */
+const TELL_AFTER = 5;
+
+/** What the thread says of a message Yoke has asked for again on its own often enough with no final
+ *  answer; else null. `started`: its agent has written something on it. `stopped`: Yoke asks no more,
+ *  after its last try or once it no longer looks for the answer (`over`). */
+export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; started: boolean; stopped: boolean; over: boolean } | null {
+  const { retry, at } = t.askedAgain ?? {};
+  if (!retry || !at || retry < TELL_AFTER) return null;
+  const over = !lookedFor(t, now);
+  return { tries: retry, at, started: t.replies.some((r) => !r.note && !r.from), stopped: over || retry >= AUTO_RETRIES, over };
+}
+
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
   return now - waitingSince(t) >= SLOW_MS ? "slow" : "working";
 }
 
-/** When the turn's current wait began: when it was sent, or last asked again. */
+/** When the turn's current wait began: when it was sent, last asked again, or handed back with findings. */
 export function waitingSince(t: Turn): number {
-  return Math.max(t.at, t.askedAgain?.at ?? 0);
+  return Math.max(t.at, t.askedAgain?.at ?? 0, t.foundAt ?? 0);
 }
 
-/** Past this, an unanswered message no longer counts as waiting: Yoke stops polling for its reply long before. */
-const WAIT_COUNTED_MS = 24 * 3600 * 1000;
+/** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
+const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && now - t.at < WAIT_COUNTED_MS);
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && lookedFor(t, now));
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
@@ -554,13 +590,16 @@ function mentionSource(text: string): string {
 /** The recipient handles written outside code and quoted lines, as `mentionKey`s. Where a
  *  mention could mean more than one handle, `knows` picks the longest it knows. */
 export function authoredMentions(text: string, knows?: (key: string) => boolean): string[] {
+  // Most messages of a long thread mention no one, and masking their code and quotes is the slow part.
+  if (!text.includes("@")) return [];
   return mentionsIn(mentionSource(text), knows).map((m) => mentionKey(m.handle));
 }
 
 /** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat.
  *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
  *  one a person answers to is theirs. With no @-mention, a message that speaks to one of `here`'s
- *  agents by plain name (`addressedCook`), or answers `answering` (`answeredCook`), goes to that agent. */
+ *  agents by plain name (`addressedCook`), a researcher aside, or answers `answering`
+ *  (`answeredCook`), goes to that agent. */
 export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Routes {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
   const lead = mentionKey(leadingMention(text)?.[1] ?? "");
@@ -586,7 +625,7 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
   }
   if (targets.length) return targets;
   const local = cooksFor?.(here) ?? [];
-  const named = addressedCook(text, local) ?? local.find((c) => mentionKey(c.name) === mentionKey(answering ?? ""));
+  const named = addressedCook(text, local.filter((c) => !c.researcher)) ?? local.find((c) => mentionKey(c.name) === mentionKey(answering ?? ""));
   return named
     ? [{ kind: "cook", project: here.id, cook: named.name, label: named.label, body: text }]
     : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
@@ -653,6 +692,8 @@ export function saysSomething(body: string): boolean {
 export interface Cook {
   name: string;
   label: string;
+  /** It looks into things for the lead, and gets the person's message only when @-mentioned. */
+  researcher?: boolean;
 }
 
 /** `cooks` as @-mention handles in `project`, for autocomplete and highlighting. */
@@ -764,6 +805,11 @@ const REVIEWS = /\n\n<!-- yoke:reviews (\S+) -->$/;
 /** An edit made before the reply was shown arrives in one text with the original after it. */
 const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*\*\n\n([\s\S]*?)(\n\n_Your checklist couldn't be updated\._)?$/;
 
+/** Whether `text` is only the notice earlier versions posted when no reviewer checked a message in
+ *  time. It says nothing about the message, which is in the thread. */
+const EXPIRED = /^Unreviewed: its reviewer is unavailable\.(?:\n\nReply check for msg-\S+\.)?$/;
+const onlyExpired = (e: object, text: string) => readOnce(e, text, "onlyExpired", (s) => EXPIRED.test(stripMarkers(s).trimEnd()));
+
 /** The posted message `text` corrects, and the words before the line that names it. */
 const postedEdit = (e: object, text: string) => readOnce(e, text, "postedEdit", (s) => {
   const m = POSTED_EDIT.exec(s);
@@ -803,6 +849,7 @@ function withEdits(turn: string, replies: ReplyPart[]): ReplyPart[] {
   const kept: ReplyPart[] = [];
   for (const r of replies) {
     const e = behind.get(r) ?? r;
+    if (onlyExpired(e, r.text)) continue;
     const edited = editedFirst(e, r.text);
     if (edited) {
       const as: ReplyPart = { ...r, text: edited.text, review: { ...edited.review } };
@@ -1135,7 +1182,8 @@ function findDrawnPlaces(events: ChatEvent[]): { key: string; place: number; edi
   own.forEach((k, i) => {
     if (!firstOf.has(k)) firstOf.set(k, i);
   });
-  const copies = own.map((k, i) => firstOf.get(k) !== i);
+  // So is the notice that no reviewer came, which names a message and changes nothing in it.
+  const copies = events.map((e, i) => firstOf.get(own[i]) !== i || ("text" in e && onlyExpired(e, e.text)));
   const edits = own.map((k, i) => keys[i] !== k && !copies[i]);
   const place = new Map<string, number>();
   keys.forEach((k, i) => {
@@ -1276,7 +1324,8 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
     if (n > 0) have.set(eventKey(e), n - 1);
     return n === 0;
   });
-  const thread = [...polled, ...extra];
+  // The same array when nothing is added: what was worked out of it (`kept`) then serves the inbox too.
+  const thread = extra.length ? [...polled, ...extra] : polled;
   return { thread, grew: thread.length !== shown.length };
 }
 

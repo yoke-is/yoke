@@ -5,13 +5,25 @@
 # package-lock.json; npm ci through the link empties that copy for every checkout using it.
 # Follows a `cd DIR` earlier in the command and --prefix, and refuses when a cd's folder can't
 # be read from the text ($VAR, backticks). Best-effort text matching, not a sandbox: quotes
-# aren't parsed, so a ; or newline inside quoted text followed by `npm ci` is refused too.
+# aren't parsed, so a ; or newline inside quoted text followed by `npm ci` is refused too. So is
+# a heredoc line that starts like one, unless the delimiter is quoted (<<'EOF') and nothing else in
+# the command could run the text (a shell, a .sh file, eval, source, make, chmod).
 set -uo pipefail
 command -v jq >/dev/null || { echo "no-linked-npm-install: jq not found, so npm commands are not checked" >&2; exit 0; }
 input=$(cat)
 cmd=$(jq -r '.tool_input.command // empty' <<<"$input" 2>/dev/null) || exit 0
 dir=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null) || exit 0
 [ -n "$dir" ] || dir=$PWD
+
+# The command without its quoted-delimiter heredoc bodies. One whose closing line never comes stays,
+# so a << that opens no heredoc can't hide the commands after it.
+prose=$(awk '
+  end != "" { body = body $0 "\n"; t = $0; sub(/^\t+/, "", t); if (t == end) end = body = ""; next }
+  { print; if (match($0, /(^|[^<])<<-?[ \t]*("[^"]+"|\047[^\047]+\047)/)) { end = substr($0, RSTART, RLENGTH - 1); sub(/^[^"\047]*["\047]/, "", end) } }
+  END { printf "%s", body }
+' <<<"$cmd")
+runs='(^|[^[:alnum:]_-])((ba|z|da|k|fi|s)?sh|eval|source|make|chmod)([^[:alnum:]_-]|$)|(^|[;&|(])[[:space:]]*\.[[:space:]]'
+grep -Eq -- "$runs" <<<"$prose" || cmd=$prose
 
 verbs=' ci clean-install ic install-clean isntall install i in add it install-test uninstall remove rm un r update up upgrade prune dedupe ddp '
 # Commands that leave node_modules alone; anything after them is their own arguments.

@@ -19,7 +19,8 @@ export function relayHost(relay: string): string | undefined {
 }
 
 /** `incomplete`: a project couldn't be asked about itself just now, so one may be missing. */
-export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean }
+/** `uncounted`: their own verified addresses that can't use an invite sent to them. */
+export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean; uncounted?: string[] }
 
 type Json = Record<string, any>;
 interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
@@ -34,7 +35,7 @@ const REFUSED: Record<string, string> = {
   not_member: 'This project no longer lets your Yoke account in.', no_room: 'This project was deleted.',
   project_erased: 'This project was erased from the server when the person who made it deleted their account.',
   viewer: 'Viewers can read this project but not change it.', host_only: 'Only the person who made this project can do that.',
-  owner_only: 'Only an Owner can do that.', no_channel: 'That channel is gone. Choose another one.',
+  owner_only: 'Only an Admin can do that.', no_channel: 'That channel is gone. Choose another one.',
   no_agent: "That agent's owner isn't in this channel.", agent_not_in_channel: "This channel doesn't hold that agent.",
   no_task: 'That task is gone.', tasks_not_here: "This project hasn't moved to the server yet.", changed: 'Someone else just changed this. Try again.',
   not_invited: 'This invite was withdrawn or has run out. Ask for a new one.', is_host: 'You made this project, so you are already in it.',
@@ -241,6 +242,10 @@ export class ServerProject {
         return;
       }
       case 'message': if (this.channels.some(c => c.id === e.ref)) this.hear(e); return;
+      case 'message_deleted':
+        this.said.delete(e.data.id);
+        this.sending = this.sending.filter(s => s.id !== e.data.id);
+        return;
       case 'request': this.requests[e.data.id] = { state: e.data.state, reason: e.data.reason }; return;
       case 'channel': case 'channel_left': return this.takeChannels((await this.call('GET', '/channels')).channels);
       case 'member':
@@ -305,7 +310,8 @@ export class ServerProject {
       return { type: 'sent', id, at: e.at, text, to: this.id, label: to?.agent ?? '', author, ...(to && { cook: to.agent }) };
     });
   }
-  beads(): Bead[] { return [...this.tasks.values()].map(({ seq: _seq, ...task }) => task); }
+  /** The project's tasks and epics. An idea people are thinking over isn't work yet, so it isn't one. */
+  beads(): Bead[] { return [...this.tasks.values()].filter((task) => !task.labels?.includes('yoke:idea')).map(({ seq: _seq, ...task }) => task); }
   async bead(id: string): Promise<BeadDetail> {
     const { task, comments } = await this.call<{ task: Task; comments: LogEvent[] }>('GET', `/tasks/${encodeURIComponent(id)}`);
     const { seq: _seq, ...bead } = task;

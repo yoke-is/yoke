@@ -1,9 +1,10 @@
-// Headless check: the agent-to-agent chat log reads like a log file, newest first, opens from the
-// icons beside the Agents heading and on each other Mac's row, and its pills open what they name.
+// Headless check: the agent-to-agent chat log reads like a log file, newest first, opens from
+// Search (⌘K) for this Mac's and another Mac's agents, and its pills open what they name.
 //   scripts/slot.sh -- python3 scripts/check-ui.py --timeout 400 [--base origin/main] -- node dev/agentChatLog.check.mjs OUT_DIR
 // The run against the base (SHOT_TAG=before) takes the pictures without the checks.
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openAgentLog } from './openAgentLog.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -46,7 +47,6 @@ async function open(browser, threads, size = { width: 1400, height: 900 }) {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   return page;
 }
-const opener = (page) => page.getByRole('button', { name: NAME, exact: true });
 const panelOf = (page) => page.getByRole('complementary', { name: NAME });
 
 /** The line at the top of the log's view, and how far from that top it starts. */
@@ -58,9 +58,8 @@ const place = (page) => page.locator('.agent-chat-log').evaluate((list) => {
 const focused = (page) => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent);
 
 async function headings(page) {
-  assert.equal(await page.locator('.panel > .panel-head > h2 + button').getAttribute('title'), NAME, 'the icon is right after the Agents heading');
-  assert.equal(await page.locator('.remote-mac .agent-log-button').getAttribute('title'), `${NAME}: Pool House iMac`, 'and one on the other Mac\'s row');
-  assert.equal(await page.locator(`.app-bar [title="${NAME}"]`).count(), 0, 'and no longer in the toolbar');
+  assert.ok(await page.locator('.remote-mac').count(), 'the other Mac is listed');
+  assert.equal(await page.locator(`[title^="${NAME}"]`).count(), 0, 'nothing on the page opens the log');
   assert.doesNotMatch(await page.locator('main.chat').innerText(), /Agents exchanged|Open log/);
 }
 
@@ -98,6 +97,12 @@ async function pills(page, panel) {
   const bare = panel.locator(`[data-msg="${id(26)}"] > summary .pr-pill`); // Second look at #955
   await bare.waitFor();
   assert.equal(await bare.getAttribute('data-href'), 'https://github.com/yoke-is/yoke/pull/955');
+  // That pill came after its closed line was drawn, and Tab from the line still skips it.
+  const late = panel.locator(`[data-msg="${id(26)}"] > summary`);
+  await late.focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await late.evaluate((s) => s !== document.activeElement && s.contains(document.activeElement)), false, 'Tab from a closed line skips the pill that arrived in it');
+  assert.equal(await bare.evaluate((b) => b.tabIndex), -1);
   // A task opens over the log, which comes back where it was.
   await panel.locator('.agent-chat-log').evaluate((list) => { list.scrollTop = 100; });
   await page.waitForTimeout(100);
@@ -123,7 +128,8 @@ async function pills(page, panel) {
   assert.equal(await line.evaluate((l) => l.open), true, 'keys on a pill leave its line open');
   await summary.press('Enter');
   assert.equal(await line.evaluate((l) => l.open), false);
-  assert.equal(await line.locator('> summary button').evaluateAll((all) => all.every((b) => b.tabIndex === -1)), true);
+  // The line sets its pills' stops on its `toggle` event, which comes after the key press returns.
+  await page.waitForFunction((l) => [...l.querySelectorAll(':scope > summary button')].every((b) => b.tabIndex === -1), await line.elementHandle(), { timeout: 3000 });
 }
 
 async function reading(page, panel) {
@@ -156,12 +162,10 @@ for (const [name, engine] of [['webkit', webkit], ['chromium', chromium]]) {
   try {
     const page = await open(browser, { [HERE]: [asked, answered, ...log(27)], [THERE]: log(3).map((e) => ({ ...e, from: ap, to: { name: 'ph-1', project: THERE } })) });
     const panel = panelOf(page);
-    const remote = page.getByRole('button', { name: `${NAME}: Pool House iMac`, exact: true });
-    await opener(page).waitFor();
-    if (tag !== 'before') await remote.waitFor();
+    await page.locator('.remote-mac').first().waitFor();
     if (name === 'webkit') await page.screenshot({ path: `${out}/${tag}-chat.png` });
     if (tag !== 'before') await headings(page);
-    await opener(page).click();
+    await openAgentLog(page);
     await panel.locator(tag === 'before' ? 'details' : '.pr-pill[data-state]').first().waitFor();
     await page.waitForTimeout(1_000);
     await page.mouse.move(0, 0);
@@ -171,20 +175,20 @@ for (const [name, engine] of [['webkit', webkit], ['chromium', chromium]]) {
     await looks(panel);
     await pills(page, panel);
     for (const close of [() => panel.getByRole('button', { name: `Close ${NAME}` }).click(), () => page.keyboard.press('Escape')]) {
-      if (!(await panel.count())) await opener(page).click();
+      if (!(await panel.count())) await openAgentLog(page);
       await panel.waitFor();
       await close();
       await panel.waitFor({ state: 'detached' });
-      assert.equal(await focused(page), NAME, 'closing gives its icon the keyboard');
+      assert.ok(await page.evaluate(() => document.activeElement?.matches('nav.side .project-switch')), `closing gives the sidebar's project the keyboard, not ${await focused(page)}`);
     }
-    await remote.click();
+    await openAgentLog(page, 'Pool House iMac');
     await panel.locator('details').first().waitFor();
-    assert.equal(await panel.locator('details').count(), 3, 'the other Mac\'s icon opens that Mac\'s own log');
+    assert.equal(await panel.locator('details').count(), 3, 'the other Mac\'s row in Search opens that Mac\'s own log');
     assert.deepEqual(page.errors, []);
     await page.close();
 
     const long = await open(browser, { [HERE]: log(250) });
-    await opener(long).click();
+    await openAgentLog(long);
     await panelOf(long).locator('details').first().waitFor();
     await reading(long, panelOf(long));
     assert.deepEqual(long.errors, []);

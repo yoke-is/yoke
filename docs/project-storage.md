@@ -12,9 +12,13 @@ Beads runs where the project folder lives, including on a Mac reached over SSH. 
 
 The Owner’s Mac makes provider connections. It keeps credentials in the login Keychain. The add action records the providers and can be undone. Undo or removing a project disconnects storage and leaves the provider’s records intact. A new project gets a fresh ID even when reusing a folder. Save the old ID from the Owner’s `projects.json` before removing a project if you need its archive later.
 
+## Keeping a local task list quick
+
+`bd` opens the project's whole task store for each command, and the store's journal grows with every change. For each local project a Mac hosts, Yoke checks the journal every 10 minutes, and once it passes 200 MB runs `dolt gc` in the store's folder, with Dolt's usage reports off. That drops only data nothing refers to: every task, comment and past change stays. It waits its turn behind `bd` commands, they wait while it runs (seconds, for most stores), and it stops with **Stop everything**. It needs `dolt`, which Homebrew installs with `bd`; without it nothing is compacted. The app's log says what each run did.
+
 ## Project environments
 
-Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). Change an existing label in **Project registry → Environment → Save environment**. The label appears in the directory and shared registry. All three environments have the same storage options. Relabeling a project preserves its ID, providers and records.
+Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). The label goes with the project's details when it is shared. All three environments have the same storage options. Relabeling a project preserves its ID, providers and records.
 
 Use separate projects with distinct folders or worktrees for parallel environments. Choose separate provider credentials if the environments should be isolated. A label alone cannot separate data on an external service.
 
@@ -32,11 +36,11 @@ VALUES ($1, $2::jsonb)
 RETURNING id;
 ```
 
-The task document uses Beads fields such as `title`, `description`, `priority`, `issue_type`, `status`, `labels`, `parent`, `assignee` and `metadata.rank`. Comments are a JSON array alongside the task. Saved memories have a key and a text body with optional priority and attribution. Agents should scope every query to the supplied project ID. Beads-specific history, retro scheduling and automatic claim commands require Beads.
+The task document uses Beads fields such as `title`, `description`, `priority`, `issue_type`, `status`, `labels`, `parent`, `assignee` and `metadata.rank`. Comments are a JSON array alongside the task. Saved memories have a key and a text body with optional priority and attribution. Agents should scope every query to the supplied project ID. An agent claims a task only when nobody has it, none of its child tasks is still open, and neither it nor anything above it is labelled `one-reading`, as in a Beads project; its instructions say so for Postgres and Linear. Beads-specific history, retro scheduling and automatic claim commands require Beads.
 
 ## Services
 
-**Linear** can no longer be connected. A project whose Board already uses Linear keeps working: Yoke uses the saved key on the Owner’s Mac to read and update that team’s or project’s issues and comments. **Manage Linear**, on the Board or under **Project details → Tasks** in Chat, has **Switch back to Beads**, which removes the saved Linear credential for this project and reopens its local tasks. It copies no issues and changes no memories or chat, the issues stay in Linear, and you can’t switch to Linear again.
+**Linear** can no longer be connected. A project whose Board already uses Linear keeps working: Yoke uses the saved key on the Owner’s Mac to read and update that team’s or project’s issues and comments. **Manage Linear**, on the Board or under **Project details → Tasks** in Chat, has **Switch back to Beads**, which removes the saved Linear credential for this project and reopens its local tasks. It copies no issues and changes no memories or chat, the issues stay in Linear, and you can’t switch to Linear again. If the saved key expires or is revoked, it can’t be replaced: the only way on is to switch back to Beads.
 
 On a Board that uses Linear, add the `epic` label to an issue to represent an epic. Priority runs from P0 (Urgent) through P4 (no priority). Set up a Blocked workflow state to move a task to Blocked. An ambiguous member or state must be selected in Linear. Order epics in Linear.
 
@@ -61,7 +65,7 @@ WHERE project_id = $1 ORDER BY byte_offset;
 
 ## Local web on the Owner’s Mac
 
-Keep the Mac app running. Enable local web with **Project registry → Local web → Open Yoke** or **Open Plow**. This opens and remembers your default browser profile on this Mac. The single-use code in the URL expires after one minute and is cleared from the address bar when the page opens.
+Keep the Mac app running. Enable local web with **Open Yoke** or **Open Plow** beside **Local web** under **Project details** in a project's chat. This opens and remembers your default browser profile on this Mac. The single-use code in the URL expires after one minute and is cleared from the address bar when the page opens.
 
 Bookmark [Yoke](http://127.0.0.1:1421/) and [Plow](http://127.0.0.1:1421/plow). Both addresses use the same connection. Localhost on port 1421 redirects to the numeric loopback address so the browser uses one origin. You can close the tab, reopen your browser or restart Yoke. The login for sharing projects is independent.
 
