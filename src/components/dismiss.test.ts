@@ -234,6 +234,7 @@ describe("the list of dialogs", () => {
       "components/attachmentViewer.ts: v.pdf ? image-dialog viewer pdf : image-dialog viewer",
       "components/attachments.ts: whats-new dialog draw-dialog",
       "components/boardView.ts: project-registry",
+      "components/copyLogs.ts: modal of box",
       "components/dialogs.ts: whats-new dialog",
       "components/docLink.ts: modal of dialog",
       "components/inboxCard.ts: whats-new dialog hands inbox-card",
@@ -252,7 +253,7 @@ describe("the list of dialogs", () => {
       "components/versionLabel.ts: whats-new release-notes",
       "profile.ts: whats-new dialog signin edit-profile",
       "shortcuts.ts: whats-new shortcut-sheet",
-      "signin.ts: whats-new dialog signin",
+      "signin.ts: modal of box",
       "signin.ts: whats-new dialog signin account-confirm",
     ]);
   });

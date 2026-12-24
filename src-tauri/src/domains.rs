@@ -58,7 +58,7 @@ fn said(r: Refusal, domain: &str) -> String {
             "Free email domains like gmail.com can't be added. Invite people by email instead."
                 .into()
         }
-        Some("bad_role") => "Pick Owner, Team lead, Collaborator or Viewer for the domain.".into(),
+        Some("bad_role") => "Pick Admin, Team lead, Collaborator or Viewer for the domain.".into(),
         Some("domain_exists") => format!(
             "{domain} is already shared at another role. Remove it, then add it again to change its role."
         ),
@@ -68,7 +68,7 @@ fn said(r: Refusal, domain: &str) -> String {
         Some("domains_not_set_up") => NOT_SET_UP.into(),
         Some("no_domain") => format!("This project isn't shared with {domain}."),
         Some("tasks_not_here") => NOT_ON_SERVER.into(),
-        Some("host_only") => "Only the project's host can share it with a domain.".into(),
+        Some("host_only") => "Only the project's owner can share it with a domain.".into(),
         Some("not_found") => {
             "The project server can't share with a domain yet. Try again after it is updated."
                 .into()
@@ -277,7 +277,7 @@ mod tests {
         let e = add(d.path(), "P", &server, "ibm.com", RoomRole::Lead, &|| true).unwrap_err();
         assert_eq!(
             e,
-            "Pick Owner, Team lead, Collaborator or Viewer for the domain."
+            "Pick Admin, Team lead, Collaborator or Viewer for the domain."
         );
         assert!(log(d.path()).is_empty());
     }

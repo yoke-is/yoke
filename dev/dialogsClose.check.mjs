@@ -78,6 +78,18 @@ async function annotateEscape(p, dialog) {
   await p.keyboard.press('Escape');
 }
 
+/** While the browser page is open, leaving the Sign in step asks first, and Cancel keeps it waiting. */
+async function signInEscape(p, dialog) {
+  const waits = dialog.getByRole('button', { name: 'Waiting for your browser…' });
+  await dialog.getByRole('button', { name: 'Sign up' }).click();
+  await waits.waitFor();
+  await p.keyboard.press('Escape');
+  await answer(p, 'Stop signing in?', false);
+  assert.equal(await waits.count(), 1, 'Cancel keeps the sign-in waiting');
+  await p.mouse.click(6, 852);
+  await answer(p, 'Stop signing in?', true);
+}
+
 // [name, how it opens, the box, its width (null: as big as what it shows), a field to type in, extra URL flags, more to try once it closes both ways]
 const scenes = [
   ['share', dialogs('openDialog', 'invite', P), '.whats-new.dialog', LARGE],
@@ -93,6 +105,8 @@ const scenes = [
   ['record-short', run('/src/components/shortClip.ts', 'm.openShortClip()'), '.short-clip', MEDIUM],
   ['edit-profile', run('/src/profile.ts', 'm.openProfile()'), '.edit-profile', MEDIUM, 'input:not([type=file])'],
   ['delete-account', run('/src/signin.ts', "m.openAccount('delete', m.signedInPerson().user_id)"), '.account-confirm', MEDIUM],
+  ['copy-logs', run('/src/components/copyLogs.ts', 'm.openCopyLogs()'), '.copy-logs', MEDIUM],
+  ['sign-in', run('/src/signin.ts', "m.signedIn('share the Yoke project', () => {})"), '.signin', MEDIUM, null, { signedin: null }, signInEscape],
   ['shortcuts', (p) => p.keyboard.press('Meta+Slash'), '.shortcut-sheet', MEDIUM],
   ['palette', (p) => p.keyboard.press('Meta+k'), '.command-palette', LARGE],
   ['whats-new', () => {}, '.release-notes', LARGE, null, { release: JSON.parse(readFileSync(new URL('./whatsNewReleaseFixture.json', import.meta.url), 'utf8')).version }],
@@ -120,7 +134,7 @@ async function check([name, open, box, width, field, flags = {}, more]) {
   page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
   try {
     const url = new URL(process.env.YOKE_MOCK_URL);
-    for (const [k, v] of Object.entries({ relay: 'up', signedin: '1', silent: '1', update: 'none', ...flags })) url.searchParams.set(k, v);
+    for (const [k, v] of Object.entries({ relay: 'up', signedin: '1', silent: '1', update: 'none', ...flags })) if (v !== null) url.searchParams.set(k, v);
     await page.goto(url.href);
     await page.locator('html[data-mock-ready]').waitFor();
     await page.locator('.composer-wrap .vc-text').first().waitFor();
@@ -133,13 +147,17 @@ async function check([name, open, box, width, field, flags = {}, more]) {
     const outside = () => page.mouse.click(6, 852);
     const asks = page.locator('dialog.confirm-dialog', { hasText: 'Discard' });
     await shown();
-    const look = await dialog.evaluate((el) => {
+    const measure = () => dialog.evaluate((el) => {
+      if (!el.isConnected) return null;
       const s = getComputedStyle(el);
       const native = el instanceof HTMLDialogElement;
       const r = el.getBoundingClientRect();
       return { width: Math.round(r.width), radius: s.borderTopLeftRadius, fits: r.top >= 0 && r.bottom <= innerHeight,
         shade: native ? getComputedStyle(el, '::backdrop').backgroundColor : getComputedStyle(el.parentElement).backgroundColor };
     });
+    // A redraw can replace the dialog between finding it and measuring it: measure the new one.
+    let look = null;
+    for (let i = 0; i < 5 && !look; i++) look = await measure();
     await page.screenshot({ path: `${out}/${kind}-${name}.png` });
     if (width) assert.deepEqual(look, { width, radius: '6px', fits: true, shade: 'rgba(21, 20, 15, 0.32)' });
     await page.keyboard.press('Escape');

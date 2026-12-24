@@ -3,6 +3,7 @@
 import { Copy, Download, MessageSquare, Video } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
+import { cameraToggle } from "./cameraBubble";
 import { confirmDialog } from "./confirmDialog";
 import { writeClipboard } from "./copyButton";
 import { dismissible, typedIn } from "./dismiss";
@@ -217,8 +218,9 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     close();
     actions.video?.();
   }, "viewer-action viewer-video");
-  const buttons = [copy, download, annotate, ...(video ? [video] : []), ...(share ? [share] : []), chat];
-  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate, updateChat };
+  const camera = video && cameraToggle();
+  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), chat];
+  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b))), buttons, annotate, updateChat };
 }
 
 function shareActions(image: HTMLImageElement, note: HTMLElement, keep: (picture: string) => void) {

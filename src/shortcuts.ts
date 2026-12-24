@@ -35,7 +35,8 @@ function show(view: View): boolean {
 
 function focusComposer(): boolean {
   if (!selectedProject()) return false;
-  if (state.mode.kind !== "view" || state.view !== "chat") show("chat");
+  // The list of threads has no message box of its own; a thread opened beside it does.
+  if (state.mode.kind !== "view" || state.view !== "chat" || !document.querySelector(".composer-wrap")) show("chat");
   document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus();
   return true;
 }
