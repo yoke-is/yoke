@@ -110,10 +110,11 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   async previewUrl(): Promise<string | null> { return await this.ctx.storage.get<string>("preview_url") ?? null; }
   /** Resolve authorization and its build under one gate, so an ACL change cannot be paired
    * with a different upload between two RPCs. Identity fetches have a bounded deadline.
-   * `counting` adds the day's visitor secret, for the dispatcher to count this view with. */
+   * `counting` adds the day's visitor secret, for the dispatcher to count this view with; when it
+   * can't be made, the visitor still gets in and goes uncounted. */
   async resolveAccess(token: string, counting = false): Promise<{ status: number; script?: string; tenant?: string; visitors?: VisitorDay }> {
     return this.ctx.blockConcurrencyWhile(async () => {
-      if (await this.checkAccess(token)) return { status: 200, ...await this.namespaceTarget(), ...(counting ? { visitors: await this.visitorDay() } : {}) };
+      if (await this.checkAccess(token)) return { status: 200, ...await this.namespaceTarget(), ...(counting ? { visitors: await this.visitorDay().catch(() => undefined) } : {}) };
       return { status: await this.refusal() };
     });
   }
@@ -124,10 +125,11 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     const kept = await this.ctx.storage.get<VisitorDay>("visitor_day");
     if (kept?.day === day) return kept;
     const made = { day, secret: randomHex(32) };
-    await this.ctx.storage.put("visitor_day", made);
-    // Never later than what the alarm is already set for: a renewal, or its retry.
+    // The alarm first, so no secret is kept without one to delete it. Never later than what it is
+    // already set for: a renewal, or its retry, which can then run early, at the day's end.
     const due = await this.ctx.storage.getAlarm(), end = pacificDayEnd(Date.now());
     await this.ctx.storage.setAlarm(due === null ? end : Math.min(due, end));
+    await this.ctx.storage.put("visitor_day", made);
     return made;
   }
   /** Sets the one alarm for the renewal, or for the end of the day while there is a visitor secret to

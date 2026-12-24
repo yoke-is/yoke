@@ -2,11 +2,11 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
+import { pacificDayEnd } from "../src/visitorDay";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS, RENEW_RETRY_MS } from "../src/deployMeter";
 import { UNITS_PER_CREDIT } from "../src/credits";
 import { previewName } from "../../hosting/src/dispatcher";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, MAX_RETAINED_UPLOADS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf, upload } from "../src/deploy";
-import { pacificDayEnd } from "../src/visitorDay";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";

@@ -41,6 +41,19 @@ describe("hosted page views", () => {
     } }]);
   });
 
+  it("never hands the page's own code the secret or the day", async () => {
+    const got: unknown[] = [];
+    const DISPATCHER = { get: (...args: unknown[]) => { got.push(args); return { fetch: async (request: Request) => {
+      got.push(request.url, [...request.headers], await request.text());
+      return new Response("<h1>Plan</h1>", { headers: { "content-type": "text/html" } });
+    } }; } } as unknown as HostingEnv["DISPATCHER"];
+    const { sent } = await open({ env: { DISPATCHER } });
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(got)).toContain("/board/42");
+    expect(JSON.stringify(got)).not.toContain(secret);
+    expect(JSON.stringify(got)).not.toContain("2026-12-24");
+  });
+
   it("counts a browser that doesn't say what it is loading", async () => {
     expect((await open({ headers: { "sec-fetch-dest": null } })).sent).toHaveLength(1);
   });

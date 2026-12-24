@@ -66,7 +66,7 @@ describe("a hosted page's visitor secret", () => {
     expect(next.secret).not.toBe(visitors!.secret);
   });
 
-  it("never moves a renewal, or its retry, later or sooner", async () => {
+  it("never moves a renewal, or a retry due the same day", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2030-01-10T20:00:00Z") });
     await live(Date.now() + 60_000);
     await check();
@@ -75,6 +75,33 @@ describe("a hosted page's visitor secret", () => {
     await runInDurableObject(meter(), (_, state) => state.storage.setAlarm(Date.now() + RENEW_RETRY_MS));
     await check();
     expect((await kept()).alarm).toBe(Date.now() + RENEW_RETRY_MS);
+  });
+
+  it("goes at the day's end though a renewal just before it failed, and the retry comes then", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2030-01-11T07:55:00Z") });
+    await live(Date.now() - 1000);
+    await check();
+    await runInDurableObject(env.CREDITS.get(env.CREDITS.idFromName(owner)), (_, state) => state.storage.put("deploys_live", ["site"]));
+    await runInDurableObject(meter(), object => { vi.spyOn(object as unknown as { charge(): Promise<boolean> }, "charge").mockRejectedValue(new Error("down")); });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await runDurableObjectAlarm(meter())).toBe(true);
+    expect(await kept()).toEqual({ secret: expect.anything(), alarm: Date.parse("2030-01-11T08:00:00Z") });
+  });
+
+  it("gets an alarm to delete it when none was set", async () => {
+    await live(Date.now() + 20 * DAY);
+    await runInDurableObject(meter(), (_, state) => state.storage.deleteAlarm());
+    await check();
+    expect((await kept()).alarm).toBe(pacificDayEnd(Date.now()));
+  });
+
+  it.each(["put", "setAlarm"] as const)("lets the visitor in uncounted, and keeps no secret, when storage's %s fails", async method => {
+    await live(Date.now() + 20 * DAY);
+    await runInDurableObject(meter(), (_, state) => { vi.spyOn(state.storage, method).mockRejectedValue(new Error("down")); });
+    const answer = await meter().resolveAccess("", true);
+    expect(answer.status).toBe(200);
+    expect(answer.visitors).toBeUndefined();
+    expect((await kept()).secret).toBeUndefined();
   });
 
   it("goes when its day ends though a deploy replaced the alarm, before midnight or just after", async () => {
