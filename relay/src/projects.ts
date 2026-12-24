@@ -48,7 +48,11 @@ export async function myProjects(request: Request, env: Env): Promise<Response> 
       ...made.filter((r) => r.kind === "project").map((r) => place(r.room)),
       ...joined.map(async (r) => {
         const found = await place(r.room);
-        if (found === "not_member") await mine.dropProject(r.room, r.at);
+        if (found === "not_member") {
+          // A room that can't say is remembered too: deleting the account asks it again.
+          const keeps = await room(r.room).keepsChain(token.user).catch(() => true);
+          await (keeps ? mine.leaveProject(r.room, r.at) : mine.dropProject(r.room, r.at));
+        }
         return found;
       }),
     ]);
