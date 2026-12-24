@@ -5433,13 +5433,12 @@ chmod 755 "$root/bin/$t""#,
                 "/opt/homebrew/bin:/usr/local/bin:",
                 &format!("{}:", self.0.path().join("own-bin").display()),
             );
-            // The PATH `login_script` leaves: the login shell's, then the usual folders. A shim that
-            // found itself there would run forever, so a deadline ends it.
+            // The PATH `login_script` leaves: the login shell's, then the usual folders.
             let path = ["login-bin", ".local/bin", "own-bin", "bin"]
                 .map(|dir| self.0.path().join(dir).display().to_string())
                 .join(":");
             let out = std::process::Command::new("/usr/bin/perl")
-                .args(["-e", "alarm 20; exec @ARGV", "/bin/sh", "-c", &body])
+                .args(["-e", DEADLINE, "/bin/sh", "-c", &body])
                 .env_clear()
                 .env("HOME", self.0.path())
                 .env("PATH", format!("{path}:{}/bd/bin", self.root().display()))
@@ -5465,7 +5464,7 @@ chmod 755 "$root/bin/$t""#,
                 .map(|dir| format!("{}/{dir}:", self.0.path().display()))
                 .collect::<String>();
             let out = std::process::Command::new("/usr/bin/perl")
-                .args(["-e", "alarm 20; exec @ARGV", "/bin/sh", "-c", tool])
+                .args(["-e", DEADLINE, "/bin/sh", "-c", tool])
                 .env_clear()
                 .env("HOME", self.0.path())
                 .env("PATH", format!("{path}/usr/bin:/bin"))
@@ -5490,6 +5489,9 @@ chmod 755 "$root/bin/$t""#,
         }
     }
     const ROOT: &str = ".local/share/yoke-worker";
+    /// Runs a command in a process group of its own and kills all of it after 20 seconds: a shim that
+    /// found itself on PATH would run forever.
+    const DEADLINE: &str = "$p = fork; if (!$p) { setpgrp; exec @ARGV } $SIG{ALRM} = sub { kill 'KILL', -$p }; alarm 20; waitpid $p, 0; exit($? & 127 ? 99 : $? >> 8)";
     const EVERY_TOOL: &[&str] = &["node", "rustc", "codex", "claude", "kitchen", "tmux", "bd"];
     #[test]
     fn the_latest_tools_go_beside_older_ones_which_stay_and_only_bd_stays_the_persons() {
@@ -5576,43 +5578,6 @@ chmod 755 "$root/bin/$t""#,
             .unwrap();
         assert_eq!(mac.install(), Some(0));
         assert_eq!(mac.terminal(&[".local/bin"], "claude"), "new claude\n");
-    }
-    #[test]
-    fn a_shim_runs_the_persons_own_copy_wherever_their_terminal_finds_one() {
-        let mac = FakeMac::new(&["node", "rustc", "codex", "kitchen", "tmux", "bd"]);
-        // A folder only `.zshrc` adds, which setup can't see.
-        mac.put(
-            ".volta/bin/claude",
-            "echo theirs \"$@\" \"${CLAUDE_CONFIG_DIR-own profile}\"",
-        );
-        assert_eq!(mac.install(), Some(0));
-        assert_eq!(
-            mac.terminal(&[".local/bin", ".volta/bin"], "claude 'a b'"),
-            "theirs a b own profile\n"
-        );
-        assert_eq!(mac.terminal(&[".local/bin"], "claude"), "new claude\n");
-        // The shim's folder under another name isn't a second copy.
-        std::os::unix::fs::symlink(".local/bin", mac.0.path().join("alias")).unwrap();
-        assert_eq!(
-            mac.terminal(&["alias", ".local/bin"], "claude"),
-            "new claude\n"
-        );
-    }
-    #[test]
-    fn a_shim_from_an_earlier_setup_gives_way_to_the_persons_own_copy_too() {
-        let old = "# Yoke worker tool shim\nexport CLAUDE_CONFIG_DIR=\"$HOME/x\"\nexec \"$HOME/.local/share/yoke-worker/npm/bin/claude\"";
-        let mac = FakeMac::new(EVERY_TOOL);
-        mac.move_tool("claude", "login-bin");
-        mac.put(".local/bin/claude", old);
-        // A program of the person's own there is left alone.
-        mac.put(".local/bin/codex", "echo theirs");
-        assert_eq!(mac.install(), Some(0));
-        assert_eq!(
-            mac.terminal(&[".local/bin", "login-bin"], "claude"),
-            "old claude\n"
-        );
-        assert_eq!(mac.terminal(&[".local/bin"], "claude"), "new claude\n");
-        assert_eq!(mac.terminal(&[".local/bin"], "codex"), "theirs\n");
     }
     #[test]
     fn the_bd_that_must_run_is_the_one_the_app_and_agents_use() {

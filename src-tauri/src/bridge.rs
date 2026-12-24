@@ -3319,7 +3319,8 @@ fn local_path(tools: &ToolPaths) -> String {
 /// channels open through background children. On failure keep the inherited PATH. Either way,
 /// the usual tool folders follow it: a bare SSH PATH would start a kitchen supervisor that
 /// can't find tmux, and keeps that PATH for as long as it runs.
-/// They are in RESOLVE_SCRIPT's order, so agents find the same bd as the app, Yoke's own last.
+/// They are in RESOLVE_SCRIPT's order, so agents find the same bd as the app, Yoke's own last, except
+/// where the login shell isn't one of these (fish) and only `.zprofile` adds the bd the app finds.
 fn login_script(script: &str) -> String {
     let capture = format!(
         "exec /bin/sh -c {}",

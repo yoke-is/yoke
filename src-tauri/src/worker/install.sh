@@ -65,38 +65,20 @@ theirs() (
   set -f; IFS=:
   dirs="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$login_path"
   for dir in $dirs; do
-    case "$dir" in "$root"|"$root"/*) continue ;; /*) ;; *) continue ;; esac
     [ -f "$dir/$1" ] && [ -x "$dir/$1" ] && ! [ "$dir/$1" -ef "$2" ] && exit 0
   done
   exit 1
 )
 for tool in node npm rustc cargo codex claude kitchen tmux; do
   dest="$HOME/.local/bin/$tool"
-  case "$tool" in node|npm) from=node/bin ;; rustc|cargo) from=cargo/bin ;; codex|claude) from=npm/bin ;; kitchen|tmux) from=bin ;; esac
-  [ -x "$root/$from/$tool" ] || continue
-  # A shim of Yoke's own is written again: an older one ran Yoke's copy whatever the person had.
-  if [ -f "$dest" ] && [ ! -L "$dest" ] && sed -n 2p "$dest" | grep -qx '# Yoke worker tool shim'; then :
-  elif [ -e "$dest" ] || [ -L "$dest" ] || theirs "$tool" "$root/$from/$tool"; then continue; fi
+  [ ! -e "$dest" ] && [ ! -L "$dest" ] || continue
+  case "$tool" in node|npm) exec_path="$root/node/bin/$tool" ;; rustc|cargo) exec_path="$root/cargo/bin/$tool" ;; codex|claude) exec_path="$root/npm/bin/$tool" ;; kitchen|tmux) exec_path="$root/bin/$tool" ;; esac
+  [ -x "$exec_path" ] && ! theirs "$tool" "$exec_path" || continue
   # Fixed home-relative paths avoid interpolating shell metacharacters from a user path.
   profile=''
   [ "$tool" != claude ] || profile='export CLAUDE_CONFIG_DIR="$HOME/.local/share/yoke-worker/claude"'
-  {
-    # A copy of the person's that only their terminal finds, or that they install later, runs first.
-    printf '#!/bin/sh\n# Yoke worker tool shim\ntool=%s\nyokes="$HOME/.local/share/yoke-worker/%s/$tool"\n' "$tool" "$from"
-    cat <<'SHIM'
-set -f; IFS=:
-for dir in $PATH; do
-  case "$dir" in /*) ;; *) continue ;; esac
-  if [ -f "$dir/$tool" ] && [ -x "$dir/$tool" ] && ! [ "$dir/$tool" -ef "$HOME/.local/bin/$tool" ] && ! [ "$dir/$tool" -ef "$yokes" ]; then
-    exec "$dir/$tool" "$@"
-  fi
-done
-unset IFS; set +f
-SHIM
-    printf '%s\nexport CARGO_HOME="$HOME/.local/share/yoke-worker/cargo" RUSTUP_HOME="$HOME/.local/share/yoke-worker/rustup"\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH"\nexec %s "$@"\n' "$profile" "$tool"
-  } > "$scratch/shim"
-  chmod 700 "$scratch/shim"
-  mv -f "$scratch/shim" "$dest"
+  printf '#!/bin/sh\n# Yoke worker tool shim\n%s\nexport CARGO_HOME="$HOME/.local/share/yoke-worker/cargo" RUSTUP_HOME="$HOME/.local/share/yoke-worker/rustup"\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH"\nexec %s "$@"\n' "$profile" "$tool" > "$dest"
+  chmod 700 "$dest"
 done
 for tool in codex node rustc claude kitchen; do "$tool" --version >/dev/null 2>&1 || exit 23; done
 tmux -V >/dev/null 2>&1 || exit 23
