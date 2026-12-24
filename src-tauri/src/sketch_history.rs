@@ -1028,6 +1028,26 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_sketch_keeps_its_channel_and_undo_brings_it_back_with_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let keep = Keep {
+            id: None,
+            name: "Logo".into(),
+            kind: Kind::Draft,
+            scene: drawn("a"),
+            channel: Some("c1".into()),
+        };
+        let id = put(root, "p", keep, PNG, 1).unwrap().id;
+        remove(root, "p", &id, "Ada", 10).unwrap();
+        let gone = removed(root, "p", 11).unwrap();
+        assert_eq!(gone[0].channel.as_deref(), Some("c1"));
+        restore(root, "p", &id, "Ada", 12).unwrap();
+        let back = list(root, "p").unwrap();
+        assert_eq!(back[0].entry.channel.as_deref(), Some("c1"));
+    }
+
+    #[test]
     fn remove_and_undo_take_only_their_own_projects_entries() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
