@@ -222,31 +222,36 @@ fn listing(procs: Vec<Proc>) -> Option<Vec<Proc>> {
 }
 
 /// Add to `procs`, a listing, each process it skipped that `info` reads now, and say whether that
-/// leaves none out: false when a pid that runs still can't be read, or the pids can't be listed. One
-/// is usually exiting, so it is read again a few times first. An exiting process can also be read
-/// with no session, which is no reading.
+/// leaves none out: false when a pid that runs still can't be read, or the pids can't be listed.
 pub fn fill_in(procs: &mut Vec<Proc>, info: impl Fn(i32) -> Option<Proc>) -> bool {
+    left_out(procs, info).is_some_and(|unread| unread.is_empty())
+}
+
+/// [`fill_in`], answering which pids run and still can't be read, or None when the pids can't be
+/// listed. One is usually exiting, so it is read again a few times first. An exiting process can
+/// also be read with no session, which is no reading.
+fn left_out(procs: &mut Vec<Proc>, info: impl Fn(i32) -> Option<Proc>) -> Option<Vec<i32>> {
     procs.retain(|p| p.sid >= 0);
+    let mut unread = Vec::new();
     for tries in 1..=LISTING_TRIES {
-        let Some(pids) = pids().filter(|p| !p.is_empty()) else {
-            return false;
-        };
+        let pids = pids().filter(|p| !p.is_empty())?;
         let read: BTreeSet<i32> = procs.iter().map(|p| p.pid).collect();
-        let mut unread = false;
+        unread.clear();
         for pid in pids.into_iter().filter(|p| !read.contains(p)) {
             match info(pid).filter(|p| p.sid >= 0) {
                 Some(p) => procs.push(p),
-                None => unread |= running(pid),
+                None if running(pid) => unread.push(pid),
+                None => {}
             }
         }
-        if !unread {
-            return true;
+        if unread.is_empty() {
+            break;
         }
         if tries < LISTING_TRIES {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    false
+    Some(unread)
 }
 
 /// When `pid` started, as the kernel keeps it: two processes that had the same pid started at
@@ -472,7 +477,7 @@ fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
 }
 
 /// How many listings in a row may fail before [`freeze`] goes on with what it has found, and how
-/// many times [`fill_in`] reads what a listing skipped.
+/// many times [`left_out`] reads what a listing skipped.
 const LISTING_TRIES: u32 = 5;
 
 /// Freeze the tree of the agent spawn tagged `tag` whose root is `root` (the leader of session
@@ -519,7 +524,24 @@ fn freeze(
 /// couldn't be listed, since one it never saw may still run. A later call can't find such a one
 /// either once its parent has gone, unless it is in the session or its tag can be read.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
-    end_in(&listed, root, tag, grace)
+    reading_all(&listed, &info, |procs| end_in(procs, root, tag, grace))
+}
+
+/// Whether `end` ended everything, given what `listed` lists with what it skipped read from
+/// `info`. Not when a process that couldn't be read for one of those listings still runs after:
+/// nothing showed whether it was the agent's.
+fn reading_all(
+    listed: &dyn Fn() -> Option<Vec<Proc>>,
+    info: &dyn Fn(i32) -> Option<Proc>,
+    end: impl FnOnce(&dyn Fn() -> Option<Vec<Proc>>) -> bool,
+) -> bool {
+    let unread = RefCell::new(BTreeSet::new());
+    let ended = end(&|| {
+        let mut procs = listed()?;
+        unread.borrow_mut().extend(left_out(&mut procs, info)?);
+        Some(procs)
+    });
+    ended && !unread.into_inner().into_iter().any(running)
 }
 
 /// [`end`], walking the processes `procs` lists.
@@ -964,6 +986,47 @@ int main(int argc, char **argv) {
                 "{fails:?}: Stop says an agent ended while its child runs"
             );
         }
+    }
+
+    #[test]
+    fn a_stop_ends_a_child_every_listing_skipped() {
+        let f = Family::start();
+        let skipping = || Some(listed()?.into_iter().filter(|p| p.pid != f.child).collect());
+        let end = |procs: &dyn Fn() -> _| end_in(procs, f.root(), None, Duration::ZERO);
+        assert!(reading_all(&skipping, &info, end));
+        assert!(!running(f.root()));
+        assert!(!running(f.child), "Stop says a child it never saw ended");
+    }
+
+    #[test]
+    fn a_stop_never_says_everything_ended_while_a_process_it_couldnt_read_runs() {
+        let f = Family::start();
+        let skipping = || Some(listed()?.into_iter().filter(|p| p.pid != f.child).collect());
+        let unread = |pid| info(pid).filter(|_| pid != f.child);
+        let end = |procs: &dyn Fn() -> _| end_in(procs, f.root(), None, Duration::ZERO);
+        assert!(!reading_all(&skipping, &unread, end));
+        assert!(!running(f.root()), "the agent itself was left running");
+        assert!(
+            running(f.child),
+            "this test needs a child the Stop can't read"
+        );
+    }
+
+    #[test]
+    fn a_process_that_couldnt_be_read_and_has_ended_since_leaves_nothing_running() {
+        let f = Family::start();
+        let skipping = || Some(listed()?.into_iter().filter(|p| p.pid != f.child).collect());
+        let unread = |pid| info(pid).filter(|_| pid != f.child);
+        let ended = reading_all(&skipping, &unread, |procs| {
+            let ended = end_in(procs, f.root(), None, Duration::ZERO);
+            signal(&[f.child].into(), libc::SIGKILL);
+            let until = Instant::now() + Duration::from_secs(5);
+            while running(f.child) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            ended
+        });
+        assert!(ended);
     }
 
     #[test]
