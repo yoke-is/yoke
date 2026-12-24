@@ -2376,17 +2376,18 @@ impl KitchenBridge {
     }
 
     /// `e` with the ticket text to send again: an invited person's says what their role allows
-    /// now. Refused while their role can't be read, since it goes again only once.
+    /// now. While that can't be read, refused if `may_wait`, since it goes again only once.
     pub(crate) fn waiting_now(
         &self,
         project: &Project,
         e: &crate::waiting::Entry,
+        may_wait: bool,
     ) -> Result<crate::waiting::Entry> {
         let Some(id) = &e.guest else {
             return Ok(e.clone());
         };
         let dir = self.store.dir();
-        if crate::room::OpenRooms(dir).role_unread(&project.id, id) {
+        if may_wait && crate::room::OpenRooms(dir).role_unread(&project.id, id) {
             let why = "its sender's role in the project isn't read yet";
             return Err(BridgeError::NotDelivered(why.into()));
         }

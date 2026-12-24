@@ -322,6 +322,10 @@ pub struct Held {
     /// the request goes on its own once the agent takes more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<Approval>,
+    /// What a Send to agents counted against the day's limit when it went to the window, given
+    /// back if it returns to waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counted: Option<Spent>,
 }
 
 /// An Owner's new agent waiting for the host's Approve.
@@ -2500,6 +2504,7 @@ impl HostRoom {
                 held_at: None,
                 capped: None,
                 approved: None,
+                counted: None,
             };
             if !self.post_host_reply(&reply, sous, true) {
                 self.room.host_replies.push(reply);
@@ -2723,6 +2728,7 @@ impl HostRoom {
             held_at: Some(crate::chat::now_ms()),
             capped: None,
             approved: None,
+            counted: None,
         };
         // With no list read on this connection, the relay's own retry reads it, not each message.
         let unsure = self.unlisted.is_some() && self.doubted(member);
@@ -2786,6 +2792,7 @@ impl HostRoom {
             self.room.held.push(held);
             return vec![self.ack(&id, &Ack::Held { error: capped })];
         }
+        held.counted = spent.clone();
         match self.deliver(&m, &held, sous, false) {
             Ok(f) => f.into_iter().collect(),
             Err(error) => {
@@ -3022,6 +3029,7 @@ impl HostRoom {
                         held_at: None,
                         capped: None,
                         approved: None,
+                        counted: None,
                     };
                     let refused = match sous.on_server() {
                         true => Some(CHAT_MOVED.to_string()),
@@ -3313,6 +3321,7 @@ impl HostRoom {
             held_at: Some(crate::chat::now_ms()),
             capped: None,
             approved: None,
+            counted: None,
         };
         self.enter(&held, &Approval::Pending)
             .map_err(|()| NOT_LOGGED.to_string())?;
@@ -3405,6 +3414,7 @@ impl HostRoom {
             held_at: Some(crate::chat::now_ms()),
             capped: None,
             approved: None,
+            counted: None,
         };
         self.enter(&held, &Approval::Pending)
             .map_err(|()| NOT_LOGGED.to_string())?;
@@ -4170,8 +4180,8 @@ impl HostRoom {
             (Ok(_), None) => (Vec::new(), Err("they're no longer in the project".into())),
             // What its sender may do can have changed while the window drew it.
             (Ok(_), Some(m)) if m.role != RoomRole::Viewer && !self.may_go(&h, sous) => {
-                // It stays counted against the day's limit, and is counted again when it goes.
                 let mut h = h;
+                self.refund(h.counted.take());
                 h.logged = self.enter(&h, &Approval::Pending).is_ok();
                 let ack = match m.admitted {
                     true => Ack::Held { error: None },
@@ -5659,6 +5669,7 @@ impl HostRoom {
             if matches!(approval, Approval::ApprovedBy { .. }) {
                 h.approved = Some(approval);
             }
+            h.counted = spent.clone();
             match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
@@ -7321,6 +7332,7 @@ fn cap_cook(h: &Held, sous: &dyn Sous) -> String {
 }
 
 /// A request counted against `cook`'s requests from other people on `day`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Spent {
     cook: String,
     day: String,
@@ -8979,6 +8991,36 @@ pub(crate) mod tests {
                 assert_eq!(sous.sent.borrow().len(), 1, "{way}");
             }
         }
+    }
+
+    #[test]
+    fn a_canvas_that_returns_to_waiting_gives_back_only_what_it_counted() {
+        let drawn = || Ok(("sends/S-1".to_string(), false));
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, all) = one_of_each(d.path(), &sous);
+        h.beads = Some(["b-1".to_string()].into_iter().collect());
+        host_at(d.path(), crate::risk::Autonomy::Yolo);
+        let one = crate::request_cap::Limit { per_day: Some(1) };
+        crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
+        let full = |day: &str| crate::request_cap::full(d.path(), "P", "sous", day);
+        h.on_frame(canvas_ask(&h, 1, "ana", "a1", None), &sous, &all);
+        assert!(full("2026-12-20"));
+        h.lost_track();
+        assert!(h.canvas_answered("ana", "a1", drawn(), &sous).1.is_err());
+        assert!(!full("2026-12-20"));
+        // The day's one request is still its own.
+        h.refresh(&all).unwrap();
+        h.release_passing(&sous);
+        assert!(full("2026-12-20"));
+        // Back after midnight, it takes nothing from the new day's count.
+        *sous.day.borrow_mut() = Some("2026-12-21".into());
+        let hi = serde_json::json!({"text": "hi"});
+        h.on_frame(send(&h, 2, "ana", "c2", hi), &sous, &all);
+        assert!(full("2026-12-21"));
+        h.lost_track();
+        assert!(h.canvas_answered("ana", "a1", drawn(), &sous).1.is_err());
+        assert!(full("2026-12-21"));
     }
 
     #[test]
