@@ -376,6 +376,15 @@ describe("inboxOf in a project the viewer joined", () => {
     expect(found.mentions.map((i) => i.key)).toEqual(["n1"]);
   });
 
+  it("starts near the closed channel's messages, not back at the thread's start, where a mention was read", () => {
+    const open = Array.from({ length: 300 }, (_, i) => sent(`g${i}`, 1, i === 10 ? "@Ana read long ago" : "In General", lena));
+    const closed = Array.from({ length: 300 }, (_, i) => sent(`c${i}`, 1, "In the channel", lena));
+    const read = { r: seenAll([...open, ...closed]) };
+    const left = [...open, sent("n1", 1, "@Ana still open", lena)];
+    const found = inboxOf([{ ...project("r"), joined: { viewer: me, handles: ["ana"] } }], new Map([["r", left]]), HOST, [], read);
+    expect(found.mentions.map((i) => i.key)).toEqual(["n1"]);
+  });
+
   it("a second copy of a reply they read, come after new messages, doesn't mark those read", () => {
     const answer = { type: "reply", id: "a1", at: 2, file: "f", seq: 1, is_final: true, text: "Green." } as ChatEvent;
     const read = { r: seenAll([sent("a1", 1, "Status?", lena), answer, sent("c1", 3, "In the channel", lena)]) };
