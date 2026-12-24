@@ -112,6 +112,16 @@ if [ -z "$YOKE_CLERK_ISSUER" ] || [ -z "$YOKE_CLERK_CLIENT_ID" ]; then
   echo "release-local: this build can't sign in, so rooms won't work" >&2
 fi
 
+# PostHog's project key is public too (src-tauri/src/usage.rs). Without it the app shares no
+# anonymous usage. Its personal keys (phx_) are secrets and must never be compiled in.
+[ -n "${YOKE_POSTHOG_KEY:-}" ] || YOKE_POSTHOG_KEY="$(repo_var YOKE_POSTHOG_KEY)"
+export YOKE_POSTHOG_KEY
+case "$YOKE_POSTHOG_KEY" in
+  '') echo "release-local: WARNING: no YOKE_POSTHOG_KEY (environment or repository variable): this build can't share anonymous usage" >&2 ;;
+  phc_*) ;;
+  *) echo "release-local: YOKE_POSTHOG_KEY isn't a PostHog project key (they start with phc_)" >&2; exit 1 ;;
+esac
+
 identity="${APPLE_SIGNING_IDENTITY:-}"
 [ -n "$identity" ] || die "set APPLE_SIGNING_IDENTITY to your \"Developer ID Application: NAME (TEAMID)\" identity"
 [[ "$identity" =~ ^Developer\ ID\ Application:\ .+\ \(([A-Z0-9]{10})\)$ ]] || die "APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\""

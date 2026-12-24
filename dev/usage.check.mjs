@@ -1,0 +1,54 @@
+// python3 scripts/check-ui.py -- node dev/usage.check.mjs SCREENSHOTS
+// Anonymous usage: the note that asks, the switch in Settings, and what the window tells the Mac.
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium, webkit } from "playwright-core";
+import { openSettings } from "./settings.mjs";
+
+const [output] = process.argv.slice(2);
+assert.ok(output && process.env.YOKE_MOCK_URL);
+await mkdir(output, { recursive: true });
+
+for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    const open = async (usage, width = 1180) => {
+      const page = await (await browser.newContext({ viewport: { width, height: 820 } })).newPage();
+      page.on("pageerror", (e) => assert.fail(e.message));
+      const url = new URL(process.env.YOKE_MOCK_URL);
+      url.search = `silent=1&update=none&kwmode=off${usage ? `&usage=${usage}` : ""}`;
+      await page.goto(url.href);
+      await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+      return page;
+    };
+    const told = (page, cmd) => page.evaluate((c) => globalThis.__usageCalls.filter((x) => x.cmd === c), cmd);
+    for (const width of [1180, 760]) {
+      const page = await open("ask", width);
+      const note = page.getByRole("dialog", { name: "Anonymous usage" });
+      await note.waitFor();
+      await page.screenshot({ path: join(output, `${name}-note-${width}.png`) });
+      const box = await note.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 820, "the whole note is on screen");
+      assert.equal((await told(page, "usage_noted")).length, 1);
+      assert.deepEqual(await told(page, "usage_count"), [], "nothing is counted before a choice");
+      await note.getByRole("button", { name: "Share", exact: true }).click();
+      await note.waitFor({ state: "detached" });
+      await openSettings(page);
+      const section = page.locator("section.usage-settings");
+      await section.scrollIntoViewIfNeeded();
+      assert.equal(await section.getByRole("checkbox").isChecked(), true);
+      assert.deepEqual((await told(page, "usage_count")).map((c) => c.feature), ["settings"]);
+      await section.getByRole("checkbox").click();
+      await section.getByText("Saved. Yoke deleted this install's id and everything not sent yet.").waitFor();
+      await section.screenshot({ path: join(output, `${name}-settings-${width}.png`) });
+    }
+    const none = await open("");
+    await openSettings(none);
+    await none.getByRole("heading", { name: "What leaves the Mac" }).waitFor();
+    assert.equal(await none.locator("section.usage-settings, .usage-note").count(), 0);
+  } finally {
+    await browser.close();
+  }
+}
+console.log("usage: OK");

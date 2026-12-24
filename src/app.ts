@@ -3,6 +3,7 @@
 
 import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
+import { called } from "./called";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
@@ -217,7 +218,9 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
   }
   try {
-    return await invoke<T>(cmd, args);
+    const result = await invoke<T>(cmd, args);
+    called(cmd, result);
+    return result;
   } catch (e) {
     throw toUiError(e);
   }

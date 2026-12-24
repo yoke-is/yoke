@@ -1,0 +1,58 @@
+// Which of Yoke's features a person used, for the anonymous counts (src-tauri/src/usage.rs). Only
+// names from these lists are ever passed on: no argument, result or text of a command is.
+import type { Mode } from "./app";
+import type { View } from "./context";
+
+export type Page = View | "inbox" | "people" | "settings";
+
+/** What a command that went through counts as; every other command counts as nothing. */
+const FEATURES: Readonly<Record<string, string>> = {
+  chat_send: "message_sent",
+  dm_send: "direct_message_sent",
+  voice_start: "voice_used",
+  screenshot_take: "screenshot_taken",
+  selection_capture: "screenshot_taken",
+  short_clip_record: "short_recorded",
+  add_project: "project_added",
+  agent_hire: "agent_added",
+  agent_retire: "agent_retired",
+  agent_autonomy_set: "autonomy_changed",
+  jobs_set: "job_changed",
+  bead_write: "task_changed",
+  library_add: "library_item_added",
+  library_add_sketch: "sketch_attached",
+  memory_save: "memory_saved",
+  room_create: "project_shared",
+  room_invite_email: "person_invited",
+  item_share_create: "item_link_made",
+  site_deploy: "preview_deployed",
+  resume_all: "stop_used",
+};
+
+export function featureOf(cmd: string, result: unknown): string | null {
+  // Esc in the screenshot picker takes nothing, and a sketch already kept adds nothing: both answer so.
+  if ((cmd === "screenshot_take" || cmd === "library_add_sketch") && !result) return null;
+  return Object.hasOwn(FEATURES, cmd) ? FEATURES[cmd] : null;
+}
+
+/** The page on screen, or none while adding a project. */
+export function pageOf(mode: Mode, view: View): Page | null {
+  if (mode.kind === "view") return view;
+  if (mode.kind === "inbox" || (mode.kind === "people" && mode.inbox)) return "inbox";
+  return mode.kind === "people" || mode.kind === "settings" ? mode.kind : null;
+}
+
+const KINDS = ["claude", "codex", "gemini", "antigravity", "grok"];
+
+/** How many agents the projects list, and which of the known kinds run them. */
+export function agentsSeen(statuses: Iterable<unknown>): { agents: number; agentKinds: string[] } {
+  const kinds = new Set<string>();
+  let agents = 0;
+  for (const s of statuses) {
+    const list = (s as { agents?: { backend?: string | null }[] } | null)?.agents;
+    if (!Array.isArray(list)) continue;
+    agents += list.length;
+    for (const a of list) if (a.backend && KINDS.includes(a.backend)) kinds.add(a.backend);
+  }
+  return { agents, agentKinds: [...kinds].sort() };
+}

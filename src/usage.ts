@@ -1,0 +1,164 @@
+// Anonymous usage in the window: the note that asks once, the switch in Settings, and telling the
+// Mac which feature was used. The Mac decides whether anything is counted (src-tauri/src/usage.rs).
+import { call, render, state } from "./app";
+import { onCalled } from "./called";
+import { closeX } from "./components/closeX";
+import { button, h } from "./dom";
+import { signedInPerson } from "./signin";
+import { agentsSeen, featureOf, pageOf, type Page } from "./usageLogic";
+
+interface UsageView { available: boolean; on: boolean; ask: boolean; sent: boolean }
+
+/** How often a window in front says it is in use. */
+const IN_USE_MS = 10 * 60_000;
+
+let view: UsageView | null = null;
+let page: Page | null = null;
+let noted = false;
+let saving = false;
+let problem: string | null = null;
+let built: { shows: string; el: HTMLElement } | null = null;
+let timer: ReturnType<typeof setInterval> | undefined;
+
+const quietly = (cmd: string, args?: Record<string, unknown>) => void call(cmd, args).catch(() => {});
+
+export async function startUsage(): Promise<void> {
+  if (timer) return;
+  try {
+    view = await call<UsageView>("usage_view");
+  } catch {
+    return;
+  }
+  if (!view?.available) return;
+  onCalled((cmd, result) => {
+    const feature = featureOf(cmd, result);
+    if (feature && view?.on) quietly("usage_count", { feature });
+  });
+  timer = setInterval(inUse, IN_USE_MS);
+  window.addEventListener("focus", inUse);
+  inUse();
+  render();
+}
+
+function inUse() {
+  if (!view?.on || !document.hasFocus()) return;
+  quietly("usage_day", { ...agentsSeen(state.status.values()), signedIn: !!signedInPerson() });
+}
+
+/** Counts a page once each time the window turns to it. Called by every draw. */
+export function pageDrawn(): void {
+  const now = pageOf(state.mode, state.view);
+  if (now === page || !view) return;
+  page = now;
+  if (now && view.on) quietly("usage_count", { feature: now });
+}
+
+export const usageView = (): Readonly<UsageView> | null => view;
+
+/** Saves the choice. The switch shows what the Mac holds, also after a save that failed. */
+export async function setUsage(on: boolean): Promise<string | null> {
+  let why: string | null = null;
+  try {
+    await call("usage_set", { on });
+    if (on) quietly("usage_day", { ...agentsSeen(state.status.values()), signedIn: !!signedInPerson() });
+  } catch (e) {
+    why = (e as { message?: string } | null)?.message ?? "That couldn't be saved. Try again.";
+  }
+  try {
+    view = await call<UsageView>("usage_view");
+  } catch {
+    // Keep what was read last.
+  }
+  return why;
+}
+
+async function answer(on: boolean) {
+  if (saving) return;
+  saving = true;
+  render();
+  problem = await setUsage(on);
+  saving = false;
+  render();
+}
+
+export const USAGE_SENT = "Yoke sends which features you use and how often, how many projects, agents and people you have (as ranges, such as 2-5), which kinds of agents, whether you're signed in and have AI on, when Yoke is installed, opened or updated, your Yoke and macOS versions and your Mac's chip. It goes with a random id for this install.";
+export const USAGE_NEVER = "It never sends messages, names, files, tasks, project names, links or your account.";
+
+/** The note that asks, until it is answered. `covered`: another notice has the window. */
+export function usageNote(covered: boolean): HTMLElement | null {
+  if (covered || !view?.available || !view.ask) return null;
+  if (!noted) {
+    noted = true;
+    quietly("usage_noted");
+  }
+  const on = view.on;
+  // The same element until something in it changes, so a redraw keeps the keyboard's place.
+  const shows = JSON.stringify([on, saving, problem]);
+  if (built?.shows === shows) return built.el;
+  const choice = (label: string, to: boolean) => {
+    const b = button(label, () => void answer(to), "btn");
+    b.disabled = saving;
+    return b;
+  };
+  const el = h(
+    "div",
+    { class: "update-prompt usage-note", role: "dialog", "aria-label": "Anonymous usage" },
+    // Closing it keeps things as they are.
+    closeX(() => void answer(on)),
+    h("p", {}, h("strong", {}, on ? "Yoke shares anonymous usage." : "Share anonymous usage?"), " It shows the Yoke team what helps and what to fix."),
+    h("p", {}, USAGE_SENT),
+    h("p", {}, `${USAGE_NEVER} You can change this in Settings under Anonymous usage.`),
+    problem ? h("p", { class: "notice", role: "alert" }, problem) : null,
+    h("div", { class: "actions" }, on ? choice("Turn off", false) : choice("Don't share", false), on ? choice("Keep sharing", true) : choice("Share", true)),
+  );
+  built = { shows, el };
+  return el;
+}
+
+/** Settings' section, or none in a copy of Yoke that never shares. */
+export function usageSection(): HTMLElement | null {
+  if (!view?.available) return null;
+  const section = h("section", { class: "usage-settings" });
+  let said = "";
+  const draw = () => {
+    const v = view!;
+    const box = h("input", { type: "checkbox", name: "anonymous_usage" });
+    box.checked = v.on;
+    box.addEventListener("change", () => {
+      const on = box.checked;
+      box.disabled = true;
+      void setUsage(on).then((why) => {
+        said = why ?? (on ? "Saved. Yoke shares anonymous usage from now on." : "Saved. Yoke deleted this install's id and everything not sent yet.");
+        draw();
+        render();
+      });
+    });
+    const show = button("Show what was sent", () => void call("usage_sent_show").catch((e) => {
+      said = (e as { message?: string }).message ?? "Yoke couldn't show the file.";
+      draw();
+    }), "btn");
+    section.replaceChildren(
+      h("h2", {}, "Anonymous usage"),
+      h("label", { class: "check" }, box, "Share anonymous usage with the Yoke team"),
+      h("p", { class: "help" }, `${USAGE_SENT} ${USAGE_NEVER}`),
+      h("p", { class: "help" }, "It goes to PostHog (posthog.com), about every hour while Yoke runs. Nothing is counted or sent while everything is stopped. Turning this off deletes the id and whatever hasn't been sent; PostHog keeps what it already has."),
+      ...(v.sent ? [h("div", { class: "row" }, show)] : []),
+      ...(said ? [h("p", { class: "notice", role: "status" }, said)] : []),
+    );
+  };
+  draw();
+  return section;
+}
+
+/** For tests. */
+export function resetUsage(): void {
+  clearInterval(timer);
+  timer = undefined;
+  window.removeEventListener("focus", inUse);
+  onCalled(null);
+  view = null;
+  page = null;
+  noted = saving = false;
+  problem = null;
+  built = null;
+}
