@@ -1,7 +1,10 @@
 //! Chat for a project that moved to its server. The server is the one writer of its chat, so this
-//! Mac posts the thread's messages there (the host's own and its agents' replies) and reads back
+//! Mac posts the thread's messages there (the host's own, its agents' replies and what the
+//! Concierge posts unasked) and reads back
 //! what everyone else said, by event number from where it last stopped, so what was said while it
 //! was away is read once it is back. The room carries none of it (`room::Sous::on_server`).
+//! What the host asks one of its agents goes as a request, which this Mac takes at once, since the
+//! agent already has it, and which ends with the agent's final reply or the host's cancel.
 //! Where each project stands is kept in `project-chat/<project>.json`.
 //!
 //! A message read from the server goes into the thread under its own id with [`FROM_SERVER`] in
@@ -173,13 +176,21 @@ struct Outgoing<'a> {
     deleted: HashSet<&'a str>,
     /// Each send's agent and group, by id.
     sends: HashMap<&'a str, (String, Option<&'a str>)>,
+    /// Those of `posts` that go as a request to one of the host's agents here. One to several
+    /// agents doesn't, since a request names one, nor Yoke's setup message, which no one waits on.
+    requests: HashSet<&'a str>,
+    /// What the Concierge posted unasked, and what the host typed to an agent at work. Posting
+    /// starts where the thread stood at the move, so those from before it aren't looked at.
+    said: HashSet<&'a str>,
+    /// The name the Concierge goes by, as the host's messages to it say.
+    concierge: &'a str,
     /// [`Place::secret`].
     secret: &'a str,
 }
 
 impl<'a> Outgoing<'a> {
-    /// For `events`, of which the first `start` were there before the move.
-    fn of(events: &'a [Event], start: usize, secret: &'a str) -> Outgoing<'a> {
+    /// For `project`'s `events`, of which the first `start` were there before the move.
+    fn of(project: &str, events: &'a [Event], start: usize, secret: &'a str) -> Outgoing<'a> {
         let deleted: HashSet<&str> = events
             .iter()
             .filter_map(|e| match e {
@@ -192,16 +203,44 @@ impl<'a> Outgoing<'a> {
         let mut posts = HashSet::new();
         let mut posts_as = HashMap::new();
         let mut sends = HashMap::new();
+        let mut requests = HashSet::new();
+        let mut said = HashSet::new();
+        let mut concierge = "Concierge";
         for (i, e) in events.iter().enumerate() {
+            match e {
+                Event::Posted {
+                    id,
+                    by_concierge: true,
+                    ..
+                } => {
+                    said.insert(id.as_str());
+                }
+                Event::Steered {
+                    id,
+                    to,
+                    author,
+                    entered: true,
+                    ..
+                } if to == project && author.role == Role::Host => {
+                    said.insert(id.as_str());
+                }
+                _ => {}
+            }
             if let Event::Sent {
                 id,
+                to,
                 cook,
                 label,
                 group_id,
                 author,
+                unwatched,
                 ..
             } = e
             {
+                let here = to == project && author.role == Role::Host;
+                if here && cook.is_none() && !label.is_empty() {
+                    concierge = label;
+                }
                 let group = group_id.as_deref();
                 let agent = cook.clone().unwrap_or_else(|| label.clone());
                 sends.entry(id.as_str()).or_insert((agent, group));
@@ -220,11 +259,17 @@ impl<'a> Outgoing<'a> {
                     }
                     None => {
                         posts.insert(id.as_str());
+                        if here && !unwatched {
+                            requests.insert(id.as_str());
+                        }
                     }
                 }
             }
         }
         Outgoing {
+            requests,
+            said,
+            concierge,
             deleted,
             posts,
             posts_as,
@@ -241,6 +286,14 @@ impl<'a> Outgoing<'a> {
         match e {
             Event::Sent { id, text, .. } if self.posts.contains(id.as_str()) => {
                 Some((id.clone(), json!({ "text": shared(text) })))
+            }
+            Event::Posted { id, text, .. } if self.said.contains(id.as_str()) => Some((
+                id.clone(),
+                json!({ "text": shared(text), "agent": self.concierge }),
+            )),
+            Event::Steered { id, text, cook, .. } if self.said.contains(id.as_str()) => {
+                let text = format!("@{cook} {}", shared(text));
+                Some((id.clone(), json!({ "text": text })))
             }
             // A reply read from the server names its server id as its file. A progress note
             // isn't an answer: only the final reply goes.
@@ -270,6 +323,45 @@ impl<'a> Outgoing<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The request thread event `e` changes, and the state it is then in: taken once it is sent,
+    /// since its agent here already has it, done on the final reply, or cancelled.
+    fn change(&self, e: &'a Event) -> Option<(&'a str, &'static str)> {
+        let (id, state) = match e {
+            Event::Sent { id, .. } => (id, "taken"),
+            Event::Reply {
+                id,
+                file,
+                is_final: true,
+                ..
+            } if !file.starts_with(FILE) => (id, "done"),
+            Event::Cancelled { id, .. } => (id, "cancelled"),
+            _ => return None,
+        };
+        (self.requests.contains(id.as_str())).then_some((id.as_str(), state))
+    }
+}
+
+/// Put request `id` in `state`. One already past it stays as it is: a try whose answer was lost
+/// did it, or someone settled it first.
+fn change_request(server: &dyn Server, id: &str, state: &str) -> Result<(), String> {
+    match server.ask(
+        "PATCH",
+        &format!("/requests/{id}"),
+        Some(json!({ "state": state })),
+    ) {
+        Ok(_) => Ok(()),
+        Err(Refusal {
+            code: Some(code), ..
+        }) if code.starts_with("request_")
+            || code == "no_request"
+            || code == "not_yours"
+            || lasting(&code) =>
+        {
+            Ok(())
+        }
+        Err(r) => Err(r.why),
     }
 }
 
@@ -400,10 +492,11 @@ fn post_each(
 ) -> Result<(), String> {
     let events = threads.load(project).map_err(|e| e.to_string())?;
     let secret = place.secret.clone();
-    let outgoing = Outgoing::of(&events, place.start, &secret);
+    let outgoing = Outgoing::of(project, &events, place.start, &secret);
     let from = place.posted.min(events.len());
     let view = channels::view(dir, project).map_err(|e| e.to_string())?;
     let mut on_server: Option<BTreeMap<String, String>> = None;
+    let mut host: Option<String> = None;
     // The channels from before the move go first, whether or not anything was said in them.
     if !(channels::not_on_server(dir, project).map_err(|e| e.to_string())?).is_empty() {
         on_server = match channels_there(dir, project, server, running) {
@@ -438,6 +531,15 @@ fn post_each(
                 };
                 channel = id_there;
             }
+            if let (Event::Sent { id, .. }, Some((agent, _))) = (e, outgoing.sends.get(&*id)) {
+                if outgoing.requests.contains(id.as_str()) {
+                    let host = match &host {
+                        Some(h) => h,
+                        None => host.insert(members(server)?.host),
+                    };
+                    body["to"] = json!({ "member": host, "agent": agent });
+                }
+            }
             body["id"] = json!(id);
             body["channel"] = json!(channel);
             match server.ask("POST", "/messages", Some(body)) {
@@ -448,6 +550,11 @@ fn post_each(
                 }) if lasting(&code) => set_aside(threads, project, place, id, refused(&code))?,
                 // Not asked, or refused for now: it goes again, under the same id, after a wait.
                 Err(r) => return Err(r.why),
+            }
+        }
+        if let Some((id, state)) = outgoing.change(e) {
+            if !place.not_posted.iter().any(|(set, _)| set == id) {
+                change_request(server, id, state)?;
             }
         }
         place.posted = i + 1;
@@ -471,6 +578,7 @@ fn refused(code: &str) -> String {
         "viewer" => "Viewers can't write in this project.".into(),
         "no_channel" => "Its channel isn't on the project server.".into(),
         "id_used" => "Someone else's message has its id.".into(),
+        "agent_not_in_channel" => "The agent it's for isn't in that channel any more.".into(),
         _ => format!("The project server refused it ({code})."),
     }
 }
@@ -496,6 +604,7 @@ fn read_new(
             .filter_map(|e| match e {
                 Event::Sent { id, .. } if from_server(id) => Some(id[FROM_SERVER.len()..].into()),
                 Event::Sent { id, author, .. } if author.role == Role::Host => Some(id.clone()),
+                Event::Posted { id, .. } | Event::Steered { id, .. } => Some(id.clone()),
                 Event::Reply { file, .. } if file.starts_with(FILE) => {
                     Some(file[FILE.len()..].to_string())
                 }

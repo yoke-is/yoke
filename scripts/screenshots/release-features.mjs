@@ -124,6 +124,25 @@ export async function measured(page, steps, clip) {
   return out;
 }
 
+/**
+ * Where a scene's picture goes and its notes' points in it. The app replaces its whole window when
+ * a poll answers, so a control found just before that is gone by the time its place is read. So
+ * all of it is measured again, for up to `forMs`, until nothing was taken away meanwhile. What
+ * frame() marked never comes back, so that fails at once.
+ */
+export async function framed(page, id, selector, pad, steps, forMs = 5000) {
+  for (const end = Date.now() + forMs; ;) {
+    try {
+      const clip = await sceneClip(page, id, selector, pad);
+      return { clip, steps: await measured(page, steps, clip) };
+    } catch (e) {
+      if (Date.now() >= end || !/^Nothing (to capture|in the picture) for |not attached to the DOM/.test(e.message)) throw e;
+      if (selector.includes('[data-release-frame]') && !(await page.locator(selector).count())) throw e;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+}
+
 /** Whether a Playwright wait ran out, also when ready() wrapped it to say which control it was for. */
 const timedOut = (e) => !!e && (e.name === 'TimeoutError' || timedOut(e.cause));
 
@@ -134,7 +153,7 @@ const timedOut = (e) => !!e && (e.name === 'TimeoutError' || timedOut(e.cause));
  * redraw dropped what frame() marked or took a control away as it was measured, or a wait timed
  * out, as any can on a loaded Mac. A control that's really missing fails both times. `flaky` gets a line for a scene that needed its second try.
  */
-export async function captureScene(id, scene, open, shoot, flaky = [], retried = false) {
+export async function captureScene(id, scene, open, shoot, { flaky = [], retried = false } = {}) {
   let page, navigated = null;
   try {
     page = await open(scene.query);
@@ -167,7 +186,7 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
       console.error(`Scene ${id}: ${again}; trying once more from a fresh page.`);
       await page?.context().close().catch(() => {});
       page = null;
-      const shot = await captureScene(id, scene, open, shoot, flaky, true);
+      const shot = await captureScene(id, scene, open, shoot, { flaky, retried: true });
       flaky.push(`${id}: ${again}`);
       return shot;
     }
@@ -181,7 +200,7 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
 export async function captureScenes(ids, scenes, open, shoot) {
   const images = [], flaky = [];
   try {
-    for (const id of ids) images.push(await captureScene(id, scenes[id], open, shoot, flaky));
+    for (const id of ids) images.push(await captureScene(id, scenes[id], open, shoot, { flaky }));
   } finally {
     if (flaky.length) console.error(`Passed only on the second try, so still worth fixing (${flaky.length}):\n${flaky.map((f) => `  ${f}`).join('\n')}`);
     // On the CI run's page too, since the job is green. Escaped as GitHub asks, so the text stays one command.
@@ -234,10 +253,9 @@ async function main() {
     // localStorage) never shows in the next.
     const fresh = (query = '') => openMock(browser, url, csp, query);
     const shoot = async (page, id, selector, pad, steps) => {
-      const clip = await sceneClip(page, id, selector, pad);
-      const file = `${id}.png`;
       // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
-      const measuredSteps = await measured(page, steps, clip);
+      const { clip, steps: measuredSteps } = await framed(page, id, selector, pad, steps);
+      const file = `${id}.png`;
       await page.screenshot({ path: join(out, file), clip });
       return { id, file, alt: SCENES[id].alt, steps: measuredSteps };
     };

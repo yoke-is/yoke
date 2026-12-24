@@ -118,6 +118,13 @@ async function open(name: string) {
   row(name).querySelector<HTMLButtonElement>(".proj")!.click();
   await waitFor(() => expect(texts(".agents .name")).toContain(name === "Harbor" ? "gull" : "comet"));
 }
+/** Opens `name` and the thread of its first message, where the answers are. */
+async function openAnswers(name: string) {
+  await open(name);
+  await waitFor(() => expect(root().querySelector(".thread .thread-bar")).not.toBeNull());
+  root().querySelector<HTMLButtonElement>(".thread .thread-bar")!.click();
+  await waitFor(() => expect(root().querySelector(".thread-panel [data-msg]")).not.toBeNull());
+}
 /** The system hands Yoke an invite link. */
 async function openLink(link: string) {
   opened = link;
@@ -138,8 +145,6 @@ async function say(words: string) {
 /** Starts the window, as a launch does. */
 async function launch() {
   vi.resetModules();
-  // A fresh copy: no pause before a redraw is on the page, as in src/vitestSetup.ts.
-  (await import("./scrollStill")).STILL.ms = 0;
   asked.length = 0;
   document.body.innerHTML = '<div id="app"></div>';
   await import("./main");
@@ -192,7 +197,7 @@ afterAll(async () => {
 it("keeps the Claude account picker attached and focused through a roster refresh", TESTS, async () => {
   const { refreshProject } = await import("./app");
   await open("Harbor");
-  press(".app-bar", "Add agents");
+  press(".panel", "Add agents to Harbor");
   press('[role="dialog"][aria-label="Add agents to Yoke"]', "Claude");
   const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents to Yoke"]')!;
   try {
@@ -239,18 +244,18 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   });
 
   it("keeps joined Owner controls separate from its own projects' tools", async () => {
-    await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    await openAnswers("Rocket");
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Owner"]);
     expect(texts(".thread .msg.them .who b")).toContain("Lena Ortiz");
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
     expect(has("", "Leave project…")).toBe(true);
-    for (const control of ["Deploy", "Shipped"]) expect(has(".app-bar", control), control).toBe(true);
+    for (const control of ["Ship", "Use"]) expect(has(".app-bar", control), control).toBe(true);
     expect(has(".side", "Invite people"), "Invite people beside People").toBe(true);
     // The host's app answers an admitted Owner's Memory with what its own Memory found.
     expect(has("", "Memory")).toBe(true);
     // Enabled: the host's app adds an Owner's agent on the host's Mac.
-    expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(false);
+    expect(buttons(".panel").find(named("Add agents to Rocket"))?.disabled).toBe(false);
     for (const control of ["Terminal", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
     // A picture, screenshot or sketch from this Mac goes inside the message.
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
@@ -258,56 +263,56 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   });
 
   it("is still the host of its own", async () => {
-    await open("Harbor");
-    expect(texts(".app-bar .meta")).toEqual(["Concierge"]);
+    await openAnswers("Harbor");
+    expect(texts(".app-bar .meta")).toEqual([]);
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
-    for (const control of ["Invite people", "Add agents", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
+    for (const control of ["Invite people", "Add agents to Harbor", "Ship", "Use", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
     // Its Keep improving switch is in Settings now, not the agents panel.
     expect(root().querySelector('.panel input[name="keep-improving"]')).toBeNull();
   });
 
   it("shows a picture from its own thread, and never one the shared project's messages name", async () => {
-    const picture = (name: string) => root().querySelector<HTMLImageElement>(`.thread .message-image img[alt="${name}"]`)!;
-    await open("Harbor");
+    const picture = (name: string) => root().querySelector<HTMLImageElement>(`.thread-panel .message-image img[alt="${name}"]`)!;
+    await openAnswers("Harbor");
     await waitFor(() => expect(picture("Pier").getAttribute("src")).toBe(PNG));
-    await open("Rocket");
+    await openAnswers("Rocket");
     await waitFor(() => expect(picture("Yours (couldn't load)")).not.toBeNull());
     expect(picture("Yours (couldn't load)").getAttribute("src")).toBeNull();
     expect(asked.filter((a) => a.cmd === "chat_image").map((a) => a.args)).toEqual([{ id: "own", reference: pier }]);
   });
 
   it("never loads a page on the other host's machine from its own", async () => {
-    const load = () => buttons(".thread").find(named("Load live page"))!;
-    await open("Harbor");
+    const load = () => buttons(".thread-panel").find(named("Load live page"))!;
+    await openAnswers("Harbor");
     expect(load().disabled).toBe(false);
-    await open("Rocket");
+    await openAnswers("Rocket");
     expect(load().disabled).toBe(true);
   });
 
   it("sends what is written in each project only there", async () => {
-    await open("Rocket");
+    await openAnswers("Rocket");
     expect(await say("@Harbor hello")).toMatchObject({ id: ROOM, to: ROOM, text: "@Harbor hello" });
     expect(await say("@comet hello")).toMatchObject({ id: ROOM, to: ROOM, cook: "comet" });
-    await open("Harbor");
+    await openAnswers("Harbor");
     expect(await say("@Rocket hello")).toMatchObject({ id: "own", to: "own", text: "@Rocket hello" });
   });
 
   it("doesn't send what is said in the shared project on a pause until the person turns that on there", async () => {
     const autoSend = () => root().querySelector(".composer-wrap [role=switch]")!.getAttribute("aria-checked");
-    await open("Harbor");
+    await openAnswers("Harbor");
     expect(autoSend()).toBe("true");
-    await open("Rocket");
+    await openAnswers("Rocket");
     expect(autoSend()).toBe("false");
     root().querySelector<HTMLElement>(".composer-wrap [role=switch]")!.click();
     expect(autoSend()).toBe("true");
     root().querySelector<HTMLElement>(".composer-wrap [role=switch]")!.click();
-    await open("Harbor");
+    await openAnswers("Harbor");
     expect(autoSend()).toBe("true");
   });
 
   it("counts what is new in the shared project while its own is open", async () => {
-    await open("Harbor");
+    await openAnswers("Harbor");
     expect(row("Rocket").querySelector(".unread-badge")).toBeNull();
     threads[ROOM].push({ type: "sent", id: "r3", at: Date.now(), text: "Shall we launch?", to: ROOM, label: "Concierge", author: lena });
     listeners.get("guest-changed")!({ payload: null });
@@ -316,7 +321,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   });
 
   it("never asks this Mac's own tools about the shared project", async () => {
-    await open("Rocket");
+    await openAnswers("Rocket");
     const app = await import("./app");
     for (const view of ["board", "library", "memory", "deploy", "shipped", "chat"] as const) {
       app.setView(view);
@@ -333,7 +338,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   });
 
   it("opens the project when its own invite is opened again, and says what to do about another", async () => {
-    await open("Harbor");
+    await openAnswers("Harbor");
     await openLink(LINK);
     await waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
     expect(document.querySelector(".toast")?.textContent).toContain("You're already in Rocket. Yoke opened it.");
@@ -349,8 +354,8 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   it("has both projects at the next launch", async () => {
     await launch();
     expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
-    await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    await openAnswers("Rocket");
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Owner"]);
   });
 
   it("keeps its own project when it leaves the shared one", async () => {
@@ -386,7 +391,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     more.push({ ...own, id: "buoy", name: "Buoy" });
     try {
       await app.loadProjects();
-      await open("Rocket");
+      await openAnswers("Rocket");
       press("main", "Leave project…");
       press("main", "Leave project");
       row("Harbor").querySelector<HTMLButtonElement>(".proj")!.click();
@@ -415,7 +420,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
 
   it("can only view the shared project: no message box, steer, attachments or prompt cards", async () => {
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Viewer"]);
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Viewer"]);
     const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap.view-only textarea")!;
     expect([box.disabled, box.placeholder]).toEqual([true, "You can view only"]);
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
@@ -452,6 +457,40 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
   });
 });
 
+describe("a Mac that hosts a project, waiting to be let in to someone else's", TESTS, () => {
+  const said = threads[ROOM];
+  beforeAll(async () => {
+    Object.assign(room, { admitted: false });
+    threads[ROOM] = [];
+    joined = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => {
+    Object.assign(room, { admitted: true });
+    threads[ROOM] = said;
+  });
+
+  it("stops its own Board when the notice takes its place", async () => {
+    const app = await import("./app");
+    const ownReads = () => asked.filter((a) => a.cmd === "beads_list" && a.args.id === "own").length;
+    await open("Harbor");
+    app.setView("board");
+    await waitFor(() => expect(root().querySelector("main.board .board-top, main.board .board-state, main.board .lanes")).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    const before = ownReads();
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(ownReads()).toBeGreaterThan(before));
+    row("Rocket").querySelector<HTMLButtonElement>(".proj")!.click();
+    await waitFor(() => expect(root().querySelector("main.waiting-room")?.textContent).toContain("Waiting to be let in"));
+    await new Promise((r) => setTimeout(r, 50));
+    const after = ownReads();
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(ownReads()).toBe(after);
+    app.setView("chat");
+  });
+});
+
 describe("a Mac that hosts a project, removed from someone else's", TESTS, () => {
   beforeAll(async () => {
     Object.assign(room, { removed: true });
@@ -482,5 +521,19 @@ describe("a Mac that hosts a project, removed from someone else's", TESTS, () =>
     await openLink(OTHER_LINK);
     await waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
     expect(document.querySelector(".toast")?.textContent ?? "").not.toContain("before joining another project");
+  });
+});
+
+describe("a Mac joined to someone else's project as a Team lead", TESTS, () => {
+  beforeAll(async () => {
+    Object.assign(room, { access: "lead" });
+    joined = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => void Object.assign(room, { access: "owner" }));
+
+  it("names the role in full at the top of the project", async () => {
+    await open("Rocket");
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Team lead"]);
   });
 });
