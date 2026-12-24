@@ -17,22 +17,15 @@ async function run(lateMs, replaced) {
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   try {
-    await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none&${scene.query}`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none&${scene.query}${lateMs ? `&slowimages=${lateMs}` : ''}`);
     await page.locator('html[data-mock-ready] .window').waitFor();
-    await page.evaluate((ms) => {
-      const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
-      ipc.invoke = async (cmd, ...rest) => {
-        if (cmd === 'chat_image') await new Promise((r) => setTimeout(r, ms));
-        return mock(cmd, ...rest);
-      };
-    }, lateMs);
+    // Else the late cases would test nothing.
+    if (lateMs) await page.locator('main.chat .message-media:has(.image-feedback) .message-image.loading').waitFor();
     const { selector, pad = 16 } = await scene.run({ page });
     if (replaced) await page.evaluate(() => {
-      for (const msg of document.querySelectorAll('main.chat .msg:has(.image-feedback)')) {
-        const next = msg.cloneNode(true);
-        for (const el of next.querySelectorAll('[data-release-frame]')) el.removeAttribute('data-release-frame');
-        msg.replaceWith(next);
-      }
+      // Off the old one too: the app may put it back, where a redraw of its own draws a new one.
+      for (const el of document.querySelectorAll('[data-release-frame]')) el.removeAttribute('data-release-frame');
+      for (const msg of document.querySelectorAll('main.chat .msg:has(.image-feedback)')) msg.replaceWith(msg.cloneNode(true));
     });
     await ready(page, selector, scene.steps);
     await measured(page, scene.steps, await sceneClip(page, id, selector, pad));
@@ -46,7 +39,7 @@ async function run(lateMs, replaced) {
   }
 }
 
-const cases = [[0, false], [0, true], [1500, false], [1500, true]];
+const cases = [[0, false], [0, true], [3000, false], [3000, true]];
 try {
   const results = await Promise.allSettled(cases.map((c) => run(...c)));
   const failed = results.flatMap((r, i) => (r.status === 'rejected' ? [`image after ${cases[i][0]} ms${cases[i][1] ? ', message replaced' : ''}: ${r.reason.message.split('\n')[0]}`] : []));
