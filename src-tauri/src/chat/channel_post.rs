@@ -46,17 +46,24 @@ fn speaks_of_one(text: &str) -> bool {
         .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('<'))
         .map(str::len)
         .sum();
+    let letters = |s: &str| {
+        let kept: String = s.chars().filter(|c| c.is_alphanumeric()).collect();
+        kept.to_lowercase()
+    };
     let mut comments = 0;
     while text[comments..].trim_start().starts_with("<!") {
-        match text[comments..].find(CLOSE) {
+        let from = comments;
+        match text[from..].find(CLOSE) {
             Some(close) => comments += close + CLOSE.len(),
             None => comments = text.len(),
         }
+        if letters(&text[from..comments]).starts_with("yokealso") {
+            return true;
+        }
     }
-    let start = &text[..lines.max(comments)];
-    let letters: String = start.chars().filter(|c| c.is_alphanumeric()).collect();
-    let letters = letters.to_lowercase();
-    // "Yoke also changes…" is ordinary words, so the last is matched as far as its "channel".
+    let letters = letters(&text[..lines.max(comments)]);
+    // Outside a comment "Yoke also changes…" is ordinary words, so there the last is matched as
+    // far as its "channel".
     [
         "yokechannel",
         "yokeanswer",
@@ -227,13 +234,17 @@ mod tests {
             assert_eq!(split(text), (Goes::General, text.to_string()));
         }
         for mark in [
-            "also channel",
-            "Also_Channel",
-            "also-chanel",
-            "alsochannels",
+            "<!-- yoke:also -->",
+            "<!-- yoke:also channel -->",
+            "<!--Yoke:Also_Channel-->",
+            "<!-- yoke:also-to-channel -->",
+            "<!-- yoke:also-chnnel",
+            "<yoke:also-chanel>",
         ] {
-            let text = format!("<!-- yoke:{mark} -->\nThe secret.");
-            assert_eq!(split(&text), (Goes::Unreadable, text.clone()), "{mark}");
+            for first in ["", "<!-- yoke:answers msg-A -->\n"] {
+                let text = format!("{first}{mark}\nThe secret.");
+                assert_eq!(split(&text), (Goes::Unreadable, text.clone()), "{text}");
+            }
         }
     }
 }
