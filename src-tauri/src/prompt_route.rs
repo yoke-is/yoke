@@ -21,9 +21,11 @@ pub(crate) const MARKER: &str = "<!-- yoke:prompt -->";
 const FILE: &str = "prompt-routes.json";
 /// How often each project is looked at, so the lead hears of a prompt with no window open too.
 pub(crate) const EVERY: Duration = Duration::from_secs(30);
-/// How long the lead has before it is asked again. The person isn't shown the prompt for that: the
+/// How long the lead has before it is asked again, and how much longer after each time, up to
+/// [`WAITS`] of them, so a lead that is long away comes back to few tickets. The person isn't shown the prompt for that: the
 /// agent's row and the project's light say it waits on the lead.
 const LEAD_MS: u64 = 10 * 60_000;
+const WAITS: u64 = 6;
 /// How long before a ticket the lead couldn't be sent is tried again.
 const RETRY_MS: u64 = 30_000;
 /// How long an answered prompt may stay on its screen before it counts as asked again.
@@ -161,7 +163,7 @@ fn ticket(project: &Project, lead: &str, ask: &Ask, key: &str, repeat: bool) -> 
         "doing": "WHAT IT IS TRYING TO DO, IN ONE PLAIN SENTENCE",
         "why": "WHY IT NEEDS THE PERSON", "recommendation": "WHAT YOU RECOMMEND"}});
     let still = if repeat {
-        "This still waits on you, and nobody else has seen it. "
+        "This still waits on you. "
     } else {
         ""
     };
@@ -276,7 +278,20 @@ fn route(
             }
         }
         if lead.is_none() {
-            lead = Some(b.status(project)?.sous().map(|s| s.name.clone()));
+            lead = match b.status(project) {
+                // One kitchen lists as gone isn't running, so nobody would read its tickets.
+                Ok(status) => {
+                    let running = status.sous().filter(|s| s.state != "gone");
+                    Some(running.map(|s| s.name.clone()))
+                }
+                // Whether there is a lead isn't known: the next read asks again, and until then no
+                // prompt comes to the person for it.
+                Err(e) => {
+                    crate::applog::write(&format!("{}'s lead for its prompts: {e}", project.name));
+                    ask.route = Some(Route::Lead);
+                    continue;
+                }
+            };
         }
         let Some(lead) = lead.iter().flatten().find(|l| **l != ask.agent) else {
             // Its lead has gone since: there is nobody else to answer it.
@@ -306,7 +321,7 @@ fn route(
                 return None;
             }
             k.keys.push(hash(&key));
-            k.again = now + LEAD_MS;
+            k.again = now + LEAD_MS * WAITS.min(k.keys.len() as u64);
             Some(k.keys.len())
         })?;
         let Some(tickets) = tickets else {
@@ -623,8 +638,16 @@ mod tests {
         let (rig, p) = rig(BOTH);
         let id = look(&rig, &p)[0].id.clone();
         let first = key(&rig);
-        for asked in 2..=4 {
-            wait(&rig, 9 * 60_000);
+        for (asked, minutes) in [
+            (2, 10),
+            (3, 20),
+            (4, 30),
+            (5, 40),
+            (6, 50),
+            (7, 60),
+            (8, 60),
+        ] {
+            wait(&rig, (minutes - 1) * 60_000);
             assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
             assert_eq!(calls(&rig, "ticket").len(), asked - 1, "not yet");
             wait(&rig, 2 * 60_000);
@@ -661,6 +684,31 @@ mod tests {
     }
 
     #[test]
+    fn a_status_that_cant_be_read_brings_no_prompt_to_the_person() {
+        let (rig, p) = rig(BOTH);
+        let failing = |on: bool| {
+            let arm = if on {
+                "  status) echo broken >&2; exit 1 ;;"
+            } else {
+                "  status) exit 99 ;;"
+            };
+            rig.kitchen_cases(arm);
+        };
+        failing(true);
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead), "a new one");
+        assert!(calls(&rig, "ticket").is_empty());
+        failing(false);
+        look(&rig, &p);
+        wait(&rig, 11 * 60_000);
+        failing(true);
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead), "one due again");
+        assert_eq!(calls(&rig, "ticket").len(), 1);
+        failing(false);
+        look(&rig, &p);
+        assert_eq!(calls(&rig, "ticket").len(), 2);
+    }
+
+    #[test]
     fn an_escalated_prompt_isnt_sent_to_the_lead_again_and_stop_holds_a_repeat() {
         let (rig, p) = rig(BOTH);
         let id = look(&rig, &p)[0].id.clone();
@@ -685,13 +733,18 @@ mod tests {
             let status = format!(r#"{{"kitchen_id":"i1","agents":[{agents}]}}"#);
             rig.kitchen_cases(&format!("  status) printf '%s\\n' '{status}' ;;"));
         };
-        roster(r#"{"name":"willow","role":"eng","state":"busy","active":null}"#);
+        let willow = r#"{"name":"willow","role":"eng","state":"busy","active":null}"#;
+        roster(willow);
         assert_eq!(
             look(&rig, &p)[0].route,
             Some(Route::Lead),
             "back soon, maybe"
         );
         wait(&rig, 11 * 60_000);
+        assert_eq!(look(&rig, &p)[0].route, None);
+        roster(&format!(
+            r#"{{"name":"sous","role":"sous","state":"gone","active":null}},{willow}"#
+        ));
         assert_eq!(look(&rig, &p)[0].route, None);
         roster(BOTH);
         assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
