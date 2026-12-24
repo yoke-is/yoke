@@ -1216,8 +1216,21 @@ class ProjectTest(unittest.TestCase):
         (modules / "real").mkdir(parents=True)
         (modules / ".package-lock.json").touch()
         (modules / "alias").symlink_to("real")
+        (modules / "self").symlink_to(path)
         with patch.object(cleanup.time, "time", return_value=time.time() + 3 * cleanup.DAY):
             self.assertEqual([row["action"] for row in self.look()["items"] if "artifact" in row], ["would-remove"] * 2)
+
+    def test_a_link_in_packages_that_worktrees_share_counts_as_a_use(self):
+        path = self.worktree("done", "app-a1b")
+        copy = self.home / "copy"
+        copy.mkdir()
+        (copy / "lib").symlink_to(path / "src-tauri" / "target")
+        (path / "node_modules").symlink_to(copy)
+        def target():
+            return next(row.get("reason", row["action"]) for row in self.look()["items"] if (row["worktree"], row.get("artifact")) == (str(path), "src-tauri/target"))
+        self.assertEqual(target(), "would-remove")
+        (self.worktree("open", "app-open", merged=False) / "node_modules").symlink_to(copy)
+        self.assertEqual(target(), "another worktree uses it")
 
     def test_git_listing_no_worktree_is_trouble_not_nothing_to_clear(self):
         self.worktree("done", "app-a1b")

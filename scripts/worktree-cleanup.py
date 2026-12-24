@@ -443,32 +443,40 @@ class ProjectReader(Reader):
         return sorted(cited)
 
 
+def package_links(folder):
+    """The links right inside `folder`, a node_modules, where npm puts a package that is somewhere else."""
+    links, inside = [], [folder] if os.path.isdir(folder) else []
+    while inside:
+        with os.scandir(inside.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    links.append(entry.path)
+                elif entry.name.startswith("@") and entry.is_dir(follow_symlinks=False):
+                    inside.append(entry.path)
+    return links
+
+
 def leads(snapshot):
-    """(name, where it leads) of each worktree's build folders and of the links right inside
-    node_modules, where npm puts a package that is somewhere else. Read once for each snapshot."""
+    """(worktree, where it leads) for each worktree's build folders and the links in its packages, which
+    worktrees can share a copy of. Read once for each snapshot."""
     if "leads" not in snapshot:
-        names = []
+        found, copies = [], {}
         for folder in snapshot.get("sharing") or [tree["path"] for tree in snapshot["worktrees"]]:
             for name in ARTIFACTS:
-                names.append(os.path.join(folder, name))
-                info = there(names[-1])
-                inside = [names[-1]] if name == "node_modules" and info and stat.S_ISDIR(info.st_mode) else []
-                while inside:
-                    with os.scandir(inside.pop()) as entries:
-                        for entry in entries:
-                            if entry.is_symlink():
-                                names.append(entry.path)
-                            elif entry.name.startswith("@") and entry.is_dir(follow_symlinks=False):
-                                inside.append(entry.path)
-        snapshot["leads"] = [(name, one_name(name)) for name in names]
+                real = one_name(os.path.join(folder, name))
+                if name == "node_modules" and real not in copies:
+                    copies[real] = [one_name(link) for link in package_links(real)]
+                found += [(folder, to) for to in (real, *copies.get(real, []))]
+        snapshot["leads"] = found
     return snapshot["leads"]
 
 
 def used_elsewhere(snapshot, artifact):
-    """Whether another worktree's build folder, or a link in one, leads to this one, into it or to a
-    folder around it."""
+    """Whether another worktree's build folder, or a link in its packages, leads to this one, into it or
+    to a folder around it."""
     artifact = str(artifact)
-    return any(not under(name, artifact) and (under(real, artifact) or under(artifact, real)) for name, real in leads(snapshot))
+    own = [artifact.removesuffix("/" + name) for name in ARTIFACTS]
+    return any(folder not in own and (under(real, artifact) or under(artifact, real)) for folder, real in leads(snapshot))
 
 
 def reason(reader, snapshot, tree, now, idle_seconds):
