@@ -16,6 +16,7 @@ async function saved(query, viewport = { width: 1024, height: 900 }, colorScheme
   const url = new URL(process.env.YOKE_MOCK_URL);
   url.searchParams.set("update", "none");
   url.searchParams.set("signedin", "");
+  if (query === "signedout") url.searchParams.delete("signedin");
   url.searchParams.set("relay", "up");
   if (query) url.searchParams.set(query, "");
   const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme });
@@ -71,6 +72,19 @@ try {
   await dialog.getByRole("button", { name: "Share video", exact: true }).waitFor();
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
   await card.waitFor({ state: "detached" });
+
+  const signedout = await saved("signedout");
+  await signedout.bar.getByLabel("Caption", { exact: true }).fill("Keep this draft");
+  await signedout.bar.getByRole("button", { name: "Share", exact: true }).click();
+  await signedout.bar.getByRole("button", { name: "Create a project link", exact: true }).click();
+  const signin = signedout.page.getByRole("dialog", { name: "Sign up or log in" });
+  await signin.waitFor();
+  assert.equal(await signedout.bar.evaluate((d) => d.matches(":modal")), false, "preview must not make sign-in inert");
+  await signin.getByRole("button", { name: "Log in", exact: true }).click();
+  await signedout.dialog.waitFor();
+  await signedout.dialog.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await signedout.bar.getByLabel("Caption", { exact: true }).inputValue(), "Keep this draft");
+  await signedout.bar.getByRole("button", { name: "Close", exact: true }).click();
 
   const narrow = await saved("videofull", { width: 480, height: 800 }, "dark");
   await narrow.bar.getByRole("button", { name: "Share", exact: true }).click();

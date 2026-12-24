@@ -25,6 +25,7 @@ export function openSavedVideo(call: Call, saved: { path: string; early: boolean
   const targets = h("div", { class: "saved-video-targets", role: "group", "aria-label": "Share video to", hidden: "" });
   let closed = false;
   let busy = false;
+  let handingOff = false;
   const controls: (HTMLButtonElement | HTMLTextAreaElement)[] = [caption];
   const dialog = h("dialog", { class: "saved-video-dialog", "aria-label": "Saved video" });
   const run = async (work: () => Promise<void>, success: string, failure: string) => {
@@ -75,6 +76,12 @@ export function openSavedVideo(call: Call, saved: { path: string; early: boolean
     video.pause();
     targets.hidden = true;
     toggle.setAttribute("aria-expanded", "false");
+    // Sign-in and notices are ordinary page overlays. Keep the draft beneath them,
+    // outside the modal top layer, while the project-link flow takes over.
+    handingOff = true;
+    dialog.close();
+    dialog.show();
+    handingOff = false;
     await share(path);
   }, "", "Couldn't open sharing. Try again."), "btn") : null;
   controls.push(copy, show, toggle, native, ...links, ...(project ? [project] : []));
@@ -109,7 +116,7 @@ export function openSavedVideo(call: Call, saved: { path: string; early: boolean
       toggle.focus();
     } else close();
   });
-  dialog.addEventListener("close", close);
+  dialog.addEventListener("close", () => { if (!handingOff && !dialog.open) close(); });
   video.addEventListener("loadedmetadata", () => { if (!closed) previewNote.textContent = ""; });
   video.addEventListener("error", () => { if (!closed) previewNote.textContent = "Couldn't play this video here. You can still show it in Finder or share it."; });
   document.body.append(dialog);

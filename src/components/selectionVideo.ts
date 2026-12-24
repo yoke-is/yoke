@@ -1,6 +1,6 @@
 // A screen video of the area dragged out in the selection viewer: the Mac records Yoke's
 // own windows there, with the microphone, until the person presses Stop here or the cap ends it.
-// The file stays on the Mac unless the person presses Share; Show in Finder is how they reach it.
+// Copy puts the file and caption on the clipboard; Share hands them to a chosen service or project.
 import { button, h } from "../dom";
 import { openSavedVideo } from "./savedVideo";
 import { onStop } from "../stopSignal";

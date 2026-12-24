@@ -87,6 +87,16 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("media-src 'self' data: blob: asset:"));
+        let base: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            security["csp"]
+                .as_str()
+                .unwrap()
+                .replace(" asset: http://asset.localhost https://asset.localhost", ""),
+            base["app"]["security"]["csp"].as_str().unwrap(),
+            "macOS must inherit every CSP directive except its local media sources"
+        );
     }
 
     #[test]
