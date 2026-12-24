@@ -297,6 +297,7 @@ describe("who Send DM can write to", () => {
     let pages = 0;
     app.call.mockImplementation(async (cmd: string) => {
       if (cmd === "support_dm_team") return answers.support_dm_team;
+      if (cmd !== "support_dm_list") return answers[cmd] ?? null;
       if (pages++) throw { kind: "failed", message: "offline" };
       return { ok: true, member: null, conversations: [], last: 1, next: 1 };
     });
