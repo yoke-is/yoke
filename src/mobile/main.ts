@@ -184,10 +184,10 @@ function markInboxSeen() {
 }
 
 async function withdrawInbox() {
-  const s = state.inbox!;
-  if (!s.command || !s.busy || s.phase !== "queued") return;
-  const withdrawn = await invoke<boolean>("withdraw_command", { id: s.command }).catch(() => false);
-  if (state.inbox !== s) return;
+  const s = state.inbox!, item = s.selected, id = s.command;
+  if (!item || !id || !s.busy || s.phase !== "queued") return;
+  const withdrawn = await invoke<boolean>("withdraw_command", { id }).catch(() => false);
+  if (inboxStates.get(item.id) !== s || s.command !== id) return;
   if (withdrawn) { s.busy = false; s.command = null; s.phase = null; s.notice = s.actionNotice = "Not sent. Your comment is still here."; }
   else refreshInbox();
   render();

@@ -20,7 +20,7 @@ function core() {
       body: 'Open this item to read its task and comments.', actions: [{ id: 'read', label: 'Refresh task' }] },
     { id: 'request', project: 'Garden plan', section: 'Needs you', title: 'Allow this request?', body: 'A one-time request.', actions: [{ id: 'approve', label: 'Approve' }] },
     ...['Mentions', 'Direct messages', 'New in your threads', 'Only you can do', 'Requests to your agents'].map((section, i) => ({
-      id: `item${i}`, project: 'Garden plan', section, title: `${section} item`, body: 'The complete item, not just its first line.', actions: [],
+      id: `item${i}`, project: 'Garden plan', section, title: `${section} item`, body: 'The complete item, not just its first line.', actions: i === 0 ? [{ id: 'comment', label: 'Comment', text: true }] : [],
     })),
   ];
   const visible = new Set(items.map((i) => i.id));
@@ -46,7 +46,7 @@ function core() {
   const mirror = { version: 1, inbox_owner: 'owner', inbox: [], inbox_receipts: [], projects: [], boards: {}, threads: {}, asks: [] };
   const emit = (event, payload) => (listeners[event] ?? []).forEach((id) => callbacks[id]({ event, id, payload }));
   window.core = {
-    calls: [], mirror, last: '', renewals: 0, keepTick: () => {},
+    calls: [], mirror, last: '', renewals: 0, keepTick: () => {}, holdWithdrawal: false, releaseWithdrawal: null,
     link(value) { emit('link', value); },
     async hideItem(id) { visible.delete(id); await this.pulse(); },
     async restartMac() { producer = null; await this.pulse(); },
@@ -105,7 +105,7 @@ function core() {
       return id;
     },
     command_state: ({ id }) => commands[id] ?? null,
-    withdraw_command: ({ id }) => { if (commands[id]?.state !== 'queued') return false; delete commands[id]; return true; },
+    withdraw_command: async ({ id }) => { if (commands[id]?.state !== 'queued') return false; delete commands[id]; if (window.core.holdWithdrawal) await new Promise((resolve) => { window.core.releaseWithdrawal = resolve; }); return true; },
     'plugin:app|version': () => '0.1.0',
     'plugin:event|listen': ({ event, handler }) => ((listeners[event] ??= []).push(handler), handler),
   };
@@ -253,6 +253,22 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
     assert.equal(await page.evaluate(() => window.core.calls.filter(([c, a]) => c === 'inbox_action' && a.item === 'request' && a.action === 'open').length), requestOpens, 'a confirmed one-time request must not reopen its vanished item');
     await page.getByText('The Mac confirmed the action.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Back to Inbox', exact: true }).tap();
+    await page.getByRole('button', { name: 'Mentions item Garden plan' }).tap();
+    await box.fill('Keep this withdrawn draft');
+    await page.evaluate(() => { window.core.holdWithdrawal = true; });
+    await page.getByRole('button', { name: 'Comment', exact: true }).tap();
+    await page.getByRole('button', { name: "Don't send", exact: true }).tap();
+    await page.waitForFunction(() => window.core.releaseWithdrawal !== null);
+    await page.getByRole('button', { name: 'Back to Inbox', exact: true }).tap();
+    await page.getByRole('button', { name: 'New in your threads item Garden plan' }).tap();
+    await page.evaluate(() => { window.core.releaseWithdrawal(); window.core.holdWithdrawal = false; });
+    await page.getByRole('button', { name: 'Back to Inbox', exact: true }).tap();
+    await page.getByRole('button', { name: 'Mentions item Garden plan' }).tap();
+    const withdrawn = await page.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.textContent === 'Comment' && !b.disabled), null, { timeout: 3000 }).then(() => true, () => false);
+    assert.ok(withdrawn, 'a successful withdrawal after Back restores the cached draft');
+    assert.equal(await box.inputValue(), 'Keep this withdrawn draft');
+    await shot('withdrawn');
     await page.getByRole('button', { name: 'Back to Inbox', exact: true }).tap();
     await page.evaluate(() => window.core.renameItem('item0', 'replacement'));
     await page.getByRole('button', { name: 'Mentions item Garden plan' }).tap();
