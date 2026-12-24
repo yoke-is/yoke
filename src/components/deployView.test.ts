@@ -365,3 +365,12 @@ it("reads nothing while the project's swarm is being prepared, then inspects on 
  deployView(p);
  await vi.waitFor(()=>expect(deployView(p).textContent).toContain("No shipping method was identified"));
 });
+
+it("keeps the drawn note while its words are the same, and draws a changed one anew", () => {
+ const note = (instructions: string) => discoveryView({ ...project, id: "kept-note" }, { loading: false, sending: false, sent: false, value: { repository: null, methods: [], instructions, warnings: [], needs_instructions: false } }, vi.fn()).querySelector(".deploy-note-body")!;
+ const first = note("Run [the steps](https://example.com/one).");
+ expect(note("Run [the steps](https://example.com/one).")).toBe(first);
+ const changed = note("Run [the steps](https://example.com/two).");
+ expect(changed).not.toBe(first);
+ expect(changed.querySelector<HTMLElement>("a")!.dataset.href).toBe("https://example.com/two");
+});

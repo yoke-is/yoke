@@ -5,6 +5,7 @@ import { stop } from "../stop";
 import { button, focusKeyed, h } from "../dom";
 import { isRoomConversation, stripMarkers, type Turn } from "../thread";
 import { markdown } from "./markdownView";
+import { rereadPrPills } from "./prPill";
 import { plainSentence, type Project } from "../logic";
 import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 import { reloadCi, starterCi } from "./starterCi";
@@ -169,11 +170,20 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
   form.addEventListener("toggle", () => (state.writing = form.open));
   return form;
 }
-/** Text drawn from Markdown, its links and copy buttons keyed by their place in it. */
-function noteBody(p: Project, text: string, key: string, agent?: boolean): HTMLElement {
-  const body = h("div", { class: "deploy-note-body" }, ...markdown(text, undefined, undefined, "", undefined, p.id, undefined, agent));
-  body.querySelectorAll<HTMLElement>("button, a, [tabindex]").forEach((el, i) => { if (!el.dataset.focusKey) focusKeyed(el, `${key}:${i}`); });
-  return body;
+/** Each project's note and Concierge reply as last drawn. */
+const bodies = new Map<string, { text: string; el: HTMLElement }>();
+/** Text drawn from Markdown. A redraw keeps the same element while the words are the same, so focus
+ *  stays on a link or button in it, one that came in late (a pull request's pill) included. */
+function noteBody(p: Project, text: string, kind: "note" | "reply"): HTMLElement {
+  const key = `${kind}:${p.id}`;
+  const drawn = bodies.get(key);
+  if (drawn?.text === text) {
+    rereadPrPills(drawn.el);
+    return drawn.el;
+  }
+  const el = h("div", { class: "deploy-note-body" }, ...markdown(text, undefined, undefined, "", undefined, p.id, undefined, /* agent */ kind === "reply"));
+  bodies.set(key, { text, el });
+  return el;
 }
 /** Send `text` as the note in place of `previous`, the note shown: empty text clears it. */
 function changeNote(p: Project, state: Loaded, refresh: () => void, text: string, previous: string | null, undo: string | undefined) {
@@ -216,7 +226,7 @@ function savedNote(p: Project, note: string, state: Loaded, refresh: () => void)
   focusKeyed(clear, "deploy-note-clear");
   edit.disabled = clear.disabled = busy;
   return h("section", { class: "deploy-note" }, ...head,
-    noteBody(p, note, "deploy-note"),
+    noteBody(p, note, "note"),
     h("div", { class: "deploy-note-actions" }, edit, clear), error);
 }
 
@@ -328,7 +338,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     reply ? h("section", { class: "deploy-note deploy-reply", "aria-label": "Concierge's reply" },
       h("h3", {}, "Concierge's reply"),
       h("p", {}, "Its final answer in Chat to the request to document deployment."),
-      noteBody(p, reply, "deploy-reply", true)) : null,
+      noteBody(p, reply, "reply")) : null,
     shippingSection(p),
   );
 }

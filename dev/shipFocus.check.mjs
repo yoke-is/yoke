@@ -31,6 +31,7 @@ async function sweep(page, state) {
     seen.add(t.name.split(' "')[0]);
     if (!t.kept) lost.push(`${state}: ${t.name}`);
   }
+  return tried.map((t) => t.name).join('\n');
 }
 
 async function open(query) {
@@ -67,11 +68,12 @@ try {
       await page.locator('.deploy-note-save').click();
       await page.locator('.deploy-note-edit:not(:disabled)').click();
       await sweep(page, 'editing the note');
-      await box.fill('It ships by hand: [steps](https://example.com/steps) and [checks](https://example.com/checks).\n\n```\nmake ship\n```');
+      await box.fill('It ships by hand: [steps](https://example.com/steps) and [checks](https://example.com/checks), as in PR #131.\n\n```\nmake ship\n```');
       await page.locator('.deploy-note-save').click();
       await page.locator('.deploy-note-undo:not(:disabled)').waitFor();
       assert.ok(await page.locator('.deploy-note-body a').count() === 2, 'the note shows its links');
-      await sweep(page, 'note saved');
+      await page.locator('.deploy-note-body .pr-pill:not(:disabled)').waitFor();
+      assert.match(await sweep(page, 'note saved'), /a "steps"\na "checks"\n.*pr-pill "PR #131[^\n]*\n.*code-copy "/, 'the links, pill and copy button in the note were tried');
     })(),
   ]);
   assert.deepEqual(lost, [], 'controls that lose focus on a redraw');
