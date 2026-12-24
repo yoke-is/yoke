@@ -229,7 +229,7 @@ describe("copy logs", () => {
     expect(on()).toContain("copy-logs-make-link");
   });
 
-  it("keeps focus on Delete link until the link is gone, then puts it on the log, where Enter does nothing", async () => {
+  it("keeps focus on Delete link until the link is gone, then puts it on the heading, where Enter does nothing", async () => {
     saved = [LINK];
     const mod = await copied();
     const on = () => document.activeElement?.className ?? "";
@@ -245,7 +245,25 @@ describe("copy logs", () => {
       }
     }
     await vi.waitFor(() => expect(find(mod, "button.copy-logs-link-delete")).toBeNull());
-    expect(on()).toContain("copy-logs-text");
+    expect(document.activeElement?.tagName).toBe("H2");
+  });
+
+  it("with no log to copy, a deleted link and Try again put focus on the heading, not the X", async () => {
+    saved = [LINK];
+    const mod = await opened();
+    pending.log_copy_text.at(-1)!.reject("Couldn't clean the logs. Try again.");
+    await vi.waitFor(() => expect(find(mod, "button.copy-logs-clean")).not.toBeNull());
+    find(mod, "button.copy-logs-link-delete")!.focus();
+    (document.activeElement as HTMLElement).click();
+    pending.log_link_delete.at(-1)!.resolve("deleted");
+    await vi.waitFor(() => expect(find(mod, "button.copy-logs-link-delete")).toBeNull());
+    expect(document.activeElement?.tagName).toBe("H2");
+    find(mod, "button.copy-logs-clean")!.focus();
+    (document.activeElement as HTMLElement).click();
+    expect(document.activeElement?.tagName).toBe("H2");
+    pending.log_copy_text.at(-1)!.reject("Couldn't clean the logs. Try again.");
+    await vi.waitFor(() => expect(find(mod, "button.copy-logs-clean")).not.toBeNull());
+    expect(document.activeElement?.tagName).toBe("H2");
   });
 
   it("signed out, asks to sign in and uploads nothing until then, once", async () => {

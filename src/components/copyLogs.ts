@@ -261,9 +261,8 @@ function refocus(box: HTMLElement, was: string | null) {
   const [sel, url] = was.split("|");
   const scope = url ? [...box.querySelectorAll<HTMLElement>("[data-url]")].find((r) => r.dataset.url === url) : box;
   const el = scope?.querySelector<HTMLElement>(sel.toLowerCase().replace(/\.$/, ""));
-  // A deleted link takes its buttons with it: the log takes focus, since the X would close the dialog on Enter.
-  const gone = url && !scope ? box.querySelector<HTMLElement>("pre.copy-logs-text") : null;
-  const target = el && !(el as HTMLButtonElement).disabled ? el : (gone ?? box.querySelector<HTMLElement>("button:not(:disabled)"));
+  // The control is gone or can't be pressed: the heading takes focus, since on the X Enter would close the dialog.
+  const target = el && !(el as HTMLButtonElement).disabled ? el : box.querySelector<HTMLElement>("h2");
   target?.focus();
 }
 
@@ -289,7 +288,7 @@ export function copyLogsModal(): HTMLElement | null {
   const was = focused(s.box);
   const parts: (HTMLElement | null)[] = [
     focusKeyed(closeX(close), "copy-logs:x"),
-    h("h2", {}, "Copy logs"),
+    h("h2", { tabindex: "-1" }, "Copy logs"),
     h(
       "p",
       { class: "help" },
