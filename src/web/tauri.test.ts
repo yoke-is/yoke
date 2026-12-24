@@ -533,10 +533,20 @@ describe('projects on the server', () => {
     } finally { f.end(); }
   });
 
-  it('makes no project for someone signed out, or without a name', async () => {
+  it('makes a project named helper, which is not the name of Help', async () => {
+    const f = await serverBridge();
+    f.net.list = async () => ({ projects: [], invites: [] });
+    try {
+      expect(await f.bridge.invoke('web_create_project', { name: 'helper' })).toMatchObject({ room: 'n'.repeat(32) });
+    } finally { f.end(); }
+  });
+
+  it('makes no project for someone signed out, without a name, or named help', async () => {
     const f = await serverBridge();
     try {
       await expect(f.bridge.invoke('web_create_project', { name: ' ' })).rejects.toMatchObject({ message: 'Give the project a name.' });
+      await expect(f.bridge.invoke('web_create_project', { name: 'help' })).rejects.toMatchObject({ message: "help is used by Yoke's Help: choose another name." });
+      await expect(f.bridge.invoke('web_create_project', { name: 'Help' })).rejects.toMatchObject({ message: "Help is used by Yoke's Help: choose another name." });
       f.as('');
       await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toMatchObject({ message: 'Sign in to make a project on yoke.is.' });
       expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual([]);

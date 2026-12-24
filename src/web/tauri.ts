@@ -4,6 +4,7 @@ import { newSecret } from './keywrap';
 import { itemContent, listedItems } from './library';
 import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
 import { notAtDomain } from '../serverProjectLogic';
+import { namesHelp } from '../help';
 
 /** sessionStorage: the server project this tab last had open, for a reload. */
 const LAST = 'yoke.web.project';
@@ -242,6 +243,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const name = String(args.name ?? '').trim();
         if (!person) throw { kind: 'auth', message: 'Sign in to make a project on yoke.is.' };
         if (!name) throw { kind: 'project', message: 'Give the project a name.' };
+        if (namesHelp(name)) throw { kind: 'project', message: `${name} is used by Yoke's Help: choose another name.` };
         const made = await api.create(name, creating?.person === person ? creating.room : undefined, room => { creating = { person, room }; });
         creating = null;
         if (sub() !== person) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
