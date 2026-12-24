@@ -1877,11 +1877,16 @@ impl HostRoom {
             return Ok(());
         }
         write_room(&self.path, &self.room)?;
+        self.settle();
+        self.publish_owners();
+        Ok(())
+    }
+
+    /// Give back what is `owed`, now that no record holds those canvases.
+    fn settle(&self) {
         for spent in self.owed.take() {
             self.refund(Some(spent));
         }
-        self.publish_owners();
-        Ok(())
     }
 
     /// The invited Owners whose place here is certain: let in, on the relay's member list as read
@@ -1933,9 +1938,14 @@ impl HostRoom {
         }
         owners(|o| o.remove(&self.path));
         match std::fs::remove_file(&self.path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
+        // Canvases still waiting for the window never go now.
+        let waiting = std::mem::take(&mut self.room.asking);
+        (self.owed.borrow_mut()).extend(waiting.into_iter().filter_map(|h| h.spent));
+        self.settle();
+        Ok(())
     }
 
     fn persist(&self) {
@@ -5974,8 +5984,6 @@ impl HostRoom {
                     for m in &self.room.members {
                         self.withdraw_held(&m.id, Some(&by));
                     }
-                    let waiting = std::mem::take(&mut self.room.asking);
-                    (self.owed.borrow_mut()).extend(waiting.into_iter().filter_map(|h| h.spent));
                     self.room.members.clear();
                     self.room.held.clear();
                 }
@@ -10031,6 +10039,12 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = canvas_at_the_limit(d.path(), &FakeSous::default(), false);
         h.shut(&Lost, false).unwrap();
+        assert_eq!(places_left(d.path()), 1);
+        // The same when the relay deleted the room, and for a saved one that isn't running.
+        let d = tempfile::tempdir().unwrap();
+        canvas_at_the_limit(d.path(), &FakeSous::default(), false);
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        h.close().unwrap();
         assert_eq!(places_left(d.path()), 1);
     }
 
