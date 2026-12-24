@@ -586,20 +586,20 @@ fn same_person(a: &Who, b: &Who) -> bool {
     }
 }
 
-/// How many separate Claude logins are signed in: one login under two names counts once, by a
-/// name that is signed in.
+/// How many separate Claude logins are signed in. One login under several names counts once, by the
+/// label of its first card, signed in or not; so do two logins given one label.
 fn claude_logins<'a>(views: impl IntoIterator<Item = &'a AccountView>) -> usize {
-    let live: Vec<_> = views
-        .into_iter()
-        .filter(|v| v.account.provider == "claude" && v.logged_in && v.sign_in != Some(SignIn::Out))
-        .collect();
-    let counted = |label: &String| live.iter().any(|v| &v.account.label == label);
-    live.iter()
-        .filter(|v| {
-            let mut names = v.duplicate_of.iter().chain(&v.same_login_as);
-            !names.any(counted)
-        })
-        .count()
+    let claude = |v: &&AccountView| v.account.provider == "claude";
+    let views: Vec<_> = views.into_iter().filter(claude).collect();
+    let first = |label: &'a str| {
+        let card = views.iter().find(|v| v.account.label == label);
+        card.and_then(|v| v.duplicate_of.as_deref())
+            .unwrap_or(label)
+    };
+    let live = |v: &&&AccountView| v.logged_in && v.sign_in != Some(SignIn::Out);
+    let login = |v: &&'a AccountView| first(v.same_login_as.as_ref().unwrap_or(&v.account.label));
+    let logins: BTreeSet<_> = views.iter().filter(live).map(login).collect();
+    logins.len()
 }
 
 /// Whether the watcher moves agents paused on a limit: the person's own choice in Settings,
@@ -740,8 +740,11 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         && cooks.iter().any(limited)
         && !m.move_paused().unwrap_or_else(|| {
             let works = |v: &AccountView| matches!(m.signed_in(v), None | Some(SignIn::In));
-            let live = accts.iter().map(|a| &a.view);
-            moves_paused_with(None, live.filter(|v| v.logged_in && works(v)))
+            let checked = accts.iter().map(|a| AccountView {
+                logged_in: a.view.logged_in && works(&a.view),
+                ..a.view.clone()
+            });
+            moves_paused_with(None, &checked.collect::<Vec<_>>())
         });
     // The watcher lets an agent whose limit is about to reset wait; a press of Move paused agents
     // moves it anyway.
@@ -3970,6 +3973,18 @@ mod tests {
         f.expired.insert("claude-default".into());
         assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
         assert!(f.applied.borrow().is_empty());
+        // Nor does that login under two names, both sharing expired cards, count as two.
+        let mut f = fake(false, false);
+        f.move_paused = None;
+        let mut again = acct("again", "Again", Some(5.0));
+        again.view.duplicate_of = Some("Older".into());
+        let mut old = acct("old", "Old", None);
+        old.view.duplicate_of = Some("Older".into());
+        f.accts[0].view.same_login_as = Some("Old".into());
+        f.accts = vec![f.accts[0].clone(), acct("older", "Older", None), old, again];
+        f.expired = ["older", "old"].map(String::from).into();
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert!(f.applied.borrow().is_empty());
         // A config saved before the choice was kept, with Off or nothing in it, is unchosen.
         let old: crate::store::Config = serde_json::from_str("{}").unwrap();
         assert_eq!(old.move_paused, None);
@@ -4004,6 +4019,16 @@ mod tests {
         let mut mac = view("claude-default", "This Mac's Claude login", None);
         mac.same_login_as = Some("Old".into());
         assert!(moves_paused_with(None, [&mac, &dead, &work]));
+        // This Mac's login and the same one saved again share the expired card: one login.
+        assert!(!moves_paused_with(None, [&mac, &dead, &again]));
+        assert!(moves_paused_with(None, [&mac, &dead, &again, &work]));
+        // As they do when that card is itself the second for the login.
+        let mut older = view("older", "Older", None);
+        older.logged_in = false;
+        dead.duplicate_of = Some("Older".into());
+        again.duplicate_of = Some("Older".into());
+        assert!(!moves_paused_with(None, [&mac, &older, &dead, &again]));
+        dead.duplicate_of = None;
         dead.logged_in = true;
         assert!(!moves_paused_with(None, [&mac, &dead]));
         assert!(!moves_paused_with(Some(false), [&main, &work]));
