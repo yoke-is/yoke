@@ -84,18 +84,17 @@ impl Refusal {
         self.code.is_none() && self.why == UNREAD_WRITE
     }
 
-    /// Whether the server answered and may have done what was asked all the same. A write that got
-    /// no answer at all may have been made too; that one still counts as not made here.
+    /// Whether the server may have made the write it was sent all the same: no answer came, or none
+    /// that says. Only for a write: a read that got no answer changed nothing.
     pub(crate) fn maybe_done(&self) -> bool {
         self.unread()
+            || self.code.is_none() && (no_answer(&self.why) || self.why.starts_with(UNSURE))
     }
+}
 
-    /// Whether the server may have taken what was sent: no answer came, or none Yoke could read.
-    /// For an add, which a second try would make twice.
-    pub(crate) fn maybe_taken(&self) -> bool {
-        self.unread()
-            || self.code.is_none() && [NO_ANSWER, UNSURE].iter().any(|s| self.why.starts_with(s))
-    }
+/// Whether `why` says the server gave no answer at all, after every try.
+pub(crate) fn no_answer(why: &str) -> bool {
+    why.starts_with(NO_ANSWER)
 }
 
 impl From<Refusal> for String {

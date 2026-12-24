@@ -1573,9 +1573,16 @@ pub(crate) struct Moved<'a> {
 
 impl Moved<'_> {
     /// `done`, once the bd copy shows it: also when the server may have made the change without
-    /// Yoke knowing, so what is read next says whether it did.
+    /// Yoke knowing, so what is read next says whether it did. Not when the server gave no answer:
+    /// the person has waited out every try, a pass would wait them out again, and the loop's next
+    /// pass (`bd_mirror::EVERY`) catches up.
     fn settled<T>(&self, project: &Project, done: Result<T>) -> Result<T> {
-        if matches!(done, Ok(_) | Err(BridgeError::Unconfirmed(_))) {
+        let reached = match &done {
+            Ok(_) => true,
+            Err(BridgeError::Unconfirmed(why)) => !project_tasks::no_answer(why),
+            Err(_) => false,
+        };
+        if reached {
             (self.catch_up)(project);
         }
         done
@@ -4908,6 +4915,48 @@ mod tests {
         let added = create_with(&rig.bridge, &p, NewKind::Task, "Water", "Pat", &moved);
         unsure(added.map(|_| ()));
         assert_eq!(caught.get(), 5);
+    }
+
+    #[test]
+    fn a_change_that_got_no_answer_is_unconfirmed_without_a_second_wait_and_an_unsent_one_refused()
+    {
+        let (rig, p, server) = on_server(true);
+        let caught = std::cell::Cell::new(0);
+        let count = |_: &Project| caught.set(caught.get() + 1);
+        let silent = |reads| {
+            let server = server.clone();
+            move |_: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+                let server = server.clone();
+                Ok(Box::new(project_tasks::tests::Silent { server, reads }))
+            }
+        };
+        let title = Write::Title {
+            title: "New".into(),
+        };
+        let label = Write::Label { label: "ux".into() };
+        let writes = silent(false);
+        let moved = Moved {
+            servers: &writes,
+            catch_up: &count,
+        };
+        for w in [&title, &label] {
+            let said = write_with(&rig.bridge, &p, "p-1", w, "Pat", &moved);
+            assert!(matches!(said, Err(BridgeError::Unconfirmed(_))), "{said:?}");
+        }
+        let said = set_priority_with(&rig.bridge, &p, "p-1", 0, &moved);
+        assert!(matches!(said, Err(BridgeError::Unconfirmed(_))), "{said:?}");
+        let said = create_with(&rig.bridge, &p, NewKind::Task, "Water", "Pat", &moved);
+        assert!(matches!(said, Err(BridgeError::Unconfirmed(_))), "{said:?}");
+        assert_eq!(caught.get(), 0);
+        // A label is worked out from the task: when that can't be read, no change is sent.
+        let reads = silent(true);
+        let moved = Moved {
+            servers: &reads,
+            catch_up: &count,
+        };
+        let said = write_with(&rig.bridge, &p, "p-1", &label, "Pat", &moved);
+        assert!(matches!(said, Err(BridgeError::Refused(_))), "{said:?}");
+        assert_eq!(caught.get(), 0);
     }
 
     #[test]

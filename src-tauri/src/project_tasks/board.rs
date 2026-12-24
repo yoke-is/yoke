@@ -45,13 +45,7 @@ pub fn create(server: &dyn Server, kind: NewKind, title: &str) -> Result<String,
             "/tasks",
             Some(json!({ "title": title, "issue_type": kind.name() })),
         )
-        .map_err(|r| {
-            if r.maybe_taken() {
-                BridgeError::Unconfirmed(r.why)
-            } else {
-                BridgeError::Refused(words(r))
-            }
-        })?;
+        .map_err(not_done)?;
     made["id"].as_str().map(str::to_string).ok_or_else(|| {
         BridgeError::Unconfirmed("the project server didn't say what it added".into())
     })
@@ -132,9 +126,10 @@ pub fn hand_over(server: &dyn Server, id: &str, from: &str, to: &str) -> Result<
         handed.get().then(|| json!({ "assignee": to }))
     });
     match changed {
-        Err(Some(r)) if r.code.as_deref() == Some("no_task") => Ok(false),
-        Err(Some(r)) => Err(not_done(r)),
-        Err(None) => Err(BridgeError::Refused(KEPT_CHANGING.into())),
+        Err(Unchanged::Read(r) | Unchanged::Write(r)) if r.code.as_deref() == Some("no_task") => {
+            Ok(false)
+        }
+        Err(why) => Err(why.into()),
         Ok(()) => Ok(handed.get()),
     }
 }
@@ -176,31 +171,52 @@ fn change(
     id: &str,
     next: impl Fn(&Value) -> Option<Value>,
 ) -> Result<(), BridgeError> {
-    change_or_refusal(server, id, next)
-        .map_err(|r| r.map_or(BridgeError::Refused(KEPT_CHANGING.into()), not_done))
+    Ok(change_or_refusal(server, id, next)?)
 }
 
 const KEPT_CHANGING: &str =
     "Someone else kept changing this task at the same time. Try again in a moment.";
 
-/// [`change`], failing with the server's refusal, or none when someone else kept changing the task.
+/// Why [`change_or_refusal`] didn't change a task.
+enum Unchanged {
+    /// The task couldn't be read, so no change was sent.
+    Read(Refusal),
+    Write(Refusal),
+    /// Someone else kept changing it.
+    Kept,
+}
+
+impl From<Unchanged> for BridgeError {
+    fn from(why: Unchanged) -> BridgeError {
+        match why {
+            Unchanged::Read(r) => BridgeError::Refused(words(r)),
+            Unchanged::Write(r) => not_done(r),
+            Unchanged::Kept => BridgeError::Refused(KEPT_CHANGING.into()),
+        }
+    }
+}
+
+/// [`change`], failing with what went wrong and at which step.
 fn change_or_refusal(
     server: &dyn Server,
     id: &str,
     next: impl Fn(&Value) -> Option<Value>,
-) -> Result<(), Option<Refusal>> {
+) -> Result<(), Unchanged> {
     for _ in 0..TRIES {
-        let task = server.ask("GET", &path(id), None).map_err(Some)?["task"].take();
+        let task = server
+            .ask("GET", &path(id), None)
+            .map_err(Unchanged::Read)?["task"]
+            .take();
         let Some(mut body) = next(&task) else {
             return Ok(());
         };
         body["if_seq"] = task["seq"].clone();
         match server.ask("PATCH", &path(id), Some(body)) {
             Err(r) if r.code.as_deref() == Some("changed") => continue,
-            done => return done.map(drop).map_err(Some),
+            done => return done.map(drop).map_err(Unchanged::Write),
         }
     }
-    Err(None)
+    Err(Unchanged::Kept)
 }
 
 fn labels(task: &Value) -> Vec<String> {

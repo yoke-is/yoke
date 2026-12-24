@@ -129,6 +129,24 @@ impl Server for Unread {
     }
 }
 
+/// A server that gives no answer to a read (`reads`) or to a write.
+pub(crate) struct Silent {
+    pub server: std::rc::Rc<Fake>,
+    pub reads: bool,
+}
+
+impl Server for Silent {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if (method == "GET") == self.reads {
+            return Err(Refusal {
+                code: None,
+                why: "Yoke can't reach the project server: timed out.".into(),
+            });
+        }
+        self.server.ask(method, path, body)
+    }
+}
+
 impl Server for Fake {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let refuse = |code: &str| {
@@ -1390,22 +1408,22 @@ fn a_write_the_server_may_have_taken_says_so() {
         "HTTP/1.1 201 Created\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops";
     const REFUSED: &str =
         "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
-    assert!(asked_over_http(&[GARBLED], 1).maybe_taken());
-    assert!(asked_over_http(&[""], 1).maybe_taken());
-    assert!(asked_over_http(&["", "", ""], 3).maybe_taken());
+    assert!(asked_over_http(&[GARBLED], 1).maybe_done());
+    assert!(asked_over_http(&[""], 1).maybe_done());
+    assert!(asked_over_http(&["", "", ""], 3).maybe_done());
     let signed_out = asked_over_http(&["", REFUSED], 2);
-    assert!(signed_out.maybe_taken());
+    assert!(signed_out.maybe_done());
     assert_eq!(
         signed_out.why,
         "The project server may have done that already. The project server didn't accept your sign-in. Sign out, log in again, then try again."
     );
-    assert!(over_http("DELETE", None, &["", REFUSED], 2).maybe_taken());
+    assert!(over_http("DELETE", None, &["", REFUSED], 2).maybe_done());
     let read = over_http("GET", None, &[GARBLED], 1);
-    assert!(!read.maybe_taken());
+    assert!(!read.maybe_done());
     assert!(read
         .why
         .starts_with("Yoke couldn't read the project server's answer"));
     // Nothing was sent, or it was turned away at the first try.
-    assert!(!asked_over_http(&[], 0).maybe_taken());
-    assert!(!asked_over_http(&[REFUSED], 1).maybe_taken());
+    assert!(!asked_over_http(&[], 0).maybe_done());
+    assert!(!asked_over_http(&[REFUSED], 1).maybe_done());
 }
