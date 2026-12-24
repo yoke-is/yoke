@@ -44,6 +44,7 @@ The way back is `./relay/node_modules/.bin/wrangler rollback VERSION_ID --env pr
 
 ## Verify what's live
 
+- Web app, after every deploy of app.yoke.is: `node dev/webInvite.check.mjs --live`, from a checkout of the deployed commit with `npm ci` and `npx playwright-core install chromium webkit` done. In Chromium and WebKit it opens the page, then follows a made-up invite from yoke.is and checks it is still there after a sign-in that finishes, one that doesn't, and Back. It signs in nowhere: the sign-in and the relay's part are answered inside the browser. Exit 0 and "14 of 14 passed on the live app.yoke.is" is a pass. On a failure, the lines starting `FAIL` say what broke.
 - Desktop: `gh release list -R yoke-is/yoke` (latest published release). The app checks `https://github.com/yoke-is/yoke/releases/latest/download/latest.json` (`src-tauri/tauri.conf.json`, `requireSignedVersion: true`). The download link `…/releases/latest/download/Yoke.dmg` moves only when a release is published, never for a draft (`release.yml` header).
 - Web app: `GET https://app.yoke.is/health.json` returns `{service: "yoke-web", commit}`, the commit it was deployed from (`web/worker.mjs`).
 - Relay: `GET https://yoke.is/api/health` and `https://relay-staging.yoke.is/api/health` return `{service: "yoke-relay", protocol}` (`relay/src/index.ts`). They report the protocol, not the deployed commit, so the deployed relay commit is **unknown**.

@@ -3,6 +3,7 @@
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
+import { blockedFor, noteBlockStarts } from "./blockedFor";
 import type { RiskSettings } from "./autonomyLogic";
 import { button, focusAgain } from "./dom";
 import { browserGuest } from "./platform";
@@ -324,6 +325,11 @@ class Board {
   /** The poll in flight, if any; only its owner clears it. */
   private inflight: object | null = null;
   private stopped = false;
+  /** A control in the open card is pressed: a redraw now would take it off the page before its
+   *  release, and the browser would send its click nowhere. */
+  private pressed = false;
+  /** A redraw asked for while a control was pressed, drawn once the press ends. */
+  private pressedRedraw = false;
   /** `bd init` is running: polls pause and the button stays disabled. */
   private initing = false;
   /** Bumped by `bd init`, so a poll that started before it is ignored. */
@@ -423,6 +429,7 @@ class Board {
     }, true);
     document.addEventListener("click", this.closeFilters, true);
     document.addEventListener("keydown", this.escapeFilters, true);
+    this.el.addEventListener("pointerdown", (ev) => this.holdRedraws(ev), true);
     // Tabbing out of an open menu closes it; a redraw that drops the focused item names no new target.
     this.filtersEl.addEventListener("focusout", (ev) => {
       const to = ev.relatedTarget as Node | null;
@@ -476,8 +483,10 @@ class Board {
     try {
       const known = this.listed?.version ?? null;
       const read = beadsRead();
-      const answer = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: known ?? "" }), known);
+      const came = await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: known ?? "" });
+      const answer = readBeadsAnswer(came, known);
       if (this.stopped || gen !== this.generation) return;
+      noteBlockStarts(this.project.id, came);
       // Unchanged: the list already held, taken as if it had come again.
       const listed = answer.beads ?? this.listed?.beads;
       if (!listed) throw new Error("The task list came back without its tasks.");
@@ -1474,7 +1483,28 @@ class Board {
   render() {
     // A stopped board is gone: a read or canvas close that answers late must not draw it.
     if (this.stopped) return;
+    if (this.pressed) return void (this.pressedRedraw = true);
+    this.pressedRedraw = false;
     keepingScroll(this.el, () => this.renderContent());
+  }
+
+  /** Keep the open card as drawn while one of its controls is pressed. The press ends at release:
+   *  a redraw the control's own click asks for is drawn at once, and one held back is drawn just
+   *  after the click, so the click reaches the control that was pressed. */
+  private holdRedraws(ev: PointerEvent) {
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (ev.button !== 0 || this.pressed || !target?.closest(".drawer") || !target.closest("button, a[href], summary, label, [role='button']")) return;
+    this.pressed = true;
+    const release = () => {
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", release);
+      this.pressed = false;
+      window.setTimeout(() => this.pressedRedraw && this.render(), 0);
+    };
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", release);
   }
 
   private renderContent() {
@@ -1662,6 +1692,10 @@ class Board {
     for (const el of this.el.querySelectorAll<HTMLElement>(".card-age[data-moved]")) {
       const text = lastUpdateText(now - Number(el.dataset.moved));
       if (el.textContent !== text) el.textContent = text;
+    }
+    for (const el of this.el.querySelectorAll<HTMLElement>(".task-blocked-for")) {
+      const text = blockedFor(this.project.id, el.dataset.task!, now);
+      if (text && el.textContent !== text) el.textContent = text;
     }
   }
 
@@ -2623,7 +2657,9 @@ class Board {
     const note = held && this.detailError ? this.taskRefreshNote(id, this.detailError)
       : held && this.readingDetails.has(id) ? h("p", { class: "task-updating", role: "status" }, "Updating…")
       : null;
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, needsYouSection, note, ...body));
+    const blocked = blockedFor(this.project.id, id);
+    const howLong = blocked ? h("p", { class: "task-blocked-for", "data-task": id }, blocked) : null;
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, howLong, needsYouSection, note, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .card-comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     if (this.canvas) panel.hidden = true;
     else closesOnEscape(panel, () => void this.close());

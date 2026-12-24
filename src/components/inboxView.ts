@@ -20,6 +20,7 @@ import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
 import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
+import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
@@ -292,19 +293,21 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
       h("span", { class: "inbox-project" }, project),
       h("span", { class: "inbox-who" }, "Blocked"),
       h("span", { class: "inbox-text" }, `${firstLine(n.title, 120)}. ${n.why === "accountable" ? "You're Accountable for it." : "You're on its Informed list."}`),
-      h("span", { class: "inbox-ago muted" }, ago(n.at, now)),
+      h("span", { class: "inbox-ago muted" }, blockedFor(n.project, n.id, now) ?? ago(n.at, now)),
     ], () => openNews(n), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
     return h("li", {}, row);
   };
   const labelled = (t: { project: string; id: string }, p: Priority) => {
     const project = projectName(t.project);
+    const howLong = blockedFor(t.project, t.id, now);
     const row = button([
       inboxKindIcon(beadKind(t.project, t.id)),
       priorityIcon(p),
       h("span", { class: "inbox-project" }, project),
       h("span", { class: "inbox-who" }, "Needs you"),
       h("span", { class: "inbox-text" }, firstLine(beadTitle(t.project, t.id) ?? t.id, 160)),
+      howLong ? h("span", { class: "inbox-ago muted" }, howLong) : null,
     ], () => openTaskCard(t.project, t.id), "inbox-item");
     row.setAttribute("title", `Open in ${project}'s Board`);
     return h("li", {}, row);
