@@ -1255,7 +1255,7 @@ fn stop_unconfirmed(
             return Ok((Outcome::Cancelled, false));
         }
         all_ended &= tree::end(root, Some(tag), grace);
-        // Something was ended, so a listing that fails now can't say nothing of it is left.
+        // Something carried the tag, so a listing that fails now can't say nothing of it is left.
         match listed().filter(|p| !p.is_empty()) {
             Some(next) => procs = next,
             None => return Ok((Outcome::Cancelled, false)),
