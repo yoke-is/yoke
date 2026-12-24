@@ -20,7 +20,7 @@ pub struct Scope {
     /// A delegated reply gets its own file while citations name the original message.
     pub helper_reply: Option<String>,
     /// The block of what the person selected or replied to, which goes ahead of their words. Kept
-    /// apart from them: the brief depends on how the words themselves start.
+    /// apart from them, as words that start with "@help" ask for the Help brief.
     pub context: Option<String>,
     /// Other projects with their own kitchen on the same machine, for a sous that
     /// hands work on (the concierge's). Empty for every other project.
@@ -846,6 +846,7 @@ pub fn render_with_risks(
         } else {
             String::new()
         };
+    let text = &with_context(project.context.as_deref(), text);
     let guidelines = match guidelines.trim() {
         "" => String::new(),
         g => {
@@ -1050,8 +1051,7 @@ pub fn render_with_risks(
         ],
     );
     // The stored chat keeps image bytes; the shell ticket uses the readable attachment paths.
-    let text = with_context(project.context.as_deref(), text);
-    let agent_text = crate::chat::text_only(&text);
+    let agent_text = crate::chat::text_only(text);
     format!("{head}{}{tail}", agent_text.trim_end())
 }
 
