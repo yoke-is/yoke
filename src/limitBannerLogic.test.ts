@@ -194,7 +194,7 @@ describe("limitBanner", () => {
     expect(both(85, NOW + HOUR)).toBe(resets);
     expect(both(79, NOW + 50 * HOUR)).toBe(resets);
     expect(both(85, NOW - 1)).toBe(resets);
-    expect(both(20, NOW + 50 * HOUR, { spend: { used_percent: 85, as_of: NOW } })).toBeUndefined();
+    expect(both(20, NOW + 50 * HOUR, { spend: { used_percent: 85, as_of: NOW } })).toBe("This account’s monthly spend limit is nearly full too.");
     // Monthly spend has no known reset.
     expect(steps([acct("a", "Main", [["5h", 10]], { spend: { used_percent: 91, as_of: NOW } })])).toEqual(["Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.", undefined]);
   });

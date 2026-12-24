@@ -118,9 +118,9 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   const last = [...(a.meter?.windows ?? []), ...(spend ? [spend] : [])]
     .filter((x) => x.resets_at > nowSec && levelOf(x.used_percent))
     .reduce((x, y) => (y.resets_at > x.resets_at ? y : x), w);
-  const resets = Number.isFinite(last.resets_at)
-    ? `This ${account}’s ${WINDOW_NAMES[last.name] ?? last.name} limit ${last === w ? "" : "is nearly full too, and "}resets in ${span(last.resets_at - nowSec)}.`
-    : undefined;
+  // Monthly spend has no known reset.
+  const says = [last.name === w.name ? "" : "is nearly full too", Number.isFinite(last.resets_at) ? `resets in ${span(last.resets_at - nowSec)}` : ""].filter(Boolean);
+  const resets = says.length ? `This ${account}’s ${WINDOW_NAMES[last.name] ?? last.name} limit ${says.join(", and ")}.` : undefined;
   if (a.provider === "codex") {
     // A Claude account near its limit would be the subject, so one signed in here has room.
     const add = signedIn.some((o) => o.provider === "claude") ? "Add a Claude agent" : "Add a Claude account in Settings → Accounts";
