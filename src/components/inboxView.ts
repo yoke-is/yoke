@@ -11,7 +11,7 @@ import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatVie
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
-import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
+import { blockedSupport, markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
 import { clearForSupport } from "./supportDmPanel";
 import type { SupportInboxItem } from "../supportDmLogic";
 import { landOn, openBead } from "../board";
@@ -432,12 +432,12 @@ function openConversation(i: DmInboxItem) {
  *  belong to no project, so a filter for one project leaves them out. */
 const supportMessages = (f: InboxFilter = NO_FILTER): SupportInboxItem[] => (f.project === null ? unreadSupportMessages() : []);
 
-function openSupport(i: SupportInboxItem) {
+function openSupport(conversation: number) {
   setMode({ kind: "view" });
   // It belongs to no project, but shows beside one when there is one.
   if (!state.selected && state.projects[0]) select(state.projects[0].id);
   clearForSupport();
-  openSupportConversation(i.conversation);
+  openSupportConversation(conversation);
   render();
 }
 
@@ -454,8 +454,30 @@ function supportSection(items: SupportInboxItem[], now: number): HTMLElement | n
         h("span", { class: "inbox-who" }, i.who),
         h("span", { class: "inbox-text" }, `${firstLine(i.text, 160)}${i.unread > 1 ? ` (${i.unread} new)` : ""}`),
         h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
-      ], () => openSupport(i), "inbox-item support-inbox-item");
+      ], () => openSupport(i.conversation), "inbox-item support-inbox-item");
       row.setAttribute("title", `Open your conversation with ${i.who}`);
+      return h("li", {}, row);
+    })),
+  );
+}
+
+/** The people this member of the Yoke team blocked: each opens their conversation, where Unblock is.
+ *  Nothing here waits on anyone, so it has no count. */
+function blockedSection(f: InboxFilter): HTMLElement | null {
+  const people = f.project === null ? blockedSupport() : [];
+  if (!people.length) return null;
+  const title = "People you blocked";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title),
+    h("ul", { class: "inbox-items" }, ...people.map((b) => {
+      const row = button([
+        inboxKindIcon("chat"),
+        h("span", { class: "inbox-who" }, b.who),
+        h("span", { class: "inbox-text" }, b.text === null ? "No messages kept" : firstLine(b.text, 160)),
+      ], () => openSupport(b.conversation), "inbox-item blocked-inbox-item");
+      row.setAttribute("title", `Open your conversation with ${b.who}, to read it or unblock them`);
       return h("li", {}, row);
     })),
   );
@@ -755,7 +777,8 @@ export function inboxView(): HTMLElement {
     section("New in your threads", inbox.replies, now, f),
   ].filter((s): s is HTMLElement => s !== null);
   // A search says what it found, "Nothing in the Inbox matches" included, in place of the empty line.
-  const note = applySearch(sections);
+  const blocked = blockedSection(f);
+  const note = applySearch([...sections, blocked]);
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
@@ -768,6 +791,7 @@ export function inboxView(): HTMLElement {
     filterBar(f),
     note,
     ...(sections.length ? sections : [empty]),
+    blocked,
     // Mentions are found by the host's name, which can't be read yet.
     nameKnown() ? null : h("p", { class: "muted inbox-note" }, "Mentions of you show once Yoke knows your name."),
   );

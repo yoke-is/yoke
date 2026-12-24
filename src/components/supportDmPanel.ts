@@ -178,7 +178,9 @@ export function supportDmPanel(): HTMLElement | null {
     const of = JSON.stringify([m, name]);
     lines.set(of, d.lines.get(of) ?? line(m, name));
   }
-  if (!messages.length && name) lines.set(name, d.lines.get(name) ?? h("li", { class: "note" }, `No messages with ${name} yet.`));
+  // Someone who wrote to a member did so in this conversation: with nothing in it, yoke.is deleted it.
+  const none = c?.as === "member" ? `yoke.is no longer keeps your messages with ${name}.` : `No messages with ${name} yet.`;
+  if (!messages.length && name) lines.set(none, d.lines.get(none) ?? h("li", { class: "note" }, none));
   d.lines = lines;
   for (const li of [...d.list.children]) if (![...lines.values()].includes(li as HTMLElement)) li.remove();
   [...lines.values()].forEach((li, at) => { if (d.list.children[at] !== li) d.list.insertBefore(li, d.list.children[at] ?? null); });

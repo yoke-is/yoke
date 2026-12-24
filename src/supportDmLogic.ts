@@ -70,6 +70,17 @@ export function unreadSupport(convs: SupportConversation[], read: Record<string,
   });
 }
 
+export interface BlockedPerson {
+  conversation: number;
+  who: string;
+  /** The last thing they wrote; null once yoke.is has deleted their messages. */
+  text: string | null;
+}
+
+/** The people this member of the group blocked, whether or not anything of theirs is unread or kept. */
+export const blockedPeople = (convs: SupportConversation[]): BlockedPerson[] =>
+  convs.filter((c) => c.blocked).map((c) => ({ conversation: c.id, who: c.with.name, text: c.messages.filter((m) => m.from === "them").at(-1)?.body ?? null }));
+
 /** The member Help's "Send a DM to @DROdio" writes to: the one named DROdio, else no one, since the
  *  offer's words name DROdio. */
 export const founderOf = (members: SupportMember[]): SupportMember | null =>

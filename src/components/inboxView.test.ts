@@ -39,7 +39,7 @@ vi.mock("./chatView", () => ({ showInChat, showAnswerInChat, ownHandles: () => h
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
 vi.mock("./inboxCard", () => card);
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
-vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p }));
+vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p, hideAgentChatLog: () => {} }));
 const room = vi.hoisted(() => ({
   held: [] as { project: { id: string; name: string }; held: { member: string; id: string; text: string; cook?: string }; who: string; admitted: boolean }[],
   answerHeld: vi.fn(async (_x: unknown, _approve: boolean): Promise<string | null> => null),
@@ -861,4 +861,42 @@ it("a priority filter never hides a request waiting on your Approve; the project
   expect(requests()).toBe(0);
   [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
   room.held = [];
+});
+
+it("lists each person a Yoke team member blocked, read or emptied, to open and unblock, and counts none as waiting", async () => {
+  const s = await import("../supportDm");
+  const { supportDmPanel } = await import("./supportDmPanel");
+  const { inboxView, inboxBadge, openInboxFor } = await import("./inboxView");
+  const wrote = (id: number, conversation: number, name: string, blocked: boolean) => ({ id: conversation, as: "member", with: { name }, blocked, messages: [{ id, from: "them", body: `Hi from ${name}`, created_at: "2026-12-21T10:00:00.000Z" }] });
+  const page = { ok: true, member: "cs_00000000000000aa", last: 2, next: null, conversations: [wrote(1, 4, "Bob", true), wrote(2, 5, "Cy", false), { id: 6, as: "member", with: { name: "Eve" }, blocked: true, messages: [] }] };
+  s.setSupportAccount(() => "user_ada");
+  try {
+    app.call.mockResolvedValueOnce(page as never);
+    expect(await s.refreshSupport()).toBeNull();
+    for (const id of [4, 5]) s.markSupportRead(id);
+    const before = inboxBadge();
+    const rows = () => [...inboxView().querySelectorAll<HTMLButtonElement>("section[aria-label='People you blocked'] .inbox-item")];
+    const names = () => rows().map((b) => b.querySelector(".inbox-who")!.textContent);
+    expect(rows().map((b) => b.textContent)).toEqual(["BobHi from Bob", "EveNo messages kept"]);
+    expect(inboxView().querySelector("section[aria-label='People you blocked'] .inbox-count")).toBeNull();
+    // They belong to no project, so one project's Inbox leaves them out.
+    openInboxFor("p");
+    expect(names()).toEqual([]);
+    (await import("./inboxView")).clearInboxFilter();
+
+    for (const [name, conversation, left] of [["Eve", 6, ["Bob"]], ["Bob", 4, []]] as const) {
+      rows().find((b) => b.textContent!.startsWith(name))!.click();
+      const unblock = supportDmPanel()!.querySelector<HTMLButtonElement>(".support-dm-block")!;
+      expect(unblock.textContent).toBe("Unblock");
+      app.call.mockResolvedValueOnce({ ok: true, blocked: false } as never);
+      unblock.click();
+      expect(app.call).toHaveBeenLastCalledWith("support_dm_block", { expectedUser: "user_ada", conversation, on: false });
+      await vi.waitFor(() => expect(names()).toEqual(left));
+    }
+    expect(inboxBadge()).toBe(before);
+  } finally {
+    s.closeSupport();
+    s.setSupportAccount(() => null);
+    s.supportOpen();
+  }
 });
