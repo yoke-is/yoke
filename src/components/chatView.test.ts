@@ -896,6 +896,23 @@ describe("deleting a message from its menu", () => {
     expect(view.textContent).not.toContain("Check the relay");
   });
 
+  it("shows no quote on a deleted message that answered one no longer here", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { encodeReply } = await import("../replyLogic");
+    const [build] = sent(Date.now());
+    const context = encodeReply({ id: "older", source: "reply|older|o.md", from: "AD", text: "Last month's plan" });
+    const reply = { type: "reply" as const, id: build.id, at: Date.now(), file: "b.md", seq: null, is_final: true, text: "Looked." };
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [{ ...build, context }, reply]);
+    expect(chatView(p as never).querySelector(".msg.me .reply-quote")).not.toBeNull();
+    chat.threads.set("p", [{ ...build, context }, reply, { type: "cancelled", id: build.id, at: Date.now(), deleted: true }]);
+    const mine = chatView(p as never).querySelector(".msg.me")!;
+    expect(mine.textContent).toContain("Message deleted");
+    expect(mine.querySelector(".reply-quote")).toBeNull();
+  });
+
   it("keeps a message and its words when the delete fails, and sends one delete at a time", async () => {
     const { chat, deleteMessage, threadTurns } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");

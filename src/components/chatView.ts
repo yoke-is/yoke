@@ -1423,7 +1423,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
       mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
-      t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
+      t.context && !t.wordsGone && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
         { class: "bubble" },

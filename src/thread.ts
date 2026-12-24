@@ -5,6 +5,7 @@ import { readOnce } from "./readOnce";
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
+import { placeOnly } from "./replyLogic";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
@@ -323,7 +324,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
   }
   if (!wordless.size) return out;
-  for (const t of out) if (wordless.has(t.id)) [t.text, t.context, t.wordsGone] = ["", undefined, true];
+  for (const t of out) if (wordless.has(t.id)) [t.text, t.context, t.wordsGone] = ["", placeOnly(t.context), true];
   const hidden = hiddenIds(events);
   return out.filter((t) => !hidden.has(t.id));
 }

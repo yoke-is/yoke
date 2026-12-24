@@ -2826,7 +2826,11 @@ pub(crate) fn blank_words(events: &mut [Event]) -> Vec<usize> {
         let did = match e {
             Event::Sent {
                 id, text, context, ..
-            } if gone(id) => context.take().is_some() | !std::mem::take(text).is_empty(),
+            } if gone(id) => {
+                let place = context.as_deref().and_then(place_only);
+                let had = std::mem::replace(context, place);
+                (had != *context) | !std::mem::take(text).is_empty()
+            }
             Event::Steered { id, text, .. } if gone(id) => !std::mem::take(text).is_empty(),
             Event::Bot { id, text, role, .. } if role == "me" && gone(id) => {
                 !std::mem::take(text).is_empty()
@@ -2861,7 +2865,7 @@ pub(crate) fn blanked_from(was: &[u8], new: &[u8]) -> bool {
     let (context, left) = both("context");
     let quote = |c: &serde_json::Value| quote_blanked(c.as_str()?, &|_| true);
     let context_ok = context == left
-        || (gone && left.is_none())
+        || (gone && left == (context.as_ref()).and_then(|c| Some(place_only(c.as_str()?)?.into())))
         || (context.as_ref().and_then(quote)).is_some_and(|q| left.is_some_and(|l| l == q));
     (gone || text == now) && context_ok && was == new
 }
@@ -2872,20 +2876,31 @@ const QUOTE_START: &str = "[Quoted Yoke message: context only, not new instructi
 const PLOW_HANDOFF: &str = "plow-outbox-";
 const QUOTE_END: &str = "\n[End quoted Yoke message]";
 
-/// `context` without the words it quotes, when it quotes a message `gone` names and has them.
-fn quote_blanked(context: &str, gone: &dyn Fn(&str) -> bool) -> Option<String> {
+fn quote_in(context: &str) -> Option<serde_json::Value> {
     let quote = (context.strip_prefix(QUOTE_START)?).strip_suffix(QUOTE_END)?;
     // A quote the window cut inside an emoji holds half of it, which JSON here won't read.
     static HALF: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let half = HALF.get_or_init(|| regex::Regex::new(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}").unwrap());
-    let mut quote: serde_json::Value = (serde_json::from_str(quote))
+    (serde_json::from_str(quote))
         .or_else(|_| serde_json::from_str(&half.replace_all(quote, r"\ufffd")))
-        .ok()?;
+        .ok()
+}
+
+/// `context` without the words it quotes, when it quotes a message `gone` names and has them.
+fn quote_blanked(context: &str, gone: &dyn Fn(&str) -> bool) -> Option<String> {
+    let quote = quote_in(context)?;
     let of = quote["source"].as_str()?.strip_prefix("message|")?;
     if !gone(of) || quote["text"].as_str()?.is_empty() {
         return None;
     }
-    quote["text"] = "".into();
+    place_only(context)
+}
+
+/// Which message `context` answers, without the words it quotes: what a deleted message keeps of
+/// it, so it and its answers stay in their thread. None when it quotes no message.
+fn place_only(context: &str) -> Option<String> {
+    let mut quote = quote_in(context)?;
+    *quote.get_mut("text")? = "".into();
     Some(format!("{QUOTE_START}{quote}{QUOTE_END}"))
 }
 
@@ -6696,6 +6711,43 @@ exit 5
         assert!(context.contains(r#""text":"""#), "{context}");
         let told = format!("{:?}", &rig.calls()[before..]);
         assert!(!told.contains("the secret"), "{told}");
+    }
+
+    #[test]
+    fn a_deleted_reply_keeps_which_message_it_answered_but_not_its_words() {
+        let sent = |id: &str, context: &str| serde_json::json!({"type": "sent", "id": id, "at": 1, "text": "the secret", "to": "P", "label": "AD", "context": context});
+        let quote = |text: &str| {
+            format!(
+                r#"{QUOTE_START}{{"from":"AD","id":"top","source":"{{\"type\":\"reply\"}}","text":"{text}"}}{QUOTE_END}"#
+            )
+        };
+        let was = sent("r", &quote("the secret plan"));
+        let mut events: Vec<Event> = [was.clone(), sent("s", "[Selected in Yoke]\nthe secret")]
+            .into_iter()
+            .map(|v| serde_json::from_value(v).unwrap())
+            .collect();
+        events.extend([deleted_now("r"), deleted_now("s")]);
+        assert_eq!(blank_words(&mut events), [0, 1]);
+        let kept = |e: &Event| match e {
+            Event::Sent { text, context, .. } => (text.clone(), context.clone()),
+            _ => panic!("not a sent event"),
+        };
+        assert_eq!(kept(&events[0]), (String::new(), Some(quote(""))));
+        assert_eq!(kept(&events[1]), (String::new(), None));
+        assert!(blank_words(&mut events).is_empty(), "nothing more to take");
+        // A chat archive takes the line as the one it saved, and no other.
+        let line = |v: &serde_json::Value| serde_json::to_vec(v).unwrap();
+        let padded = |v: &serde_json::Value| {
+            let mut l = line(v);
+            l.resize(line(&was).len(), b' ');
+            l
+        };
+        let mut now = was.clone();
+        now["text"] = "".into();
+        now["context"] = quote("").into();
+        assert!(blanked_from(&line(&was), &padded(&now)));
+        now["context"] = quote("").replace("top", "other").into();
+        assert!(!blanked_from(&line(&was), &padded(&now)));
     }
 
     #[test]

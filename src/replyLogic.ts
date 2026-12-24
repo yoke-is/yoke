@@ -40,6 +40,13 @@ export function decodeReply(context: string | undefined): ReplyReference | null 
   }
 }
 
+/** Which message `context` answers, without the words it quotes: what a deleted message keeps of it,
+ *  so it and its answers stay in their thread (`place_only` in src-tauri/src/chat.rs). */
+export function placeOnly(context: string | undefined): string | undefined {
+  const ref = decodeReply(context);
+  return ref ? encodeReply({ ...ref, text: "" }) : undefined;
+}
+
 /** Match the visible words; binary image bodies are never duplicated into an agent's quote. */
 export function quoteText(text: string): string {
   const inline = (parts: Inline[]): string => parts.map((part) => {

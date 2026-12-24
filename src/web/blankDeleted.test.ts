@@ -20,3 +20,14 @@ it("takes a deleted message's words, and quotes of it, out of what this browser 
   expect(decodeReply(events.e2.context)).toEqual({ id: "a", source: "message|a", from: "You", text: "" });
   blankDeleted(undefined);
 });
+
+it("keeps which message a deleted reply answered, so it stays in its thread", () => {
+  const context = encodeReply({ id: "top", source: "reply|top|top.md", from: "AP", text: "the secret plan" });
+  const events: Record<string, any> = {
+    e0: { type: "sent", id: "r", at: 1, text: "the secret", context, to: "p", label: "AP" },
+    e1: { type: "cancelled", id: "r", at: 2, deleted: true },
+  };
+  blankDeleted(events);
+  expect(events.e0.text).toBe("");
+  expect(decodeReply(events.e0.context)).toEqual({ id: "top", source: "reply|top|top.md", from: "AP", text: "" });
+});
