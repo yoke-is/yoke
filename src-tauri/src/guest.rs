@@ -3312,11 +3312,18 @@ impl Guest {
         if joined && !back {
             return Err("Leave this project before joining another.".into());
         }
-        let r = GuestRoom::join(&self.dir, link, name, &base, redeem, token).inspect_err(|_| {
-            if back {
-                let _ = self.with("", GuestRoom::keep);
-            }
-        })?;
+        let mut r =
+            GuestRoom::join(&self.dir, link, name, &base, redeem, token).inspect_err(|_| {
+                if back {
+                    let _ = self.with("", GuestRoom::keep);
+                }
+            })?;
+        if back {
+            // Their own agents here may still work in it.
+            let was = self.with("", |old| (old.j.folder.clone(), old.j.folder_unused));
+            (r.j.folder, r.j.folder_unused) = was.unwrap_or_default();
+            r.persist();
+        }
         self.connect(r);
         self.view()
             .ok_or_else(|| "joined, but the project isn't open".into())
@@ -7307,6 +7314,7 @@ pub(crate) mod tests {
         ] {
             let d = tempfile::tempdir().unwrap();
             let g = shut_out(d.path(), shut);
+            g.with("", |r| r.j.folder = Some("/here".into())).unwrap();
             let before = g.view().unwrap();
             let key = RoomKey::random().encode();
             let link = format!("yoke://join/{}#k={key}&i=s", before.room);
@@ -7330,6 +7338,8 @@ pub(crate) mod tests {
             old.lock().unwrap().revoked();
             let saved = GuestRoom::load(&g.dir).unwrap().unwrap();
             assert!(!saved.j.removed && saved.j.key == key);
+            // Where their own agents here work is still known.
+            assert_eq!(saved.j.folder.as_deref(), Some("/here"));
         }
     }
 

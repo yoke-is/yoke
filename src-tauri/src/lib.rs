@@ -1636,13 +1636,19 @@ async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
                     me.clone(),
                 ) {
                     Ok(_) => Ok(()),
-                    Err(e) => Err(e.message.trim_start_matches("command failed: ").to_string()),
+                    Err(e) => Err(why_failed(&e)),
                 }),
             )?;
         }
         from_room(g.leave())
     })
     .await
+}
+
+/// What went wrong in `e`, to put in a sentence of one's own.
+fn why_failed(e: &UiError) -> String {
+    let said = e.message.as_str();
+    said.strip_prefix("command failed: ").unwrap_or(said).into()
 }
 
 /// This person in the project they joined, as the audit log names them.
@@ -12853,6 +12859,15 @@ mod tests {
             }
         }
         assert!(projects > 50, "only {projects} commands were read");
+    }
+
+    #[test]
+    fn a_failure_put_in_a_sentence_says_only_why() {
+        use crate::bridge::BridgeError;
+        let why = |e: BridgeError| super::why_failed(&e.into());
+        let left = "some of its processes may still be running.";
+        assert_eq!(why(BridgeError::Failed(left.into())), left);
+        assert_eq!(why(BridgeError::Invalid("no".into())), "no");
     }
 
     #[test]
