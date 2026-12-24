@@ -14,7 +14,7 @@ full+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limit
 # A Rust test holds its check for a development node to the words that node says.
 full+='|^scripts/verify-bundle\.sh$'
 # Bundled into the app by src-tauri/tauri*.json; the build fails if one is missing.
-full+='|^NOTICE-(sparkle|kitchen)$|^LICENSES/'
+full+='|^NOTICE-(sparkle|kitchen|unicode)$|^LICENSES/'
 # CI's own workflow defines the legs, and a Rust test reads it; the other script builds the bundled tmux.
 full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$'
 # The script tests, and the Tauri CLI the release-script tests run.
