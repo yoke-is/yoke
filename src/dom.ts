@@ -40,8 +40,8 @@ export function mount(parent: Element, nodes: Child[]) {
  * match takes it), or, when that one is gone or can't take focus (disabled), to the one
  * keyed by its `data-focus-fallback`. When neither takes it because the keyed one is disabled,
  * as a button is while its own press runs, that one gets focus in the first redraw that finds
- * it enabled, unless something else took focus or a press landed anywhere meanwhile, a modal is
- * open over it, a redraw came without it, or the window went to show something else: `moved` says
+ * it enabled, unless something else took focus or a press landed anywhere meanwhile, a modal
+ * opened over it, a redraw came without it, or the window went to show something else: `moved` says
  * this redraw does that.
  */
 export function keepingFocus(f: () => void, moved = false) {
@@ -67,7 +67,8 @@ const stopWaiting = () => {
 };
 
 function awaitEnabled(key: string | undefined) {
-  if (!key || !keyed(key)?.matches(":disabled")) return;
+  const to = keyed(key);
+  if (!key || !to?.matches(":disabled") || behindModal(to)) return;
   awaited = key;
   document.addEventListener("focusin", stopWaiting, { once: true });
   // Clicking plain text, or a button in WebKit, moves no focus.
@@ -77,12 +78,17 @@ function awaitEnabled(key: string | undefined) {
 function focusAwaited() {
   if (!awaited) return;
   const to = keyed(awaited);
-  if (to?.matches(":disabled")) return;
+  // A modal can open without taking focus. It ends the wait even while the control is disabled,
+  // so closing it before then doesn't bring focus back.
+  const behind = !!to && behindModal(to);
+  if (to?.matches(":disabled") && !behind) return;
   awaited = null;
-  // A modal can open without taking focus.
-  const behind = [...document.querySelectorAll('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].some((m) => !m.contains(to));
   if (!behind) to?.focus({ preventScroll: true });
 }
+
+/** Whether a modal is open that `el` isn't in. */
+const behindModal = (el: HTMLElement) =>
+  [...document.querySelectorAll('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].some((m) => !m.contains(el));
 
 /** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).
  *  The element that took focus, if one did. */

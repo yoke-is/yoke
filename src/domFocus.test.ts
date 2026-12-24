@@ -91,6 +91,16 @@ it("stops waiting for a disabled control behind an open modal, though the modal 
     modal.setAttribute(attr, value);
     expect(redraw(btn("a"), modal)).toBe("body");
     expect(redraw(btn("a"))).toBe("body");
+    // Closed again before the control is enabled: it had its turn.
+    press();
+    expect(redraw(btn("a", undefined, true), modal)).toBe("body");
+    expect(redraw(btn("a", undefined, true))).toBe("body");
+    expect(redraw(btn("a"))).toBe("body");
+    // Opened by the same redraw that disables the control.
+    document.body.replaceChildren(btn("a"));
+    document.querySelector<HTMLElement>("button")!.focus();
+    expect(redraw(btn("a", undefined, true), modal)).toBe("body");
+    expect(redraw(btn("a"))).toBe("body");
     // One pressed inside the modal still gets its focus back.
     modal.append(btn("in"));
     document.body.replaceChildren(btn("a"), modal);
