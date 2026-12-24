@@ -83,3 +83,36 @@ it("stops waiting for a disabled control when the window goes to show something 
   expect(move(btn("a", undefined, true))).toBe("body");
   expect(redraw(btn("a"))).toBe("body");
 });
+
+it("stops waiting for a disabled control behind an open modal, though the modal took no focus", () => {
+  for (const [tag, attr, value] of [["div", "aria-modal", "true"], ["dialog", "open", ""]]) {
+    press();
+    const modal = document.createElement(tag);
+    modal.setAttribute(attr, value);
+    expect(redraw(btn("a"), modal)).toBe("body");
+    expect(redraw(btn("a"))).toBe("body");
+    // One pressed inside the modal still gets its focus back.
+    modal.append(btn("in"));
+    document.body.replaceChildren(btn("a"), modal);
+    modal.querySelector("button")!.focus();
+    const inside = (b: HTMLElement) => {
+      keepingFocus(() => modal.replaceChildren(b));
+      return document.activeElement?.textContent;
+    };
+    inside(btn("in", undefined, true));
+    expect(document.activeElement).toBe(document.body);
+    expect(inside(btn("in"))).toBe("in");
+  }
+  // An open dialog that isn't modal, as a page preview is, stops nothing.
+  press();
+  const preview = document.createElement("dialog");
+  preview.setAttribute("open", "");
+  preview.setAttribute("aria-modal", "false");
+  expect(redraw(btn("a"), preview)).toBe("a");
+});
+
+it("stops waiting for a disabled control once the person presses anywhere, though that moves no focus", () => {
+  press();
+  document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  expect(redraw(btn("a"), btn("b"))).toBe("body");
+});

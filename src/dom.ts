@@ -40,8 +40,9 @@ export function mount(parent: Element, nodes: Child[]) {
  * match takes it), or, when that one is gone or can't take focus (disabled), to the one
  * keyed by its `data-focus-fallback`. When neither takes it because the keyed one is disabled,
  * as a button is while its own press runs, that one gets focus in the first redraw that finds
- * it enabled, unless something else took focus meanwhile, a redraw came without it, or the window
- * went to show something else: `moved` says this redraw does that.
+ * it enabled, unless something else took focus or a press landed anywhere meanwhile, a modal is
+ * open over it, a redraw came without it, or the window went to show something else: `moved` says
+ * this redraw does that.
  */
 export function keepingFocus(f: () => void, moved = false) {
   const el = document.activeElement;
@@ -61,14 +62,16 @@ export function keepingFocus(f: () => void, moved = false) {
 
 /** The key of the disabled control that gets focus once a redraw finds it enabled. */
 let awaited: string | null = null;
-const focusTaken = () => {
+const stopWaiting = () => {
   awaited = null;
 };
 
 function awaitEnabled(key: string | undefined) {
   if (!key || !keyed(key)?.matches(":disabled")) return;
   awaited = key;
-  document.addEventListener("focusin", focusTaken, { once: true });
+  document.addEventListener("focusin", stopWaiting, { once: true });
+  // Clicking plain text, or a button in WebKit, moves no focus.
+  document.addEventListener("pointerdown", stopWaiting, { once: true, capture: true });
 }
 
 function focusAwaited() {
@@ -76,7 +79,9 @@ function focusAwaited() {
   const to = keyed(awaited);
   if (to?.matches(":disabled")) return;
   awaited = null;
-  to?.focus({ preventScroll: true });
+  // A modal can open without taking focus.
+  const behind = [...document.querySelectorAll('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].some((m) => !m.contains(to));
+  if (!behind) to?.focus({ preventScroll: true });
 }
 
 /** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).
