@@ -330,7 +330,7 @@ function supportAsked(a: Record<string, unknown> | undefined) {
   if (!a?.expectedUser) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
 }
 
-/** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
+/** Messages with the Yoke team (support_dm_*): DROdio is the first member. */
 const mockSupport: {
   ids: number;
   members: { handle: string; name: string }[];
@@ -343,6 +343,8 @@ if (params.has("supportdm")) {
     { id: 2, from: "them", body: "Thanks! Glad it helps. What would you change first?", created_at: new Date(Date.now() - 600e3).toISOString() },
   ] });
 }
+// Two more members, whom the @ menu offers too.
+mockSupport.members.push({ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" });
 const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `https://img.clerk.com/mock-${i}` } : {});
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
@@ -2846,7 +2848,7 @@ mockIPC(async (cmd, args) => {
       mockTicket.status = "awaiting_support";
       return mockTicket;
     case "support_team":
-      return [{ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" }];
+      return mockSupport.members;
     case "whats_new":
       if (params.get("release") === releasedNotes.version) {
         const seen = localStorage.getItem("yoke-mock-release-seen");
