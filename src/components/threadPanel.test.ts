@@ -107,6 +107,26 @@ describe("the thread panel", () => {
     const plow = { type: "bot", id: "a", at: 1, alias: "ap", role: "me", from: "", text: "Hi" };
     expect(target(plow, post)).toBe("message|a");
     expect(target(sent("a", 1, "Which logo?"), post)).toBe("posted|f");
+    const asks = { ...post, text: "<!-- yoke:needs-answer -->\nShip it?" };
+    expect(target(birch, answer("a", 2, "This one."), asks), "a question it still waits on").toBe("posted|f");
+    expect(target(birch, answer("a", 2, "This one."), asks, { ...post, id: "g", at: 7 }), "past what came after it").toBe("posted|f");
+  });
+
+  it("never makes a post the target in a channel the Concierge isn't in", async () => {
+    const view = { channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1, agents: ["birch"] }], placed: { a: "bugs", f: "bugs" } };
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? view : usual(cmd, a));
+    const { chat } = await start();
+    await flush();
+    call.mockImplementation(usual);
+    const { choose } = await import("./channelsPanel");
+    const { threadReply } = await import("./chatView");
+    chat.threads.set("p", [
+      sent("a", 1, "Which logo?", { cook: "birch", label: "birch" }), answer("a", 2, "This one."),
+      { type: "posted", id: "f", at: 6, file: "f.md", text: "<!-- yoke:needs-answer -->\nShip it?", answers: "a" },
+    ] as never);
+    choose("p", "bugs");
+    expect(threadReply(p as never, "a")!.source).toBe("reply|a|a.md");
   });
 
   it("names the Concierge on a post's face before the agents are read", async () => {

@@ -23,7 +23,7 @@ import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMes
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, limitedChannel, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -313,7 +313,8 @@ const withLead = (p: Project, t: Turn) => t.posted || (t.to === p.id && !t.cook 
 
 /** What a message written in the thread under `root` answers: the newest answer there, so it goes to
  *  whoever gave it, else the message the thread hangs from. A posted message goes to the Concierge,
- *  so a newer one is it only where the thread was with this project's Concierge already. */
+ *  so a newer one is it only where the thread was with this project's Concierge already, or while it
+ *  waits on the person; never in a channel the Concierge isn't in. */
 export function threadReply(p: Project, root: string): ReplyReference | null {
   const { groups, threads } = channelThreads(p);
   const top = groups.find(([first]) => first.id === root);
@@ -323,10 +324,12 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   for (const t of all) {
     if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}`, lead: withLead(p, t) }; });
   }
-  if (newest.lead) for (const t of all) {
-    if (t.posted && t.id !== root && t.at >= newest.at) newest = { ...newest, at: t.at, key: `${t.id}#0` };
-  }
   const events = chat.threads.get(p.id) ?? [];
+  const posts = limitedChannel(p.id) ? [] : all.filter((t) => t.posted && t.id !== root && t.at >= newest.at);
+  const waiting = posts.length && !newest.lead ? new Set(waitingAsks(events, viewerIn(p.id), writableAgents(p)).map((e) => e.id)) : null;
+  for (const t of posts) {
+    if ((!waiting || waiting.has(t.id)) && t.at >= newest.at) newest = { ...newest, at: t.at, key: `${t.id}#0` };
+  }
   return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
 }
 
