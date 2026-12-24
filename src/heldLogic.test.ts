@@ -25,3 +25,13 @@ describe("an Owner's own agent held for Approve", () => {
     expect(denyTip(held, "Sam")).toBe("Don't let it join; Sam is told you declined it");
   });
 });
+
+describe("an Owner's request for a new agent held for Approve", () => {
+  const ask = (backend: string) => ({ member: "m1", id: "a1", text: "Add an agent called eng2", hire: { name: "eng2", backend } });
+  it("names the runtime it asked for", () => {
+    expect(heldTo(ask("codex"))).toBe("add a Codex agent eng2");
+    expect(heldTo(ask("claude"))).toBe("add a Claude agent eng2");
+    expect(approveTip(ask("codex"))).toBe("Start eng2 on your Mac and your agent login now");
+    expect(denyTip(ask("codex"), "Sam")).toBe("Don't add it; Sam is told you declined it");
+  });
+});

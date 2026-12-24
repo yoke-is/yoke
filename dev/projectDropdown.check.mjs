@@ -1,5 +1,5 @@
 // Headless check of the sidebar's project dropdown: closed it shows the current project; open it lists
-// every project, switches to one, closes on Escape and a click elsewhere, and makes a New project.
+// every project, switches to one, closes on Escape and a click elsewhere, and adds a project.
 //   python3 scripts/check-ui.py -- node dev/projectDropdown.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -20,20 +20,27 @@ try {
   assert.equal(await side.locator('ul.projects').count(), 0, 'no project list while closed');
   const current = () => trigger.locator('.name-text').innerText();
   const first = await current();
-  // Closed, another project that needs you stays in sight with why (the mock's Site has a blocked agent).
-  const need = side.locator('.switch-needs .switch-need');
-  await need.first().waitFor();
-  assert.match(await need.first().innerText(), /needs you: /);
+  // Closed, only the active project shows. Another that needs you (the mock's Site has a blocked
+  // agent) is in the button's tooltip, and in the Inbox with why.
+  await page.waitForFunction(() => /needs you: /.test(document.querySelector('nav.side .project-switch')?.title ?? ''));
+  assert.doesNotMatch(await side.innerText(), /needs you/);
   await page.screenshot({ path: `${out}/1-closed.png`, clip: { x: 0, y: 0, width: 320, height: 420 } });
 
-  // Open: every project, the current one ticked, then New project.
+  // Open: Add project beside the heading, then every project, the current one ticked.
   await trigger.click();
   await menu.waitFor();
   assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
   const names = await menu.locator('button.proj .name-text').allInnerTexts();
   assert.ok(names.length >= 2, `every project is listed: ${names}`);
   assert.equal(await menu.locator('button.proj[aria-current="true"] .name-text').innerText(), first);
-  assert.equal(await menu.locator('button.new-project').innerText(), 'New project');
+  const add = menu.locator('.menu-head').getByRole('button', { name: 'Add project' });
+  // It stays in sight when the projects scroll under it.
+  await menu.evaluate((el) => { el.style.maxHeight = '120px'; el.scrollTop = el.scrollHeight; });
+  assert(await menu.evaluate((el) => el.scrollTop > 0), 'the list scrolls');
+  const [top, plus] = [await menu.boundingBox(), await add.boundingBox()];
+  assert(plus.y >= top.y && plus.y + plus.height <= top.y + 40, 'Add project stays at the top while the list scrolls');
+  await page.screenshot({ path: `${out}/2-scrolled.png`, clip: { x: 0, y: 0, width: 320, height: 300 } });
+  await menu.evaluate((el) => { el.style.maxHeight = ''; el.scrollTop = 0; });
   await page.screenshot({ path: `${out}/2-open.png`, clip: { x: 0, y: 0, width: 320, height: 520 } });
 
   // Picking another project switches to it and closes the menu.
@@ -69,12 +76,14 @@ try {
   await inboxRow.click();
   await side.locator('button.add[aria-current="page"]', { hasText: 'Inbox' }).waitFor();
   assert.equal(await menu.count(), 0, 'closed by the click on the Inbox');
+  await page.locator("section[aria-label='Projects that need you'] .inbox-item").first().waitFor();
+  await page.screenshot({ path: `${out}/4-inbox.png` });
 
-  // New project opens the add form.
+  // Add project opens the add form.
   await trigger.click();
-  await menu.locator('button.new-project').click();
+  await add.click();
   await page.locator('.add-form').waitFor();
-  assert.equal(await menu.count(), 0, 'closed after New project');
+  assert.equal(await menu.count(), 0, 'closed after Add project');
   await page.screenshot({ path: `${out}/3-new-project.png` });
 
   assert.deepEqual(errors, []);

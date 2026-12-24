@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerFailed, closedOnItsOwn, promptCandidates, waitingWhy } from "./promptLogic";
+import { answerFailed, promptCandidates, waitingWhy } from "./promptLogic";
 import { statusLight } from "./agentLogic";
 
 const a = (name: string, role: string, state: string, blocked: unknown = null) => ({ name, role, state, blocked });
@@ -57,18 +57,10 @@ describe("agent prompts", () => {
 
 describe("answer failures", () => {
   it("never claims a press that may not have happened", () => {
-    expect(answerFailed("timeout", "timed out: kitchen press")).toMatch(/may have gone through/);
-    expect(answerFailed("unreachable", "ssh: timed out")).toMatch(/nothing was pressed/);
-    expect(answerFailed("failed", "command failed: kitchen press: expected text not found")).toMatch(/^Nothing was pressed/);
-    expect(answerFailed("failed", "error: unexpected argument '--expect'")).toBe("Couldn't answer (error: unexpected argument '--expect').");
-    expect(answerFailed("invalid", "Pick one of the options.")).toBe("Pick one of the options.");
-  });
-});
-
-describe("prompts that closed on their own", () => {
-  it("name each agent once, in one sentence", () => {
-    expect(closedOnItsOwn(["Dragon"])).toBe("Dragon's question closed without an answer from here: it was answered in its terminal, or is no longer needed.");
-    expect(closedOnItsOwn(["Dragon", "Lark"])).toBe("Dragon and Lark's questions closed without an answer from here: they were answered in their terminals, or are no longer needed.");
-    expect(closedOnItsOwn(["Dragon", "Lark", "Bea"])).toBe("Dragon, Lark and Bea's questions closed without an answer from here: they were answered in their terminals, or are no longer needed.");
+    expect(answerFailed("timeout", "timed out: kitchen press", "Dragon")).toBe("The answer may have gone through. Check Dragon before answering again.");
+    expect(answerFailed("unreachable", "ssh: timed out", "Dragon")).toBe("Couldn't reach Dragon's Mac, so nothing was pressed (ssh: timed out). Try again when it's back.");
+    expect(answerFailed("failed", "command failed: kitchen press: expected text not found", "Dragon")).toBe("Nothing was pressed: Dragon's question had changed or left its screen before the answer reached it.");
+    expect(answerFailed("failed", "error: unexpected argument '--expect'", "Dragon")).toBe("Couldn't answer Dragon (error: unexpected argument '--expect').");
+    expect(answerFailed("invalid", "Pick one of the options.", "Dragon")).toBe("Pick one of the options.");
   });
 });
