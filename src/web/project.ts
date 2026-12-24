@@ -19,7 +19,8 @@ export function relayHost(relay: string): string | undefined {
 }
 
 /** `incomplete`: a project couldn't be asked about itself just now, so one may be missing. */
-export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean }
+/** `uncounted`: their own verified addresses that can't use an invite sent to them. */
+export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean; uncounted?: string[] }
 
 type Json = Record<string, any>;
 interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
@@ -309,7 +310,8 @@ export class ServerProject {
       return { type: 'sent', id, at: e.at, text, to: this.id, label: to?.agent ?? '', author, ...(to && { cook: to.agent }) };
     });
   }
-  beads(): Bead[] { return [...this.tasks.values()].map(({ seq: _seq, ...task }) => task); }
+  /** The project's tasks and epics. An idea people are thinking over isn't work yet, so it isn't one. */
+  beads(): Bead[] { return [...this.tasks.values()].filter((task) => !task.labels?.includes('yoke:idea')).map(({ seq: _seq, ...task }) => task); }
   async bead(id: string): Promise<BeadDetail> {
     const { task, comments } = await this.call<{ task: Task; comments: LogEvent[] }>('GET', `/tasks/${encodeURIComponent(id)}`);
     const { seq: _seq, ...bead } = task;

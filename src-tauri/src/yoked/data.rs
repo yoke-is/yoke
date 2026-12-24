@@ -3,8 +3,9 @@
 //! and socket of its own, so a large transfer can't hold up a message or a Stop there.
 //!
 //! Only the output of agents working in a project the node follows and the server said it has is
-//! sent, and only what was written since the node began to follow it; an agent in a project that
-//! lives only on this Mac sends nothing. Output goes in parts of at most the server's `part_bytes`, each one binary frame: a line of JSON naming the
+//! sent, only what was written since the node began to follow it, and only once the app has said
+//! what to follow since the node started; an agent in a project that lives only on this Mac sends
+//! nothing. Output goes in parts of at most the server's `part_bytes`, each one binary frame: a line of JSON naming the
 //! agent, its project and where the part starts in its output, then the bytes. The next part
 //! goes only once the server acknowledges the last, naming its size, and `sent.json` keeps how
 //! much of each agent's output the server acknowledged, so a dropped connection skips nothing and
