@@ -21,7 +21,7 @@ import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
-import { inCardOnly as saidInCard } from "../cardChatLogic";
+import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
@@ -287,10 +287,11 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
 
 /** Whether what was said inside an Inbox card stays there: all but the viewer's own message whose
  *  arrival Yoke couldn't confirm and that has no answer past the wait, which only the chat offers to
- *  ask again; it stays once asked again, until answered. A card writes to its own project's lead, so
- *  `t.to` is the thread it is in. */
+ *  ask again; it stays once asked again, until answered. One already taken to the chat is there in
+ *  the message that took it. A card writes to its own project's lead, so `t.to` is the thread it is in. */
 const inCardOnly = (t: Turn) => saidInCard(t)
-  && !(isMine(t, viewerIn(t.to)) && Date.now() - t.at >= SLOW_MS && t.unconfirmed !== undefined && !t.answered && !t.cancelled);
+  && !(isMine(t, viewerIn(t.to)) && Date.now() - t.at >= SLOW_MS && t.unconfirmed !== undefined && !t.answered && !t.cancelled
+    && !movedKeys(threadTurns(t.to), decodeCardChat(t.context)!.card)?.has(t.id));
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
  *  need to act on once the Ask window is closed (an answer waiting on them, or no answer past the

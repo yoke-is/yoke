@@ -596,17 +596,18 @@ it("reads no more than five pull requests for one card, and then offers no Appro
   expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
 });
 
-it("says as a detail of the card's wait that a message may not have reached the lead", async () => {
+it("says on the one message of a card that may not have reached the lead, as a detail", async () => {
   const { encodeCardChat } = await import("../cardChatLogic");
   const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
   const item = { project: "p", projectName: "Yoke", key: "q8", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." };
   const sent = { id: "c8", at: 2, text: "Why now?", to: "p", label: "AD", answered: false, author: { role: "host", name: "Dana" }, context: encodeCardChat({ card: "ask:p:q8", about: "x" }), replies: [] };
-  chat.threadTurns.mockReturnValue([sent]);
+  const later = { ...sent, id: "c9", at: 3, text: "And who asked?" };
+  chat.threadTurns.mockReturnValue([sent, later]);
   openInboxCard({ kind: "ask", item, discuss: vi.fn() });
   buttonNamed(await shown(), "Discuss")!.click();
-  const wait = () => inboxCardOverlay()!.querySelector<HTMLElement>('.card-chat-lines [role="status"]')!;
-  expect([wait().textContent, wait().title]).toEqual(["Waiting for AD…", ""]);
-  chat.threadTurns.mockReturnValue([{ ...sent, unconfirmed: "n8" }]);
-  expect(wait().title).toMatch(/^Yoke couldn't confirm that AD got this message\./);
+  const titles = () => [...inboxCardOverlay()!.querySelectorAll<HTMLElement>(".card-chat-lines > *")].map((l) => l.title);
+  expect(titles()).toEqual(["", "", ""]);
+  chat.threadTurns.mockReturnValue([{ ...sent, unconfirmed: "n8" }, later]);
+  expect(titles()).toEqual([expect.stringMatching(/^Yoke couldn't confirm that AD got this message\./), "", ""]);
   closeInboxCard();
 });
