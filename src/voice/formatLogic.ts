@@ -6,7 +6,8 @@ import { formatSpans, longestTicks, type FormatSpan } from "../markdown";
 export type Format = "strong" | "em" | "del" | "ol" | "ul" | "code" | "fence";
 type InlineFormat = "strong" | "em" | "del" | "code";
 
-/** Put `insert` in place of characters `start` to `end`, then select `from` to `to`. */
+/** Put `insert` in place of characters `start` to `end`, then select `from` to `to`. One that
+ *  changes no words only moves the caret. */
 export type DraftEdit = { start: number; end: number; insert: string; from: number; to: number };
 
 /** Markers to try in turn: beside a `*` of the words' own, one kind can read as part of it. */
@@ -18,6 +19,17 @@ const LEAD = /^(?: {0,3}> ?)*\s*/;
 /** What starts a list item or a heading. */
 const ITEM = /^(?:[-*+]|\d{1,9}[.)])\s+/;
 const BLOCK_START = /^(?:(?:[-*+]|\d{1,9}[.)]|#{1,6})\s+)/;
+
+/** An @mention that starts the words. It names someone only after a space or a line's start, so a
+ *  marker right before it would send the message to someone else. */
+const NAMED = /^@[\p{L}\p{N}_]\S*\s*/u;
+/** Whether the `_` at `at` runs on from an @mention, whose name would take it in. */
+function joinsName(text: string, at: number): boolean {
+  if (text[at] !== "_") return false;
+  let from = at;
+  while (from && !/\s/.test(text[from - 1])) from--;
+  return text[from] === "@" && from + 1 < at;
+}
 
 type Line = { start: number; end: number };
 /** The lines `start` to `end` touches. */
@@ -75,8 +87,9 @@ function takeOff(text: string, s: FormatSpan): Change[] {
 const setApart = (spans: readonly FormatSpan[], l: Line) => spans.some((s) => (s.kind === "fence" || s.kind === "table") && s.start < l.end && l.start <= s.end);
 
 /** The parts of the selection an inline format goes on: on each line, the words without the line's
- *  bullet, number or `#`, the spaces around them, or half of a format they cut through. */
-function pieces(text: string, start: number, end: number, spans: readonly FormatSpan[]): Line[] {
+ *  bullet, number or `#`, the @mentions they start with (code takes those in as words), the spaces
+ *  around them, or half of a format they cut through. */
+function pieces(text: string, start: number, end: number, spans: readonly FormatSpan[], f: InlineFormat): Line[] {
   const out: Line[] = [];
   const lines = linesAt(text, start, end);
   for (const line of lines) {
@@ -87,6 +100,9 @@ function pieces(text: string, start: number, end: number, spans: readonly Format
     const first = line.start + lead + (BLOCK_START.exec(words.slice(lead))?.[0].length ?? 0);
     const p = { start: Math.max(start, first), end: Math.min(end, line.end) };
     while (p.start < p.end && /\s/.test(text[p.start])) p.start++;
+    if (f !== "code" && (p.start === line.start || /\s/.test(text[p.start - 1]))) {
+      for (let m; (m = NAMED.exec(text.slice(p.start, line.end))); ) p.start += m[0].length;
+    }
     while (p.end > p.start && /\s/.test(text[p.end - 1])) p.end--;
     if (p.start >= p.end) continue;
     for (let grew = true; grew; ) {
@@ -109,17 +125,21 @@ function pieces(text: string, start: number, end: number, spans: readonly Format
 
 /** What the draft would say of a word typed at the caret, read with an `x` there: every format that
  *  would hold it, and of those the ones that hold nothing else, so are empty now (`pairs`). Offsets
- *  are in the draft with the `x`. */
-function atCaret(text: string, at: number): { spans: readonly FormatSpan[]; pairs: FormatSpan[] } {
+ *  are in the draft with the `x`. `held` are the inline formats that hold it and other words too,
+ *  outermost first, as they are in the draft. */
+function atCaret(text: string, at: number): { spans: readonly FormatSpan[]; pairs: FormatSpan[]; held: FormatSpan[] } {
   const typed = `${text.slice(0, at)}x${text.slice(at)}`;
   const spans = formatSpans(typed);
   const pairs: FormatSpan[] = [];
-  let held: Line = { start: at, end: at + 1 };
-  for (let s: FormatSpan | undefined; (s = spans.find((o) => isInline(o.kind) && covers(inside(o), held) && covers(held, inside(o)))); held = s) pairs.push(s);
+  let typing: Line = { start: at, end: at + 1 };
+  for (let s: FormatSpan | undefined; (s = spans.find((o) => isInline(o.kind) && covers(inside(o), typing) && covers(typing, inside(o)))); typing = s) pairs.push(s);
   // Without an empty pair the rest reads as well as before; without a real marker's own characters
   // (a caret between the last two stars of bold words) the others would be left showing.
-  if (pairs.length && showing(typed.slice(0, held.start) + typed.slice(held.end)) > showing(text)) pairs.length = 0;
-  return { spans: spans.filter((s) => s.start <= at && at < s.end - s.close), pairs };
+  const empty = [...pairs];
+  if (pairs.length && showing(`${typed.slice(0, typing.start)}x${typed.slice(typing.end)}`) > showing(text)) pairs.length = 0;
+  const on = spans.filter((s) => s.start <= at && at < s.end - s.close);
+  const held = on.filter((s) => isInline(s.kind) && !empty.includes(s)).map((s) => ({ ...s, end: s.end - 1 }));
+  return { spans: on, pairs, held: held.sort((a, b) => a.start - b.start || b.end - a.end) };
 }
 
 /** How many of `text`'s marks format nothing, so the message would show them. */
@@ -139,9 +159,9 @@ export function formatsAt(text: string, start: number, end: number): Set<Format>
   const lines = linesAt(text, start, end).filter((l, _, all) => all.length === 1 || (text.slice(l.start, l.end).trim() && !setApart(spans, l)));
   for (const f of ["ol", "ul"] as const) if (lines.length && lines.every((l) => spans.some((s) => s.kind === f && covers(l, s)))) on.add(f);
   if (spans.some((s) => s.kind === "fence" && covers(s, { start, end }))) on.add("fence");
-  const parts = start === end ? [{ start, end }] : pieces(text, start, end, spans);
   for (const f of ["strong", "em", "del", "code"] as const) {
-    if (parts.length && parts.every((p) => holding(spans, f, p, start === end))) on.add(f);
+    const parts = start === end ? [{ start, end }] : pieces(text, start, end, spans, f);
+    if (caret?.held.some((s) => s.kind === f) || (parts.length && parts.every((p) => holding(spans, f, p, start === end)))) on.add(f);
   }
   return on;
 }
@@ -191,9 +211,11 @@ function withoutFormats(text: string, spans: readonly FormatSpan[], gone: Format
       return [{ at: s.start, remove: s.open, insert }, { at: s.end - s.close, remove: s.close, insert }];
     })], sel);
     if (!edit) return null;
-    const drawn = new Set(formatSpans(text.slice(0, edit.start) + edit.insert + text.slice(edit.end)).map((s) => `${s.kind} ${s.start} ${s.end}`));
+    const now = text.slice(0, edit.start) + edit.insert + text.slice(edit.end);
+    const drawn = new Set(formatSpans(now).map((s) => `${s.kind} ${s.start} ${s.end}`));
     runs.forEach((r, i) => {
-      const reads = (s: FormatSpan) => drawn.has(`${s.kind} ${place[s.start]} ${place[s.end]}`);
+      const reads = (s: FormatSpan) => drawn.has(`${s.kind} ${place[s.start]} ${place[s.end]}`) &&
+        (!joinsName(now, place[s.end - s.close]) || joinsName(text, s.end - s.close));
       r.done = r.keep.every(reads) ? picks[i] : null;
       // The broken ones first; one that reads well may have to make room for another's new marker.
       if (!combo && !r.done) r.swap = [...r.keep.filter((s) => !reads(s)), ...r.keep.filter(reads)].filter((s) => s.kind !== "del").slice(0, most);
@@ -202,6 +224,19 @@ function withoutFormats(text: string, spans: readonly FormatSpan[], gone: Format
     if (runs.some((r) => !r.done && combo + 1 >= 1 << r.swap.length)) return null;
   }
   return null;
+}
+
+/** Ends format `s` at the caret, where its words end there, so what is typed next is plain. Spaces
+ *  they end with go after its marker, which formats nothing beside one. Null from elsewhere. */
+function endAt(text: string, spans: readonly FormatSpan[], s: FormatSpan, caret: number): DraftEdit | null {
+  for (let at = caret; at !== s.end - s.close; ) {
+    const inner = spans.find((o) => isInline(o.kind) && o.end - o.close === at && covers(inside(s), o));
+    if (!inner) return null;
+    at = inner.end;
+  }
+  const words = text.slice(s.start + s.open, caret).trimEnd().length + s.start + s.open;
+  const insert = words < caret ? text.slice(caret, s.end) + text.slice(words, caret) : "";
+  return insert ? { start: words, end: s.end, insert, from: s.end, to: s.end } : { start: caret, end: caret, insert, from: s.end, to: s.end };
 }
 
 /** What pressing format `f` does to the draft with `start` to `end` selected, or null for nothing. */
@@ -219,23 +254,29 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   const spans = caret?.pairs.length ? caret.spans : formatSpans(text);
   // Code shows its words as written: another format's markers would show there too.
   if (start === end && spans.some((s) => s.kind === "fence" && s.start <= start && start <= s.end)) return null;
-  if (f !== "code" && spans.some((s) => s.kind === "code" && covers(inside(s), sel))) return null;
+  const inCode = f !== "code" && spans.some((s) => s.kind === "code" && covers(inside(s), sel));
   if (start === end) {
-    const on = holding(spans, f, sel, true);
-    if (on) return withoutFormats(text, spans, [on], sel);
+    const held = caret!.held.find((s) => s.kind === f);
+    const on = holding(spans, f, sel, true) ?? held;
+    if (on) return endAt(text, held ? caret!.held : spans, held ?? on, start) ?? withoutFormats(text, spans, [on], sel);
+    if (inCode) return null;
+    // Right after its words the format goes on.
+    const before = spans.find((s) => s.kind === f && s.end === start);
+    if (before) return { start, end, insert: "", from: before.end - before.close, to: before.end - before.close };
     // Beside another marker a pair can run into it, and inside one it would break it: words typed in
     // the pair have to take the format, and leave no more marks showing than there were.
     const shown = showing(text);
-    const [before, after] = [text.slice(0, start), text.slice(end)];
+    const [ahead, after] = [text.slice(0, start), text.slice(end)];
     for (const m of f === "code" ? ["`"] : MARKERS[f]) {
       const at = start + m.length;
-      if (atCaret(before + m + m + after, at).pairs.some((s) => s.kind === f) && showing(`${before}${m}x${m}${after}`) <= shown) return { start, end, insert: m + m, from: at, to: at };
+      if (atCaret(ahead + m + m + after, at).pairs.some((s) => s.kind === f) && showing(`${ahead}${m}x${m}${after}`) <= shown) return { start, end, insert: m + m, from: at, to: at };
     }
     return null;
   }
-  const parts = pieces(text, start, end, spans);
+  const parts = pieces(text, start, end, spans, f);
   const on = parts.map((p) => holding(spans, f, p, false));
   if (parts.length && on.every(Boolean)) return withoutFormats(text, spans, [...new Set(on as FormatSpan[])], sel);
+  if (inCode) return null;
   const off = parts.filter((_, i) => !on[i]);
   const markers = f === "code" ? ["`"] : MARKERS[f];
   // Every part starts with the same markers, and the ones that don't come out right take the next.
@@ -301,6 +342,7 @@ function judge(text: string, was: Uint8Array, changes: Change[][], parts: Line[]
   const same = (i: number) => f === "code" || place[i] < 0 || marker[place[i]] === was[i];
   const bad = parts.flatMap((p, n) => {
     for (const a of added[n]) {
+      if (joinsName(now, a.start)) return [n];
       // Code's markers can hold a space beside a backtick of its words', which doesn't show.
       for (let i = a.start; i < a.end; i++) if (!marker[i] && !(f === "code" && now[i] === " ")) return [n];
     }
@@ -374,18 +416,51 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
   return { start: from, end: to, insert: `${open}${words}\n${quote}${mark}`, from: at(start), to: at(end) };
 }
 
-/** What a new line at the caret does in a list: the next item, or, on an item with no words yet,
- *  the end of the list. Null where it is a plain line break. */
+/** What a new line at the caret does where it isn't a plain line break. In a list it starts the next
+ *  item, or, on an item with no words yet, ends the list. Formats that hold the caret end before the
+ *  break, and start again after it if words of theirs follow: their markers don't reach over a
+ *  paragraph or a list item. */
 export function nextItem(text: string, start: number, end: number): DraftEdit | null {
   if (start !== end) return null;
-  const line = linesAt(text, start, end)[0];
+  const real = atCaret(text, start).pairs.length ? [] : formatSpans(text);
+  if (real.some((s) => s.kind === "fence" && s.start <= start && start <= s.end)) return null;
+  // Out of a marker the caret is in the middle of.
+  let at = start;
+  for (const s of real) {
+    if (!isInline(s.kind)) continue;
+    if (s.start < at && at < s.start + s.open) at = s.start;
+    else if (s.end - s.close < at && at < s.end) at = s.end;
+  }
+  const { pairs, held } = atCaret(text, at);
+  // An empty pair goes.
+  const pair = pairs[pairs.length - 1];
+  const [a, b] = pair ? [pair.start, pair.end - 1] : [at, at];
+  let [from, to, close, open] = [a, b, "", ""];
+  for (const s of [...held].reverse()) {
+    // A marker formats nothing beside a space.
+    while (from > s.start + s.open && /\s/.test(text[from - 1])) from--;
+    while (to < s.end - s.close && /\s/.test(text[to])) to++;
+    const first = from <= s.start + s.open;
+    const last = to >= s.end - s.close;
+    const pad = s.kind === "code" && s.open > 1 ? " " : "";
+    if (!first) close += pad + text.slice(s.end - s.close, s.end);
+    if (!last) open = text.slice(s.start, s.start + s.open) + pad + open;
+    if (first) from = s.start;
+    if (last) to = s.end;
+  }
+  const line = linesAt(text, a, a)[0];
   const words = text.slice(line.start, line.end);
   const lead = LEAD.exec(words)![0];
-  const marker = ITEM.exec(words.slice(lead.length))?.[0];
-  if (!marker || start < line.start + lead.length + marker.length) return null;
-  if (formatSpans(text).some((s) => s.kind === "fence" && s.start <= start && start <= s.end)) return null;
-  const from = line.start + lead.length;
-  if (words.length === lead.length + marker.length) return { start: from, end: line.end, insert: "", from, to: from };
-  const next = `\n${lead}${marker.replace(/^\d+/, (n) => String(Number(n) + 1))}`;
-  return { start, end, insert: next, from: start + next.length, to: start + next.length };
+  const marker = ITEM.exec(words.slice(lead.length))?.[0] ?? "";
+  const item = line.start + lead.length;
+  const inItem = marker && from >= item + marker.length;
+  if (!inItem && from === start && to === start && !close && !open) return null;
+  if (inItem && from === item + marker.length && to === line.end && !close && !open) return { start: item, end: line.end, insert: "", from: item, to: item };
+  const next = `\n${inItem ? lead + marker.replace(/^\d+/, (n) => String(Number(n) + 1)) : ""}`;
+  // Line breaks already there, before and after the caret, stay.
+  const breaks = (part: string) => part.replace(/[^\n]/g, "");
+  const above = close + (from < a ? breaks(text.slice(from, a)) : "") + next;
+  const below = to > b ? breaks(text.slice(b, to)) : "";
+  const caret = from + above.length + (below ? 0 : open.length);
+  return { start: from, end: to, insert: above + below + open, from: caret, to: caret };
 }

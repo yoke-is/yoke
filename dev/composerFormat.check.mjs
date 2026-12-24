@@ -125,6 +125,38 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.keyboard.press('ArrowRight');
       await page.waitForFunction(() => !document.querySelector('.vc-format button[aria-pressed="true"]'), null, { timeout: 1000 });
 
+      // A label: the second press ends the bold.
+      await clear();
+      await page.keyboard.press(`${mod}+b`);
+      await page.keyboard.type('Owner: ');
+      await page.keyboard.press(`${mod}+b`);
+      await page.keyboard.type('Sam');
+      assert.equal(await value(), '**Owner:** Sam');
+      await page.keyboard.press(`${mod}+z`);
+      assert.ok(!(await value()).endsWith('Sam'), 'Undo takes back the words, not a move of the caret');
+
+      // A new item after bold words leaves their marks whole.
+      await clear();
+      await button('Bulleted list').click();
+      await page.keyboard.press(`${mod}+b`);
+      await page.keyboard.type('docs');
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type('site');
+      assert.equal(await value(), '- **docs**\n- site');
+
+      // Formatting a whole message leaves who it goes to.
+      await clear();
+      await page.keyboard.type('@app');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('please check the build');
+      const pills = await box.locator('.vc-mark').count();
+      await page.keyboard.press(`${mod}+a`);
+      await page.keyboard.press(`${mod}+b`);
+      assert.equal(await value(), '@app **please check the build**');
+      assert.ok(pills > 0, 'the name is a pill');
+      assert.equal(await box.locator('.vc-mark').count(), pills);
+      await shot('mention');
+
       await clear();
       await button('Code block').click();
       await page.keyboard.type('npm ci');

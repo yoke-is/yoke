@@ -250,7 +250,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   };
 
   const apply = (edit: DraftEdit) => {
-    text.put(edit);
+    // Moving the caret alone is no step of Undo.
+    if (edit.start === edit.end && !edit.insert) text.setSelectionRange(edit.from, edit.to);
+    else text.put(edit);
     showFormats();
   };
   const format = (f: Format) => {

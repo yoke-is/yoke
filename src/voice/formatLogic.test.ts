@@ -128,6 +128,32 @@ describe("inline formats", () => {
     }
   });
 
+  it("ends a format at the end of its words, and goes on with it right after them", () => {
+    expect(press("**Owner:|**", "strong")).toBe("**Owner:**|");
+    expect(press("**Owner:**|", "strong")).toBe("**Owner:|**");
+    expect(press("`npm ci|`", "code")).toBe("`npm ci`|");
+    expect(press("***a|***", "strong")).toBe("***a***|");
+    expect(press("***a|***", "em")).toBe("***a*|**");
+    expect(on("***a*|**")).toEqual(["strong"]);
+    // Spaces typed at the end go after the marker, or it would show.
+    expect(on("**Owner: |**")).toEqual(["strong"]);
+    expect(press("**Owner: |**", "strong")).toBe("**Owner:** |");
+    expect(press("say **on|e** now", "strong")).toBe("say on|e now");
+  });
+
+  it("leaves an @mention at the start of the words, and at their end, one that names someone", () => {
+    expect(press("[@app please check]", "strong")).toBe("[@app **please check]**");
+    expect(on("[@app **please check]**")).toEqual(["strong"]);
+    expect(press("[@app **please check]**", "strong")).toBe("[@app please check]");
+    expect(press("- [@app, @sam check\n- @AP帮我 go]", "em")).toBe("- [@app, @sam *check*\n- @AP帮我 *go]*");
+    expect(press("ask [@app] now", "strong")).toBeNull();
+    expect(press("[ask @app]", "strong")).toBe("**[ask @app]**");
+    expect(press("[a*b @app]", "em")).toBeNull();
+    expect(press("[@types/node]", "code")).toBe("`[@types/node]`");
+    // An italic that takes the other marker would run on from the name.
+    expect(press("[*~~**a** @app~~*]", "del")).toBe("[*__a__ @app*]");
+  });
+
   it("puts nothing inside a marker that formats words, nor takes it for an empty pair", () => {
     for (const s of ["**bold*|*", "*|*bold**"]) {
       expect(on(s)).toEqual(["strong"]);
@@ -157,7 +183,6 @@ describe("inline formats", () => {
   it("puts a pair at the caret only where words in it would format, and takes it off again", () => {
     expect(press("*i* |", "strong")).toBe("*i* **|**");
     expect(press("*i*|", "strong")).toBe("*i*__|__");
-    expect(press("`k`|", "code")).toBeNull();
     let seed = 11;
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     const bits = ["one", "**b c**", "*i*", "__u__", "~~s~~", "`k`", " ", "\n", "- ", "my_var", "> "];
@@ -299,6 +324,10 @@ describe("inline formats", () => {
   it("does nothing in code, where markers would show as words", () => {
     expect(press("`a [b] c`", "strong")).toBeNull();
     expect(press("`a | c`", "strong")).toBeNull();
+    // One round the code still comes off, or ends.
+    expect(press("**run `[npm ci]` now**", "strong")).toBe("run `[npm ci]` now");
+    expect(press("**run `npm| ci` now**", "strong")).toBe("run `npm| ci` now");
+    expect(press("~~`npm|`~~", "del")).toBe("~~`npm`~~|");
     expect(press("```\n[a]\n```", "strong")).toBeNull();
   });
 });
@@ -329,6 +358,78 @@ describe("lists", () => {
     expect(enter("plain|")).toBeNull();
     expect(enter("|- one")).toBeNull();
     expect(enter("```\n- one|")).toBeNull();
+    expect(enter("one|\n\ntwo")).toBeNull();
+  });
+  it.each([
+    ["- **docs|**", "- **docs**\n- |"],
+    ["- **docs *|***", "- **docs**\n- |"],
+    ["- **docs |**", "- **docs**\n- |"],
+    ["- **docs*|*", "- **docs**\n- |"],
+    ["- `npm ci|`", "- `npm ci`\n- |"],
+    ["1. **the| docs**", "1. **the**\n2. **|docs**"],
+    ["- *a **b|** c*", "- *a **b***\n- *|c*"],
+    ["- *a **|b** c*", "- *a*\n- ***|b** c*"],
+    ["- **|docs**", "- \n- **|docs**"],
+    ["- a\n- **|**", "- a\n|"],
+    ["~~|~~", "\n|"],
+    ["**one|**", "**one**\n|"],
+    ["**one|two**", "**one**\n**|two**"],
+    ["**one\n|two**", "**one**\n\n**|two**"],
+    ["**one|\ntwo**", "**one**\n|\n**two**"],
+    ["`` a`b| c ``", "`` a`b ``\n`` |c ``"],
+  ])("ends formats before a new line, and goes on with them after it: %s", (was, now) => {
+    const { text, start, end } = read(was);
+    expect(write(text, nextItem(text, start, end)!)).toBe(now);
+  });
+});
+
+describe("a message as a person writes it", () => {
+  it("loses no words, shows no marks and lights the right buttons, through words, presses and new lines", () => {
+    let seed = 77;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const words = ["Owner:", "Sam", "ok.", "@app", "2", "(now)", "npm"];
+    let presses = 0;
+    let shown = 0;
+    for (let i = 0; i < 3000; i++) {
+      let text = next(2) ? "- " : "";
+      let at = text.length;
+      let said = "";
+      const did: string[] = [];
+      const take = (e: DraftEdit) => {
+        text = text.slice(0, e.start) + e.insert + text.slice(e.end);
+        at = e.from;
+      };
+      for (let k = 0; k < 9; k++) {
+        const r = next(10);
+        if (r < 4) {
+          const word = words[next(words.length)] + (next(2) ? " " : "");
+          take({ start: at, end: at, insert: word, from: at + word.length, to: at + word.length });
+          said += word;
+          did.push(word);
+        } else if (r < 8) {
+          const f = (["strong", "em", "del", "code"] as const)[next(4)];
+          const was = formatsAt(text, at, at);
+          const e = toggleFormat(text, at, at, f);
+          did.push(f);
+          // Nothing starts inside code.
+          if (!e) expect(!was.has(f) && was.has("code"), did.join("|")).toBe(true);
+          else {
+            presses++;
+            take(e);
+            expect(formatsAt(text, at, at).has(f), did.join("|")).toBe(!was.has(f));
+          }
+        } else {
+          take(nextItem(text, at, at) ?? { start: at, end: at, insert: "\n", from: at + 1, to: at + 1 });
+          did.push("line");
+        }
+      }
+      expect(text.replace(/[*_~`\s]|^- /gm, ""), did.join("|")).toBe(said.replace(/\s/g, ""));
+      const typed = `${text.slice(0, at)}x${text.slice(at)}`;
+      if (marks(typed).some((m, n) => !m && "*_~`".includes(typed[n]))) shown++;
+    }
+    expect(presses).toBeGreaterThan(8000);
+    // Code right beside code, once in many thousands.
+    expect(shown).toBeLessThan(3);
   });
 });
 
