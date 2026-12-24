@@ -194,6 +194,9 @@ export function startSupportPolling(account: () => string | null): void {
 /** The Yoke team as Send DM last found it, without this person. */
 export const supportTeammates = (): SupportMember[] => (sameAccount() ? team.filter((m) => m.handle !== member) : []);
 
+/** Whether this person is the founder, whose Send DM opens their own notes. */
+export const isFounder = (): boolean => !!sameAccount() && member !== null && founderOf(team)?.handle === member;
+
 /** Open conversation `id`; the panel marks it read once it is on screen. */
 export function openSupportConversation(id: number): void {
   closeSelf();
@@ -256,7 +259,10 @@ export async function writeToFounder(prefill: string): Promise<void> {
       sendDmAt(TO_SELF);
       writeToSelf();
     } else if (to) {
+      // Why an earlier send failed, when its words came back while the team was looked up.
+      const why = finding.error;
       openSupportTo(to, prefill);
+      if (open) open.error = why;
       sendDmAt(toTeam(to.handle));
     } else finding.error = "No one on the Yoke team can take messages here yet. Create a ticket instead.";
   } catch (e) {

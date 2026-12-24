@@ -29,7 +29,7 @@ interface Group {
  *  for can't be told from another in a list, so they aren't in it. */
 function peopleIn(p: Project): string[] {
   const j = state.joined;
-  if (isGuestIn(p.id) && (!j?.admitted || j.removed || j.not_let_in)) return [];
+  if (isGuestIn(p.id) && (!j?.admitted || j.removed || j.not_let_in || j.other_account)) return [];
   const guest = (id: string): Author => ({ id, name: "", role: "guest" });
   const who: Author[] = isGuestIn(p.id)
     ? [

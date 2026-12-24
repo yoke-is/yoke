@@ -3,7 +3,7 @@
 import { MessageCircle } from "lucide";
 import { render, state } from "../app";
 import { button, h } from "../dom";
-import { blockSupport, closeSupport, markSupportRead, openConversation, sendSupport, supportAccount, supportOpen, supportReadError } from "../supportDm";
+import { blockSupport, closeSupport, isFounder, markSupportRead, openConversation, sendSupport, supportAccount, supportOpen, supportReadError } from "../supportDm";
 import { closeDm } from "../dm";
 import { putSettingsBehind, settingsInFront } from "../settingsFront";
 import { hideAgentChatLog } from "./agentChatLogPanel";
@@ -11,6 +11,7 @@ import { closeAgentPanel } from "./agentPanel";
 import { closePersonPanel } from "./personPanel";
 import { founderOf, type SupportConversation, type SupportMessage } from "../supportDmLogic";
 import { FINDING, toTeam } from "../sendDm";
+import { selfOpen } from "../selfDm";
 import { selfDmPanel } from "./selfDmPanel";
 import { sidePanel } from "./sidePanel";
 import { syncTo } from "./toRow";
@@ -48,11 +49,19 @@ function keepWords(d: Drawn, error: string | null = null) {
   unsent.set(d.draft, { words: had ? `${d.box.value}\n\n${had.words}` : d.box.value, error: error ?? had?.error ?? null });
 }
 
+/** The words kept as `draft`, or in the same conversation before anyone was known to be signed in. */
+function takeWords(draft: string) {
+  const from = [draft, `null:${draft.slice(draft.indexOf(":") + 1)}`].find((k) => unsent.has(k));
+  if (from === undefined) return null;
+  const kept = unsent.get(from)!;
+  unsent.delete(from);
+  return kept;
+}
+
 /** Put kept words back in `d`'s box, before any typed there since. Returns why their send failed. */
 function restoreWords(d: Drawn): string | null {
-  const kept = unsent.get(d.draft);
+  const kept = takeWords(d.draft);
   if (!kept) return null;
-  unsent.delete(d.draft);
   const since = d.box.value === d.start ? "" : d.box.value;
   d.box.value = since.trim() ? `${kept.words}\n\n${since}` : kept.words;
   return kept.error;
@@ -137,7 +146,10 @@ export function supportDmPanel(): HTMLElement | null {
   if (!o) {
     if (drawn) keepWords(drawn);
     drawn = null;
-    return selfDmPanel(supportAccount());
+    const me = supportAccount();
+    // The founder has no founder to write to: what they typed while the team was looked up is a note.
+    const early = me && selfOpen() === me && isFounder() ? takeWords(`${me}:founder`) : null;
+    return selfDmPanel(me, early?.words);
   }
   const c = openConversation();
   // Tied to the account, so one person's unsent words never show for the next.

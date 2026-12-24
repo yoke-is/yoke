@@ -255,6 +255,48 @@ describe("who Send DM can write to", () => {
     expect(draw().querySelector("textarea")!.value).toBe("Or dinner?");
   });
 
+  it("what the founder types while the team is looked up goes along to their notes", async () => {
+    answers.support_dm_list = { ok: true, member: "cs_1", conversations: [], last: 0, next: null };
+    const { s, draw } = await load();
+    let found!: (v: unknown) => void;
+    app.call.mockImplementationOnce(() => new Promise((ok) => { found = ok; }));
+    const finding = s.writeToFounder(HEY);
+    draw().querySelector("textarea")!.value = "typed early";
+    found(answers.support_dm_team);
+    await finding;
+    expect(chosen(draw())).toBe("Yourself");
+    expect(draw().querySelector("textarea")!.value).toBe("typed early");
+  });
+
+  it("a send to the founder that fails after the panel closed says why once Send DM finds them again", async () => {
+    const { s, draw } = await load();
+    await s.writeToFounder(HEY);
+    draw().querySelector("textarea")!.value = "the Board feels great";
+    let fail!: (e: unknown) => void;
+    app.call.mockImplementationOnce(() => new Promise((_, no) => { fail = no; }));
+    draw().querySelector<HTMLButtonElement>(".support-dm-send")!.click();
+    s.closeSupport();
+    draw();
+    fail({ kind: "account", message: "yoke.is is busy." });
+    await settle();
+    await s.writeToFounder(HEY);
+    expect(draw().querySelector("textarea")!.value).toBe("the Board feels great");
+    expect(draw().querySelector(".dm-error")!.textContent).toContain("busy");
+  });
+
+  it("words typed to the founder before the sign-in is known are back once it is, though the panel closed", async () => {
+    let account: string | null = null;
+    const { s, draw } = await load();
+    s.setSupportAccount(() => account);
+    await s.writeToFounder(HEY);
+    draw().querySelector("textarea")!.value = "typed early";
+    s.closeSupport();
+    draw();
+    account = "user_me";
+    await s.writeToFounder(HEY);
+    expect(draw().querySelector("textarea")!.value).toBe("typed early");
+  });
+
   it("the founder's first Send DM after launch opens their notes, before their messages were ever read", async () => {
     answers.support_dm_list = { ok: true, member: "cs_1", conversations: [], last: 0, next: null };
     const { s, draw } = await load();
@@ -320,7 +362,7 @@ describe("who Send DM can write to", () => {
     expect(people()).toEqual(["Kim · Theirs", "Mo · Theirs"]);
     const joined = app.state.joined as object;
     // Still waiting, or taken out: the relay would refuse every message.
-    for (const out of [{ admitted: false }, { removed: true }, { not_let_in: true }]) {
+    for (const out of [{ admitted: false }, { removed: true }, { not_let_in: true }, { other_account: true }]) {
       app.state.joined = { ...joined, ...out };
       expect(people(), JSON.stringify(out)).toBeUndefined();
     }

@@ -75,12 +75,14 @@ function line(n: SelfNote): HTMLElement {
     h("div", { class: "dm-text" }, n.text));
 }
 
-/** `account`'s open notes to themselves; none for anyone else signed in. */
-export function selfDmPanel(account: string | null): HTMLElement | null {
+/** `account`'s open notes to themselves; none for anyone else signed in. `early` goes in the box, before
+ *  any words there. */
+export function selfDmPanel(account: string | null, early?: string): HTMLElement | null {
   if (!account || selfOpen() !== account) return null;
   let d = drawn.get(account);
   if (!d) drawn.set(account, (d = make(account)));
-  const { list, panel } = d;
+  const { list, panel, box } = d;
+  if (early) box.value = box.value.trim() ? `${early}\n\n${box.value}` : early;
   const notes = selfNotes(account);
   const gone = selfDeleted(account);
   const error = d.failed ?? selfReadError();
