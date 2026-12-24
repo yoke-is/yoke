@@ -2,7 +2,7 @@
 // the scroll stay where they are while the Mac's messages come in.
 
 import { button, h, mount } from "../dom";
-import { afterCommand, chatLines, lineOf, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
+import { afterCommand, chatLines, gapBefore, lineOf, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
 import { phoneMarkdown } from "./phoneMarkdown";
 import { linkLine, type Link } from "./shellLogic";
 import { canStop, type CommandState } from "./stopLogic";
@@ -10,6 +10,10 @@ import { canStop, type CommandState } from "./stopLogic";
 export interface ChatDeps {
   /** Hands the message to the app core, which returns its id for it. */
   send(project: string, text: string): Promise<string>;
+  /** Asks the Mac for a message older than the phone holds; the command's id, whose ack has it. */
+  fetch(project: string, message: string): Promise<string>;
+  /** Nothing waits for that message any more: the app core forgets the ask and its answer. */
+  drop(id: string): void;
   /** Takes one back; false once it has left the phone. */
   withdraw(id: string): Promise<boolean>;
   read(id: string): Promise<CommandState | null>;
@@ -46,7 +50,15 @@ const NEAR_END = 80;
 /** How long a linked message may take to come from a connected Mac before the chat says it isn't here. */
 const LOOK_MS = 5000;
 
-const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const ONLY_LATEST = "That message isn't on this phone. It has only the latest ones, so open the link on your Mac to see it.";
+
+const today = () => new Date().toDateString();
+/** The time, with the date when it wasn't today. */
+const clock = (at: number) => {
+  const d = new Date(at);
+  const time = { hour: "numeric", minute: "2-digit" } as const;
+  return d.toDateString() === today() ? d.toLocaleTimeString([], time) : d.toLocaleString([], { month: "short", day: "numeric", ...time });
+};
 
 export function createChat(deps: ChatDeps): Chat {
   let s: ChatState | null = null;
@@ -55,6 +67,12 @@ export function createChat(deps: ChatDeps): Chat {
   const drafts = new Map<string, string>();
   /** The message a link asked for, until the list shows it, or its answer when it has none yet. */
   let wanted: string | null = null;
+  /** The wanted message was asked of the Mac; `id` once the app core has one for the command. */
+  let asked: { id: string | null } | null = null;
+  /** The Mac answered without it, and the note says so. */
+  let told = false;
+  /** An older message a link asked for and what surrounds it, while its chat is open. */
+  let older: unknown[] = [];
   /** The line the link opened, marked until the person moves on. */
   let marked: string | null = null;
   const drawn = new Map<string, { sig: string; el: HTMLElement }>();
@@ -112,6 +130,7 @@ export function createChat(deps: ChatDeps): Chat {
   }
 
   function command(id: string, c: CommandState | null) {
+    if (asked?.id === id) return answered(c);
     const p = pending.find((p) => p.id === id);
     if (p) change(p.n, (q) => afterCommand(q, c));
   }
@@ -151,7 +170,10 @@ export function createChat(deps: ChatDeps): Chat {
 
   /** The person took over: a message that arrives late no longer moves the list under them. */
   function stopLooking() {
+    if (asked?.id) deps.drop(asked.id);
     wanted = null;
+    asked = null;
+    told = false;
     note.hidden = true;
     lookAgain();
   }
@@ -168,15 +190,55 @@ export function createChat(deps: ChatDeps): Chat {
   }
   page.addEventListener("touchmove", stopLooking, { passive: true });
 
+  function ask(project: string, message: string) {
+    const mine: { id: string | null } = (asked = { id: null });
+    deps.fetch(project, message).then(
+      (id) => {
+        if (asked !== mine) return deps.drop(id);
+        mine.id = id;
+        // The Mac may have answered before the id came back.
+        refreshOne(id);
+      },
+      () => {
+        if (asked === mine) tell(ONLY_LATEST);
+      },
+    );
+  }
+
+  function answered(c: CommandState | null) {
+    if (c?.state !== "acked" || told) return;
+    // The event only says the message came: the read hands it over, once.
+    if (c.ack.status === "found" && !c.ack.events) return refreshOne(asked!.id!);
+    if (c.ack.status === "found" && c.ack.events) {
+      older = c.ack.events;
+      drawLines();
+    }
+    if (!wanted || !s || lineOf([...older, ...s.events], wanted)) return;
+    const mac = "mac" in s.link ? s.link.mac : "Your Mac";
+    // A Mac on an older Yoke refuses the question: it may still have the message.
+    tell(c.ack.status === "not_here" ? `${mac} can't show that message here. It may have been deleted, or be one that stays on the Mac.` : ONLY_LATEST);
+  }
+
+  function tell(line: string) {
+    clearTimeout(giveUp);
+    told = true;
+    note.textContent = line;
+  }
+
   /** Bring the wanted message into view, or leave the note to say it isn't here. */
   function find() {
     if (!s || !wanted) return;
-    const key = lineOf(s.events, wanted);
+    const key = lineOf([...older, ...s.events], wanted);
     note.hidden = !!key;
-    if (s.link.kind !== "connected") lookAgain();
-    else if (!key) giveUp ??= setTimeout(() => {
-      note.textContent = "That message isn't on this phone. It has only the latest ones, so open the link on your Mac to see it.";
-    }, LOOK_MS);
+    if (!told) {
+      if (s.link.kind !== "connected") lookAgain();
+      else if (!key) {
+        if (!asked) ask(s.project.id, wanted);
+        giveUp ??= setTimeout(() => {
+          note.textContent = ONLY_LATEST;
+        }, LOOK_MS);
+      }
+    }
     const line = key ? drawn.get(key)?.el : undefined;
     // Before the chat is on the page there is nothing to scroll: `shown` looks again.
     if (!key || !line || !el.isConnected) return;
@@ -205,10 +267,14 @@ export function createChat(deps: ChatDeps): Chat {
     if (!s) return;
     pending = stillPending(pending, s.project.id, s.events);
     const mac = "mac" in s.link ? s.link.mac : "your Mac";
-    const lines = chatLines(s.events);
+    const lines = chatLines([...older, ...s.events]);
+    const gap = gapBefore(older, s.events);
     const waiting = pending.filter((p) => p.project === s!.project.id);
     const rows = [
-      ...lines.map((l) => kept(l.key, JSON.stringify(l), () => lineRow(l))),
+      ...lines.flatMap((l) => [
+        ...(l.key === gap ? [kept("gap", "", () => h("li", { class: "chat-gap" }, "There may be messages here that aren't on this phone."))] : []),
+        kept(l.key, `${today()}|${JSON.stringify(l)}`, () => lineRow(l)),
+      ]),
       ...waiting.map((p) => kept(`pending|${p.n}`, `${p.state}|${p.error}|${mac}`, () => pendingRow(p, mac))),
     ];
     const live = new Set(rows);
@@ -241,7 +307,11 @@ export function createChat(deps: ChatDeps): Chat {
       toEnd();
       find();
     },
-    left: moveOn,
+    left() {
+      moveOn();
+      older = [];
+      drawLines();
+    },
     reveal(id) {
       moveOn();
       wanted = id;
@@ -250,9 +320,13 @@ export function createChat(deps: ChatDeps): Chat {
     command,
     forget() {
       pending = [];
+      older = [];
       drawLines();
     },
-    refresh: () => pending.forEach((p) => p.id && refreshOne(p.id)),
+    refresh() {
+      pending.forEach((p) => p.id && refreshOne(p.id));
+      if (asked?.id) refreshOne(asked.id);
+    },
     update(next) {
       const opened = s?.project.id !== next.project.id;
       s = next;
@@ -263,6 +337,7 @@ export function createChat(deps: ChatDeps): Chat {
       );
       if (opened) {
         moveOn();
+        older = [];
         drawn.clear();
         box.value = drafts.get(next.project.id) ?? "";
       }
