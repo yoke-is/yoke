@@ -171,6 +171,16 @@ export function guestHireText(r: GuestHire): string {
     : `Asked the host to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
 }
 
+/** The two places an Owner guest's new agent can run: their own Mac, or `host`'s, which is a request. */
+export function whoseMac(host: string): { mine: [string, string]; theirs: [string, string]; request: string } {
+  const their = `${host || "the host"}'s`;
+  return {
+    mine: ["On my Mac", "Runs here, on your own Claude login. Nobody has to approve it."],
+    theirs: [`Ask for one on ${their} Mac`, `A request. It runs there, on ${their} login, not yours.`],
+    request: `This sends ${host || "the host"} a request for an agent on their Mac, not on yours. It runs there on their Claude or Codex login, and their Yoke notes that you asked. It waits for their approval, unless they let requests through without asking.`,
+  };
+}
+
 /** What Add agents says of the person's own agent, for the joined project `project`. */
 export function ownAgentHelp(project: string): string {
   return `Your own agent runs on this Mac, on your own Claude login, in the folder you pick. It joins ${project} under your name, with nobody to ask. People there can see its name, but can't send it messages from ${project} yet.`;

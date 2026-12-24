@@ -401,8 +401,8 @@ input, select { font: inherit; color: inherit; }
 .dialog .own-running ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .dialog .own-running li { display: flex; align-items: center; gap: 8px; }
 .dialog .own-running .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.dialog .plow-chats, .dialog .agent-there { margin-top: 10px; }
-.dialog .plow-chats summary, .dialog .agent-there summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
+.dialog .plow-chats { margin-top: 10px; }
+.dialog .plow-chats summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
 .dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .dialog .instructions-form textarea:read-only { color: var(--muted); }
 .dialog .instructions-form .row { display: flex; justify-content: flex-end; }
@@ -1816,6 +1816,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .dialog .where-tile .label { font-weight: 600; }
 .dialog .where-tile .blurb { grid-column: 2; color: var(--muted); font-size: 12px; line-height: 1.3; }
 .dialog .where-here { box-shadow: inset 0 0 0 1px var(--line); }
+.dialog .where-tile[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--amber); background: rgba(255, 178, 0, 0.08); }
 .dialog .where-worker { box-shadow: none; border: 1.5px dashed var(--line); }
 .dialog .where-worker .label, .dialog .where-worker .blurb { grid-column: 1 / -1; }
 

@@ -62,10 +62,10 @@ try {
   if (tag === 'after') assert.equal(await place.locator('option:checked').innerText(), 'Launch (/Users/sam/Projects)', 'the next one works there too');
 
   // The host's Mac is a choice apart, and still waits for the host.
-  await dialog.locator('.agent-there summary').click();
-  const there = dialog.locator('form[aria-label="New agent"]');
+  await dialog.locator('.where-tile', { hasText: 'Ask for one on' }).click();
+  const there = dialog.locator('form[aria-label="Request an agent"]');
   await there.locator('[name="cook"]').fill('helper');
-  await there.getByRole('button', { name: 'Add', exact: true }).click();
+  await there.getByRole('button', { name: 'Send request' }).click();
   await dialog.locator('.held-agents li').filter({ hasText: 'helper waits' }).waitFor();
   await dialog.screenshot({ path: join(output, `own-agent-there-${tag}.png`), animations: 'disabled' });
   await page.keyboard.press('Escape');
