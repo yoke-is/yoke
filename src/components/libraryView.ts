@@ -13,6 +13,7 @@ import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMe
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
+import { keptEntry, projectBox, settingsDraft } from "../settingsDrafts";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
@@ -59,7 +60,7 @@ interface Editing extends EditState {
 /** Numbers each read of words to edit, so a late answer can't fill a newer editor. */
 let editReads = 0;
 const shelves = new Map<string, Shelf>();
-const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement; memoryFile: HTMLInputElement }>();
+const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement; memoryFile: HTMLInputElement; kept: Record<"paste" | "pasteTitle" | "url", { sent: () => void }> }>();
 /** Each item's content as a data URL (or its text), once read; kept so a redraw doesn't reload it. */
 const contents = new Map<string, string | "loading" | { error: string }>();
 /** Built previews, reused across redraws so a playing recording keeps playing. */
@@ -103,10 +104,16 @@ let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
 let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
 
+/** The form whose words were typed before a restart and never added, to open again. */
+function unsent(id: string): Adder | null {
+  const has = (what: string) => !!settingsDraft(projectBox(what, id));
+  return has("library-paste") || has("library-title") ? "paste" : has("library-url") ? "url" : null;
+}
+
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
   if (!s) {
-    s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), reads: { started: 0, applied: 0, failed: false }, local: [] };
+    s = { items: "loading", adder: unsent(id), saving: [], removed: [], finding: new Map(), reads: { started: 0, applied: 0, failed: false }, local: [] };
     shelves.set(id, s);
   }
   return s;
@@ -457,7 +464,12 @@ function inputs(p: Project) {
   paste.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) void addPaste(p);
   });
-  f = { search, paste, pasteTitle, url, file, memoryFile };
+  const kept = {
+    paste: keptEntry(projectBox("library-paste", p.id), paste),
+    pasteTitle: keptEntry(projectBox("library-title", p.id), pasteTitle),
+    url: keptEntry(projectBox("library-url", p.id), url),
+  };
+  f = { search, paste, pasteTitle, url, file, memoryFile, kept };
   fields.set(p.id, f);
   return f;
 }
@@ -480,8 +492,8 @@ async function addPaste(p: Project, find = false) {
   const added = await add(p, title.trim() || "the pasted text", { kind: "text", title, titled: true, text });
   if (added) {
     // A save can take seconds: only what it saved is cleared, never what was typed since.
-    if (f.paste.value === text) f.paste.value = "";
-    if (f.pasteTitle.value === title) f.pasteTitle.value = "";
+    if (f.paste.value === text) f.kept.paste.sent();
+    if (f.pasteTitle.value === title) f.kept.pasteTitle.sent();
     if (!f.paste.value && !f.pasteTitle.value) shelf(p.id).adder = null;
     render();
     if (find) void makeMemories(p, added, true);
@@ -521,7 +533,7 @@ async function addUrl(p: Project) {
     return;
   }
   if (await add(p, "the link", { kind: "url", url }) && f.url.value === typed) {
-    f.url.value = "";
+    f.kept.url.sent();
     shelf(p.id).adder = null;
     render();
   }

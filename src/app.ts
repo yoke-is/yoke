@@ -3,6 +3,7 @@
 
 import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
+import { forgetProjectDrafts } from "./settingsDrafts";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
@@ -387,6 +388,7 @@ export async function removeProject(p: Project) {
   let note: string | null;
   try {
     note = await call<string | null>("remove_project", { id: p.id });
+    forgetProjectDrafts(p.id);
   } catch (e) {
     showNotice((e as UiError).message);
     return;
@@ -404,6 +406,7 @@ export async function forgetMac(p: Project): Promise<boolean> {
   let note: string | null;
   try {
     note = await call<string | null>("remove_project", { id: p.id });
+    forgetProjectDrafts(p.id);
   } catch (e) {
     showNotice((e as UiError).message);
     return false;

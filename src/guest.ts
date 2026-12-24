@@ -17,6 +17,7 @@ import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
+import { forgetProjectDrafts } from "./settingsDrafts";
 import { openJobs } from "./components/dialogs";
 import { admittedOwner, isGuestIn, onServer, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
@@ -842,6 +843,7 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
   render();
   try {
     await call("guest_leave", browserGuest ? { id: room } : {});
+    forgetProjectDrafts(room);
     if (browserGuest || state.role === "guest") {
       location.reload();
       return "reloading";
