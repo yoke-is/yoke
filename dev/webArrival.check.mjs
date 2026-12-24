@@ -42,7 +42,7 @@ const clerk = `window.Clerk = {
 async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false } = {}) {
   const context = await browser.newContext({ viewport });
   if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
-  const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [] };
+  const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [], decline };
   const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
   const send = async (route, response) => route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
   await context.route('**/*', async (route) => {
@@ -81,7 +81,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
     const page = await context.newPage();
     page.on('pageerror', error => seen.errors.push(error.message));
     page.on('console', message => seen.sent.push(message.text()));
-    page.on('dialog', dialog => void (decline ? dialog.dismiss() : dialog.accept()));
+    page.on('dialog', dialog => void (seen.decline ? dialog.dismiss() : dialog.accept()));
     return page;
   };
   const done = async () => {
@@ -95,6 +95,17 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
 
 const signedIn = page => page.getByRole('button', { name: 'Sign out', exact: true }).waitFor({ timeout: 15_000 });
 const signedOut = page => page.getByRole('button', { name: 'Sign up or log in', exact: true }).waitFor({ timeout: 15_000 });
+/** Someone else, Margo, has a project in this browser: signing in as Sam asks to remove it. */
+const margosProjects = page => page.evaluate(() => new Promise((resolve, reject) => {
+  const opened = indexedDB.open('yoke-web', 1);
+  opened.onerror = () => reject(opened.error);
+  opened.onsuccess = () => {
+    const tx = opened.result.transaction(['browser', 'rooms'], 'readwrite');
+    tx.objectStore('browser').put({ sub: 'user_margo', name: 'Margo', signedIn: false }, 'person');
+    tx.objectStore('rooms').put({ room: 'b'.repeat(32), relay: 'https://yoke.is', key: 'k', name: 'Garden', member: 'm' });
+    tx.oncomplete = () => { opened.result.close(); resolve(); };
+  };
+}));
 const pressContinue = page => page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 15_000 });
 
 async function check(name, browser, viewport) {
@@ -264,16 +275,7 @@ async function check(name, browser, viewport) {
       const page = await open();
       await page.goto(invite);
       await holds(page, when);
-      await page.evaluate(() => new Promise((resolve, reject) => {
-        const opened = indexedDB.open('yoke-web', 1);
-        opened.onerror = () => reject(opened.error);
-        opened.onsuccess = () => {
-          const tx = opened.result.transaction(['browser', 'rooms'], 'readwrite');
-          tx.objectStore('browser').put({ sub: 'user_margo', name: 'Margo', signedIn: false }, 'person');
-          tx.objectStore('rooms').put({ room: 'b'.repeat(32), relay: 'https://yoke.is', key: 'k', name: 'Garden', member: 'm' });
-          tx.oncomplete = () => { opened.result.close(); resolve(); };
-        };
-      }));
+      await margosProjects(page);
       await page.locator(pick).click();
       await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
       await pressContinue(page);
@@ -369,7 +371,164 @@ async function check(name, browser, viewport) {
       await done();
     }
   }
-  console.log(`${name} ${size}: landing, Open Yoke, sign out, a project on the Mac, refusal, signed-out visits and invite links passed.`);
+  {
+    // A shared task's link waits in the tab through its own sign-in, and only that one.
+    const link = `${app}/#${new URLSearchParams({ room: 'd'.repeat(32), kind: 'task', id: 'arrival-task' })}`;
+    const kept = page => page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('arrival-task')));
+    // This browser never joined the project, so opening the item says so.
+    const opened = page => page.getByText(/this browser no longer has the key to this project/i);
+    const leave = async (when, uat, { decline = false } = {}) => {
+      const visit = await profile(browser, viewport, uat, { decline });
+      const page = await visit.open();
+      await page.goto(link);
+      const logIn = page.locator('.dialog.signin').getByRole('button', { name: 'Log in' });
+      // The app makes its database before this step shows.
+      await logIn.waitFor();
+      if (decline) await margosProjects(page);
+      await logIn.click();
+      await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
+      // The sign-in page is another origin, so read the app's own storage as the tab next opens it.
+      await page.addInitScript(() => { window.itemOnArrival = sessionStorage.getItem('yoke.web.pendingSharedItem'); });
+      return { ...visit, page, waited: async () => assert.ok(await page.evaluate(() => window.itemOnArrival), `${when}: the item was waiting in the tab`) };
+    };
+    // The sign-in page remembers the first Continue for a moment, and may carry on without another.
+    const continued = async (page) => {
+      const proceed = page.getByRole('button', { name: 'Continue', exact: true });
+      const finished = page.getByRole('button', { name: 'Sign out', exact: true });
+      await proceed.or(finished).first().waitFor({ timeout: 15_000 });
+      if (await proceed.isVisible()) await proceed.click();
+      await signedIn(page);
+    };
+    const nothing = async (page, when) => {
+      await page.waitForLoadState('networkidle');
+      await page.waitForTimeout(1000);
+      assert.equal(await opened(page).count(), 0, `${when}: the next person isn't taken to the item`);
+      assert.equal(await kept(page), false, `${when}: nothing stays in the tab`);
+    };
+    {
+      const { page, waited, done } = await leave('shared item', 1797500000);
+      await pressContinue(page);
+      await signedIn(page);
+      await waited();
+      await opened(page).waitFor();
+      assert.equal(await kept(page), false, 'shared item: taken from the tab once read');
+      await done();
+    }
+    // Back from the sign-in page is the same person: the item's own sign-in step is there again.
+    for (const uat of [1797500000, 0]) {
+      const when = `shared item, Back, yoke.is sign-in ${uat}`;
+      const { page, done } = await leave(when, uat);
+      await page.goBack();
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click({ timeout: 15_000 }).catch(() => assert.fail(`${when}: no sign-in step`));
+      await pressContinue(page);
+      await signedIn(page);
+      await opened(page).waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the item is lost`));
+      assert.equal(await kept(page), false, `${when}: taken from the tab once read`);
+      await done();
+    }
+    // A sign-in that comes back refused or failed: trying again still reaches the item, but only
+    // from that page. Whoever opens the app in the tab after it gets nothing.
+    const failures = {
+      refused: [`${issuer}/oauth/authorize?*`, (route) => {
+        const asked = new URL(route.request().url()).searchParams;
+        const to = `${asked.get('redirect_uri')}?${new URLSearchParams({ state: asked.get('state'), error: 'access_denied' })}`;
+        return route.fulfill({ contentType: 'text/html', body: `<script>location.replace(${JSON.stringify(to)})</script>` });
+      }],
+      'token exchange failed': [`${issuer}/oauth/token`, route => route.fulfill({ status: 503, headers: { 'access-control-allow-origin': app } })],
+    };
+    for (const [failure, [url, answer]] of Object.entries(failures)) for (const retry of [true, false]) {
+      const when = `shared item, ${failure}, ${retry ? 'tried again' : 'left'}`;
+      const { page, waited, done, context } = await leave(when, 1797500000);
+      let failed = 0;
+      await context.route(url, (route) => { failed++; return answer(route); });
+      await pressContinue(page);
+      await page.getByText("Sign-in didn't finish.").waitFor({ timeout: 15_000 });
+      await waited();
+      assert.equal(failed, 1, `${when}: the sign-in failed once`);
+      assert.equal(await kept(page), false, `${when}: nothing waits in the tab`);
+      await context.unroute(url);
+      if (retry) {
+        await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click({ timeout: 15_000 }).catch(() => assert.fail(`${when}: no sign-in step`));
+      } else {
+        await page.waitForLoadState('networkidle');
+        // Signed in on yoke.is, so the app starts the next sign-in by itself.
+        await page.goto(app, { waitUntil: 'commit' });
+      }
+      await continued(page);
+      if (retry) await opened(page).waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the item is lost`));
+      else await nothing(page, when);
+      assert.equal(await kept(page), false, `${when}: taken from the tab once read`);
+      await done();
+    }
+    {
+      // Saying no to removing someone else's projects is the same person too: trying again and
+      // saying yes reaches the item.
+      const when = 'shared item, account switch declined';
+      const { page, seen, waited, done } = await leave(when, 1797500000, { decline: true });
+      await pressContinue(page);
+      await page.getByText("Sign-in didn't finish. Choose Use a different account on the sign-in page to log in as Margo, or use another browser profile.").waitFor({ timeout: 15_000 });
+      await waited();
+      assert.equal(await kept(page), false, `${when}: nothing waits in the tab`);
+      seen.decline = false;
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click({ timeout: 15_000 }).catch(() => assert.fail(`${when}: no sign-in step`));
+      await continued(page);
+      await opened(page).waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the item is lost`));
+      assert.equal(await kept(page), false, `${when}: taken from the tab once read`);
+      await done();
+    }
+    {
+      // A callback this tab never asked for isn't the first person coming back.
+      const when = 'shared item, a stray callback';
+      const { page, waited, done } = await leave(when, 1797500000);
+      await page.goto(`${app}/oauth/callback?code=stray&state=stray`);
+      await page.getByText("Sign-in didn't finish.").waitFor({ timeout: 15_000 });
+      await waited();
+      await page.waitForLoadState('networkidle');
+      await page.waitForTimeout(1000);
+      assert.equal(await page.locator('.dialog.signin').count(), 0, `${when}: no step for the item`);
+      await page.locator('.web-welcome > button', { hasText: 'Sign up or log in' }).click();
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      await pressContinue(page);
+      await signedIn(page);
+      await nothing(page, when);
+      await done();
+    }
+    // `uat` is the yoke.is sign-in: with one, the app starts the next sign-in by itself.
+    for (const uat of [1797500000, 0]) {
+      const when = `shared item, sign-in abandoned, yoke.is sign-in ${uat}`;
+      const { page, waited, done } = await leave(when, uat);
+      if (uat) await page.goto(app, { waitUntil: 'commit' });
+      else {
+        await page.goto(app);
+        await signedOut(page);
+        await waited();
+        await nothing(page, `${when}, signed out`);
+        await page.locator('.web-welcome > button', { hasText: 'Sign up or log in' }).click();
+        await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      }
+      await pressContinue(page);
+      await signedIn(page);
+      await nothing(page, when);
+      await done();
+    }
+    {
+      const when = 'shared item, a start that fails';
+      const { page, waited, done, context } = await leave(when, null);
+      await context.route(`${app}/web-config.json`, route => route.fulfill({ status: 503 }));
+      await page.goto(app);
+      await page.getByText("Yoke couldn't start in this browser.").waitFor();
+      await waited();
+      assert.equal(await kept(page), false, `${when}: nothing stays in the tab`);
+      await context.unroute(`${app}/web-config.json`);
+      // Back to the first sign-in page, which the next person finishes.
+      await page.goBack();
+      await pressContinue(page);
+      await signedIn(page);
+      await nothing(page, when);
+      await done();
+    }
+  }
+  console.log(`${name} ${size}: landing, Open Yoke, sign out, a project on the Mac, refusal, signed-out visits, invite links and shared items passed.`);
 }
 
 await mkdir(out, { recursive: true });

@@ -16,7 +16,7 @@
 .deploy-note h3 { margin: 0 0 8px; }
 .deploy-note pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .deploy-note-body { overflow-wrap: anywhere; }
-.deploy-note-body a[data-href] { text-decoration: underline; cursor: pointer; }
+.deploy-note-body a[role="link"] { text-decoration: underline; cursor: pointer; }
 .deploy-note-actions { display: flex; gap: 8px; margin-top: 12px; }
 .deploy-note > .deploy-note-text { display: block; box-sizing: border-box; width: 100%; margin: 8px 0 0; font: inherit; }
 .deploy-pulls { margin-top: 20px; }

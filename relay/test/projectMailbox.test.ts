@@ -40,6 +40,20 @@ it("holds a request until the agent's owner takes it, once, and says when it is 
   expect(await listed(p, ada)).toMatchObject([{ id, state: "done" }]);
 });
 
+it("lets the agent's owner alone cancel a request once it is taken", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const id = await ask(p, ada, bo);
+  await set(p, bo, id, "taken");
+  expect((await set(p, ada, id, "cancelled")).body).toEqual({ error: "request_taken" });
+  expect((await set(p, bo, id, "cancelled")).status).toBe(200);
+  expect(await listed(p, ada)).toMatchObject([{ id, state: "cancelled" }]);
+  expect((await set(p, bo, id, "done")).body).toEqual({ error: "request_cancelled" });
+  const done = await ask(p, ada, bo);
+  for (const state of ["taken", "done"]) await set(p, bo, done, state);
+  expect((await set(p, bo, done, "cancelled")).body).toEqual({ error: "request_done" });
+});
+
 it("expires a request after 7 days by itself, and tells whoever sent it", async () => {
   const p = await project();
   const [ada, bo] = [await p.member("ada"), await p.member("bo")];
@@ -212,4 +226,31 @@ it("settles the requests of someone removed", async () => {
   expect(c.events()).toHaveLength(before);
   expect(await listed(p, p.host)).toMatchObject([{ id: theirs, state: "cancelled", reason: "removed" }]);
   expect(await listed(p, ada)).toMatchObject([{ id: waiting, state: "expired", reason: "removed" }, { id: running, state: "unconfirmed", reason: "removed" }]);
+});
+
+it("never runs a request whose message was deleted before it was taken, and lets one already taken finish", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const [waiting, taken] = [await ask(p, ada, bo), await ask(p, ada, bo)];
+  await set(p, bo, taken, "taken");
+  // Bo's agent has it, but the words are Ada's to delete.
+  expect((await p.api(bo, "DELETE", `/messages/${waiting}`, {})).body).toEqual({ error: "not_yours" });
+  for (const id of [waiting, taken]) expect((await p.api(ada, "DELETE", `/messages/${id}`, {})).status).toBe(200);
+  for (const who of [ada, bo]) expect(await listed(p, who)).toEqual([]);
+  expect((await set(p, bo, waiting, "taken")).body).toEqual({ error: "request_cancelled" });
+  expect((await set(p, bo, taken, "done")).status).toBe(200);
+  const { events } = (await p.api(bo, "GET", "/events")).body;
+  expect(events.filter((e: Msg) => e.kind === "request").map((e: Msg) => e.data)).toEqual([{ id: taken, state: "taken" }, { id: waiting, state: "cancelled" }, { id: taken, state: "done" }]);
+  expect(JSON.stringify(events)).not.toContain("Fix the build");
+});
+
+it("keeps a channel whose messages were all deleted, so an agent that took a request there can finish", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const { id: channel } = (await p.api(p.host, "POST", "/channels", { name: "Builds" })).body;
+  const id = await ask(p, ada, bo, { channel });
+  await set(p, bo, id, "taken");
+  expect((await p.api(ada, "DELETE", `/messages/${id}`, {})).status).toBe(200);
+  expect((await p.api(p.host, "DELETE", `/channels/${channel}`, {})).body).toEqual({ error: "channel_used" });
+  expect((await set(p, bo, id, "done")).status).toBe(200);
 });
