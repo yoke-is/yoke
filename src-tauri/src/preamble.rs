@@ -1301,7 +1301,7 @@ mod tests {
     fn an_image_is_labelled_once_by_its_alt_text() {
         let t = render("01JTEST", "P", &host("Pat"), "Show the options");
         assert!(t.contains("Yoke shows the alt text as the image's caption"));
-        assert!(t.contains("write the label as a heading or line above the image"));
+        assert!(t.contains("don't also write it above the image"));
     }
 
     #[test]
@@ -2830,6 +2830,19 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             out.contains("database locked") && !out.contains("<ticket>"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn the_preamble_sends_long_shell_to_a_script_but_only_work_that_can_be_undone() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+        let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
+        for rule in [
+            "Put shell with loops, arrays or nested $(...) in a script file and run it with bash",
+            "Only local work you can undo goes in it: never a delete, push, merge, publish, send, install or refused command. Put this whole rule in tickets.",
+        ] {
+            assert!(head.contains(rule), "{rule}");
+        }
     }
 
     #[test]
