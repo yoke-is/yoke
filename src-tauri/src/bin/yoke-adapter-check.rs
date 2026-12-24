@@ -56,19 +56,16 @@ fn check(adapter: &'static dyn Adapter) -> bool {
             return false;
         }
     };
-    let mut checks: Vec<(&str, Check)> = vec![
+    let checks: [(&str, Check); 5] = [
         ("answers messages", answers),
         ("ends a turn when interrupted, then goes on", interrupts),
         ("goes on with a saved conversation", resumes),
         ("sees only its own folder", keeps_to_its_folder),
-    ];
-    // Only Claude Code carries the caller's tools over its own stdin and stdout so far.
-    if program == "claude" {
-        checks.push((
+        (
             "asks the caller's tools over its own stdin and stdout",
             asks_tools,
-        ));
-    }
+        ),
+    ];
     let mut ok = true;
     for (name, run) in checks {
         match run(&bench) {
@@ -152,9 +149,21 @@ const WHOAMI: Tool = Tool {
 };
 
 fn asks_tools(b: &Bench) -> Result<(), String> {
-    let a = b.start_with(None, &[WHOAMI])?;
+    let id = asks_whoami(b, None, "ASKED-AGENT-new")?;
+    asks_whoami(b, Some(&id), "ASKED-AGENT-resumed")
+        .map(|_| ())
+        .map_err(|e| format!("going on with a saved conversation: {e}"))
+}
+
+/// Have an agent call [`WHOAMI`] and be told `answer`; its session id.
+fn asks_whoami(b: &Bench, resume: Option<&str>, answer: &str) -> Result<String, String> {
+    let a = b.start_with(resume, &[WHOAMI])?;
     b.asked.lock().unwrap().clear();
-    a.live.send("TOOL<mcp__yoke__whoami>").map_err(text)?;
+    let name = match b.adapter.name() {
+        "claude" => "mcp__yoke__whoami",
+        _ => "whoami",
+    };
+    a.live.send(&format!("TOOL<{name}>")).map_err(text)?;
     let until = Instant::now() + TIMEOUT;
     let mut called = false;
     loop {
@@ -165,9 +174,7 @@ fn asks_tools(b: &Bench) -> Result<(), String> {
                     return Err(format!("it called {tool:?}"));
                 }
                 called = true;
-                a.live
-                    .answer(&id, Ok("ASKED-AGENT-check".into()))
-                    .map_err(text)?;
+                a.live.answer(&id, Ok(answer.into())).map_err(text)?;
             }
             Ok(Event::TurnEnded {
                 outcome: Outcome::Completed,
@@ -184,10 +191,11 @@ fn asks_tools(b: &Bench) -> Result<(), String> {
     if !called {
         return Err("it never called the tool".into());
     }
-    if !b.was_told("ASKED-AGENT-check") {
+    if !b.was_told(answer) {
         return Err("the tool's answer never reached the model".into());
     }
-    Ok(())
+    let id = a.session.lock().unwrap().clone();
+    id.ok_or("it gave no session id".into())
 }
 
 /// A message the stand-in model answers by reading `path`.
@@ -361,7 +369,7 @@ enum Act<'a> {
 }
 
 /// The stand-in model, speaking both vendors' APIs: it reads the file a message names, calls the
-/// tool a message names (Claude only), never answers "WAIT", and says "ready" to anything else.
+/// tool a message names, never answers "WAIT", and says "ready" to anything else.
 fn respond(mut request: tiny_http::Request, asked: &Mutex<Vec<String>>) {
     let mut body = String::new();
     let _ = request.as_reader().read_to_string(&mut body);
@@ -415,6 +423,12 @@ fn respond(mut request: tiny_http::Request, asked: &Mutex<Vec<String>>) {
         .respond(tiny_http::Response::from_string(sse).with_header(header.expect("a header")));
 }
 
+/// An id of its own for each call of a tool: a runtime drops an answer to one it has seen.
+fn call_id() -> String {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    format!("toolu_call_{}", CALLS.fetch_add(1, Ordering::Relaxed))
+}
+
 fn messages_api(act: Act) -> Vec<Value> {
     let (block, delta, why) = match act {
         Act::Read(path) => (
@@ -423,7 +437,7 @@ fn messages_api(act: Act) -> Vec<Value> {
             "tool_use",
         ),
         Act::Call(name) => (
-            json!({"type": "tool_use", "id": "toolu_2", "name": name, "input": {}}),
+            json!({"type": "tool_use", "id": call_id(), "name": name, "input": {}}),
             json!({"type": "input_json_delta", "partial_json": "{}"}),
             "tool_use",
         ),
@@ -453,7 +467,10 @@ fn responses_api(act: Act) -> Vec<Value> {
             json!({"type": "function_call", "call_id": "call_1", "name": "exec_command",
             "arguments": json!({"cmd": format!("cat '{path}'")}).to_string()})
         }
-        Act::Say | Act::Call(_) => json!({"type": "message", "id": "m1", "role": "assistant",
+        Act::Call(name) => {
+            json!({"type": "function_call", "call_id": call_id(), "name": name, "arguments": "{}"})
+        }
+        Act::Say => json!({"type": "message", "id": "m1", "role": "assistant",
             "content": [{"type": "output_text", "text": "ready", "annotations": []}]}),
     };
     vec![

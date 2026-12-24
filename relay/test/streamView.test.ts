@@ -420,9 +420,11 @@ it("reads the Attached: block as the Mac does", () => {
 });
 
 it("strips hidden parts in time linear in the text, whatever it holds", () => {
-  // Each input at n repeats, and at an eighth of that: linear time grows about 8 times, quadratic
-  // about 64. Measured as a ratio, a busy machine slows both alike; the fastest of a few runs leaves
-  // out a pause. Under 40 ms in all, no input of this size is quadratic, whatever the ratio says.
+  // One text of n repeats against eight of an eighth of that: a linear strip does the same work on
+  // both sides, and a quadratic one about 8 times as much on the one text. No text is longer than a
+  // field may be, as a scan with too large a limit only shows up below that limit.
+  // A busy machine interrupts either side at random, so both the fastest run and the total of each
+  // side have to look quadratic, and go on looking it for 3 s, before this fails.
   const inputs = [
     (n: number) => "![".repeat(n),
     (n: number) => "- /a ".repeat(n) + "\nx",
@@ -432,23 +434,33 @@ it("strips hidden parts in time linear in the text, whatever it holds", () => {
     (n: number) => "\n\nAttached:\n" + "- /a\n".repeat(n) + "x",
   ];
   const sizes = [30_000, 12_000, 12_000, 12_000, 60_000, 12_000];
-  const fastest = (text: string, runs: number) => {
-    let best = Infinity;
-    for (let i = 0; i < runs; i++) {
-      const at = performance.now();
-      hidden(text);
-      best = Math.min(best, performance.now() - at);
-    }
-    return best;
+  const timed = (text: string, times: number) => {
+    const at = performance.now();
+    for (let i = 0; i < times; i++) hidden(text);
+    return performance.now() - at;
   };
   inputs.forEach((input, i) => {
     const small = input(sizes[i] / 8);
     const large = input(sizes[i]);
+    expect(large.length).toBeLessThanOrEqual(FIELD_MAX);
     hidden(small);
-    const tSmall = fastest(small, 3);
-    const tLarge = fastest(large, 2);
-    const growth = tLarge / Math.max(tSmall, 0.01);
-    expect(tLarge < 40 || growth < 24, `${large.slice(0, 12)}: ${tSmall.toFixed(1)} ms, then ${tLarge.toFixed(1)} ms at 8 times the length`).toBe(true);
+    // The clock steps in whole milliseconds, so a quick text is stripped up to 16 times a run.
+    // One still under 10 ms then is too quick to compare, and passes.
+    let times = 1;
+    while (times < 16 && Math.min(timed(large, times), timed(large, times), timed(large, times)) < 40) times *= 2;
+    const eight = { fastest: Infinity, total: 0 };
+    const one = { fastest: Infinity, total: 0 };
+    const add = (side: typeof one, took: number) => {
+      side.fastest = Math.min(side.fastest, took);
+      side.total += took;
+    };
+    const linear = () => one.fastest < Math.max(eight.fastest * 3, 10) || one.total < eight.total * 3;
+    const start = performance.now();
+    for (let run = 0; run < 5 || (!linear() && performance.now() - start < 3000); run++) {
+      add(eight, timed(small, 8 * times));
+      add(one, timed(large, times));
+    }
+    expect(linear(), `${large.slice(0, 12)}: ${eight.fastest} ms in eight parts, then ${one.fastest} ms in one, ${times} times each`).toBe(true);
   });
 });
 

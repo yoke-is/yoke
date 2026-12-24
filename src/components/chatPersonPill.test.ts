@@ -44,8 +44,10 @@ vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, se
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe("a person's name on a kept message", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.resetModules();
+    // The fresh modules don't have the test setup's: a redraw waits for no pause in the scrolling.
+    (await import("../scrollStill")).STILL.ms = 0;
     store.clear();
     document.body.replaceChildren();
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }] });
@@ -74,5 +76,49 @@ describe("a person's name on a kept message", () => {
     pill().click();
     draw();
     expect(pill().getAttribute("aria-pressed")).toBe("false");
+  }, 20_000);
+
+  it("an @mention of them in a kept reply says the same, and follows a panel opened from elsewhere", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const { togglePersonPanel } = await import("./personPanel");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [
+      { type: "sent", id: "s1", at: 1, text: "who can check the copy?", to: "p", label: "AD" },
+      { type: "reply", id: "s1", at: 2, file: "s1.md", seq: null, is_final: true, text: "I asked @Mark Smith and @Ana." },
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = () => [...document.querySelectorAll<HTMLElement>(".reply-body .person-mention")];
+    const pressed = () => pills().map((m) => [m.textContent, m.getAttribute("aria-pressed")]);
+    const first = pills();
+    expect(pressed()).toEqual([
+      ["MS@Mark Smith", "false"],
+      ["AL@Ana", "false"],
+    ]);
+    first[0].click();
+    draw();
+    // The reply is kept from the last draw, not built again.
+    expect(pills()[0]).toBe(first[0]);
+    expect(pressed()).toEqual([
+      ["MS@Mark Smith", "true"],
+      ["AL@Ana", "false"],
+    ]);
+    // Opened from another place (their name pill, the toolbar): the mention follows it.
+    togglePersonPanel(p as never, { name: "Ana Lee", role: "host" });
+    draw();
+    expect(pills()[1]).toBe(first[1]);
+    expect(pressed()).toEqual([
+      ["MS@Mark Smith", "false"],
+      ["AL@Ana", "true"],
+    ]);
+    pills()[1].click();
+    draw();
+    expect(pressed()).toEqual([
+      ["MS@Mark Smith", "false"],
+      ["AL@Ana", "false"],
+    ]);
   }, 20_000);
 });

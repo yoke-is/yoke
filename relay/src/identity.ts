@@ -5,7 +5,7 @@ import { ClerkUnavailable, profile, verifyPreviewSession, verifyToken, type Cler
 export interface Signed {
   issuer: string;
   user: string;
-  /** Only when asked for: the addresses Clerk has verified as theirs, lowercased. */
+  /** Only when asked for: the addresses Clerk verified as theirs by a mailbox proof, lowercased, as `profile` gives them (none from an instance that doesn't count, `countsForDomains`). */
   emails?: string[];
   /** Only when asked for: the primary address, when it is one of `emails`; otherwise "". */
   email?: string;

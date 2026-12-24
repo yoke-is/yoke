@@ -216,6 +216,7 @@
 .board-view .board-updating { margin: 12px 22px 0; color: var(--b-muted); font-size: 12.5px; }
 /* A refresh that failed over what is still shown: one quiet line, not an error page. */
 .board-view .board-refresh-note { margin: 12px 22px 0; color: var(--b-muted); font-size: 12.5px; }
+.board-view .task-blocked-for { margin: 0 0 10px; font-size: 12.5px; font-weight: 600; }
 .board-view .task-refresh-note, .board-view .task-updating { margin: 0 0 10px; color: var(--b-muted); font-size: 12.5px; }
 .board-view .board-refresh-note button, .board-view .task-refresh-note button { margin-left: 4px; font-size: 12px; }
 /* Cards drag between columns: a grab hand says so (drag-to-ask starts elsewhere, or anywhere with ⌥). */
@@ -227,7 +228,9 @@
 }
 .card-ghost.epic-ghost { background: var(--epic-card); box-shadow: 0 0 0 1px var(--edge), 0 8px 20px rgba(21, 20, 15, 0.16); }
 .card-ghost .t { margin: 0; font-size: 13px; font-weight: 500; }
-.card-ghost .s, .card-ghost .why, .card-ghost .epic-kind, .card-ghost .epic-status { display: none; }
+.card-ghost .s, .card-ghost .why { display: none; }
+/* A lifted epic is its title alone: its rank, tasks and progress stay on the card left behind. */
+.card-ghost.epic-ghost > :not(.t) { display: none; }
 html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-select: none; }
 .board-view .lane.drop { background: rgba(255, 178, 0, 0.08); border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--amber); }
 
