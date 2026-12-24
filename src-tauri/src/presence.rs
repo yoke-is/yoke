@@ -795,8 +795,12 @@ fn in_brief(text: &str, asks: bool, pictures: bool) -> String {
     }
     static RE: OnceLock<[Regex; 3]> = OnceLock::new();
     let [please, note, reply] = RE.get_or_init(|| {
-        [r"(?i)\bplease\b", r"(?i)\bplease note\b", r"(?i)^reply\b"]
-            .map(|p| Regex::new(p).expect("valid"))
+        [
+            r"(?i)\bplease\b",
+            r"(?i)\bplease note\b",
+            r"(?i)^(?:please )?reply\b",
+        ]
+        .map(|p| Regex::new(p).expect("valid"))
     });
     let wants = |s: &str| please.is_match(&note.replace_all(s, "")) || asks_unmarked(s);
     let requests = |s: &str| reply.is_match(s) || wants(s);
@@ -822,6 +826,7 @@ fn in_brief(text: &str, asks: bool, pictures: bool) -> String {
         return line;
     }
     // Judged on what is left after the cut, so an ask that was cut off is still said.
+    let cut_off = requests(&about) && !requests(&line);
     let (line, after) = if requests(&line) {
         (line, rest)
     } else if let Some(i) = rest.iter().position(|s| requests(s)) {
@@ -831,7 +836,8 @@ fn in_brief(text: &str, asks: bool, pictures: bool) -> String {
         return format!("{line} It needs you: open Yoke.");
     };
     // "Reply A to approve" says how to answer what was asked, not something more.
-    if after.iter().any(|s| wants(s)) {
+    let more = |s: &String| wants(s) && (!reply.is_match(s) || asks_unmarked(s));
+    if cut_off || after.iter().any(more) {
         format!("{line} It asks more: open Yoke.")
     } else {
         line
@@ -2330,6 +2336,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             ),
             ("1. Merge #12?\n2. Merge #13?", true, "Merge #12? It asks more: open Yoke."),
             ("May I delete the old site today? Reply \"yes\" to delete it.", true, "May I delete the old site today?"),
+            ("May I delete the old site today? Please reply yes or no.", true, "May I delete the old site today?"),
             (
                 "Please note the deploy finished. Approve the $400 invoice in Yoke.",
                 true,
@@ -2348,6 +2355,13 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         let cut = in_brief(&long, false, false);
         assert!(
             cut.ends_with(" word…") && cut.chars().count() <= 240,
+            "{cut}"
+        );
+        // A question lost in the cut is still counted.
+        let long = format!("{}end? May I pay the invoice?", "word ".repeat(80));
+        let cut = in_brief(&long, true, false);
+        assert!(
+            cut.ends_with(" word… May I pay the invoice? It asks more: open Yoke."),
             "{cut}"
         );
     }
