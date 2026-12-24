@@ -6675,6 +6675,7 @@ impl AppSous<'_> {
             // `queue_message` returns `Failed` only for kitchen's refusal to queue it.
             e @ (BridgeError::NotDelivered(_)
             | BridgeError::Invalid(_)
+            | BridgeError::MissingTool(_)
             | BridgeError::Failed(_)) => Undelivered::NotSent(report_failure(e.to_string())),
             other => Undelivered::Unsure(report_failure(other.to_string())),
         })
@@ -11304,7 +11305,15 @@ pub(crate) mod tests {
 
         // The connection failed at the ticket itself, which may have been queued before it did.
         let down = rig.project("down", "chef", "/work/chef");
+        rig.tools_known_on("down", None);
         assert!(unsure(ask(&down.id)));
+
+        // No swarm set up yet, and no kitchen there to run.
+        let unready = rig.project(crate::store::LOCAL, "", "");
+        assert!(not_sent(ask(&unready.id)));
+        let bare = rig.project("box", "chef", "/work/bare");
+        rig.tools_known_on("box", Some("/gone/kitchen"));
+        assert!(not_sent(ask(&bare.id)));
 
         // Kitchen's own refusals come before it queues.
         let here = rig.project(crate::store::LOCAL, "chef", "/work/here");
