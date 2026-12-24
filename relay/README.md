@@ -1248,8 +1248,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and
    hasn't connected to since, isn't listed, so it keeps them; a project they had already left or
-   been taken out of drops off the list the next time their projects are listed (`GET /api/projects`),
-   and from then its log keeps their name, which `GET /members` still gives as `former`; and deletion reaches only the relay
+   been taken out of can drop off the list the next time their projects are listed (`GET /api/projects`),
+   and then its log keeps their name, which `GET /members` still gives as `former`; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
 4. Next, the person's directory is marked deleted, and the item and video links shared from every
    room it lists are revoked, the videos' chunks deleted with them. A room it doesn't list (made before quotas, or one whose

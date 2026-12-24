@@ -575,7 +575,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Invites waiting for their addresses go even with no membership left, read before the person
     // row that holds those addresses.
     const waiting = this.endInvitesTo(user);
-    const ended = this.takeOut(user, 4003, "revoked", { nameless: true });
+    const ended = this.takeOut(user, 4003, "revoked", "forget", true);
     // The host's app keeps its own list of who is in: it hears they left, by id, as from `/leave`.
     if (ended) this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, left: true });
     this.sql.exec("DELETE FROM people WHERE id = ?", user);
@@ -1288,12 +1288,7 @@ export class Room extends DurableObject<RoomEnv> {
    *  wrote still says whose it is. `nameless` leaves it out, as every open window and node is sent
    *  that event. The addresses whose invites it ended, for `unnote`, or null when they had no
    *  membership. */
-  private takeOut(
-    member: string,
-    code: number,
-    reason: string,
-    { chain = "forget", nameless = false }: { chain?: "keep" | "forget"; nameless?: boolean } = {},
-  ): string[] | null {
+  private takeOut(member: string, code: number, reason: string, chain: "keep" | "forget" = "forget", nameless = false): string[] | null {
     const had = this.access(member);
     const name = nameless ? "" : this.nameOf(member);
     // The chain here, before the membership check: one kept from a leave still ends at a removal
@@ -1475,7 +1470,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
       // Their chain stays (K7). Deleting their account later doesn't reach a room they left, which
       // drops off their project list, so it stays then too until a removal.
-      const ended = this.takeOut(caller.user, 4001, "unauthorized", { chain: "keep" });
+      const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.unnote(ended ?? []);
       await this.schedule();
@@ -1758,7 +1753,7 @@ export class Room extends DurableObject<RoomEnv> {
   private async leftDomain(member: string, domain: string): Promise<void> {
     // Not a removal: they come back with no Admit once the address is verified again, so their
     // chain stays as a leave's does (K7).
-    const ended = this.takeOut(member, 4003, "revoked", { chain: "keep" });
+    const ended = this.takeOut(member, 4003, "revoked", "keep");
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, left_domain: domain });
     await this.unnote(ended ?? []);
     await this.schedule();
