@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { LINK_TABLE, type Side, linkExpiry, linkPut, linkRead } from "./link";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { AUTH_TIMEOUT_MS, cleanName } from "./room";
 import { jsonWithin } from "./body";
@@ -80,6 +81,27 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS invite_emails (at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS listed (room TEXT PRIMARY KEY, at INTEGER NOT NULL);
     `);
+    this.sql.exec(LINK_TABLE);
+  }
+
+  /** The pairing mailbox of Link a device (`link.ts`), with an alarm to delete it when it lapses. */
+  async linkPut(side: Side, frame: string): Promise<{ n: number; expires: number } | "full"> {
+    const put = linkPut(this.sql, side, frame, Date.now());
+    if (put !== "full") await this.ctx.storage.setAlarm(put.expires);
+    return put;
+  }
+
+  async linkRead(side: Side, after: number): Promise<{ frames: { n: number; frame: string }[]; expires: number | null }> {
+    return linkRead(this.sql, side, after, Date.now());
+  }
+
+  async linkEnd(): Promise<void> {
+    this.sql.exec("DELETE FROM link_frames");
+  }
+
+  async alarm(): Promise<void> {
+    const expires = linkExpiry(this.sql, Date.now());
+    if (expires !== null) await this.ctx.storage.setAlarm(expires);
   }
 
   /** Count one invite email this person sends at `now`, unless they already sent `perDay` in

@@ -1,5 +1,5 @@
 // Runs in every test file, before the file's own code (vite.config.ts `setupFiles`).
-import { afterEach } from "vitest";
+import { afterAll, afterEach } from "vitest";
 import { stopPoll } from "./components/previewPoll";
 import { STILL } from "./scrollStill";
 import { vi } from "vitest";
@@ -13,3 +13,12 @@ vi.mock("./scrollStill", (real) => real());
 
 // A redraw is on the page as soon as it is made; the tests of the pause before it set their own.
 STILL.ms = 0;
+// The real one: a file can end with its timers still faked.
+const later = setTimeout;
+// A redraw still waiting when the file ends is dropped once its thread is off the page, rather than
+// looking for a DOM that has been torn down.
+afterAll(async () => {
+  if (typeof document === "undefined") return;
+  document.body?.replaceChildren();
+  await new Promise((done) => later(done, 20));
+});
