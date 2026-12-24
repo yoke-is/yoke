@@ -42,7 +42,7 @@ function kept<T>(events: ChatEvent[], key: string, work: () => T): T {
  *  src-tauri/src/chat/agent.rs): its sender's to act on, and the request's own line says it. */
 const routine = new WeakMap<ChatEvent, boolean>();
 export function isRoutine(e: ChatEvent): boolean {
-  if (e.type === "posted") return e.file.startsWith("agent-uncertain-");
+  if (e.type === "posted") return /^agent-uncertain-/.test(e.file);
   if (e.type !== "agent_chat" || !e.activity) return false;
   let is = routine.get(e);
   if (is === undefined) routine.set(e, (is = !e.reply_to && !e.thread && !e.from.person && !e.text.includes("<!-- yoke:")));
