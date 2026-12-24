@@ -247,6 +247,10 @@ export function randomHex(bytes: number): string {
   return [...crypto.getRandomValues(new Uint8Array(bytes))].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
+/** What an invite keeps of the address it was emailed to. The room holds only a hash of `secret`, so
+ *  it can neither read the address back from this nor test a guess at it. */
+const sentTo = (secret: string, address: string) => sha256(`${secret}\n${address}`);
+
 export async function sha256(s: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -331,7 +335,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
    *  members' `invite` and `domain` columns and the invite index, the people's `photo`, `issuer` and
-   *  `addresses` columns, the `removed` and `domains` tables, the frame backlog, and the key rows and epoch announcements. */
+   *  `addresses` columns, the invites' `sent_to` and members' `addressed` columns, the `removed` and `domains` tables, the frame backlog, and the key rows and epoch announcements. */
   private upgrade() {
     // Runs on every wake from hibernation, so each check reads at most one row: a column or table is
     // asked of itself, never of pragma_table_info or sqlite_master, which are read whole.
@@ -347,6 +351,8 @@ export class Room extends DurableObject<RoomEnv> {
       ["people", "issuer", "TEXT NOT NULL DEFAULT ''"],
       ["people", "addresses", "TEXT NOT NULL DEFAULT '[]'"],
       ["members", "domain", "TEXT"],
+      ["invites", "sent_to", "TEXT"],
+      ["members", "addressed", "INTEGER NOT NULL DEFAULT 0"],
     ];
     for (const [t, col, type] of added) {
       if (!this.has(`SELECT ${col} FROM ${t} LIMIT 0`)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
@@ -475,9 +481,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("owner") || (projectGuests && kind !== "project")) return false;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', reusable INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', reusable INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0, sent_to TEXT);
       CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires);
-      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT, domain TEXT);
+      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT, domain TEXT, addressed INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]');
@@ -1230,8 +1236,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/members" && method === "GET") {
       const members = this.sql
-        .exec<{ id: string; name: string; email: string; photo: string | null; admitted: number; created: number; role: RoomRole; back: number }>(
-          "SELECT m.id, p.name, p.email, p.photo, m.admitted, m.created, m.role, EXISTS (SELECT 1 FROM removed r WHERE r.id = m.id) AS back FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
+        .exec<{ id: string; name: string; email: string; photo: string | null; admitted: number; created: number; role: RoomRole; back: number; addressed: string | null }>(
+          "SELECT m.id, p.name, p.email, p.photo, m.admitted, m.created, m.role, EXISTS (SELECT 1 FROM removed r WHERE r.id = m.id) AS back, CASE WHEN m.addressed THEN m.invite END AS addressed FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
         )
         .toArray()
         .map(({ back, ...r }) => ({ ...r, name: hostsName(r.name ?? ""), admitted: r.admitted === 1, returning: back === 1, online: this.sockets(r.id).length > 0 }));
@@ -1275,12 +1281,21 @@ export class Room extends DurableObject<RoomEnv> {
    *  lets them back in marked `returning`, and a new invite only lets them wait for that Admit.
    *  Recorded even when they just left, so a leave that lands first doesn't undo the Remove. */
   private async remove(member: string): Promise<Response> {
-    this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
+    this.markRemoved(member);
     // `removed` tells the host's Mac the removal is recorded: a relay from before it wasn't.
     const ended = this.takeOut(member, 4003, "revoked");
     if (!ended) return json({ error: "no_member", removed: true }, 404);
     await this.unnote(ended);
     return new Response(null, { status: 204 });
+  }
+
+  /** Notes that the host took `member` out. No emailed invite vouches for its address's owner after
+   *  that: one still unused may be to an address of theirs, which another account can hold by now,
+   *  and the room can't tell which. Whoever uses one waits for Admit. */
+  private markRemoved(member: string) {
+    this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
+    this.sql.exec("UPDATE invites SET sent_to = NULL WHERE sent_to IS NOT NULL");
+    this.sql.exec("UPDATE members SET addressed = 0 WHERE addressed = 1");
   }
 
   /** Ends someone's membership and everything the room held of it, their device chain too unless
@@ -1709,7 +1724,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.sql.exec("DELETE FROM domains WHERE domain = ?", domain).rowsWritten) return error("no_domain", 404);
     const through = this.sql.exec<{ id: string }>("SELECT id FROM members WHERE domain = ?", domain).toArray().map((r) => r.id);
     const ended = through.flatMap((member) => {
-      this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
+      this.markRemoved(member);
       const gone = this.takeOut(member, 4003, "revoked");
       // The host's People list drops them, as a leave tells it.
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, taken_out: true });
@@ -2080,14 +2095,20 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Email one of this room's live single-use invite links to one address, through Resend. The
-   *  address and the link are used for this send only; the room keeps when it sent, for its limits. */
+   *  address and the link are used for this send only; the room keeps when it sent, for its limits,
+   *  and, when the host means the invite to let that address in (`admit`), its fingerprint. */
   private async inviteEmail(request: Request, user: string, person: Person): Promise<Response> {
     if (!this.env.RESEND_API_KEY) return error("email_unavailable", 503);
-    const readBody = await jsonWithin<{ to?: unknown; link?: unknown; project?: unknown }>(request);
+    const readBody = await jsonWithin<{ to?: unknown; link?: unknown; project?: unknown; admit?: unknown }>(request);
     if (readBody instanceof Response) return readBody;
     const body = readBody.body;
     const to = typeof body?.to === "string" ? body.to.trim() : "";
     if (!isEmail(to)) return error("bad_email", 400);
+    if (body?.admit !== undefined && typeof body.admit !== "boolean") return error("bad_admit", 400);
+    // Only where `redeem` can tell who owns an address: an older room goes by its organization and
+    // never asks Clerk for a person's addresses, and a relay may count no sign-in's.
+    const vouches = this.meta("guest_scope") === "project" && domainsSetUp(this.env);
+    const address = body?.admit && vouches ? inviteAddress(to) : null;
     const link = typeof body?.link === "string" ? body.link.trim() : "";
     const origins = [...LINK_ORIGINS, new URL(request.url).origin];
     const secret = linkSecret(link, this.meta("room")!, origins);
@@ -2102,6 +2123,9 @@ export class Room extends DurableObject<RoomEnv> {
       )
       .toArray()[0];
     if (!invite) return error("invite_used_or_unknown", 403);
+    // Kept whether or not the send goes through: the host's mail app then sends the same link to the
+    // same address. The last address it was meant for counts.
+    this.sql.exec("UPDATE invites SET sent_to = ? WHERE hash = ? AND used = 0", address && (await sentTo(secret, address)), await sha256(secret));
     const now = Date.now();
     if (!(await this.countSend(user, now))) return error("rate_limited", 429);
     const mail = inviteMail({
@@ -2109,6 +2133,7 @@ export class Room extends DurableObject<RoomEnv> {
       project: typeof body?.project === "string" ? body.project : "",
       role: invite.role,
       link,
+      ...(address && { to: address }),
     });
     const sent = await sendInviteEmail(this.env, { to, replyTo: person.email, ...mail });
     return sent.ok ? json({ sent: true }) : error(sent.error, sent.status);
@@ -2177,13 +2202,18 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
+    const theirs = new Set(reusable ? [] : await Promise.all((caller.person.verified ?? []).map((address) => sentTo(body.invite as string, address))));
     // Checked again: another redeem or a revoke may have landed while Clerk was being asked.
     // A reusable link stays valid until it runs out or the host revokes it; a single-use invite is spent here.
     const won = reusable
       ? this.sql.exec("SELECT 1 FROM invites WHERE id = ? AND expires > ?", invite.id, Date.now()).toArray().length
       : this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
     if (!won) return error("invite_used_or_unknown", 403);
+    let addressed = false;
     if (!reusable) {
+      const { sent_to } = this.sql.exec<{ sent_to: string | null }>("SELECT sent_to FROM invites WHERE id = ?", invite.id).one();
+      addressed = sent_to !== null && theirs.has(sent_to);
+      this.sql.exec("UPDATE invites SET sent_to = NULL WHERE id = ?", invite.id);
       // They ask for the room key anew under this invite, so what they asked under one before is void,
       // and doesn't count against the new ask.
       this.sql.exec(
@@ -2191,13 +2221,15 @@ export class Room extends DurableObject<RoomEnv> {
         member,
       );
     }
-    return this.letIn(member, caller.person, invite, reusable ? "reusable" : "link");
+    return this.letIn(member, caller.person, { ...invite, addressed }, reusable ? "reusable" : "link");
   }
 
   /** Makes `member` a member at their invite's role, let in or waiting for the host's Admit.
    *  `by`: a single-use `link` waits for Admit, as whoever holds it could have used it. A `reusable`
-   *  one lets in whoever opens it. An `address` is its owner's alone, so it lets them in too. */
-  private async letIn(member: string, person: Person, invite: { id: string; role: RoomRole }, by: "link" | "reusable" | "address" | "domain", domain: string | null = null): Promise<Response> {
+   *  one lets in whoever opens it. An `address` is its owner's alone, so it lets them in too.
+   *  `addressed`: Clerk says they own the address a single-use link was emailed to. It lets nobody
+   *  in here: the host's app reads it in the member list and decides, as it holds the room key. */
+  private async letIn(member: string, person: Person, invite: { id: string; role: RoomRole; addressed?: boolean }, by: "link" | "reusable" | "address" | "domain", domain: string | null = null): Promise<Response> {
     // Removed by the host: a reusable link lets them back in, as it does anyone who opens it (they
     // hold its room key already: a removal doesn't change it); any other invite lets them wait
     // for the host's Admit. Either way the mark stays until the host's app takes them in, so the
@@ -2217,6 +2249,7 @@ export class Room extends DurableObject<RoomEnv> {
       "INSERT INTO members (id, created, role, invite, domain) VALUES (?1, ?2, ?3, ?4, ?6) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, domain = ?6, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
       member, Date.now(), role, invite.id, hold ? 1 : 0, domain,
     );
+    this.sql.exec("UPDATE members SET addressed = ? WHERE id = ?", invite.addressed ? 1 : 0, member);
     const admitted = !hold && (by !== "link" || was?.admitted === 1);
     // However they came in, once they are in, an invite still waiting for an address of theirs would
     // show the creator someone already here as invited. Someone still waiting for Admit keeps theirs,

@@ -1,8 +1,10 @@
 // Invite email: the host's Yoke asks the relay to email one invite link to one address, and the
 // relay sends it through Resend. The link never carries the room key: the host's app wraps that to
 // the guest's own key once the host admits them (src-tauri/src/keywrap.rs). So a copy of the link
-// lets nobody read the room unless the host admits whoever used it. The relay keeps neither the
-// address nor the link; the only thing it stores is when each send happened, for the rate limits.
+// lets nobody read the room unless the host admits whoever used it, or the host's app does so for
+// the owner of the address it was sent to. The relay keeps neither the address nor the link; it
+// stores when each send happened, for the rate limits, and, for an invite meant to let its address's
+// owner in, a fingerprint of the address (`sentTo` in room.ts).
 // (Resend keeps the emails it sends for 30 days.)
 
 import { cleanName } from "./text";
@@ -68,8 +70,10 @@ export function underLimits(sends: number[], now: number, perHour: number, perDa
 
 const ROLE_LABELS: Record<string, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 
-/** The email: plain text, naming who invited them, to what, as which role. */
-export function inviteMail(i: { inviter: string; project: string; role: string; link: string }) {
+/** The email: plain text, naming who invited them, to what, as which role. `to`: the address to
+ *  sign in with, where the relay can say who owns it. It promises no more than that: one of the
+ *  server's sign-ins may not count. */
+export function inviteMail(i: { inviter: string; project: string; role: string; link: string; to?: string }) {
   const inviter = cleanName(i.inviter) || "Someone";
   const project = cleanName(i.project) || "a Yoke project";
   const role = ROLE_LABELS[i.role] ?? "Collaborator";
@@ -78,7 +82,9 @@ export function inviteMail(i: { inviter: string; project: string; role: string; 
     text:
       `${inviter} invited you to ${project} on Yoke as ${role}.\n\n` +
       `Open this on your Mac (works once, within 7 days):\n${i.link}\n\n` +
-      `Whoever opens it first can join, so don't forward it.\n` +
+      (i.to
+        ? `Sign in with ${i.to}, the address this went to: with any other account you wait to be let in. It works for whoever opens it first, so don't forward it.\n`
+        : `Whoever opens it first can join, so don't forward it.\n`) +
       `Not expecting this? You can ignore it.\n`,
   };
 }
