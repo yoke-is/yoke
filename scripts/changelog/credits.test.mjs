@@ -36,6 +36,13 @@ describe("creditFor", () => {
 });
 
 describe("the lists", () => {
+  const drodio = { login: "drodio", databaseId: 838698 }, mark = { login: "marksamuelku", databaseId: 177688023 }, claude = { login: "claude", databaseId: 81847 };
+  it("credit the drodio account's changes to DROdio, and anyone else the commits name", () => {
+    const named = (...commits) => creditFor(commits);
+    expect(named(commit(drodio, [claude]))).toEqual({ contributors: [{ id: "gh-838698", login: "drodio" }], unlisted: [] });
+    expect(named(commit(drodio), commit(mark)).contributors.map((p) => p.id)).toEqual(["gh-838698", "gh-177688023"]);
+    expect(named(commit(mark)).contributors.map((p) => p.id)).toEqual(["gh-177688023"]);
+  });
   it("put no account on two lists", () => {
     const all = [...PEOPLE.keys(), ...SHARED.keys(), ...AGENTS.keys()];
     expect(new Set(all).size).toBe(all.length);
@@ -74,6 +81,18 @@ describe("lookup", () => {
     await lookup([byPr], "t", github(commit(shared, [agent]), pull([commit(shared, [agent])]), asked), lists);
     expect(asked).toHaveLength(1);
     expect(asked.join()).not.toContain("authors(first: 10)");
+  });
+  it("reads a PR once when one person wrote all of it, and closely when anyone else had a part", async () => {
+    const looks = async (pr, main) => {
+      const asked = [];
+      const [found] = await lookup([byPr], "t", github(main, pull(pr), asked), lists);
+      return [asked.length, ids(...found)];
+    };
+    expect(await looks([commit(person), commit(person, [agent])], commit(person, [agent]))).toEqual([1, ["gh-11"]]);
+    expect(await looks([commit(person), commit(person)], commit(person, [other])), "a co-author only main's commit names so far").toEqual([2, ["gh-11"]]);
+    expect(await looks([commit(person), commit(other)], commit(person))).toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(person), commit(agent, [other])], commit(person))).toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(other)], commit(person)), "someone else opened it").toEqual([2, ["gh-12"]]);
   });
   const before = "2026-12-09T00:00:00Z", after = "2026-12-11T00:00:00Z";
   it("doesn't credit the squash of a PR that landed before this one", async () => {
@@ -189,7 +208,7 @@ describe("main", () => {
     await main({ env, fetcher, log() {}, warn() {} });
     expect(calls.map(([m, u]) => `${m} ${new URL(u).pathname}`)).toEqual(["GET /api/changelog/credits", "POST /graphql", "POST /api/changelog/credits"]);
     expect(new URL(calls[0][1]).searchParams.get("rule")).toBe(ruleId());
-    expect(JSON.parse(calls[2][2])).toEqual({ rule: ruleId(), credits: [{ sha: sha("a"), contributors: [] }] });
+    expect(JSON.parse(calls[2][2])).toEqual({ rule: ruleId(), credits: [{ sha: sha("a"), contributors: [{ id: "gh-838698", login: "drodio" }] }] });
   });
   it("does nothing while yoke.is doesn't have the route yet", async () => {
     const said = [];

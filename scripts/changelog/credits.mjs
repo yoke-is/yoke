@@ -9,11 +9,13 @@
 // are the PR's own commits, up to its first 100: a squash merge names whoever opened the PR as its author, whoever wrote it.
 // Merges inside the PR don't count, since anyone can press Update branch, nor do commits it only carries from
 // a PR that landed on main before it (a stacked branch, or main's commits replayed). A commit pushed without a PR speaks for itself. Everything else is "unknown", said openly:
-//   - SHARED accounts, which many people's agents commit from, so the account proves nothing;
+//   - SHARED accounts, which prove nothing about who wrote a change. None is listed now;
 //   - AGENTS, and commits GitHub ties to no account;
 //   - a PR that was never merged. (Its merge commit isn't compared with the entry's: main's early history was
 //     rewritten, so for older PRs GitHub names a commit that is no longer on main.)
 //   - an account on no list: the run names it, and a person adds it here if it is someone's own.
+// The drodio account is DROdio's own, and other people's agents commit from it too. Its changes are credited to
+// DROdio all the same, work that others asked for included, unless a commit names them as well.
 // Who merged or opened the PR, who committed it and who is Accountable for the task are never evidence.
 //
 // yoke.is keeps each credit with the id of the rule that gave it and answers with the entries whose credit
@@ -25,12 +27,12 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 // GitHub account number -> the account's name when it was added, for whoever reads this list.
-export const PEOPLE = new Map([[177688023, "marksamuelku"], [95421, "srosro"], [771819, "mattdoka"]]);
-export const SHARED = new Map([[838698, "drodio"]]);
+export const PEOPLE = new Map([[177688023, "marksamuelku"], [95421, "srosro"], [771819, "mattdoka"], [838698, "drodio"]]);
+export const SHARED = new Map();
 export const AGENTS = new Map([[81847, "claude"]]);
 const LISTS = { people: PEOPLE, shared: SHARED, agents: AGENTS };
 // Raise this with any change to who is credited or which commits count (creditFor, lookup, writtenIn).
-const RULE = 1;
+const RULE = 2;
 const BATCH = 40;   // entries in one GitHub request; yoke.is takes at most 100 in one post
 
 export const ruleId = ({ people, shared, agents } = LISTS) =>
@@ -94,9 +96,14 @@ export async function lookup(asked, token, fetcher = fetch, { shared, agents } =
   const landed = entries.map(({ pr }, i) => Boolean(pr && first(`p${i}`)));
   const written = entries.map((_, i) => (landed[i] ? writtenIn(first(`p${i}`)) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
   // Where that, or the commit on main, names anyone but the shared accounts and agents, the PR's commits are read
-  // closely: the commit on main names co-authors and people who only merged or were carried in, all alike.
-  const close = entries.flatMap((_, i) =>
-    (landed[i] && usersOf([first(`c${i}`), ...written[i]].filter(Boolean)).some((u) => ![shared, agents].some((l) => l.has(u.databaseId))) ? [i] : []));
+  // closely: the commit on main names co-authors and people who only merged or were carried in, all alike. When
+  // one person wrote every commit and nobody else is named, a closer look can't change the answer.
+  const close = entries.flatMap((_, i) => {
+    if (!landed[i]) return [];
+    const named = new Set(usersOf([first(`c${i}`), ...written[i]].filter(Boolean)).map((u) => u.databaseId).filter((id) => ![shared, agents].some((l) => l.has(id))));
+    const alone = named.size === 1 && written[i].length > 0 && written[i].every((c) => named.has(c.authors.nodes[0]?.user?.databaseId));
+    return named.size && !alone ? [i] : [];
+  });
   for (let at = 0; at < close.length; at += 5) {
     const part = close.slice(at, at + 5);
     const second = await ask(part.map((i) => `p${i}: ${commitsOf(entries[i].pr, ALL)}`), token, fetcher);
