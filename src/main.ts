@@ -302,9 +302,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   guestRoute = route;
   const nav = compact ? sidebar((go) => {
     dismissGuestProjects();
-    // Project and Library navigation render synchronously before focus returns to the header.
-    go();
+    // The drawer closes, so focus goes to the header's button; what `go` opens (a dialog) can take it from there.
     focusGuestPane("projects");
+    go();
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
   // The fold's button is part of the bar before it is compared with the last draw's.
   const freshBar = toolbar();
