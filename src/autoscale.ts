@@ -30,7 +30,7 @@ export function autoscaleSection(call: Call): HTMLElement {
       const last = saved?.last;
       const name = last && typeof last === "object" && "name" in last && typeof last.name === "string" ? last.name : "That agent";
       note.textContent = /(?:This|That) agent is kept/i.test(reason) ? (confirmed ? `${name} is kept. Turn off Keep before Undo.` : "An agent is kept. Refresh staffing status before changing Keep or retrying Undo.")
-        : /message may still wait/i.test(reason) ? `${confirmed ? name : "The agent"} may still have a message to answer. Try Undo again once it is answered or cancelled.`
+        : /message may still wait/i.test(reason) ? (confirmed ? `${name} may still have a message to answer. Try Undo again once it is answered or cancelled.` : "The agent may still have a message to answer. Once it is answered or cancelled, refresh staffing status, then try Undo again.")
         : "Staffing settings could not be updated. Check the swarm and try again.";
     }
     finally { refresh.disabled = false; }

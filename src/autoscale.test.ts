@@ -68,6 +68,19 @@ it("says that a message may still wait for the agent when Undo is refused for it
   expect(el.querySelector("[role=status]")!.textContent).toBe("Atlas may still have a message to answer. Try Undo again once it is answered or cancelled.");
 });
 
+it("asks for a refresh first when Undo is refused for a waiting message and the reload fails", async () => {
+  let reads = 0;
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "autoscale_undo") throw "A person's message may still wait for that agent.";
+    if (reads++ > 0) throw Error("offline");
+    return { enabled: true, note: "Added Atlas (codex)", last: { name: "Atlas" }, pending: null };
+  });
+  const el = autoscaleSection(call as never); await flush();
+  el.querySelector("button")!.click(); await flush();
+  expect(el.querySelector("button")!.disabled).toBe(true);
+  expect(el.querySelector("[role=status]")!.textContent).toBe("The agent may still have a message to answer. Once it is answered or cancelled, refresh staffing status, then try Undo again.");
+});
+
 it("does not name a stale agent when Undo is refused and the reload fails", async () => {
   let reads = 0;
   const call = vi.fn(async (cmd: string) => {

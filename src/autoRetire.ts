@@ -2,8 +2,9 @@
 // by the host app. Kitchen gives no idle-since time, so the clock starts when
 // Yoke first sees the agent idle and starts over on any work it sees, and after
 // any gap in its readings (asleep, host unreachable) long enough to hide work.
-// The host app has the last look: an agent with a job still running, a task in progress, an open
-// pull request or a person's message still waiting for it is kept, and looked at again every so often.
+// The host app has the last look: an agent with a job still running, a task in progress or an open
+// pull request is kept, and looked at again every so often. So is one with a person's follow-up that
+// Yoke still has to send again, for up to a day.
 // Only agents of projects that opted in are retired.
 // A kept (pinned) agent and the Concierge are never retired, nor, while its project has Keep
 // improving on, the agent named improver: it sits idle between lessons by design, and kitchen

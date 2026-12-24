@@ -1,8 +1,8 @@
 //! Auto-retire's last look at an idle agent. The window keeps the clock (`src/autoRetire.ts`) and
 //! knows which projects opted in; this decides whether the agent is finished. One with a job still
-//! running, a task in progress, an open pull request or a person's message still waiting for it is
-//! not, however long it has been idle, and nor is one for which any of those can't be read. The
-//! swarm's lead is told of each retirement.
+//! running, a task in progress or an open pull request is not, however long it has been idle, and
+//! nor is one for which any of those can't be read. One with a person's message that joined another
+//! ticket and still waits is kept for up to a day. The swarm's lead is told of each retirement.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
