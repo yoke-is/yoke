@@ -328,6 +328,12 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = await destination.listMembers();
         break;
       }
+      case 'guest_thread_rename': {
+        const destination = commandRoom(args.id);
+        if (!destination) throw new Error('Open a project first.');
+        result = await destination.renameThread(String(args.message), String(args.name), String(args.was));
+        break;
+      }
       case 'library_list': case 'library_content': {
         const asked = commandRoom(args.id);
         if (!asked) throw new Error('Open a project first.');

@@ -222,6 +222,49 @@ describe("the thread panel", () => {
       mac.done();
     });
 
+    it("is an invited person's to change too, through the host's app, but not a Viewer's", async () => {
+      const threads: Record<string, string> = { a: "The host's" };
+      const joined = (access: string, more = {}) => ({ room: "p", member: "g1", name: "Sam", access, connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [],
+        channels: { channels: [{ id: "general", name: "General", at: 0 }], placed: {}, names: {}, threads: { ...threads } }, ...more });
+      const asks: unknown[] = [];
+      const answers = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd, a) => {
+        if (cmd === "guest_view") return joined("collaborator");
+        if (cmd !== "guest_thread_rename") return answers(cmd, a);
+        asks.push(a);
+        const { message, name, was } = a as { message: string; name: string; was: string };
+        if (name) threads[message] = name;
+        else delete threads[message];
+        return was || null;
+      });
+      Object.assign(app.state, { role: "guest", joined: joined("collaborator") });
+      try {
+        const { draw, to } = await start();
+        await to("a");
+        expect(heading()).toBe("The host's");
+        pencil().click();
+        input()!.value = "Sam's";
+        press("Enter");
+        await flush();
+        expect(asks).toEqual([{ id: "p", message: "a", name: "Sam's", was: "The host's" }]);
+        expect([heading(), input()]).toEqual(["Sam's", null]);
+        note().querySelector("button")!.click();
+        await flush();
+        expect(asks[1]).toEqual({ id: "p", message: "a", name: "The host's", was: "Sam's" });
+        expect(heading()).toBe("The host's");
+        const may = (view: object) => {
+          Object.assign(app.state, { joined: view });
+          draw();
+          return !pencil().hidden;
+        };
+        expect(["owner", "lead", "collaborator", "viewer"].map((access) => may(joined(access)))).toEqual([true, true, true, false]);
+        expect([{ admitted: false }, { removed: true }, { server: { requests: {}, mine: false, people: [] } }].map((more) => may(joined("owner", more)))).toEqual([false, false, false]);
+      } finally {
+        Object.assign(app.state, { role: "host", joined: undefined });
+        call.mockImplementation(answers);
+      }
+    });
+
     it("goes on the thread's secret link, and a thread that hangs from a private message can't be renamed", async () => {
       const { registerSecretItemPublisher } = await import("./secretLinkButton");
       const open = vi.fn();

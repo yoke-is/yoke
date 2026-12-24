@@ -1064,7 +1064,9 @@ impl GuestRoom {
         }
         use crate::room::RoomRole::{Collaborator, Lead, Owner};
         let may = match ask {
-            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
+            OwnerAsk::Accountable { .. }
+            | OwnerAsk::Cancel { .. }
+            | OwnerAsk::NameThread { .. } => {
                 matches!(self.j.access, Owner | Lead | Collaborator)
             }
             // The host's app checks what a Team lead may invite, remove or revoke.
@@ -1086,6 +1088,7 @@ impl GuestRoom {
                     "Only an Owner or Collaborator can change who is Accountable."
                 }
                 OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
+                OwnerAsk::NameThread { .. } => "Only an Owner or Collaborator can rename a thread.",
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
                 OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. } => {
@@ -3569,6 +3572,27 @@ impl Guest {
                     r.cancelled.push((message.into(), crate::chat::now_ms()));
                 }
             }),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Name the thread under `message` (blank: as its answers name it), done by the host's app for
+    /// this Owner or Collaborator while its name is still what it `was` here. The name a person had
+    /// given it before, for Undo.
+    pub fn name_thread(
+        &self,
+        room: &str,
+        message: &str,
+        name: &str,
+        was: &str,
+    ) -> Result<Option<String>, String> {
+        let ask = OwnerAsk::NameThread {
+            message: message.into(),
+            name: name.into(),
+            was: was.into(),
+        };
+        match self.ask_host(room, ask, ASK_WAIT)? {
+            Answer::ThreadNamed { before } => Ok(before),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -11776,6 +11800,177 @@ pub(crate) mod tests {
         let both = Some(vec!["m1".to_string(), "m2".to_string()]);
         crate::channels::set_people(&host_dir, "P", &plans, both, "Dan").unwrap();
         assert_eq!(hear(&mut h), [named("M2", "Letting Kim go")]);
+    }
+
+    #[test]
+    fn an_owner_or_collaborator_renames_a_thread_they_can_read_through_the_hosts_app() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "M2", &plans).unwrap();
+        crate::channels::name_thread(&host_dir, "P", "M2", "Letting Kim go", "Dan").unwrap();
+        let sent = |id: &str, role: &str| -> Event {
+            let author = serde_json::json!({ "role": role });
+            let sent = serde_json::json!({ "type": "sent", "id": id, "to": "chef", "label": "chef", "at": 1, "text": "hi", "author": author });
+            serde_json::from_value(sent).unwrap()
+        };
+        let bot = |id: &str, role: &str| Event::Bot {
+            id: id.into(),
+            at: 4,
+            alias: "ap".into(),
+            role: role.into(),
+            from: "AD".into(),
+            text: "Is the relay up?".into(),
+            author: Default::default(),
+        };
+        let sous = FakeSous::default();
+        *sous.events.borrow_mut() = vec![
+            sent("M1", "host"),
+            sent("M2", "host"),
+            sent("N1", "notice"),
+            Event::Posted {
+                id: "P1".into(),
+                at: 2,
+                file: "P1.md".into(),
+                text: "The backup finished.".into(),
+                by_concierge: false,
+            },
+            Event::Steered {
+                id: "S1".into(),
+                at: 3,
+                text: "Use the new logo".into(),
+                to: "P".into(),
+                label: "chef".into(),
+                cook: "ann".into(),
+                entered: true,
+                author: Default::default(),
+            },
+            bot("plow-outbox-ask_ap.md", "me"),
+            bot("B1", "note"),
+        ];
+        let mut seq = 0;
+        let mut rename =
+            |h: &mut HostRoom, g: &mut GuestRoom, role, at: &str, name: &str, was: &str| {
+                let relay = people(role, Collaborator);
+                h.refresh(&relay).unwrap();
+                if role != Viewer {
+                    h.admit("m1", &sous, &relay).1.unwrap();
+                }
+                let id = g
+                    .ask(OwnerAsk::NameThread {
+                        message: at.into(),
+                        name: name.into(),
+                        was: was.into(),
+                    })
+                    .unwrap();
+                let out = (g.outgoing(&HashSet::new()).into_iter())
+                    .filter(|(i, _)| i.as_deref() == Some(id.as_str()))
+                    .map(|(_, f)| f)
+                    .collect();
+                let mut acks = Vec::new();
+                for f in relayed(out, "m1", &mut seq) {
+                    for back in delivered_to(h.on_frame(f, &sous, &relay), "m1", &mut seq) {
+                        if back.kind == "ack" {
+                            acks.push(back.clone());
+                        }
+                        g.on_frame(back, Instant::now());
+                    }
+                }
+                assert_eq!(acks.len(), 1);
+                let done = g.answer(&id).unwrap();
+                let shown = (g.view(Instant::now()).channels)
+                    .map_or_else(Default::default, |c| c.view.threads);
+                (done, shown.get(at).cloned())
+            };
+        let some = |s: &str| Some(s.to_string());
+        let named = |before: Option<&str>| {
+            Ok(Answer::ThreadNamed {
+                before: before.map(Into::into),
+            })
+        };
+        // Shown in their own window by the time the answer comes, so an Undo pressed at once holds.
+        let mut was = "";
+        for (role, name) in [(Owner, "One"), (Lead, "Two"), (Collaborator, "Three")] {
+            g.hello(true, Some("host-me"), Some(role));
+            let done = rename(&mut h, &mut g, role, "M1", name, was);
+            assert_eq!(
+                done,
+                (named(Some(was).filter(|w| !w.is_empty())), some(name))
+            );
+            was = name;
+        }
+        let done = rename(&mut h, &mut g, Collaborator, "M1", "Two", "Three");
+        assert_eq!(done, (named(Some("Three")), some("Two")));
+        // One hangs from a steer, a message to a Plow chat or an unasked post too.
+        for at in ["S1", "plow-outbox-ask_ap.md", "P1"] {
+            let done = rename(&mut h, &mut g, Collaborator, at, "Backups", "");
+            assert_eq!(done, (named(None), some("Backups")), "{at}");
+        }
+
+        // Both logs say who, as the host knows them, and how to undo it.
+        let lines = |file: &str| -> Vec<serde_json::Value> {
+            let log = std::fs::read_to_string(host_dir.join(file)).unwrap();
+            log.lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+        let by = lines("channels/P.jsonl").pop().unwrap();
+        assert_eq!((&by["thread"], &by["by"]), (&"P1".into(), &"Sam".into()));
+        let ask = lines("room-owner-actions.jsonl");
+        let ask = &ask[ask.len() - 4];
+        assert_eq!((&ask["by"], &ask["name"]), (&"m1".into(), &"Sam".into()));
+        assert_eq!(
+            (&ask["ask"]["do"], &ask["before"]),
+            (&"name_thread".into(), &"Three".into())
+        );
+        assert_eq!(ask["undo"], "set the thread's name back to before");
+
+        // One in a channel they aren't in is refused in the same words as one that isn't there, or
+        // that only the host has.
+        for at in ["M2", "nope", "N1", "B1"] {
+            let done = rename(&mut h, &mut g, Owner, at, "Mine", "");
+            let gone = format!("{}.", crate::room::THREAD_GONE);
+            assert_eq!(done, (Err(gone), None), "{at}");
+        }
+        let kept = crate::channels::view(&host_dir, "P").unwrap().threads;
+        assert_eq!(kept["M2"], "Letting Kim go");
+        assert_eq!(kept.len(), 5);
+
+        // The host's newer name stands.
+        crate::channels::name_thread(&host_dir, "P", "M1", "The host's", "Dan").unwrap();
+        let (done, _) = rename(&mut h, &mut g, Owner, "M1", "Mine", "Two");
+        assert_eq!(done, Err(crate::channels::THREAD_RENAMED.into()));
+
+        // Let into the channel, they can rename its thread.
+        let both = Some(vec!["m1".to_string(), "m2".to_string()]);
+        crate::channels::set_people(&host_dir, "P", &plans, both, "Dan").unwrap();
+        let done = rename(&mut h, &mut g, Owner, "M2", "Mine", "Letting Kim go");
+        assert_eq!(done, (named(Some("Letting Kim go")), some("Mine")));
+
+        // The host's copy isn't the project's any more once it is on the server.
+        sous.moved.set(true);
+        let (done, _) = rename(&mut h, &mut g, Owner, "M1", "Mine", "The host's");
+        assert_eq!(done, Err(format!("{}.", crate::room::THREAD_MOVED)));
+        sous.moved.set(false);
+
+        // A Viewer, as the host knows them, is refused whatever their window thinks...
+        let (done, _) = rename(&mut h, &mut g, Viewer, "M1", "Mine", "The host's");
+        let role = format!("{}.", crate::room::NAME_THREAD_ROLE);
+        assert_eq!(done, Err(role));
+        assert_eq!(
+            crate::channels::view(&host_dir, "P").unwrap().threads["M1"],
+            "The host's"
+        );
+        // ...and their own window doesn't ask.
+        g.hello(true, Some("host-me"), Some(Viewer));
+        let ask = OwnerAsk::NameThread {
+            message: "M1".into(),
+            name: "Mine".into(),
+            was: String::new(),
+        };
+        let only = "Only an Owner or Collaborator can rename a thread.";
+        assert_eq!(g.ask(ask), Err(only.into()));
     }
 
     #[test]

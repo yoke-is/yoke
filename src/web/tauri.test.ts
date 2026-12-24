@@ -85,6 +85,59 @@ it.each([['viewer', true], ['collaborator', true], ['owner', false]] as const)(
   },
 );
 
+/** The host's app answering each ask with `ack`, given what was asked and a seal for its answer. */
+function hostAnswers(f: Awaited<ReturnType<typeof rosterBridge>>, ack: (ask: any, answer: (data: unknown) => string) => object) {
+  let seq = 0;
+  f.send.mockImplementation(text => {
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
+    const { ask, reply } = JSON.parse(new TextDecoder().decode(plain));
+    const said = ack(ask, data => seal(parseKey(reply)!, 'host', 'answer', f.room, id, bytes(data)));
+    f.frame({ type: 'ack', from: f.host, seq: ++seq, body: seal(f.key, 'host', 'ack', f.room, id, bytes({ id, ack: said })) });
+  });
+}
+
+it.each(['owner', 'lead', 'collaborator'])('renames a thread for a browser %s through the host’s app', async access => {
+  const f = await rosterBridge(access, true);
+  const asked: unknown[] = [];
+  let before: string | null = null;
+  hostAnswers(f, (ask, answer) => { asked.push(ask); return { status: 'answered', reply: answer({ thread_named: { before } }) }; });
+  const rename = (name: string, was: string) => f.bridge.invoke('guest_thread_rename', { id: f.room, message: 'm1', name, was });
+  try {
+    await expect(rename('Launch', '')).resolves.toBeNull();
+    before = 'Launch';
+    await expect(rename('', 'Launch')).resolves.toBe('Launch');
+    // The fields `OwnerAsk::NameThread` in room.rs reads, which refuses any other.
+    expect(asked).toEqual([{ do: 'name_thread', message: 'm1', name: 'Launch', was: '' }, { do: 'name_thread', message: 'm1', name: '', was: 'Launch' }]);
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it('says why a thread kept its name: refused, an older host, or an answer it can’t read', async () => {
+  const f = await rosterBridge('collaborator', true);
+  let ack: (answer: (data: unknown) => string) => object = () => ({ status: 'refused', error: 'That thread is gone.' });
+  let seq = 0;
+  hostAnswers(f, (_ask, answer) => { seq++; return ack(answer); });
+  const rename = () => f.bridge.invoke('guest_thread_rename', { id: f.room, message: 'm1', name: 'Launch', was: '' });
+  try {
+    await expect(rename()).rejects.toThrow('That thread is gone.');
+    ack = () => ({ status: 'refused', error: 'not a message: unknown variant `name_thread`' });
+    await expect(rename()).rejects.toThrow("The host's Yoke needs an update before you can rename a thread.");
+    ack = answer => ({ status: 'answered', reply: answer({ members: [] }) });
+    await expect(rename()).rejects.toThrow("in a way this page can read");
+    expect(seq).toBe(3);
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it('asks for no new thread name from a Viewer, or before the host lets someone in', async () => {
+  for (const [access, admitted, why] of [['viewer', true, 'Only an Owner or Collaborator'], ['owner', false, 'Wait for the host']] as const) {
+    const f = await rosterBridge(access, admitted);
+    try {
+      await expect(f.bridge.invoke('guest_thread_rename', { id: f.room, message: 'm1', name: 'Launch', was: '' })).rejects.toThrow(why);
+      expect(f.send).not.toHaveBeenCalled();
+    } finally { f.bridge.dispose(); f.store.db.close(); }
+  }
+});
+
 it('returns shared UI command shapes and hides rooms after an account switch', async () => {
   const store = await BrowserStore.open(new IDBFactory()); let sub = 'A';
   await store.signIn({ sub, name: sub, signedIn: true });

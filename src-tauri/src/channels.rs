@@ -25,7 +25,7 @@
 //! Adding a channel, its undo (removing it while nothing was sent in it), and each change of its
 //! agents or people are lines in `channels/<project>.jsonl`, deleted with the project.
 //!
-//! The names the host gave reply threads are kept here too (`name_thread`), since a thread belongs
+//! The names people gave reply threads are kept here too (`name_thread`), since a thread belongs
 //! to its first message's channel: a member is handed only those of channels they can read. The name
 //! an agent gives a thread is a mark in its reply (`threadName` in `src/threadLogic.ts`).
 
@@ -51,6 +51,9 @@ const MAX_AGENTS: usize = 50;
 const MAX_PEOPLE: usize = 200;
 /// A thread's name, in characters.
 const MAX_THREAD_NAME: usize = 60;
+/// Why a thread isn't renamed over a name the asker hadn't seen.
+pub const THREAD_RENAMED: &str =
+    "Someone else just renamed this thread. Look at its name now before you change it.";
 /// How many threads' names a room member is handed, the newest threads first: they go in one frame.
 const MAX_SHARED_THREADS: usize = 200;
 
@@ -91,7 +94,7 @@ struct Saved {
     /// Channels the server won't take, which aren't asked about again.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     refused: BTreeSet<String>,
-    /// A thread's first message → the name the host gave the thread.
+    /// A thread's first message → the name a person gave the thread.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     threads: BTreeMap<String, String>,
 }
@@ -114,7 +117,7 @@ pub struct View {
     /// The channels on the project's server. A private one there can't be opened to everyone again.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub on_server: Vec<String>,
-    /// A thread's first message → the name the host gave the thread.
+    /// A thread's first message → the name a person gave the thread.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub threads: BTreeMap<String, String>,
 }
@@ -717,8 +720,8 @@ pub fn set_agents_from(
     Ok((view_of(saved), before))
 }
 
-/// Name the thread under message `root` of `project`, as `by`; blank takes the host's name off, so
-/// the one from its answers shows again. The channels after it, and the name the host had given it
+/// Name the thread under message `root` of `project`, as `by`; blank takes the given name off,
+/// so the one from its answers shows again. The channels after it, and the name it had been given
 /// before, which the Undo sets back.
 pub fn name_thread(
     dir: &Path,
@@ -727,12 +730,32 @@ pub fn name_thread(
     name: &str,
     by: &str,
 ) -> Result<(View, Option<String>)> {
+    name_thread_from(dir, project, root, name, by, None)
+}
+
+/// A thread's name as it is kept: its words, single-spaced, without characters that don't show.
+fn clean_thread(name: &str) -> String {
+    let seen = name.replace(crate::chat::invisible, " ");
+    seen.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `name_thread`, only while the thread's name is still what it `was` in the window that asks
+/// (blank for none): an invited person's ask takes a moment to come, and must not undo a newer
+/// name. One that already took hold changes nothing, so it can be asked again.
+pub fn name_thread_from(
+    dir: &Path,
+    project: &str,
+    root: &str,
+    name: &str,
+    by: &str,
+    was: Option<&str>,
+) -> Result<(View, Option<String>)> {
     // Any id a reply can quote (`decodeReply` in src/replyLogic.ts), as a thread can hang from it.
     let known = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
     if root.is_empty() || root.len() > 128 || !root.chars().all(known) {
         return Err(BridgeError::Invalid("That thread is gone.".into()));
     }
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = clean_thread(name);
     if name.chars().count() > MAX_THREAD_NAME {
         return Err(BridgeError::Invalid(format!(
             "A thread's name can be at most {MAX_THREAD_NAME} characters."
@@ -740,6 +763,15 @@ pub fn name_thread(
     }
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
+    if let Some(was) = was.map(clean_thread) {
+        let now = saved.threads.get(root).map_or("", String::as_str);
+        if now == name {
+            return Ok((view_of(saved), Some(was).filter(|w| !w.is_empty())));
+        }
+        if now != was {
+            return Err(BridgeError::Invalid(THREAD_RENAMED.into()));
+        }
+    }
     let before = if name.is_empty() {
         saved.threads.remove(root)
     } else {
@@ -1318,6 +1350,40 @@ mod tests {
         assert_eq!(line["name"], "Card payments");
         assert_eq!(line["before"], "Checkout crash");
         assert_eq!(line["by"], "Dan");
+    }
+
+    #[test]
+    fn a_thread_is_renamed_only_over_the_name_the_asker_saw() {
+        let d = tempfile::tempdir().unwrap();
+        let from = |was: &str, to: &str| {
+            name_thread_from(d.path(), "P", "M1", to, "Sam", Some(was))
+                .map(|(v, before)| (v.threads.get("M1").cloned(), before))
+                .map_err(|e| e.to_string())
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            from("", "Checkout crash"),
+            Ok((some("Checkout crash"), None))
+        );
+        let renamed = Err(THREAD_RENAMED.to_string());
+        assert_eq!(from("", "Card payments"), renamed);
+        // Asked again after its answer was lost: nothing changes, and Undo still knows what was there.
+        let lines = || std::fs::read_to_string(d.path().join("channels/P.jsonl")).unwrap();
+        let logged = lines();
+        assert_eq!(
+            from("Old name", "Checkout crash"),
+            Ok((some("Checkout crash"), some("Old name")))
+        );
+        assert_eq!(lines(), logged);
+        // An Undo that comes after someone else's rename leaves theirs.
+        name_thread(d.path(), "P", "M1", "The host's", "Dan").unwrap();
+        assert_eq!(from("Checkout crash", ""), renamed);
+        assert_eq!(from("The host's", ""), Ok((None, some("The host's"))));
+        // Characters that don't show, or turn the text around, are left out.
+        assert_eq!(
+            from("", "Pay\u{202E}roll\u{200B}\nplan"),
+            Ok((some("Pay roll plan"), None))
+        );
     }
 
     #[test]

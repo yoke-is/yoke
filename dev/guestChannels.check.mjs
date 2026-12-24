@@ -1,5 +1,5 @@
 // An invited person's Channels panel: the channels they can read and no other, each with only its
-// own messages, and a message sent in one stays there. With an older host there is no panel.
+// own messages, and a message sent in one stays there. They rename a thread there, unless they are a Viewer. With an older host there is no panel.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
@@ -7,10 +7,10 @@ const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_P
 const shot = async (page, name) => process.env.SHOT_DIR && page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png` });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  const open = async (query) => {
+  const open = async (query, writes = true) => {
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&update=none&demochannels&${query}`);
     await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-    await page.getByRole("textbox", { name: "Message", exact: true }).waitFor();
+    if (writes) await page.getByRole("textbox", { name: "Message", exact: true }).waitFor();
   };
   const panel = page.getByRole("navigation", { name: "Channels" });
   const names = () => panel.locator(".channel-name").allTextContents();
@@ -50,6 +50,26 @@ try {
   await panel.locator('[data-channel="c-launch"]').click();
   await said.waitFor();
 
+  // He renames a thread through the host's app, sees the name at once, and can take it back.
+  const row = page.locator('.thread [data-msg="01MSGLAUNCH1"]').first();
+  await row.hover();
+  await row.locator(".message-reply").first().click();
+  const side = page.locator(".thread-panel");
+  const heading = side.locator(".thread-name h3");
+  const first = await heading.innerText();
+  const pencil = side.getByRole("button", { name: "Rename thread" });
+  await pencil.click();
+  const field = side.getByRole("textbox", { name: "Thread name" });
+  await field.fill("Launch checklist");
+  await field.press("Enter");
+  await side.getByText("Renamed.").waitFor();
+  assert.equal(await heading.innerText(), "Launch checklist");
+  await shot(page, "guest-thread-renamed");
+  await side.getByRole("button", { name: "Undo", exact: true }).click();
+  await page.waitForFunction((was) => document.querySelector(".thread-name h3")?.textContent === was, first);
+  await page.keyboard.press("Escape");
+  await side.waitFor({ state: "detached" });
+
   // A narrow window has the channels above the thread, which still scrolls and fills it.
   await page.setViewportSize({ width: 400, height: 800 });
   await page.locator(".window.compact-guest").waitFor();
@@ -80,10 +100,24 @@ try {
   await page.getByText("Only @mock can be asked in build.").first().waitFor();
   await page.evaluate(() => localStorage.clear());
 
+  // A Viewer reads a thread's name and has no way to change it.
+  await open("mode=guest&access=viewer", false);
+  await panel.locator('[data-channel="c-launch"]').click();
+  await page.locator('.thread [data-msg="01MSGLAUNCH1"]').first().waitFor();
+  await page.evaluate(async () => {
+    const [{ setThread }, { state, render }] = await Promise.all([import("/src/threadOpen.ts"), import("/src/app.ts")]);
+    setThread(state.joined.room, "01MSGLAUNCH1");
+    render();
+  });
+  await heading.waitFor();
+  assert.equal(await pencil.count(), 0, "a Viewer can't rename a thread");
+  await shot(page, "guest-thread-viewer");
+  await page.evaluate(() => localStorage.clear());
+
   await open("mode=guest&oldhost");
   await page.locator(".thread").getByText("Launch is Thursday").waitFor();
   assert.equal(await panel.count(), 0, "an older host shares no channels");
-  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, and no panel with an older host.");
+  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, a thread there renamed and put back, but not by a Viewer, build lists and writes to its one agent, and no panel with an older host.");
 } finally {
   await browser.close();
 }
