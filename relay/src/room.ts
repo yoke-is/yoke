@@ -1334,17 +1334,19 @@ export class Room extends DurableObject<RoomEnv> {
     return answer;
   }
 
-  /** Someone just let in: the invites still waiting for the addresses Clerk says are theirs, as
-   *  taking an invite reads them (`profile`'s `verified`), end. Only a project on the server invites
-   *  addresses. Read from Clerk when the request that let them in didn't: when Clerk can't answer,
-   *  the invites stay, for the creator to withdraw or for them to take. */
-  private async endInvitesOnceIn(member: string, proved?: readonly string[]): Promise<void> {
+  /** Someone just let in: the invites still waiting for any address Clerk calls verified as theirs
+   *  end (`profile`'s `addresses`), as when they take one, leave or are removed: also at an address
+   *  that couldn't let them in, or the creator would see someone already here as invited. Only a
+   *  project on the server invites addresses. Read from Clerk when the request that let them in
+   *  didn't: when Clerk can't answer, the invites stay, for the creator to withdraw or for them to
+   *  take. */
+  private async endInvitesOnceIn(member: string, known?: readonly string[]): Promise<void> {
     if (!this.meta("tasks_on_server")) return;
-    let addresses = proved;
+    let addresses = known;
     if (!addresses) {
       const issuer = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", member).toArray()[0]?.issuer;
       try {
-        addresses = (await profile(this.env, member, issuer || undefined))?.verified ?? [];
+        addresses = (await profile(this.env, member, issuer || undefined))?.addresses ?? [];
       } catch (e) {
         if (e instanceof ClerkUnavailable) return;
         throw e;
@@ -2253,7 +2255,7 @@ export class Room extends DurableObject<RoomEnv> {
       await this.schedule();
     }
     await this.listFor(member);
-    if (arrived) await this.endInvitesOnceIn(member, person.verified);
+    if (arrived) await this.endInvitesOnceIn(member, person.addresses);
     return json({ member, name, email, role, admitted }, 201);
   }
 

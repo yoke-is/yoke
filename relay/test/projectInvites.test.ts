@@ -357,6 +357,43 @@ it("ends the invites to someone who comes in another way, so the creator doesn't
   for (const who of [ada, cy]) expect((await p.api(who, "POST", "/join")).body, who.user).toEqual({ error: "not_invited" });
 });
 
+it("ends the invites to every address Clerk verified of someone who comes in another way, one that can't take an invite too", async () => {
+  const p = await project();
+  expect((await p.api(p.host, "POST", "/domains", { domain: "ibm.com", role: "viewer" })).status).toBe(201);
+  const waiting = async () => (await p.api(p.host, "GET", "/invites")).body.invites.map((i: { email: string }) => i.email).sort();
+  const link = async (who: Someone, reusable: boolean) => {
+    const { secret } = (await p.rooms("POST", "/invites", { role: "viewer", ...(reusable && { reusable }) })).body;
+    return call(who, "POST", `/api/rooms/${p.room}/redeem`, { invite: secret });
+  };
+  const ways: [string, (who: Someone) => Promise<{ body: Msg }>][] = [
+    ["ada", (who) => link(who, true)],
+    ["bo", (who) => p.api(who, "POST", "/join", { domain: "ibm.com" })],
+    ["cy", async (who) => {
+      expect((await link(who, false)).body).toMatchObject({ admitted: false });
+      // Not in yet, so the creator still sees the invite.
+      expect(await waiting()).toEqual(["cy@unproved.example", "cy@work.example"]);
+      return p.api(p.host, "POST", `/members/${who.user}/admit`);
+    }],
+  ];
+  for (const [name, comeIn] of ways) {
+    const who = await person(name);
+    addresses.set(who.user, [
+      { id: "ibm", email_address: `${name}@ibm.com`, verification: { status: "verified", strategy: "email_code" } },
+      { id: "work", email_address: `${name}@work.example`, verification: { status: "verified", strategy: "oauth_microsoft" } },
+      { id: "unproved", email_address: `${name}@unproved.example`, verification: { status: "unverified", strategy: "email_code" } },
+    ]);
+    await p.invite(`${name}@work.example`, "owner");
+    await p.invite(`${name}@unproved.example`, "owner");
+    expect((await p.api(who, "POST", "/join")).body, name).toEqual({ error: "not_invited" });
+    await comeIn(who);
+    expect((await list(who)).projects, name).toMatchObject([{ role: "viewer", admitted: true }]);
+    // One Clerk hasn't verified is still for whoever proves it is theirs.
+    expect(await waiting(), name).toEqual([`${name}@unproved.example`]);
+    await p.api(p.host, "DELETE", `/invites/${(await p.api(p.host, "GET", "/invites")).body.invites[0].id}`);
+    expect(await waiting(), name).toEqual([]);
+  }
+});
+
 it("still lets someone waiting for Admit after a single-use link take the invite to their address", async () => {
   const p = await project();
   const ada = await person("ada");
