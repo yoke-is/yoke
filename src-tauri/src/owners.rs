@@ -53,7 +53,8 @@ pub struct Owners {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub past: BTreeMap<String, Vec<Past>>,
     /// Account id → the address Clerk last said it had verified, for each account signed in here;
-    /// empty for one that never had any.
+    /// empty for one that never had any, or whose address hasn't been read yet. Every account
+    /// recorded as an owner gets an entry with it, so one without was last here before these were kept.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<String, String>,
 }
@@ -127,6 +128,7 @@ pub fn stamp(
             // A cook retired while `who` was asked still gets an owner here; it
             // lasts only until a cook of that name is hired or retired again.
             all = load(store)?;
+            note_account(&mut all, &who);
             let names = all.projects.entry(project.to_string()).or_default();
             let since = now();
             for a in &st.agents {
@@ -178,10 +180,9 @@ fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) 
 /// The ids of `me`'s earlier accounts. Someone's account id changes when they sign in through
 /// another Clerk instance or make their account again. Two facts together prove an earlier account
 /// is theirs: it signed in on this Mac (every account in `owners.json` did, see `current`), and
-/// under the address Clerk says `me` has verified. A shown name proves nothing, one that reads as an
-/// address included, so an account last here before addresses were kept stays its own until it signs
-/// in here again. This changes whose name the agents show under, never an owner's record or what
-/// anyone may do.
+/// under the address Clerk says `me` has verified. A shown name proves nothing, except for an
+/// account with no saved address (see `older`). This changes whose name the agents show under,
+/// never an owner's record or what anyone may do.
 pub fn earlier_accounts(store: &Store, me: &Person) -> Result<BTreeSet<String>> {
     let email = if me.email_verified {
         me.email.trim()
@@ -198,9 +199,21 @@ pub fn earlier_accounts(store: &Store, me: &Person) -> Result<BTreeSet<String>> 
     if email.is_empty() {
         return Ok(BTreeSet::new());
     }
-    Ok((all.accounts.iter())
-        .filter(|(id, address)| **id != me.user_id && address.eq_ignore_ascii_case(email))
-        .map(|(id, _)| id.clone())
+    let kept = (all.accounts.iter()).filter(|(_, address)| address.eq_ignore_ascii_case(email));
+    // An account last here before addresses were kept is known only by its owner records, which
+    // hold its address when it had no name. A person can also type an address as their name, so
+    // this can be wrong; it never applies to an account recorded since, address read or not.
+    let current = all.projects.values().flat_map(BTreeMap::values);
+    let older = current
+        .chain(all.past.values().flatten().map(|p| &p.owner))
+        .filter(|o| o.who.name.trim().eq_ignore_ascii_case(email))
+        .filter_map(|o| o.who.user_id.as_ref())
+        .filter(|id| !all.accounts.contains_key(*id));
+    Ok(kept
+        .map(|(id, _)| id)
+        .chain(older)
+        .filter(|id| **id != me.user_id)
+        .cloned()
         .collect())
 }
 
@@ -211,6 +224,7 @@ pub fn hired(store: &Store, project: &str, cook: &str, who: Option<Who>) -> Resu
     edit(store, |all| {
         archive(all, project, cook);
         if let Some(who) = who {
+            note_account(all, &who);
             all.projects.entry(project.to_string()).or_default().insert(
                 cook.to_string(),
                 Owner {
@@ -241,6 +255,13 @@ pub fn forget_project(store: &Store, project: &str) -> Result<()> {
             archive(all, project, &cook);
         }
     })
+}
+
+/// Give `who`'s account its entry in `accounts`, leaving an address already there.
+fn note_account(all: &mut Owners, who: &Who) {
+    if let Some(id) = &who.user_id {
+        all.accounts.entry(id.clone()).or_default();
+    }
 }
 
 fn archive(all: &mut Owners, project: &str, cook: &str) {
@@ -571,30 +592,47 @@ mod tests {
     }
 
     #[test]
-    fn two_people_who_share_an_email_like_name_stay_two() {
+    fn a_name_that_reads_as_an_address_never_matches_an_account_whose_address_is_saved() {
         let (_d, s) = store();
-        // Alice's name is an address she never verified; her own is another, or isn't verified.
-        // She was here before accounts' addresses were kept, so only her agents' records say so.
         let named = |id: &str, email: &str, email_verified| Person {
             user_id: id.into(),
             email_verified,
             ..person("alice@example.com", email)
         };
-        let earlier = [
-            ("other", named("user_other", "al@example.org", true)),
-            ("typed", named("user_typed", "alice@example.com", false)),
-        ];
-        for (cook, who) in earlier {
-            let who = from_sign_in(Ok(Some(who)), "Mac");
-            stamp(&s, "p", &mut status(&[cook]), || who).unwrap();
+        // Both go by Alice's address; one has verified another, one never verified hers.
+        let other = named("user_other", "al@example.org", true);
+        let typed = named("user_typed", "alice@example.com", false);
+        for (cook, who) in [("other", &other), ("typed", &typed), ("gone", &other)] {
+            let owner = from_sign_in(Ok(Some(who.clone())), "Mac");
+            stamp(&s, "p", &mut status(&[cook]), || owner).unwrap();
+            marked(&s, &[cook], who);
         }
-        let retired_one = from_sign_in(Ok(Some(named("user_other", "", false))), "Mac");
-        stamp(&s, "old", &mut status(&["gone"]), || retired_one).unwrap();
-        retired(&s, "old", "gone").unwrap();
-        assert!(load(&s).unwrap().accounts.is_empty());
+        retired(&s, "p", "gone").unwrap();
+        assert_eq!(load(&s).unwrap().accounts["user_other"], "al@example.org");
 
         let me = named("user_1", "alice@example.com", true);
         assert_eq!(marked(&s, &["other", "typed"], &me), [None, None]);
+    }
+
+    #[test]
+    fn an_account_recorded_now_is_never_matched_by_name_even_if_its_address_was_never_read() {
+        // Going by Alice's address, they get an agent and sign out before the window reads it.
+        let other = Person {
+            user_id: "user_other".into(),
+            ..person("alice@example.com", "al@example.org")
+        };
+        let who = || from_sign_in(Ok(Some(other.clone())), "Mac");
+        let me = person("Alice", "alice@example.com");
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["seen"]), who).unwrap();
+        assert_eq!(marked(&s, &["seen"], &me), [None]);
+        let (_d, s) = store();
+        hired(&s, "p", "hired", who()).unwrap();
+        assert_eq!(marked(&s, &["hired"], &me), [None]);
+        // Another agent of theirs doesn't lose an address already saved.
+        marked(&s, &["hired"], &other);
+        hired(&s, "p", "again", who()).unwrap();
+        assert_eq!(load(&s).unwrap().accounts["user_other"], "al@example.org");
     }
 
     #[test]
@@ -604,7 +642,8 @@ mod tests {
         let add = |project: &str, cook: &str, who: Who| {
             stamp(&s, project, &mut status(&[cook]), || Some(who)).unwrap();
         };
-        // The earlier account: by email in one project, since retired, and by name in another.
+        // The earlier account, last here before addresses were kept: by email in one project, since
+        // retired, and by name in another.
         add(
             "old",
             "gone",
@@ -612,31 +651,34 @@ mod tests {
         );
         retired(&s, "old", "gone").unwrap();
         add("p", "before", signed_in_as("DROdio", "user_before"));
+        // Another, known only by an agent it still has.
+        add(
+            "p",
+            "running",
+            signed_in_as("dro@example.com", "user_running"),
+        );
+        edit(&s, |all| all.accounts.clear()).unwrap();
         add("p", "now", signed_in_as("dro@example.com", "user_1"));
         add("p", "mac", mac("DROdio"));
         // Someone else who signed in here, under the same shown name; and another address.
         add("p", "namesake", signed_in_as("DROdio", "user_other"));
         add("p", "near", signed_in_as("dro@example.org", "user_near"));
-        let cooks = ["before", "now", "mac", "namesake", "near"];
+        let cooks = ["before", "running", "now", "mac", "namesake", "near"];
 
         let me = person("DROdio", "dro@example.com");
         let yours = Some("user_1".to_string());
-        // Its name, once the address itself, proves nothing until it is seen with that verified.
-        assert_eq!(marked(&s, &cooks, &me), vec![None; 5]);
-        let before = Person {
-            user_id: "user_before".into(),
-            ..person("DROdio", "Dro@Example.com ")
-        };
-        marked(&s, &cooks, &before);
-        assert_eq!(marked(&s, &cooks, &me), [yours, None, None, None, None]);
+        assert_eq!(
+            marked(&s, &cooks, &me),
+            [yours.clone(), yours, None, None, None, None]
+        );
         // Unverified, anyone could have typed the address; with none there is nothing to match.
         // Neither replaces the verified one kept.
         let unverified = Person {
             email_verified: false,
             ..me.clone()
         };
-        assert_eq!(marked(&s, &cooks, &unverified), vec![None::<String>; 5]);
-        assert_eq!(marked(&s, &cooks, &person("DROdio", "")), vec![None; 5]);
+        assert_eq!(marked(&s, &cooks, &unverified), vec![None::<String>; 6]);
+        assert_eq!(marked(&s, &cooks, &person("DROdio", "")), vec![None; 6]);
         assert_eq!(load(&s).unwrap().accounts["user_1"], "dro@example.com");
         // The record itself still says which account it was.
         let kept = &load(&s).unwrap().projects["p"]["before"].who;

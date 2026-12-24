@@ -6,8 +6,7 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { openRegistry } from "./projectRegistry";
-import { Bell, ChevronDown, FolderGit2, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { Bell, ChevronDown, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -111,7 +110,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
         });
         const preview = p.kitchen.host === "local" ? " Yoke takes down any previews with the account that deployed them. It retries on launch or sign-in." : "";
-        li.append(trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays and its Library is deleted. Links you shared from it stop working.${preview}`, "Forget", () => removeProject(p)));
+        li.append(trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays, and its Library and past sketches are deleted. Links you shared from it stop working.${preview}`, "Forget", () => removeProject(p)));
       } else if (!rail) {
         // Leaving is the guest's own, from any of the project's views.
         const leave = guestLeaveButton(p);
@@ -135,21 +134,14 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
           "div",
           { class: "side-head" },
           h("h2", {}, "Projects"),
-          // A guest's goes to setting up this Mac to host, which leaves the joined project as it is.
-          withContext(withShortcut(iconButton(Plus, "Add project", () => navigate(() => setMode({ kind: "add" })), "add-proj"), "new-project"), controlContext("Add a project to Yoke")),
+          addProjectButton(() => navigate(() => setMode({ kind: "add" }))),
         )
       : null,
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
-    switcher?.el ?? h("div", { class: "side-lists" }, list),
-    // Open, the current project's own pages sit indented under its name, and follow it when it changes;
-    // other projects that need the person come after them.
+    switcher ?? h("div", { class: "side-lists" }, list),
+    // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
-    switcher?.needs ?? null,
     h("div", { class: "grow" }),
-    selectedProject() && !onServer(state.selected) ? button([icon(FolderGit2), label("Project registry")], () => {
-      const project = selectedProject();
-      if (project) navigate(() => openRegistry(project));
-    }, "add") : null,
     ...(rail ? sections : []),
     accountMenu(),
   );
@@ -161,7 +153,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   return nav;
 }
 
-/** Opens a project picked in the sidebar, from its row or its needs-you line, and closes the menu. */
+/** Opens a project picked in the sidebar and closes the menu. */
 function openProject(id: string): void {
   setProjectMenu(false);
   if (browserGuest) void openBrowserRoom(id);
@@ -173,20 +165,27 @@ function openProject(id: string): void {
   }
 }
 
-/** The current project as a button that opens every project in a menu, with New project under them;
- *  and, while it is closed, what the other projects hold that needs the person (`needs`). */
-function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[]): { el: HTMLElement; needs: HTMLElement | null } {
+/** A plus that adds a project. A guest's goes to setting up this Mac to host, which leaves the joined
+ *  project as it is. */
+function addProjectButton(add: () => void): HTMLElement {
+  return withContext(withShortcut(iconButton(Plus, "Add project", add, "add-proj"), "new-project"), controlContext("Add a project to Yoke"));
+}
+
+/** The current project as a button that opens every project in a menu, headed by Add project. What
+ *  needs the person in the others is in the Inbox and the button's tooltip; a window with no Inbox
+ *  (`inboxRow`) marks the button red instead. */
+function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[]): HTMLElement {
   listenForMenuClose();
   // A rename happens in its row, so the menu stays open through it.
   const open = menuOpen || state.mode.kind === "rename";
   const p = state.projects.find((x) => x.id === state.selected && !isRemoteAgent(x));
   const light = p ? lightOf(p) : null;
   const hidden = hiddenAttention(rows, p?.id ?? null);
-  // Which projects need you is listed under the button; its tooltip adds only the counts.
-  const hiddenWhy = hiddenText({ ...hidden, needYou: [] });
+  const hiddenWhy = hiddenText(hidden);
   const marks = h(
     "span",
     { class: "switch-marks" },
+    state.role === "guest" && hidden.needYou.length ? h("span", { class: "need-mark", role: "img", "aria-label": hiddenText({ ...hidden, mentions: 0, unread: 0 }) }) : null,
     mentionBadge(hidden.mentions),
     unreadBadge(hidden.unread, "new in other projects' chats"),
   );
@@ -201,7 +200,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
     () => {
       setProjectMenu(!open);
       const menu = document.querySelector("nav.side .project-menu");
-      const to = menu ? (menu.querySelector('.proj[aria-current="true"]') ?? menu.querySelector(".proj, .new-project")) : document.querySelector("nav.side .project-switch");
+      const to = menu ? (menu.querySelector('.proj[aria-current="true"]') ?? menu.querySelector(".proj, .add-proj")) : document.querySelector("nav.side .project-switch");
       (to as HTMLElement | null)?.focus();
     },
     "project-switch",
@@ -210,22 +209,15 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   trigger.setAttribute("aria-expanded", String(open));
   trigger.setAttribute("title", [p ? `${p.name}: switch project or make a new one` : "Switch project or make a new one", hiddenWhy].filter(Boolean).join(". "));
   if (light) trigger.querySelector(".mono")!.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
-  const make = withContext(
-    withShortcut(button([icon(Plus), h("span", {}, "New project")], () => navigate(() => {
-      setProjectMenu(false);
-      // A guest's goes to setting up this Mac to host, which leaves the joined project as it is.
-      setMode({ kind: "add" });
-    }), "new-project"), "new-project"),
-    controlContext("Add a project to Yoke"),
-  );
   const menu = open
-    ? h("div", { class: "project-menu", role: "group", "aria-label": "Projects" }, h("span", { class: "menu-label" }, "Projects"), list, h("hr", {}), make)
+    ? h("div", { class: "project-menu", role: "group", "aria-label": "Projects" },
+        h("div", { class: "menu-head" }, h("span", { class: "menu-label" }, "Projects"), addProjectButton(() => navigate(() => {
+          setProjectMenu(false);
+          setMode({ kind: "add" });
+        }))),
+        list)
     : null;
-  // Another project that needs the person stays in sight, with why, while the menu is closed.
-  const needYou = open || !hidden.needYou.length
-    ? null
-    : h("ul", { class: "switch-needs" }, ...hidden.needYou.map((x) => h("li", {}, button([h("span", { class: "mono red", "aria-hidden": "true" }, initial(x.name)), h("span", {}, `${x.name} needs you: ${x.why}`)], () => navigate(() => openProject(x.id)), "switch-need"))));
-  return { el: h("div", { class: "project-switcher" }, trigger, menu), needs: needYou };
+  return h("div", { class: "project-switcher" }, trigger, menu);
 }
 
 /** People, Library and Memory as the selected project's own pages, grouped under its name. */

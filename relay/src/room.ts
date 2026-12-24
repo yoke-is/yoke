@@ -2,8 +2,11 @@ import { DurableObject } from "cloudflare:workers";
 import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
-import { jsonWithin } from "./body";
-import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
+import { bytesExactly, jsonWithin } from "./body";
+import {
+  DEVICE_CHAIN_TABLE, EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, chainRows, declineRevocation, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch,
+  readChainRows, readEpochs, readKeyRows, writeChainRows, writeKeyRows,
+} from "./roomKeys";
 import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type NodeWork, type Page } from "./projectLog";
 import type { Lease } from "./leases";
 import type { NodeHub } from "./nodes";
@@ -12,6 +15,7 @@ import { domainAt, invitedAt } from "./projects";
 import { DOMAINS_MAX, sharingDomain } from "./emailDomain";
 import { webAppForRelay } from "./join";
 import { changeStream, createStream, endAllStreams, endStream, listStreams, type StreamAnswer } from "./streams";
+import { VIDEO_LINKS_TABLE, VIDEO_MAX, VideoLinks, chunkCount, chunkSize } from "./videoLinks";
 export { cleanName };
 import {
   LINK_ORIGINS,
@@ -110,6 +114,12 @@ function readLasts(v: unknown): number | null | undefined | false {
   if (v === null) return null;
   return typeof v === "number" && LINK_LASTS_MS.includes(v) ? v : false;
 }
+/** An `until` from a request body, the exact time a link made again stops, as this relay gave it for
+ *  the link it replaces: undefined when absent, else a time no further off than the longest length. */
+function readUntil(v: unknown, now: number): number | undefined | false {
+  if (v === undefined) return undefined;
+  return Number.isSafeInteger(v) && (v as number) > 0 && (v as number) <= now + Math.max(...LINK_LASTS_MS) ? (v as number) : false;
+}
 /** How long an expired invite is kept, so redeeming it still answers "expired" rather than "unknown". */
 export const INVITE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** Cleanup waits this long past the first item due, so one wake-up removes a batch rather than one row. */
@@ -166,6 +176,9 @@ export interface Frame {
   left?: true;
   /** On a `member` frame with `left`: the domain that let them in, where they no longer hold a verified mailbox. */
   left_domain?: string;
+  /** On a `member` frame with `left`: the creator closed the domain that let them in, which takes them out as
+   *  Remove does, so the host's app changes the room's key as after one. */
+  taken_out?: true;
   /** On a `member` frame for someone who just redeemed one: how they came in, so the host's app
    *  needn't guess which kind of invite it was. */
   by?: "link" | "reusable" | "address" | "domain";
@@ -205,6 +218,8 @@ interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
   DEPLOY_LOGIN_ORIGIN?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
   ROOMS: DurableObjectNamespace<Room>;
+  /** Where video links' sealed chunks are kept. Without it no video link can be made. */
+  VIDEOS?: R2Bucket;
 }
 
 /** Invites to an address, one each, until someone Clerk says owns it joins. No link lets anyone use one. */
@@ -298,6 +313,13 @@ export class Room extends DurableObject<RoomEnv> {
   private deleting?: Promise<void>;
   /** How many deletions have started, failed ones too. */
   private deletions = 0;
+  private videos = new VideoLinks(
+    this.ctx.storage.sql,
+    this.env.VIDEOS,
+    () => this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)),
+    () => this.meta("kind") === "project",
+    this.ctx.id.toString(),
+  );
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -336,9 +358,11 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.has("SELECT level FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN level TEXT");
     if (!this.has("SELECT full_sealed FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN full_sealed TEXT");
     if (!this.has("SELECT half FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN half TEXT");
+    this.sql.exec(VIDEO_LINKS_TABLE);
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
+    this.sql.exec(DEVICE_CHAIN_TABLE);
     this.sql.exec(ADDRESS_INVITES_TABLE);
     this.sql.exec(DOMAINS_TABLE);
     const table = this.has("SELECT 1 FROM frames LIMIT 0");
@@ -461,9 +485,11 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
       ${ITEM_SHARES_TABLE};
+      ${VIDEO_LINKS_TABLE};
       ${JOIN_REQUESTS_TABLE};
       ${ROOM_KEYS_TABLE};
       ${EPOCHS_TABLE};
+      ${DEVICE_CHAIN_TABLE};
       ${ADDRESS_INVITES_TABLE};
       ${DOMAINS_TABLE};
     `);
@@ -488,7 +514,7 @@ export class Room extends DurableObject<RoomEnv> {
          photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
       user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? asked ?? "",
       // Only a project on the server invites addresses, so only it needs them.
-      p?.verified && this.meta("tasks_on_server") ? JSON.stringify(p.verified) : null,
+      p?.addresses && this.meta("tasks_on_server") ? JSON.stringify(p.addresses) : null,
       personName(had?.name ?? ""),
     );
     const name = personName(p?.name ?? "") || personName(had?.name ?? "");
@@ -564,12 +590,14 @@ export class Room extends DurableObject<RoomEnv> {
     if (ended) await this.schedule();
   }
 
-  /** Account deletion: every item `owner` shared from this room stops being readable, and none can
-   *  be shared again, as their access token may outlive the account. */
+  /** Account deletion: every item and video `owner` shared from this room stops being readable, and none
+   *  can be shared again, as their access token may outlive the account. Throws while a video's chunks
+   *  are still to delete, so the deletion is tried again; the alarm keeps at it meanwhile. */
   async closeItemShares(owner: string): Promise<void> {
     if (this.meta("owner") !== owner) return;
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL, full_sealed = NULL, half = NULL");
+      this.videos.end(null);
       this.setMeta("shares_closed", "1");
       endAllStreams(this.sql);
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
@@ -582,6 +610,14 @@ export class Room extends DurableObject<RoomEnv> {
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).log) shut(ws, CLOSE_DELETED, "room deleted");
     }
+    if (!await this.endVideos()) throw new Error("some videos are still to delete");
+  }
+
+  /** Deletes the chunks of the video links ended here; false when some are left, for the alarm. */
+  private async endVideos(): Promise<boolean> {
+    const done = await this.videos.sweep(true);
+    if (!done) await this.schedule();
+    return done;
   }
 
   /** Whether the owner deleted their account; the first time this room sees it, its shared items close. */
@@ -686,18 +722,35 @@ export class Room extends DurableObject<RoomEnv> {
     ).toArray()[0];
   }
 
-  private async readItemShare(request: Request, id: string): Promise<Response> {
-    const share = this.itemShare(id);
-    if (!share?.sealed) return error("not_found", 404);
-    if (share.visibility === "anyone" && !request.headers.has("authorization")) return json({ sealed: share.sealed });
+  /** Whether this request may read a link that `visibility` says who can open now, null when it is
+   *  gone: anyone, or the host and admitted members, checked on every read. `still` asks again, for
+   *  a read that waits on something more before it answers. */
+  private async linkReader(request: Request, visibility: () => ShareVisibility | null | undefined): Promise<{ member: boolean; still: () => boolean } | Response> {
+    const anyone = { member: false, still: () => visibility() === "anyone" };
+    const before = visibility();
+    if (!before) return error("not_found", 404);
+    if (before === "anyone" && !request.headers.has("authorization")) return anyone;
     const actor = await this.shareActor(request, true);
-    // A host may revoke the item or remove this member while Clerk answers.
+    // A host may revoke the link or remove this member while Clerk answers.
     if (this.meta("kind") !== "project") return error("not_found", 404);
-    const current = this.itemShare(id);
-    if (!current?.sealed) return error("not_found", 404);
-    if (!(actor instanceof Response) && this.shareMember(actor)) return json({ sealed: current.sealed, member: true });
-    if (current.visibility === "anyone") return json({ sealed: current.sealed });
+    const current = visibility();
+    if (!current) return error("not_found", 404);
+    if (!(actor instanceof Response) && this.shareMember(actor)) {
+      return { member: true, still: () => anyone.still() || (!!visibility() && this.shareMember(actor)) };
+    }
+    if (current === "anyone") return anyone;
     return actor instanceof Response ? actor : error("not_member", 403);
+  }
+
+  private async readItemShare(request: Request, id: string): Promise<Response> {
+    const live = () => {
+      const share = this.itemShare(id);
+      return share?.sealed ? share : null;
+    };
+    const reader = await this.linkReader(request, () => live()?.visibility);
+    if (reader instanceof Response) return reader;
+    const share = live();
+    return share ? json({ sealed: share.sealed, ...(reader.member && { member: true }) }) : error("not_found", 404);
   }
 
   private async sharedItem(request: Request, id: string): Promise<Response> {
@@ -759,6 +812,104 @@ export class Room extends DurableObject<RoomEnv> {
       id, visibility, sealed, preview && JSON.stringify(preview), level,
     ).rowsWritten;
     return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
+  }
+
+  /** A video link: the host makes it, uploads its sealed chunks, changes who can open it and revokes
+   *  it; whoever may open it reads it once every chunk is here. The relay holds no key to any of it.
+   *  `part`: the chunk asked for, or `upload` for the chunks still missing. */
+  private async videoLink(request: Request, id: string, part: number | "upload" | null): Promise<Response> {
+    if (this.meta("kind") !== "project" || await this.ownerDeleted()) return error("not_found", 404);
+    const method = request.method;
+    const allowed = part === null ? ["GET", "POST", "PATCH", "DELETE"] : part === "upload" ? ["GET"] : ["GET", "PUT"];
+    if (!allowed.includes(method)) return error("method_not_allowed", 405);
+    // Without the bucket none can be made or read; one made before can still be revoked.
+    if (!this.env.VIDEOS && method !== "DELETE") return error("videos_unavailable", 503);
+    if (method === "GET" && part !== "upload") return this.readVideo(request, id, part);
+    const actor = await this.shareActor(request, false);
+    if (actor instanceof Response) return actor;
+    // Asked again after each await: the room may be deleted, or its host's account, meanwhile.
+    const closed = () => this.meta("kind") !== "project" || !!this.meta("shares_closed") || !!this.deleting;
+    if (method === "DELETE") {
+      if (closed()) return error("not_found", 404);
+      this.videos.end(id);
+      // It can't be read from here. A chunk the bucket won't delete now is tried again by the alarm.
+      await this.endVideos();
+      return new Response(null, { status: 204 });
+    }
+    if (typeof part === "number") {
+      const taking = () => {
+        const video = closed() ? undefined : this.videos.get(id);
+        return video && (video.state === "uploading" || video.state === "live") && part < chunkCount(video.bytes) ? video : null;
+      };
+      let video = taking();
+      // A chunk is written once: one sent again after a lost answer is already here.
+      if (video && video.have[part] !== "1") {
+        const sealed = await bytesExactly(request, chunkSize(video.bytes, part));
+        if (!sealed) return error("bad_chunk", 400);
+        video = taking();
+        if (video && video.have[part] !== "1") {
+          if (!await this.videos.put(id, part, sealed)) return error("not_found", 404);
+          await this.schedule();
+        }
+      }
+      return video ? new Response(null, { status: 204 }) : error("not_found", 404);
+    }
+    if (part === "upload") {
+      const video = closed() ? undefined : this.videos.get(id);
+      if (!video || (video.state !== "uploading" && video.state !== "live")) return error("not_found", 404);
+      return json({ missing: [...video.have].flatMap((held, n) => held === "1" ? [] : [n]) });
+    }
+    const read = await jsonWithin<{ visibility?: unknown; sealed?: unknown; bytes?: unknown }>(request);
+    if (read instanceof Response) return read;
+    if (closed()) return error("not_found", 404);
+    const body = read.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return error("bad_video", 400);
+    const { visibility, sealed, bytes } = body;
+    const fields = Object.keys(body).length;
+    if (!shareVisibility(visibility)) return error("bad_video", 400);
+    if (method === "PATCH") {
+      if (fields !== 1) return error("bad_video", 400);
+      const state = this.videos.get(id)?.state;
+      if (state !== "uploading" && state !== "live") return error("not_found", 404);
+      this.videos.setVisibility(id, visibility);
+      return new Response(null, { status: 204 });
+    }
+    if (fields !== 3 || !sealedItem(sealed) || !Number.isSafeInteger(bytes) || (bytes as number) < 1) return error("bad_video", 400);
+    if ((bytes as number) > VIDEO_MAX) return error("video_too_large", 413);
+    // Scheduled even when the directory doesn't answer: the alarm gives back what it may have claimed.
+    const made = await this.videos.create(id, visibility, sealed, bytes as number).finally(() => this.schedule());
+    if (made === "used") return error("share_id_used", 409);
+    if (made === "full") return error("video_quota", 403);
+    if (made === "ended") return error("not_found", 404);
+    return new Response(null, { status: 201 });
+  }
+
+  /** What the link's page shows (`part` null) or one sealed chunk, access checked on each. */
+  private async readVideo(request: Request, id: string, part: number | null): Promise<Response> {
+    const live = () => {
+      const video = this.videos.get(id);
+      return video?.state === "live" ? video : null;
+    };
+    const ask = () => this.linkReader(request, () => live()?.visibility);
+    const reader = await ask();
+    if (reader instanceof Response) return reader;
+    const video = live();
+    if (!video) return error("not_found", 404);
+    if (part === null) {
+      this.videos.opened(id);
+      return json({ sealed: video.sealed, bytes: video.bytes });
+    }
+    if (part >= chunkCount(video.bytes)) return error("not_found", 404);
+    const chunk = await this.videos.read(id, part);
+    if (!chunk) return error("not_found", 404);
+    // The link may have been narrowed or revoked, or this member removed, while the bucket answered:
+    // asked again, the page hears which, and offers a sign-in where one would help.
+    const now = reader.still() ? reader : await ask();
+    if (now instanceof Response) {
+      void chunk.body.cancel().catch(() => {});
+      return now;
+    }
+    return new Response(chunk.body, { headers: { "content-type": "application/octet-stream", "content-length": String(chunk.size) } });
   }
 
   /** The full copy of a link for anyone that hides sensitive data. Its key is made from the link's
@@ -953,6 +1104,14 @@ export class Room extends DurableObject<RoomEnv> {
       response.headers.set("cache-control", "no-store");
       return response;
     }
+    if (pathname.startsWith("/videos/")) {
+      const [, id, sub, chunk] = /^\/videos\/([0-9a-f]{32})(\/upload|\/chunks\/(\d{1,3}))?$/.exec(pathname) ?? [];
+      const response = id
+        ? await this.videoLink(request, id, chunk ? Number(chunk) : sub ? "upload" : null)
+        : error("not_found", 404);
+      response.headers.set("cache-control", "no-store");
+      return response;
+    }
     if (!this.meta("owner")) {
       // A client that was away when the room was deleted reconnects here: close its socket the
       // way a delete closes open ones, so it stops retrying. Nothing is stored for the socket.
@@ -978,7 +1137,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
     if (pathname === "/leave" && method === "POST") return this.leave(request);
     if (pathname === "/profile-changed" && method === "POST") return this.profileChanged(request);
-    if (pathname === "/keys" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
+    if (pathname === "/keys" || pathname === "/chain" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
 
     // Everything below is the host's alone: the room's creator, not any org admin.
     const caller = await this.caller(request);
@@ -997,7 +1156,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/invites" && method === "POST") {
       if (control) return error("control_room", 409);
-      const readBody = await jsonWithin<{ role?: unknown; reusable?: unknown; lasts?: unknown }>(request);
+      const readBody = await jsonWithin<{ role?: unknown; reusable?: unknown; lasts?: unknown; until?: unknown }>(request);
       if (readBody instanceof Response) return readBody;
       const body = readBody.body;
       const role = body?.role === undefined ? DEFAULT_ROLE : body.role;
@@ -1007,10 +1166,14 @@ export class Room extends DurableObject<RoomEnv> {
       // Only a reusable link's length is chosen; a single-use invite lasts a week.
       const lasts = readLasts(body?.lasts);
       if (lasts === false || (!reusable && lasts !== undefined)) return error("bad_lasts", 400);
+      const created = Date.now();
+      const until = readUntil(body?.until, created);
+      if (until === false || (until !== undefined && (!reusable || lasts !== undefined))) return error("bad_until", 400);
+      // The link it replaces has run out, so there is nothing to make again.
+      if (until !== undefined && until <= created) return error("ended", 409);
       const id = randomHex(8);
       const secret = randomToken();
-      const created = Date.now();
-      const expires = reusable ? linkExpires(created, lasts ?? null) : created + INVITE_MS;
+      const expires = reusable ? (until ?? linkExpires(created, lasts ?? null)) : created + INVITE_MS;
       this.sql.exec(
         "INSERT INTO invites (id, hash, expires, role, reusable, created) VALUES (?, ?, ?, ?, ?, ?)",
         id, await sha256(secret), expires, role, reusable ? 1 : 0, created,
@@ -1123,10 +1286,14 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 204 });
   }
 
-  /** Ends someone's membership and everything the room held of it. The addresses whose invites it
-   *  ended, for `unnote`, or null when they had no membership. */
-  private takeOut(member: string, code: number, reason: string): string[] | null {
+  /** Ends someone's membership and everything the room held of it, their device chain too unless
+   *  `chain` keeps it (a leave). The addresses whose invites it ended, for `unnote`, or null when
+   *  they had no membership. */
+  private takeOut(member: string, code: number, reason: string, chain: "keep" | "forget" = "forget"): string[] | null {
     const had = this.access(member);
+    // The chain here, before the membership check: one kept from a leave still ends at a removal
+    // that comes after it.
+    if (chain === "forget") forgetMemberKeys(this.sql, member, "forget");
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
     const ended = this.sql.exec<{ address: string }>(
@@ -1135,8 +1302,9 @@ export class Room extends DurableObject<RoomEnv> {
     ).toArray();
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     forgetMemberKeys(this.sql, member);
+    // The host's app may not have read yet how they went before.
     this.sql.exec(
-      "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
+      "DELETE FROM frames WHERE json_extract(frame, '$.left') IS NULL AND (json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1)",
       member,
     );
     // Every socket of theirs, including one already closing whose client withholds the close reply.
@@ -1256,7 +1424,9 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
-      const ended = this.takeOut(caller.user, 4001, "unauthorized");
+      // Their chain stays (K7). Deleting their account later doesn't reach a room they left, which
+      // drops off their project list, so it stays then too until a removal.
+      const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.unnote(ended ?? []);
       await this.schedule();
@@ -1316,6 +1486,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (route === "POST /import/finish") return this.finishImport(author, id, fields);
     if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, canWrite));
+    const message = /^DELETE \/messages\/([\w-]+)$/.exec(route);
+    if (message) return this.log.once(author, id, () => this.log.deleteMessage(author, message[1], fields));
     if (route === "POST /requests/stop") return this.log.once(author, id, () => this.log.stopRequests(author, fields));
     const request = /^PATCH \/requests\/([\w-]+)$/.exec(route);
     if (request) return this.log.once(author, id, () => this.log.setRequest(author, request[1], fields));
@@ -1432,13 +1604,15 @@ export class Room extends DurableObject<RoomEnv> {
     if (wanted !== undefined && typeof wanted !== "string") return error("bad_domain", 400);
     let person: Person | null;
     let addresses: string[];
+    let every: string[];
     let domains: string[];
     try {
       person = await profile(this.env, token.user, token.issuer);
       addresses = person?.verified ?? [];
+      every = person?.addresses ?? [];
       domains = person?.domains ?? [];
       if (person && this.meta("guest_scope") !== "project") person = await membership(this.env, this.meta("org")!, token.user, token.issuer);
-      if (person) person = { ...person, verified: addresses, domains };
+      if (person) person = { ...person, verified: addresses, addresses: every, domains };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -1450,7 +1624,7 @@ export class Room extends DurableObject<RoomEnv> {
     const invite = this.addressInvites().find((i) => addresses.includes(i.address));
     if (!invite) return error("not_invited", 403);
     // Every invite to them ends here: an older one left waiting could raise their role later.
-    const ended = addresses.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
+    const ended = every.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
     try {
       return await this.letIn(token.user, person, invite, "address");
     } finally {
@@ -1500,7 +1674,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
       const gone = this.takeOut(member, 4003, "revoked");
       // The host's People list drops them, as a leave tells it.
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, taken_out: true });
       return gone ?? [];
     });
     this.log.domain({ user }, domain, null, through.length);
@@ -1524,10 +1698,12 @@ export class Room extends DurableObject<RoomEnv> {
     return this.letIn(member, person, { id: `domain:${checked.domain}`, role: open.role }, "domain", checked.domain);
   }
 
-  /** A member let in by a domain no longer holds a verified mailbox there: out, as the domain's removal
-   *  takes them, and the host is told why. */
+  /** A member let in by a domain no longer holds a verified mailbox there: out, as a leave takes them,
+   *  and the host is told why. */
   private async leftDomain(member: string, domain: string): Promise<void> {
-    const ended = this.takeOut(member, 4003, "revoked");
+    // Not a removal: they come back with no Admit once the address is verified again, so their
+    // chain stays as a leave's does (K7).
+    const ended = this.takeOut(member, 4003, "revoked", "keep");
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, left_domain: domain });
     await this.unnote(ended ?? []);
     await this.schedule();
@@ -1672,6 +1848,12 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
+  /** From now on `user`'s nodes are told of changes here, until their hub says none is concerned. */
+  private tellNodesOf(user: string) {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
+    this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
+  }
+
   /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk.
    *  `unread` when the server can't judge them now (the instance that let them in no longer counts
    *  here): the node asks again later, and gets nothing meanwhile. */
@@ -1694,16 +1876,16 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** A page of the log for `user`'s node, which then follows the project and is poked as it changes,
-   *  with the Stops that node hasn't answered. Whoever `nodeRole` refuses is unfollowed. */
+   *  with the Stops that node hasn't answered. Someone no longer let in is unfollowed. */
   async nodeSince(user: string, since: number, node: string): Promise<{ page: Page; stops: Pick<Lease, "task" | "fence">[] } | { error: string }> {
     const may = await this.nodeRole(user);
-    if ("error" in may && may.error === "no_project") return may;
-    this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
+    // Someone the server can't judge goes on being told: a node of theirs may have a Stop to answer.
+    if ("error" in may && may.error !== "not_member") return may;
     if ("error" in may) {
-      this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
+      if (this.nodeFollowers().length) this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
       return may;
     }
-    this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
+    this.tellNodesOf(user);
     this.log.expire(Date.now());
     return { page: this.log.since(user, since), stops: this.log.stops({ user, node }) };
   }
@@ -1718,6 +1900,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (may.role === "viewer" && type !== "stopped") throw new Refused("viewer", 403);
       this.log.expire(Date.now());
       const answer = this.log.nodeWork({ user, node }, type, id, fields);
+      if (type === "take" && answer.status === 200) this.tellNodesOf(user);
       await this.schedule();
       return answer;
     } catch (e) {
@@ -1733,6 +1916,22 @@ export class Room extends DurableObject<RoomEnv> {
     const lost = held.map((h) => h.task);
     if (!log || "error" in may) return { lost, stops: [] };
     return may.role === "viewer" ? { lost, stops: log.stops({ user, node }) } : log.renew({ user, node }, held);
+  }
+
+  /** The Stops `user`'s `node`, which doesn't follow the project, hasn't answered, and whether it has
+   *  anything left here to be told of. While the server can't judge `user` it may have, so the hub
+   *  asks again at the next change. */
+  async nodeLeft(user: string, node: string): Promise<{ stops: Pick<Lease, "task" | "fence">[]; holding: boolean }> {
+    const may = await this.nodeRole(user);
+    if ("error" in may && may.error === "unread") {
+      this.tellNodesOf(user);
+      return { holding: true, stops: [] };
+    }
+    const log = "error" in may ? undefined : this.openLog();
+    const by = { user, node };
+    if (!log?.holding(by)) return { holding: false, stops: [] };
+    this.tellNodesOf(user);
+    return { holding: true, stops: log.stops(by) };
   }
 
   /** `user`'s `node` was revoked and will never answer for what it took here. */
@@ -1751,18 +1950,18 @@ export class Room extends DurableObject<RoomEnv> {
     post(ws, JSON.stringify({ type: att.log === "live" ? "live" : "more", seq }));
   }
 
-  /** Key rows (`/keys`) and epoch announcements (`/epochs`, `/epochs/:epoch`) of a project room, for
-   *  its host and admitted members. Who may write what is in `roomKeys.ts`. */
+  /** Key rows (`/keys`), device chains (`/chain`) and epoch announcements (`/epochs`, `/epochs/:epoch`)
+   *  of a project room, for its host and admitted members. Who may write what is in `roomKeys.ts`. */
   private async keys(request: Request, pathname: string): Promise<Response> {
     if (this.meta("kind") !== "project") return error("not_found", 404);
     const method = request.method;
     const epochPath = /^\/epochs\/(\d{1,10})$/.exec(pathname);
-    const allowed = pathname === "/keys" ? ["GET", "PUT"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
+    const allowed = pathname === "/keys" ? ["GET", "PUT"] : pathname === "/chain" ? ["GET", "PUT", "DELETE"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
     if (!allowed) return error("not_found", 404);
     if (!allowed.includes(method)) return error("method_not_allowed", 405);
     const caller = await this.caller(request);
     if (caller instanceof Response) return caller;
-    const read = method === "PUT" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
+    const read = method === "PUT" || method === "DELETE" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
     if (read instanceof Response) return read;
     // No await from here on, so a Remove that landed while Clerk answered or the body was read counts.
     const owner = this.meta("owner");
@@ -1782,6 +1981,28 @@ export class Room extends DurableObject<RoomEnv> {
       if (put === "created") return new Response(null, { status: 201 });
       if (put === "same") return new Response(null, { status: 204 });
       return error(put === "taken" ? "epoch_taken" : "too_many_epochs", 409);
+    }
+    if (pathname === "/chain") {
+      if (method === "GET") {
+        const member = url.searchParams.get("member") ?? undefined;
+        if (member !== undefined && !isMember(member)) return error("bad_query", 400);
+        // A member reads only their own chain; the host reads any.
+        if (!isHost && member !== undefined && member !== caller.user) return error("not_yours", 403);
+        return json({ rows: readChainRows(this.sql, isHost ? member : caller.user) });
+      }
+      if (method === "DELETE") {
+        if (!isHost) return error("host_only", 403);
+        const declined = declineRevocation(this.sql, read?.body);
+        if (declined === null) return error("bad_revocation", 400);
+        return declined ? new Response(null, { status: 204 }) : error("no_revocation", 404);
+      }
+      const rows = chainRows(read?.body);
+      if (!rows) return error("bad_rows", 400);
+      const written = writeChainRows(this.ctx.storage, caller.user, isHost, rows, admitted);
+      if (written === "ok") return new Response(null, { status: 204 });
+      if (written === "not_yours") return error("not_yours", 403);
+      const why = { not_member: "no_member", no_device: "no_device", row_held: "row_held", revoked: "chain_revoked", too_many: "too_many_rows" } as const;
+      return error(why[written], 409);
     }
     if (method === "GET") {
       const member = url.searchParams.get("member") ?? undefined;
@@ -1864,6 +2085,9 @@ export class Room extends DurableObject<RoomEnv> {
     const owner = this.meta("owner")!;
     const room = this.meta("room")!;
     const followers = this.nodeFollowers();
+    // First, while the room can still say which chunks are its: a failure here leaves it to be deleted again.
+    this.videos.end(null);
+    if (!await this.endVideos()) throw new Error("some videos are still to delete");
     // If this fails part way, the next call to the project puts the room back on its creator's list.
     this.sql.exec("DELETE FROM meta WHERE k = 'listed'");
     await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(room);
@@ -1994,7 +2218,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     this.openLog()?.forget(member);
-    this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1", member);
+    // Not how they went before, as in `takeOut`.
+    this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.left') IS NULL AND (json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1)", member);
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, 4001, "unauthorized");
     }
@@ -2122,7 +2347,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again, stored data to prune. */
   private async schedule() {
     const now = Date.now();
-    let next = this.exists() ? Math.min(this.cleanupDue(), this.openLog()?.due() ?? Infinity) : Infinity;
+    let next = this.exists() ? Math.min(this.cleanupDue(), this.videos.due(), this.openLog()?.due() ?? Infinity) : Infinity;
     for (const ws of this.ctx.getWebSockets()) {
       // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -2155,6 +2380,7 @@ export class Room extends DurableObject<RoomEnv> {
     // After the sockets, so a slow directory never holds them up; before anything below can throw,
     // as a retried alarm finds the invites already gone.
     await this.unnote(ranOut);
+    if (this.exists()) await this.videos.sweep();
     for (const [user, issuer] of recheck) {
       // Told to try again unless they are out: they may be let in with another sign-in.
       let end: [number, string] = [4004, "not a member"];

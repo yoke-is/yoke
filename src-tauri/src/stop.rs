@@ -1118,6 +1118,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("deploy_note_save", "write the deployment note"),
     ("fleet_read", "read your Macs' agents"),
     ("guest_canvas_ask", "send a canvas to agents"),
+    ("idea_create", "add an idea"),
+    ("idea_reopen", "reopen an idea"),
+    ("idea_set_aside", "set an idea aside"),
+    ("idea_undo", "undo a change to an idea"),
     ("install_knightwatch", "install Knightwatch"),
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
@@ -1134,6 +1138,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("site_access_set", "change preview access"),
     ("site_deploy", "deploy a preview"),
     ("site_preview_open", "open a preview"),
+    ("site_product_plan", "check what a folder deploys"),
     ("site_roll_back", "roll a preview back"),
     ("site_take_down", "take a preview down"),
     ("start_plow_chat", "ask a bot"),
@@ -1152,6 +1157,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_plan", "read which agents can move"),
     ("agent_retire", "retire an agent"),
+    ("agent_retire_finished", "retire an agent"),
     ("bd_init", "set up beads"),
     ("change_memory_provider", "change memory storage"),
     ("change_task_tracker", "change task trackers"),
@@ -1165,11 +1171,12 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_link_revoke", "manage sharing"),
     ("guest_links", "manage sharing"),
     ("guest_members", "manage sharing"),
+    ("guest_offer_agent", "offer an agent"),
+    ("guest_withdraw_agent", "withdraw an agent"),
     ("item_share_create", "share an item"),
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
-    ("linear_destinations", "load Linear teams and projects"),
     ("machine_pair", "pair a Mac with Yoke's node"),
     ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
@@ -1189,7 +1196,11 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
     ("room_link", "invite someone"),
+    // Renewing a link that ran out lets people in again.
+    ("room_link_lasts", "invite someone"),
     ("room_move", "move a project's sharing"),
+    ("screen_video_reveal", "show a video in Finder"),
+    ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
     ("set_environment", "change the project environment"),
     ("set_improving", "change Keep improving"),
@@ -1197,6 +1208,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("setup_open", "add a project"),
     ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
+    ("support_dm_block", "change who can message you"),
+    ("support_dm_list", "read your messages with the Yoke team"),
+    ("support_dm_send", "send a message to the Yoke team"),
+    ("support_dm_team", "find the Yoke team"),
     ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
@@ -1227,6 +1242,9 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Stop ends a video at once; these only say whether it still records and how it ended.
+    "screen_video_recording",
+    "screen_video_stop",
     // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
     "agent_sessions",
     "set_agent_sessions",
@@ -1235,7 +1253,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
-    // Channels are a view of the thread kept on this Mac; adding one sends nothing.
+    // Channels are a view of the thread kept on this Mac, so adding one sends nothing. In a project
+    // on its server a change goes there, and `project_channels::server_of` refuses it.
     "channel_add",
     "channel_agents",
     "channel_people",
@@ -1262,6 +1281,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_add",
     "library_add_attachment",
+    "library_add_sketch",
     "library_content",
     "library_download",
     "library_edit",
@@ -1285,15 +1305,21 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "node_agent_stop",
     // Reads the node's list of its agents; it starts nothing, not even the node.
     "node_agents",
+    "own_agents_here",
     // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
     "bd_mirror_seen",
     "site_deploy_state",
+    // Reads one document in the project's folder; it starts nothing.
+    "document_read",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",
     "products",
     "starter_ci_state",
     // A live stream's stop and narrowing end exposure, so they go while stopped; its state reads
-    // streams.json alone; widening is refused while stopped.
+    // streams.json alone; widening is refused while stopped. Whether one ended by itself, and
+    // dismissing that, touch only the Mac's own file.
+    "stream_dismiss_ended",
+    "stream_ended",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
@@ -1331,6 +1357,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "claude_pointer_offer",
     "front_desks",
     "has_beads",
+    "ideas_list",
     "kitchen_status",
     "kitchens_overview",
     "list_kitchens",
@@ -1344,6 +1371,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_project",
     "set_badge",
     "set_chief",
+    "set_title",
     "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
     "chat_cancel",
@@ -1490,6 +1518,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voices_set",
     "whats_new",
     "whats_new_seen",
+    // The person's own support ticket and reply, as with report_send; reads only when asked.
+    "support_team",
+    "support_ticket_create",
+    "support_ticket_read",
+    "support_ticket_send",
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
@@ -1505,6 +1538,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "sketch_draft",
     "sketch_history",
     "sketch_history_keep",
+    "sketch_history_remove",
+    "sketch_history_removed",
+    "sketch_history_restore",
     "sketch_history_scene",
     "take_join_link",
     "take_shared_item_link",
@@ -1723,7 +1759,7 @@ pub fn refused(cmd: &str) -> Option<&'static str> {
         .map(|(_, what)| *what)
 }
 
-/// The cause the window may name: the key or the Stop button.
+/// The cause the window may name: the key, or "button" for Emergency Stop… and Retry.
 pub fn by_from_window(by: &str) -> &'static str {
     if by == "key" {
         "key"
@@ -3429,12 +3465,16 @@ mod tests {
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
         assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
+        for cmd in ["idea_create", "idea_reopen", "idea_set_aside", "idea_undo"] {
+            assert!(refused(cmd).is_some(), "{cmd}");
+        }
         for cmd in ["product_links", "product_link_make", "product_link_remove"] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
         for cmd in [
             "chat_history",
             "beads_list",
+            "ideas_list",
             "stop_state",
             "resume_all",
             "voice_stop",

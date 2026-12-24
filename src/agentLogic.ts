@@ -463,7 +463,7 @@ function andList(xs: string[]): string {
 }
 
 /** A project's cooks from its `kitchen status` (not the Concierge), by kitchen name and the name Yoke shows. */
-export function cooksOf(st: unknown, aliases: Record<string, string> | undefined): { name: string; label: string }[] {
+export function cooksOf(st: unknown, aliases: Record<string, string> | undefined): { name: string; label: string; researcher?: boolean }[] {
   const agents = st && typeof st === "object" && "agents" in st ? (st as { agents: AgentState[] }).agents : [];
-  return agents.filter((a) => a.role !== "sous").map((a) => ({ name: a.name, label: displayName(a.name, aliases) }));
+  return agents.filter((a) => a.role !== "sous").map((a) => ({ name: a.name, label: displayName(a.name, aliases), ...(a.role === "researcher" ? { researcher: true } : {}) }));
 }

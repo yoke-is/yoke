@@ -44,6 +44,9 @@ const room = vi.hoisted(() => ({
   held: [] as { project: { id: string; name: string }; held: { member: string; id: string; text: string; cook?: string }; who: string; admitted: boolean }[],
   answerHeld: vi.fn(async (_x: unknown, _approve: boolean): Promise<string | null> => null),
 }));
+const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
+const wholeLights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
+vi.mock("../statusLights", () => ({ lightOf: (p: { id: string }) => wholeLights.get(p.id) ?? null, lightBesidesInbox: (p: { id: string }) => lights.get(p.id) ?? null }));
 vi.mock("../room", () => ({ heldRequests: () => room.held, answerHeld: room.answerHeld }));
 
 const events: ChatEvent[] = [
@@ -64,6 +67,8 @@ beforeEach(async () => {
   hands.count = 0;
   hands.tasks = [];
   hands.hide = false;
+  lights.clear();
+  wholeLights.clear();
   needs.ids = [];
   needs.q = [];
   app.state.projects = app.state.projects.slice(0, 1);
@@ -175,6 +180,19 @@ it("the inbox reads the backend's saved copy, not lines only shown on screen", a
   const { currentInbox } = await import("./inboxView");
   expect(currentInbox().mentions).toEqual([]);
   spy.mockRestore();
+});
+
+it("shares the chat's build of a conversation instead of building it again", async () => {
+  const { turns } = await import("../thread");
+  let builds = 0;
+  const ask = Object.defineProperty({ type: "sent", id: "s9", at: 10, text: "Ship it", label: "AD" }, "to", { enumerable: true, get: () => (builds++, "p") }) as ChatEvent;
+  const thread: ChatEvent[] = [ask, { type: "reply", id: "s9", at: 20, file: "f9", seq: 1, is_final: true, text: "Shipped." }];
+  chat.threads = new Map([["p", thread]]);
+  turns(thread);
+  expect(builds).toBe(1);
+  const { currentInbox } = await import("./inboxView");
+  currentInbox();
+  expect(builds).toBe(1);
 });
 
 
@@ -337,23 +355,16 @@ it("Mark all read clears task news too", async () => {
   expect(inboxBadge()).toBe(1);
 });
 
-it("an agent's message waiting on you carries its review pill, and one without a notice has none", async () => {
+it("no line waiting on you says whether it was reviewed, a line an earlier version labelled included", async () => {
   chat.threads = new Map([["p", [
     ...events,
     { type: "posted", id: "q2", at: 40, file: "h", text: `_Shown before review._\n\n${NEEDS_ANSWER_MARKER}\nMerge it?` },
+    { type: "agent_chat", id: "a9", at: 50, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich port?` },
   ]]]);
   const { inboxView } = await import("./inboxView");
-  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs you'] .inbox-item")];
-  expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
-    .toEqual({ "Deploy now?": null, "Merge it?": "Shown before review" });
-});
-
-it("an agent's question to you, which no reviewer reads, says Unreviewed as its chat line does", async () => {
-  chat.threads = new Map([["p", [...events, { type: "agent_chat", id: "a9", at: 50, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich port?` }]]]);
-  const { inboxView } = await import("./inboxView");
-  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs you'] .inbox-item")];
-  expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
-    .toEqual({ "Which port?": "Unreviewed", "Deploy now?": null });
+  const section = inboxView().querySelector("section[aria-label='Needs you']")!;
+  expect([...section.querySelectorAll(".inbox-item .inbox-text")].map((t) => t.textContent).sort()).toEqual(["Deploy now?", "Merge it?", "Which port?"]);
+  expect(section.textContent).not.toMatch(/review/i);
 });
 
 it("lists a mention of you blue until it is opened there or from the rail, even one from before the cursor", async () => {
@@ -659,6 +670,38 @@ it("a task whose Board isn't read yet shows P… and stays under a priority filt
   }
 });
 
+it("lists a project that needs you for something with no row of its own, counted, and opens it", async () => {
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  const section = () => inboxView().querySelector<HTMLElement>("section[aria-label='Projects that need you']");
+  lights.set("p", { color: "amber", why: "imac is slow to answer" });
+  const before = inboxBadge();
+  expect(section()).toBeNull();
+  lights.set("p", { color: "red", why: "1 agent is blocked" });
+  expect(inboxBadge()).toBe(before + 1);
+  const row = section()!.querySelector<HTMLButtonElement>("button")!;
+  expect([row.querySelector(".inbox-project")!.textContent, row.querySelector(".inbox-text")!.textContent]).toEqual(["Yoke", "1 agent is blocked"]);
+  // A priority filter, which these have none for, doesn't hide it.
+  [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter-chip")].find((b) => b.textContent === "P1")!.click();
+  expect(section()).not.toBeNull();
+  row.click();
+  expect(app.select).toHaveBeenCalledWith("p");
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "view" });
+});
+
+it("lists a joined project for its own tasks and questions too, which have no other row here", async () => {
+  const { inboxView } = await import("./inboxView");
+  const why = () => [...inboxView().querySelectorAll("section[aria-label='Projects that need you'] .inbox-text")].map((t) => t.textContent);
+  wholeLights.set("p", { color: "red", why: "1 question waits on your answer" });
+  expect(why()).toEqual([]);
+  const app = (await import("../app")) as unknown as { state: { joined?: { room: string } } };
+  app.state.joined = { room: "p" };
+  try {
+    expect(why()).toEqual(["1 question waits on your answer"]);
+  } finally {
+    delete app.state.joined;
+  }
+});
+
 it("a message from someone you invited waits under Requests to your agents, counted, for Approve or Deny", async () => {
   const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   const before = [inboxBadge(), inboxUnreadCount()];
@@ -712,7 +755,7 @@ it("counts and lists a held request beside what only you can do and the tasks th
   room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "ship it" }, who: "Sam", admitted: true }];
   const order = [...inboxView().querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
   // No unread direct message, so that section isn't shown.
-  expect(order).toEqual(["Needs you", "Only you can do", "Tasks that need you", "Requests to your agents"]);
+  expect(order).toEqual(["Requests to your agents", "Needs you", "Only you can do", "Tasks that need you"]);
   // The question waiting on an answer, two Hands items, one task and one held request.
   expect(inboxBadge()).toBe(5);
   // The held request is unread until answered; Hands items and tasks need acting on, not seeing.

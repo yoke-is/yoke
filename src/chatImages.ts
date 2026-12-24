@@ -56,8 +56,23 @@ export function withImages(thread: string, text: string, fetch?: FetchImage): st
   return [...text.matchAll(LINE)].some((m) => imageRef(m[2])?.thread === thread) ? inlineImages(thread, text, fetch) : text;
 }
 
+const unshowable = new Set<string>();
+
+/** Remember that `src` didn't decode as a picture, so its next draw shows it can't be shown at once. */
+export function markUnshowable(src: string) {
+  unshowable.add(src);
+}
+
+/** Whether `src` is known not to show in project `project`'s thread: its bytes didn't decode, or it
+ *  names another thread, whose images this one can't fetch. */
+export function isUnshowable(src: string, project: string | null): boolean {
+  const ref = imageRef(src);
+  return unshowable.has(src) || (!!ref && ref.thread !== project);
+}
+
 /** Forget every fetched image (tests). */
 export function forgetImages() {
   fetched.clear();
   loaded.clear();
+  unshowable.clear();
 }
