@@ -12384,7 +12384,13 @@ pub(crate) mod tests {
             .iter()
             .all(|f| f.kind != crate::room::CHANNEL));
         let room = Mutex::new(t.h);
-        let found = crate::relay::look(&room, &sous, false, &AtomicBool::new(false));
+        let found = crate::relay::look_for(
+            &room,
+            &sous,
+            false,
+            &AtomicBool::new(false),
+            Duration::from_secs(120),
+        );
         t.h = room.into_inner().unwrap();
         let out = t.h.apply(found);
         t.give(out);

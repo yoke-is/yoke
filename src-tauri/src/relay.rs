@@ -1548,15 +1548,21 @@ impl Read<'_> {
 }
 
 /// One look at the project for the room, without the room locked.
-pub(crate) fn look(
+fn look(room: &Mutex<HostRoom>, sous: &dyn Sous, snapshots: bool, stop: &AtomicBool) -> Gathered {
+    look_for(room, sous, snapshots, stop, SHRINK_FOR)
+}
+
+/// `look`, with `shrink_for` to make pictures smaller in.
+pub(crate) fn look_for(
     room: &Mutex<HostRoom>,
     sous: &dyn Sous,
     snapshots: bool,
     stop: &AtomicBool,
+    shrink_for: Duration,
 ) -> Gathered {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let mut found = crate::room::gather(sous, snapshots, &|beads| lock().due(beads));
-    let deadline = Instant::now() + SHRINK_FOR;
+    let deadline = Instant::now() + shrink_for;
     // Their own statements: a guard taken in `shrink`'s arguments would be held throughout.
     let from = lock().shown();
     let again = (found.events()).map_or_else(Default::default, |e| lock().going_again(e));
