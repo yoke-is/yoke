@@ -181,6 +181,7 @@ describe("the thread panel", () => {
       vi.spyOn(console, "error").mockImplementationOnce(() => {});
       Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => { throw new Error("no"); } }, configurable: true });
       await (await start()).to("a");
+      expect(copy().dataset.tip).toBe("Copy thread");
       copy().click();
       await flush();
       expect([copy().dataset.tip, copy().getAttribute("aria-label")]).toEqual(["Copy failed", "Copy failed"]);
