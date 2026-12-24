@@ -498,6 +498,8 @@ describe("joining with no name on the account", () => {
     await submitJoin(nameless);
     const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
     expect(dialog.textContent).toContain("Add your name to join");
+    // They pressed Join, so the keyboard is ready for the name.
+    expect(document.activeElement).toBe(dialog.querySelector("input[name=name]"));
     expect(joins()).toEqual([]);
     const name = dialog.querySelector<HTMLInputElement>("input[name=name]")!;
     const form = dialog.querySelector("form")!;
