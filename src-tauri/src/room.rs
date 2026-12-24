@@ -1320,6 +1320,15 @@ pub enum OwnerAsk {
     WithdrawAgent {
         name: String,
     },
+    /// Put the asker in public channel `channel`. Anyone's who is let in but a Viewer, whose
+    /// asks the relay doesn't carry; everyone can read a public one either way.
+    JoinChannel {
+        channel: String,
+    },
+    /// Take the asker out of public channel `channel`: the undo of `JoinChannel`.
+    LeaveChannel {
+        channel: String,
+    },
 }
 
 /// Told how an Owner's new agent's start went.
@@ -1452,6 +1461,11 @@ pub enum Answer {
     AgentJoined(String),
     /// An Owner's own agent taken back, by name.
     AgentWithdrawn(String),
+    /// Whether the asker is in `channel` after joining or leaving it.
+    Channel {
+        channel: String,
+        joined: bool,
+    },
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -1567,6 +1581,12 @@ pub const STEER_HELD: &str =
 pub const CHANNEL_GONE: &str = "That channel is gone. Choose another one.";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
+/// Why the host turns down joining or leaving a channel from a Viewer or anyone it hasn't let in.
+pub const CHANNEL_JOIN_ROLE: &str =
+    "Only someone who has been let in, and isn't a Viewer, can join or leave a channel";
+/// Why joining or leaving a channel changed nothing.
+const CHANNEL_JOIN_FAILED: &str =
+    "The owner's Yoke couldn't change who is in that channel. Try again";
 const CHANNELS_UNREAD: &str =
     "The owner's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
 /// An Owner's new agent under a name another one waiting for the host's Approve holds.
@@ -2801,8 +2821,17 @@ impl HostRoom {
         );
         // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
         // cancelling their own message; inviting, admitting and removing people is a Team
-        // lead's too, within the checks below; every other ask is an Owner's.
+        // lead's too, within the checks below; joining or leaving a channel is anyone's who is
+        // let in but a Viewer; every other ask is an Owner's.
+        let seat = matches!(
+            a.ask,
+            OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. }
+        );
         let allowed = |h: &HostRoom| {
+            if seat {
+                return h.let_in(member)
+                    && h.member(member).is_some_and(|m| m.role != RoomRole::Viewer);
+            }
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
@@ -2842,6 +2871,8 @@ impl HostRoom {
                 OWNERS_HIRE
             } else if offer {
                 OWNERS_OFFER
+            } else if seat {
+                CHANNEL_JOIN_ROLE
             } else if matches!(a.ask, OwnerAsk::RevokeLink { .. }) {
                 OWNERS_REVOKE
             } else if people {
@@ -3156,6 +3187,12 @@ impl HostRoom {
                     }
                 }
                 OwnerAsk::WithdrawAgent { name } => self.withdraw_agent(member, name),
+                OwnerAsk::JoinChannel { channel } => {
+                    (Vec::new(), self.set_joined(member, channel, true))
+                }
+                OwnerAsk::LeaveChannel { channel } => {
+                    (Vec::new(), self.set_joined(member, channel, false))
+                }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
                     (Vec::new(), Err(NOT_A_LINK.into()))
@@ -3182,6 +3219,38 @@ impl HostRoom {
         self.log_ask(member, &a.ask, &done);
         frames.push(self.answer(member, id, &reply, done));
         frames
+    }
+
+    /// Put `member` in public channel `id`, or take them out, logged under their name as the host
+    /// knows it. A private channel they aren't in answers as one that doesn't exist.
+    fn set_joined(&mut self, member: &str, id: &str, join: bool) -> Result<Answer, String> {
+        let by = self.member(member).map_or("", |m| m.name.as_str());
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        let failed = |e: crate::bridge::BridgeError| match e {
+            crate::bridge::BridgeError::Invalid(why) => why,
+            e => {
+                eprintln!("yoke: a member's join or leave of a channel: {e}");
+                CHANNEL_JOIN_FAILED.to_string()
+            }
+        };
+        let view = crate::channels::view(dir, project).map_err(failed)?;
+        if !(view.channels.iter()).any(|c| c.id == id && c.open_to(member)) {
+            return Err(CHANNEL_GONE.into());
+        }
+        let change = if join {
+            crate::channels::join
+        } else {
+            crate::channels::leave
+        };
+        let view = change(dir, project, id, member, by).map_err(failed)?;
+        let joined = (view.channels.iter()).any(|c| c.id == id && c.joined_by(member));
+        // Handed their channels again at the next round, even when they are back to what they were
+        // last told: their window shows its own change until then.
+        self.room.channel_told.remove(member);
+        Ok(Answer::Channel {
+            channel: id.into(),
+            joined,
+        })
     }
 
     /// Start an Owner's new agent; answered by `hired` once started, which can take a while on
@@ -5315,22 +5384,25 @@ impl HostRoom {
             eprintln!("yoke: counting requests from other people to {cook}: {e}");
             unread_note(&agent)
         };
-        // No limit set: nothing to count, so what runs the agent needn't be read.
-        if (limit(&self.store_dir, &self.room.project)
-            .map_err(unread)?
-            .per_day)
-            .is_none()
-        {
+        let role = self.role_of(&h.member);
+        // No limit on them: nothing to count, so what runs the agent needn't be read.
+        let limits = limit(&self.store_dir, &self.room.project).map_err(unread)?;
+        if !limits.counts(role) {
             return Ok(None);
         }
         if !on_subscription(sous.backend_of(&cook).as_deref()) {
             return Ok(None);
         }
         let day = sous.today();
-        match take(&self.store_dir, &self.room.project, &cook, &day).map_err(unread)? {
-            Take::Go => Ok(Some(Spent { cook, day })),
-            Take::Full { limit } => Err(full_note(&agent, &sous.host_name(), limit)),
+        match take(&self.store_dir, &self.room.project, &cook, role, &day).map_err(unread)? {
+            Take::Go => Ok(Some(Spent { cook, role, day })),
+            Take::Full { limit, from } => Err(full_note(&agent, &sous.host_name(), limit, from)),
         }
+    }
+
+    /// The role `member` has now, for the limit on their requests; the least for one not listed.
+    fn role_of(&self, member: &str) -> RoomRole {
+        self.member(member).map_or(RoomRole::Viewer, |m| m.role)
     }
 
     /// Give back a request `cap` counted that then didn't go: its entry or its place in a
@@ -5338,7 +5410,7 @@ impl HostRoom {
     fn refund(&self, spent: Option<Spent>) {
         let Some(s) = spent else { return };
         let (dir, project) = (&self.store_dir, &self.room.project);
-        if let Err(e) = crate::request_cap::give_back(dir, project, &s.cook, &s.day) {
+        if let Err(e) = crate::request_cap::give_back(dir, project, &s.cook, s.role, &s.day) {
             eprintln!(
                 "yoke: a request to {} that didn't go stays counted: {e}",
                 s.cook
@@ -5351,7 +5423,9 @@ impl HostRoom {
     fn still_capped(&self, h: &Held, sous: &dyn Sous) -> bool {
         h.capped.is_some() && {
             let cook = cap_cook(h, sous);
-            crate::request_cap::full(&self.store_dir, &self.room.project, &cook, &sous.today())
+            let role = self.role_of(&h.member);
+            let (dir, project) = (&self.store_dir, &self.room.project);
+            crate::request_cap::full(dir, project, &cook, role, &sous.today())
         }
     }
 
@@ -6676,6 +6750,8 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
     if let Event::Sent { ticket, .. } = &mut e {
         *ticket = None;
     }
+    // A ticket's link is for whoever filed it.
+    crate::help_tickets::clean(&mut e);
     let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -7256,6 +7332,7 @@ fn cap_cook(h: &Held, sous: &dyn Sous) -> String {
 /// A request counted against `cook`'s requests from other people on `day`.
 struct Spent {
     cook: String,
+    role: RoomRole,
     day: String,
 }
 
@@ -8278,13 +8355,16 @@ pub(crate) mod tests {
         assert_eq!(told.unwrap_err(), APPROVAL_NOT_LOGGED);
         assert_eq!(h.room.held.len(), 1);
         assert!(h.room.held[0].approved.is_none() && h.room.held[0].capped.is_none());
-        let full = |day: &str| crate::request_cap::full(d.path(), "P", "app", day);
+        let full =
+            |day: &str| crate::request_cap::full(d.path(), "P", "app", RoomRole::Collaborator, day);
         assert!(!full("2026-12-21"), "nothing went that day");
     }
 
     #[test]
     fn a_message_the_move_stops_as_it_is_delivered_gives_back_its_place_in_the_day() {
-        let full = |d: &Path| crate::request_cap::full(d, "P", "app", "2026-12-20");
+        let full = |d: &Path| {
+            crate::request_cap::full(d, "P", "app", RoomRole::Collaborator, "2026-12-20")
+        };
         // Sent at once, and approved from Hold, with the move finishing at each check in turn.
         for hold in [false, true] {
             let mut stopped = 0;
@@ -8968,7 +9048,7 @@ pub(crate) mod tests {
     }
 
     /// Requests from other people to `cook`, the host's limit on them reached.
-    const APP_FULL: &str = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+    const APP_FULL: &str = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
 
     fn ask_app(h: &mut HostRoom, seq: u64, id: &str, sous: &FakeSous) -> Vec<Ack> {
         let ask = serde_json::json!({"text": "@app hi", "cook": "app"});
@@ -9031,7 +9111,10 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
         h.room.auto_approve = false;
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
         assert_eq!(ask_app(&mut h, 1, "c1", &sous), [Ack::Held { error: None }]);
         h.approve("m1", "c1", &sous).1.unwrap();
@@ -9058,7 +9141,10 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
-        let two = crate::request_cap::Limit { per_day: Some(2) };
+        let two = crate::request_cap::Limit {
+            per_day: Some(2),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", two, "Dan", 0).unwrap();
         assert!(matches!(
             ask_app(&mut h, 1, "c1", &sous)[..],
@@ -9068,10 +9154,13 @@ pub(crate) mod tests {
             ask_app(&mut h, 2, "c2", &sous)[..],
             [Ack::Sent { .. }]
         ));
-        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.".into());
+        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
         assert_eq!(ask_app(&mut h, 3, "c3", &sous), [Ack::Held { error }]);
         // Raised, it goes at the next tick.
-        let three = crate::request_cap::Limit { per_day: Some(3) };
+        let three = crate::request_cap::Limit {
+            per_day: Some(3),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", three, "Dan", 1).unwrap();
         let out = h.release_passing(&sous);
         assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
@@ -9083,7 +9172,10 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = host_room(dir.path());
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(dir.path(), "P", one, "Dan", 0).unwrap();
         let hello = Frame {
             v: 1,
@@ -9129,7 +9221,10 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
         (sous.backends.borrow_mut()).insert("app".into(), "grok".into());
         assert!(matches!(
@@ -9160,14 +9255,17 @@ pub(crate) mod tests {
         h.room.auto_approve = false;
         h.room.members[0].role = RoomRole::Owner;
         autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
         assert!(matches!(
             steer(&mut h, 1, "s1", "app", &sous)[..],
             [Ack::Answered { .. }]
         ));
         let told = steer(&mut h, 2, "s2", "app", &sous);
-        let error = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+        let error = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
         assert_eq!(
             told,
             [Ack::Refused {
@@ -9198,10 +9296,13 @@ pub(crate) mod tests {
     }
 
     /// `app`'s limit of 1 reached, as `m1` is told.
-    const APP_FULL_AT_ONE: &str = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+    const APP_FULL_AT_ONE: &str = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
 
     fn limit_of(dir: &Path, n: u32, expect: usize) {
-        let limit = crate::request_cap::Limit { per_day: Some(n) };
+        let limit = crate::request_cap::Limit {
+            per_day: Some(n),
+            ..Default::default()
+        };
         crate::request_cap::set(dir, "P", limit, "Dan", expect).unwrap();
     }
 
@@ -9229,7 +9330,7 @@ pub(crate) mod tests {
             ask_app(&mut h, 3, "c3", &sous)[..],
             [Ack::Sent { .. }]
         ));
-        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.".into());
+        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
         assert_eq!(ask_app(&mut h, 4, "c4", &sous), [Ack::Held { error }]);
     }
 
@@ -9298,6 +9399,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_request_counts_against_the_limit_for_the_role_its_sender_has_now() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let by_role = crate::request_cap::Limit {
+            admins: Some(2),
+            collaborators: Some(1),
+            ..Default::default()
+        };
+        crate::request_cap::set(d.path(), "P", by_role, "Dan", 0).unwrap();
+        h.room.members[0].role = RoomRole::Owner;
+        for n in 1..=2 {
+            let told = ask_app(&mut h, n, &format!("c{n}"), &sous);
+            assert!(matches!(told[..], [Ack::Sent { .. }]), "{n}: {told:?}");
+        }
+        let error = Some("app has taken 2 requests from Admins today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
+        assert_eq!(ask_app(&mut h, 3, "c3", &sous), [Ack::Held { error }]);
+        // Made a Collaborator, their waiting request is the first of that day's one.
+        h.room.members[0].role = RoomRole::Collaborator;
+        let out = h.release_passing(&sous);
+        assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let told = ask_app(&mut h, 4, "c4", &sous);
+        assert!(
+            matches!(&told[..], [Ack::Held { error: Some(e) }] if e.contains("1 request from Collaborators")),
+            "{told:?}"
+        );
+        // A lead has no limit here, so theirs goes.
+        h.room.members[0].role = RoomRole::Lead;
+        let out = h.release_passing(&sous);
+        assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+    }
+
+    #[test]
     fn a_request_held_at_the_limit_goes_once_the_limit_is_turned_off() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -9312,7 +9446,10 @@ pub(crate) mod tests {
         };
         assert_eq!(ask_app(&mut h, 2, "c2", &sous), [held]);
         assert!(h.release_passing(&sous).is_empty(), "still full");
-        let off = crate::request_cap::Limit { per_day: None };
+        let off = crate::request_cap::Limit {
+            per_day: None,
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", off, "Dan", 1).unwrap();
         let out = h.release_passing(&sous);
         assert!(
@@ -9756,6 +9893,33 @@ pub(crate) mod tests {
             serde_json::from_value(serde_json::json!({"name": "eng", "owner": "someone else"}))
                 .unwrap();
         assert_eq!(a.owner, None);
+    }
+
+    #[test]
+    fn a_help_tickets_link_stays_on_the_mac_that_filed_it() {
+        let link = "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+        let line = |alias: &str, role: &str| Event::Bot {
+            id: "m1".into(),
+            at: 1,
+            alias: alias.into(),
+            role: role.into(),
+            from: "Help".into(),
+            text: format!("Filed. Your ticket is at {link}. The Yoke team replies by email."),
+            author: Default::default(),
+        };
+        let Some(Event::Bot { text, .. }) = fit_event(line("help", "bot")) else {
+            panic!("the line still goes")
+        };
+        assert_eq!(
+            text,
+            "Filed. Your ticket is at a private link. The Yoke team replies by email."
+        );
+        // What a person writes goes as they wrote it.
+        assert_eq!(
+            fit_event(line("help", "me")),
+            Some(line("help", "me")),
+            "a person's own words"
+        );
     }
 
     #[test]

@@ -2198,6 +2198,7 @@ pub fn classify(
 /// [`classify`] for this Mac's projects, read now.
 pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     let store = b.store();
+    let me = crate::owners::current(b);
     let mut agents = Vec::new();
     for p in store
         .load_projects()?
@@ -2209,7 +2210,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
             continue;
         };
         crate::hired_on::stamp(store, p, &mut st)?;
-        crate::owners::stamp(store, &p.id, &mut st, || None)?;
+        crate::owners::stamp_mine(store, &p.id, &mut st)?;
         agents.extend(st.agents.into_iter().map(|a| plan_input(&p.id, a)));
     }
     // The spend caps already read: the plan asks nothing of its own.
@@ -2218,7 +2219,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     Ok(classify(
         &agents,
         &saved,
-        crate::owners::current(b).as_ref(),
+        me.as_ref(),
         &held_agents(store, now_secs())?,
         &kept_agents(store)?,
     ))
@@ -2287,6 +2288,7 @@ impl Mover for Live<'_> {
     /// asked for reconciled from the live status. The lead itself is never moved ([`cooks_of`]).
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
         let store = self.b.store();
+        let me = crate::owners::current(self.b);
         let mut cooks = Vec::new();
         let projects = store.load_projects()?.unwrap_or_default();
         let pending = pending_leads(&move_log(store)?);
@@ -2296,7 +2298,7 @@ impl Mover for Live<'_> {
                 continue;
             };
             crate::hired_on::stamp(store, p, &mut st)?;
-            crate::owners::stamp(store, &p.id, &mut st, || None)?;
+            crate::owners::stamp_mine(store, &p.id, &mut st)?;
             let lead_pending = pending.contains_key(&p.id);
             if lead_pending {
                 observed.insert(
@@ -2328,7 +2330,7 @@ impl Mover for Live<'_> {
         }
         let accts =
             crate::spend::annotate(accounts::list(store, &self.b.cook_usage())?, self.stopped());
-        Ok((cooks, accts, crate::owners::current(self.b)))
+        Ok((cooks, accts, me))
     }
 
     fn apply(&self, m: &Move, _how: &str) -> Result<Applied> {
@@ -2356,9 +2358,9 @@ impl Mover for Live<'_> {
         let k = b.kitchen_of(&p)?;
         let mut status = b.status(&p)?;
         crate::hired_on::stamp(store, &p, &mut status)?;
-        crate::owners::stamp(store, &p.id, &mut status, || None)?;
         let owner = crate::owners::current(b)
             .ok_or_else(|| failed("the current owner couldn't be read"))?;
+        crate::owners::stamp_mine(store, &p.id, &mut status)?;
         let source = status
             .agents
             .iter()
@@ -5445,6 +5447,77 @@ mod tests {
         assert!(tickets[0].contains("Its open ticket was now-full"));
         assert!(tickets[0].ends_with("Fix the login"));
         assert!(tickets[1].ends_with("Then the logout"));
+    }
+
+    #[test]
+    fn an_agent_recorded_under_your_earlier_account_id_is_read_planned_and_moved_as_yours() {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::with_status(
+            r#"{"agents":[{"name":"eng","role":"eng","state":"busy","active":"t1"},{"name":"qa","role":"eng","state":"busy"}]}"#,
+        );
+        let store = rig.bridge.store();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef").id;
+        let me = crate::owners::tests::sign_in_again(store, &project, "eng", "qa");
+        crate::hired_on::hired(store, &project, "eng", Some("work")).unwrap();
+        let stop = crate::stop::Stop::load(store.dir());
+        let live = Live {
+            b: &rig.bridge,
+            stop: &stop,
+            threads: None,
+        };
+        let (cooks, _, who) = live.read().unwrap();
+        assert_eq!(who.as_ref(), Some(&me));
+        let mine = |name: &str| {
+            let c = cooks.iter().find(|c| c.name == name).unwrap();
+            same_person(c.owner.as_ref().unwrap(), &me)
+        };
+        assert!(mine("eng") && !mine("qa"));
+        let plan = move_plan(&rig.bridge).unwrap();
+        let not_yours = |name: &str| {
+            let p = plan.iter().find(|p| p.cook == name).unwrap();
+            p.how == PlanHow::NotYours
+        };
+        assert!(!not_yours("eng") && not_yours("qa"));
+        let mv = |cook: &str, from: &str| Move {
+            project: project.clone(),
+            cook: cook.into(),
+            from: from.into(),
+            from_label: "Work".into(),
+            to: "claude-default".into(),
+            to_label: "This Mac".into(),
+            active: None,
+            renamed: None,
+            at_percent: Some(90),
+        };
+        // Past the owner check: busy below 98%, it finishes its turn before it is replaced.
+        let waits = live.apply(&mv("eng", "work"), "auto");
+        assert!(matches!(waits.unwrap(), Applied::Waits));
+        // Qa's owner only goes by the person's name: it stays while they haven't said whether it is
+        // theirs and after a no, and is theirs to move after a yes.
+        let qa_moves = || {
+            let plan = move_plan(&rig.bridge).unwrap();
+            let planned = plan
+                .iter()
+                .any(|p| p.cook == "qa" && p.how != PlanHow::NotYours);
+            let (cooks, _, _) = live.read().unwrap();
+            let qa = cooks.iter().find(|c| c.name == "qa").unwrap();
+            let read = same_person(qa.owner.as_ref().unwrap(), &me);
+            let owner_refused = live
+                .apply(&mv("qa", "work"), "auto")
+                .is_err_and(|e| e.to_string().contains("owner or runtime changed"));
+            assert_eq!((planned, read), (!owner_refused, !owner_refused));
+            read
+        };
+        assert!(!qa_moves());
+        let answer = |yours| {
+            crate::owners::claim(store, "user_now", "user_other", yours).unwrap();
+        };
+        answer(Some(false));
+        assert!(!qa_moves());
+        answer(None);
+        assert!(!qa_moves());
+        answer(Some(true));
+        assert!(qa_moves());
     }
 
     /// The log names agents, and a name is used again: once a replacement took over, a new agent

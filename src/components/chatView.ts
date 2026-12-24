@@ -1,3 +1,4 @@
+import { filedUnsaid, helpTicket, helpTicketsVersion } from "./helpCard";
 import { agentRequestControls } from "./agentRequestControls";
 import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
@@ -12,7 +13,6 @@ import { openLive } from "./liveView";
 import { openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
-import { refreshRequestCap, requestCapField } from "../requestCap";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, fillPage, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
@@ -942,6 +942,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     known.map((m) => m.handle),
     roster.map((a) => [a.name, a.role, a.backend]),
     readyHelpOffers().map((o) => o.key),
+    helpTicketsVersion(),
     agents.aliases[p.id] ?? null,
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
@@ -1617,7 +1618,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   }
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
-  if (ticket && !isGuestIn(p.id)) f.append(helpCard(p, t, ticket));
+  if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
+  const filedTicket = isGuestIn(p.id) ? null : helpTicket(t);
+  if (filedTicket) f.append(filedTicket);
   // Beads that cite this message but that no reply names: shown under the answer, so filed work is tied to its ask.
   const filed = help ? [] : (chat.filedFor.get(t.to)?.get(t.id) ?? []);
   const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);
@@ -2057,16 +2060,6 @@ function localWeb(p: Project): HTMLElement {
   return h("span", {}, open(false), " · ", open(true), status);
 }
 
-// One field per project, kept across redraws so a number being typed isn't lost. One whose
-// last read failed reads again at each redraw until it can.
-const requestCaps = new Map<string, HTMLElement>();
-function requestCapFor(id: string): HTMLElement {
-  let field = requestCaps.get(id);
-  if (!field) requestCaps.set(id, (field = requestCapField(call, id)));
-  else if (field.dataset.unread) refreshRequestCap(field);
-  return field;
-}
-
 function facts(p: Project): HTMLElement {
   const beads = state.beads.get(p.id);
   const linear = p.task_tracker === "linear";
@@ -2102,8 +2095,6 @@ function facts(p: Project): HTMLElement {
       ...(isGuestIn(p.id) ? [] : [
         h("dt", {}, "Audit log"),
         h("dd", {}, withContext(button("Open the audit log", () => openAudit(p.id), "link"), controlContext("Everything that happened in this project, and who answers for it", p))),
-        h("dt", {}, "Requests from others"),
-        h("dd", {}, requestCapFor(p.id)),
       ]),
       h("dt", {}, "Accountable"),
       h("dd", {}, projectAccountableHost(p)),
@@ -2114,14 +2105,10 @@ function facts(p: Project): HTMLElement {
   const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
-  // Opened by the person (a redraw that rebuilds it open fires toggle too, so not on toggle): the
-  // limit is read again, so one changed elsewhere shows as it is now. The press is kept at once, as
-  // updatesFold does: a redraw held during it comes before the toggle event and rebuilds this.
+  // The press is kept at once, as updatesFold does: a redraw held during it comes before the toggle
+  // event and rebuilds this.
   details.querySelector("summary")?.addEventListener("click", (e) => {
-    if (e.defaultPrevented) return;
-    saved.factsOpen = !details.open;
-    const cap = requestCaps.get(p.id);
-    if (!details.open && cap) refreshRequestCap(cap);
+    if (!e.defaultPrevented) saved.factsOpen = !details.open;
   });
   return details;
 }
