@@ -108,7 +108,7 @@ pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
 
 /// Controls, blank fillers, tag, zero-width and bidi marks: characters that show nothing, or
 /// change how the text around them shows.
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
             | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{17B4}' | '\u{17B5}' | '\u{FFF0}'..='\u{FFF8}'

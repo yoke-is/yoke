@@ -38,7 +38,8 @@ const app = {
   state: { role: "host", joined: null as unknown, status: new Map<string, unknown>() },
 };
 let told: (e: { payload: string }) => void = () => undefined;
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (_name: string, fn: typeof told) => { told = fn; return () => undefined; }) }));
+const listeners = vi.hoisted(() => new Map<string, (e: { payload: string }) => void>());
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, fn: typeof told) => { told = fn; listeners.set(name, fn); return () => undefined; }) }));
 vi.mock("../app", () => app);
 vi.mock("../chat", () => ({ chat: {} }));
 const dm = vi.hoisted(() => ({ dmLists: new Map<string, unknown>(), open: null as string | null, openDm: (() => {}) as (p: string, w: string) => void }));
@@ -66,6 +67,18 @@ beforeAll(async () => {
 });
 
 describe("the Channels panel", () => {
+  it("shows the host a thread's new name from an invited person, which its room says only that it changed", async () => {
+    const was = saved;
+    expect([...listeners.keys()].sort()).toEqual(["channels-changed", "room-changed"]);
+    saved = { ...was, threads: { m1: "Sam's" } } as typeof saved;
+    listeners.get("room-changed")!({ payload: "p" });
+    await flush();
+    expect(panel.threadNamed("p", "m1")).toBe("Sam's");
+    saved = was;
+    told({ payload: "p" });
+    await flush();
+  });
+
   it("reads the channels again when the backend says they changed", async () => {
     const was = saved;
     saved = { channels: [general, launch, { id: "c-web", name: "From the web", at: 4 }], placed: { ...was.placed, "s-1": "c-web" } };

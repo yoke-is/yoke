@@ -999,6 +999,8 @@ pub trait Sous {
     }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
+    /// The room's thread as this Mac has it, collecting nothing: quick enough with the room held.
+    fn recorded(&self) -> Result<Vec<Event>, String>;
     /// Whether the project moved to its server, which then carries its chat
     /// (`project_chat`): the room shares none of its thread, so there is one copy of it.
     fn on_server(&self) -> bool {
@@ -1308,6 +1310,14 @@ pub enum OwnerAsk {
     WithdrawAgent {
         name: String,
     },
+    /// Name the thread under `message` (blank: as its answers name it), if its name is still what
+    /// it `was` in the asker's window. An Owner's or a Collaborator's; asked twice, it changes
+    /// nothing more.
+    NameThread {
+        message: String,
+        name: String,
+        was: String,
+    },
 }
 
 /// Told how an Owner's new agent's start went.
@@ -1337,6 +1347,15 @@ impl OwnerLog {
         }
         if let Ok(Answer::AgentJoined(agent)) = done {
             line["undo"] = format!("remove the agent {agent}").into();
+        }
+        if let (Ok(Answer::ThreadNamed { before }), OwnerAsk::NameThread { name, .. }) =
+            (done, &self.ask)
+        {
+            line["before"] = before.clone().into();
+            // One that had that name already leaves nothing to undo.
+            if before.as_deref().unwrap_or_default() != crate::channels::clean_thread(name) {
+                line["undo"] = "set the thread's name back to before".into();
+            }
         }
         let write = || -> io::Result<()> {
             let mut f = std::fs::OpenOptions::new()
@@ -1440,6 +1459,10 @@ pub enum Answer {
     AgentJoined(String),
     /// An Owner's own agent taken back, by name.
     AgentWithdrawn(String),
+    /// The thread has its new name; `before` is the one a person had given it, for Undo.
+    ThreadNamed {
+        before: Option<String>,
+    },
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -1553,6 +1576,15 @@ pub const STEER_HELD: &str =
 /// Why a message can't go in the channel it names. None of them names it or its agents: an ack
 /// reaches everyone let in.
 pub const CHANNEL_GONE: &str = "That channel is gone. Choose another one.";
+/// Why the host turns down a thread's new name from anyone but an admitted Owner or Collaborator.
+pub const NAME_THREAD_ROLE: &str =
+    "Only an Owner or Collaborator who has been let in can rename a thread";
+/// Why a thread can't be renamed: there is none, or it is in a channel the asker can't read. A
+/// refusal reaches everyone let in, so it never says which.
+pub const THREAD_GONE: &str = "That thread is gone";
+pub(crate) const THREAD_MOVED: &str =
+    "This project's chat moved to Yoke's server, where its threads can't be renamed yet";
+const THREAD_UNSAVED: &str = "The host's Yoke couldn't rename this thread. Try again";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
 const CHANNELS_UNREAD: &str =
@@ -2693,6 +2725,7 @@ impl HostRoom {
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
         let cancel = matches!(a.ask, OwnerAsk::Cancel { .. });
+        let names = matches!(a.ask, OwnerAsk::NameThread { .. });
         let people = matches!(
             a.ask,
             OwnerAsk::Invite { .. }
@@ -2703,14 +2736,14 @@ impl HostRoom {
                 | OwnerAsk::Links
                 | OwnerAsk::RevokeLink { .. }
         );
-        // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
-        // cancelling their own message; inviting, admitting and removing people is a Team
+        // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so are
+        // cancelling their own message and a thread's name; inviting, admitting and removing people is a Team
         // lead's too, within the checks below; every other ask is an Owner's.
         let allowed = |h: &HostRoom| {
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
-                        || ((accountable || cancel)
+                        || ((accountable || cancel || names)
                             && matches!(m.role, RoomRole::Lead | RoomRole::Collaborator))
                         || (people && m.role == RoomRole::Lead))
             })
@@ -2738,6 +2771,8 @@ impl HostRoom {
                 ACCOUNTABLE_ROLE
             } else if cancel {
                 CANCEL_ROLE
+            } else if names {
+                NAME_THREAD_ROLE
             } else if steer {
                 OWNERS_STEER
             } else if jobs {
@@ -3059,6 +3094,9 @@ impl HostRoom {
                     }
                 }
                 OwnerAsk::WithdrawAgent { name } => self.withdraw_agent(member, name),
+                OwnerAsk::NameThread { message, name, was } => {
+                    self.name_thread(member, message, name, was, sous)
+                }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
                     (Vec::new(), Err(NOT_A_LINK.into()))
@@ -3085,6 +3123,68 @@ impl HostRoom {
         self.log_ask(member, &a.ask, &done);
         frames.push(self.answer(member, id, &reply, done));
         frames
+    }
+
+    /// Name the thread under `message` for `member`, under their name as the host knows it, and
+    /// hand the name to everyone who can read the thread ahead of the answer.
+    fn name_thread(
+        &mut self,
+        member: &str,
+        message: &str,
+        name: &str,
+        was: &str,
+        sous: &dyn Sous,
+    ) -> (Vec<Frame>, Result<Answer, String>) {
+        let refused = |why: &str| (Vec::new(), Err(why.to_string()));
+        if sous.on_server() {
+            return refused(THREAD_MOVED);
+        }
+        let hidden = match self.hidden_from(member) {
+            Ok(hidden) => hidden,
+            Err(e) => {
+                eprintln!("yoke: a thread's new name waits on the project's channels: {e}");
+                return refused(THREAD_UNSAVED);
+            }
+        };
+        let events = match sous.recorded() {
+            Ok(events) => events,
+            Err(e) => {
+                eprintln!("yoke: a thread's new name waits on the chat: {e}");
+                return refused(THREAD_UNSAVED);
+            }
+        };
+        let starts = |e: &Event| {
+            let id = match e {
+                Event::Sent { id, .. } | Event::Posted { id, .. } | Event::Steered { id, .. } => id,
+                Event::Bot { id, role, .. } if role == "me" => id,
+                _ => return false,
+            };
+            id == message && !crate::chat::stays_on_this_mac(e)
+        };
+        if hidden.contains(message) || !events.iter().any(starts) {
+            return refused(THREAD_GONE);
+        }
+        let (dir, project, by) = (&self.store_dir, &self.room.project, self.name_of(member));
+        use crate::bridge::BridgeError::{Invalid, Refused};
+        let done =
+            match crate::channels::name_thread_from(dir, project, message, name, &by, Some(was)) {
+                Ok((_, before)) => Ok(Answer::ThreadNamed { before }),
+                // They are handed the name it has now, below.
+                Err(Invalid(why)) if why == crate::channels::THREAD_RENAMED => Err(why),
+                Err(Invalid(why) | Refused(why)) => return refused(&why),
+                Err(e) => {
+                    eprintln!("yoke: an invited person's thread name couldn't be saved: {e}");
+                    return refused(THREAD_UNSAVED);
+                }
+            };
+        // Frozen, the names go with the next round once the room can seal again; so do they when
+        // they can't be read now.
+        let frames = match crate::channels::view(dir, project) {
+            Ok(view) if !self.frozen() => self.channel_keys(&view),
+            _ => Vec::new(),
+        };
+        self.persist();
+        (frames, done)
     }
 
     /// Start an Owner's new agent; answered by `hired` once started, which can take a while on
@@ -6692,6 +6792,9 @@ impl Sous for AppSous<'_> {
             .map(|p| p.events)
             .map_err(|e| e.to_string())
     }
+    fn recorded(&self) -> Result<Vec<Event>, String> {
+        self.threads.load(&self.project).map_err(|e| e.to_string())
+    }
     fn on_server(&self) -> bool {
         // bd is read-only from the start of a move that can still fail, so the server's own word is
         // needed too, which the chat's first pass there gets.
@@ -7442,6 +7545,8 @@ pub(crate) mod tests {
         /// What `send_to` got: the agent, the text and who sent it.
         pub to_cook: RefCell<Vec<(String, String, Author)>>,
         pub events: RefCell<Vec<Event>>,
+        /// How many times replies were collected.
+        pub collected: std::cell::Cell<usize>,
         pub beads: RefCell<serde_json::Value>,
         /// Set: what the host does while `beads` is read.
         pub meanwhile: RefCell<Option<Box<dyn Fn()>>>,
@@ -7632,6 +7737,10 @@ pub(crate) mod tests {
             })
         }
         fn thread(&self) -> Result<Vec<Event>, String> {
+            self.collected.set(self.collected.get() + 1);
+            Ok(self.events.borrow().clone())
+        }
+        fn recorded(&self) -> Result<Vec<Event>, String> {
             Ok(self.events.borrow().clone())
         }
         fn beads(&self) -> Result<serde_json::Value, String> {

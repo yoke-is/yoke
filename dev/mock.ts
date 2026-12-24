@@ -2934,6 +2934,20 @@ mockIPC(async (cmd, args) => {
       }
       return guestOffers.map((x) => ({ ...x }));
     }
+    // As the host's app does it (`name_thread` in room.rs), a moment later.
+    case "guest_thread_rename": {
+      await new Promise((r) => setTimeout(r, 300));
+      const { message, name: typed, was } = args as { message: string; name: string; was: string };
+      const name = typed.trim().split(/\s+/).join(" ");
+      if (guestView().access === "viewer") throw { kind: "invalid", message: "Only an Owner or Collaborator can rename a thread." };
+      const at = mockChannels(a.id).placed[message];
+      if (at && !channelsForGuest(a.id).channels.some((c) => c.id === at)) throw { kind: "invalid", message: "That thread is gone." };
+      const names = (mockChannels(a.id).threads ??= {});
+      if ((names[message] ?? "") !== was) throw { kind: "invalid", message: "Someone else just renamed this thread. Look at its name now before you change it." };
+      if (name) names[message] = name;
+      else delete names[message];
+      return was || null;
+    }
     case "guest_dismiss": {
       const at = guestHires.findIndex((x) => x.id === a.msg);
       if (at >= 0) guestHires.splice(at, 1);
