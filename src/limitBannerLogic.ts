@@ -113,7 +113,14 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   if (stopped) return { ...banner, plan: "Wait until Yoke resumes.", action: "Resume when you’re ready." };
   const account = mixed ? "Claude account" : "account";
   const wait = `or wait for this ${account}’s limit to reset.`;
-  const resets = Number.isFinite(w.resets_at) ? `This ${account}’s ${WINDOW_NAMES[w.name] ?? w.name} limit resets in ${span(w.resets_at - nowSec)}.` : undefined;
+  // Waiting frees the account only once every limit it is near has reset.
+  const spend = spendWindow(a);
+  const last = [...(a.meter?.windows ?? []), ...(spend ? [spend] : [])]
+    .filter((x) => x.resets_at > nowSec && levelOf(x.used_percent))
+    .reduce((x, y) => (y.resets_at > x.resets_at ? y : x), w);
+  const resets = Number.isFinite(last.resets_at)
+    ? `This ${account}’s ${WINDOW_NAMES[last.name] ?? last.name} limit ${last === w ? "" : "is nearly full too, and "}resets in ${span(last.resets_at - nowSec)}.`
+    : undefined;
   if (a.provider === "codex") {
     // A Claude account near its limit would be the subject, so one signed in here has room.
     const add = signedIn.some((o) => o.provider === "claude") ? "Add a Claude agent" : "Add a Claude account in Settings → Accounts";

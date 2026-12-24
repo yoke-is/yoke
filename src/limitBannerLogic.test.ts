@@ -184,6 +184,17 @@ describe("limitBanner", () => {
     expect(steps([main(91), work], 90, true)).toEqual(["Resume when you’re ready.", undefined]);
     // The Codex account is nearer its limit, but the step is about the Claude one.
     expect(steps([{ ...codex, meter: { ...codex.meter!, windows: [{ name: "7d", used_percent: 96, resets_at: NOW + 9 * HOUR }] } }, main(91)])[1]).toBe("This Claude account’s 5-hour limit resets in 2h.");
+    // Room comes back only once every limit that is nearly full has reset.
+    const both = (weekly: number, at: number, extra = {}) => {
+      const a = acct("a", "Main", [["5h", 91]], extra);
+      a.meter!.windows.push({ name: "7d", used_percent: weekly, resets_at: at });
+      return steps([a])[1];
+    };
+    expect(both(85, NOW + 50 * HOUR)).toBe("This account’s weekly limit is nearly full too, and resets in 2d 2h.");
+    expect(both(85, NOW + HOUR)).toBe(resets);
+    expect(both(79, NOW + 50 * HOUR)).toBe(resets);
+    expect(both(85, NOW - 1)).toBe(resets);
+    expect(both(20, NOW + 50 * HOUR, { spend: { used_percent: 85, as_of: NOW } })).toBeUndefined();
     // Monthly spend has no known reset.
     expect(steps([acct("a", "Main", [["5h", 10]], { spend: { used_percent: 91, as_of: NOW } })])).toEqual(["Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.", undefined]);
   });
