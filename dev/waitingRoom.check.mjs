@@ -44,7 +44,7 @@ async function check(name, engine) {
         for (const view of ['chat', 'board', 'library']) {
           const { main, waiting, page: all } = await show(view, { admitted: false });
           assert.equal(waiting.length, 1, `${where} ${view}: said once`);
-          assert.ok(!all.includes('Waiting for the host to let you in'), `${where} ${view}: no second notice`);
+          assert.ok(!all.includes('Waiting for the owner to let you in'), `${where} ${view}: no second notice`);
           const [{ text, words }] = waiting;
           assert.ok(words.seen, `${where} ${view}: it can be seen`);
           assert.ok(words.left - main.left >= 12 && main.right - words.right >= 12, `${where} ${view}: the words keep clear of the edges`);
