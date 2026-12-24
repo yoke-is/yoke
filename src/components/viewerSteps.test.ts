@@ -1,12 +1,17 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h } from "../dom";
+import type { Project } from "../logic";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
 import { attachmentTile } from "./attachmentTile";
+import { openChatScreenshot } from "./chatScreenshot";
 import { messageImage } from "./messageImage";
 
 const fetched = vi.hoisted(() => new Map<string, { resolve: (data: string) => void; reject: (e: Error) => void }>());
-vi.mock("../app", () => ({ call: vi.fn((_: string, a: { reference?: string }) => new Promise((resolve, reject) => fetched.set(JSON.stringify(a), { resolve, reject }))), render: vi.fn(), state: { projects: [], selected: "p" } }));
+vi.mock("../app", () => ({ call: vi.fn((_: string, a: { reference?: string }) => new Promise((resolve, reject) => fetched.set(JSON.stringify(a), { resolve, reject }))), render: vi.fn(), state: { projects: [], selected: "p" }, selectedProject: () => ({ id: "p", name: "P", folder: "/p" }) }));
+vi.mock("../drag/popover", () => ({ openPopover: vi.fn() }));
+vi.mock("../drag/questionImage", () => ({ attachQuestionImage: vi.fn() }));
+vi.mock("../drag/selection", () => ({ contextBlock: vi.fn() }));
 let finish = (_picture?: string) => {};
 vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: (_: unknown, done: typeof finish) => { finish = done; return { el: document.createElement("div"), mount: () => {}, dispose: () => {} }; } }));
 // Nothing comes near the view by itself.
@@ -179,6 +184,65 @@ it("stays on a picture whose caption or annotation was begun while the next one 
   await arrive(7, png(2));
   expect(now()).toEqual(["1.png", "1 of 2"]);
   finish();
+});
+
+it("stays on a picture whose Share was opened while the next one was on its way", async () => {
+  open(message(shot(1), messageImage(ref(8), "far.png", "p")), 0);
+  press("ArrowRight");
+  dialog()!.querySelector<HTMLElement>('[aria-label="Share"]')!.click();
+  await arrive(8, png(2));
+  expect(now()).toEqual(["1.png", "1 of 2"]);
+  expect(dialog()!.querySelector<HTMLElement>(".viewer-share-options")!.hidden).toBe(false);
+  press("Escape");
+});
+
+describe("a captured screenshot the room keeps as a JPEG", () => {
+  let decoded = { resolve: () => {}, reject: (_: Error) => {} };
+  const strip = () => {
+    const project = { id: "p", name: "P", folder: "/p" } as Project;
+    return message(shot(1), attachmentTile({
+      name: "Screenshot.png", picture: "data:image/jpeg;base64,anBlZw==", pdf: false,
+      view: (image, opener, step) => openChatScreenshot(project, "m1", image, opener, step),
+    }), shot(3));
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  beforeEach(() => {
+    vi.spyOn(HTMLImageElement.prototype, "decode").mockImplementation(() => new Promise<void>((resolve, reject) => { decoded = { resolve, reject }; }));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(png(5));
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("opens with its own actions once it is converted", async () => {
+    open(strip(), 0);
+    press("ArrowRight");
+    expect(now()).toEqual(["1.png", "1 of 3"]);
+    decoded.resolve();
+    await settle();
+    expect(now()).toEqual(["Screenshot.png", "2 of 3"]);
+    expect(dialog()!.querySelector('[aria-label="Annotate"]')).not.toBeNull();
+  });
+
+  it("doesn't open when the viewer closed first", async () => {
+    open(strip(), 0);
+    press("ArrowRight");
+    press("Escape");
+    decoded.resolve();
+    await settle();
+    expect(dialog()).toBeNull();
+  });
+
+  it("leaves the present picture up when it can't be converted, and can be tried again", async () => {
+    open(strip(), 0);
+    press("ArrowRight");
+    decoded.reject(new Error("bad picture"));
+    await settle();
+    expect(now()).toEqual(["1.png", "1 of 3"]);
+    press("ArrowRight");
+    decoded.resolve();
+    await settle();
+    expect(now()).toEqual(["Screenshot.png", "2 of 3"]);
+  });
 });
 
 it("goes on loading a PDF's pages after a step away and back before the first ones came", async () => {

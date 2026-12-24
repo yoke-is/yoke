@@ -81,7 +81,6 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
 
   function startAnnotation() {
     if (!tools || annotation) return;
-    cancelStep();
     share?.dismiss(false);
     first.hidden = tools.bar.hidden = true;
     annotation = createViewerAnnotation(first, finishAnnotation, say);
@@ -162,8 +161,12 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim) shut();
   });
-  // A caption being typed isn't left for a picture that arrives meanwhile.
+  // A caption being typed, or a control just pressed, isn't left for a picture that arrives meanwhile.
   dialog.addEventListener("input", cancelStep);
+  dialog.addEventListener("click", (e) => {
+    const pressed = e.target instanceof Element ? e.target.closest("button") : null;
+    if (pressed && !pressed.matches(".viewer-step")) cancelStep();
+  }, true);
   // Focus stays in the viewer, including the active editor, Share options or PDF pages.
   const buttons = tools?.buttons ?? (share ? [share.trigger] : []);
   dialog.addEventListener("keydown", (e) => {
