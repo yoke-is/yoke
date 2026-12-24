@@ -221,7 +221,12 @@ const FOR_WORK_MS: u64 = 2 * 3_600_000;
 /// Whether `agent` is one the idle check hands work to (`keep_busy`) and the work order has a task
 /// it would claim. A work order that can't be read may have one.
 fn has_work_to_take(b: &KitchenBridge, project: &Project, agent: &AgentState) -> bool {
-    if agent.name.starts_with("improver") || !crate::autoscale::free(agent) {
+    // An older swarm leaves the count out; the idle check reads that as none.
+    let agent = AgentState {
+        queued: agent.queued.or(Some(0)),
+        ..agent.clone()
+    };
+    if agent.name.starts_with("improver") || !crate::autoscale::free(&agent) {
         return false;
     }
     match beads::ready_work(b, project) {
@@ -592,6 +597,10 @@ mod tests {
         // Once another agent takes that task, the usual two minutes apply.
         s.ready(EMPTY);
         assert_eq!(s.look(WAITS[0]), Look::Retired);
+        // An older swarm doesn't say how much it has queued.
+        let s = Swarm::with(EMPTY, r#"{"name":"ph-74","role":"eng","state":"idle"}"#);
+        s.ready(NEXT);
+        assert_eq!(s.look(WAITS[0]), Look::Waiting);
         // Two hours of idle checks never gave it the task, so the task no longer keeps it.
         let s = Swarm::new(EMPTY);
         s.ready(NEXT);
