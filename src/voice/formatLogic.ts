@@ -23,6 +23,12 @@ const BLOCK_START = /^(?:(?:[-*+]|\d{1,9}[.)]|#{1,6})\s+)/;
 /** An @mention that starts the words. It names someone only after a space or a line's start, so a
  *  marker right before it would send the message to someone else. */
 const NAMED = /^@[\p{L}\p{N}_]\S*\s*/u;
+/** Where the words from `at` go on past the @mentions they start with, `end` at most. */
+function pastNames(text: string, at: number, end: number): number {
+  if (at && !/\s/.test(text[at - 1])) return at;
+  for (let m; (m = NAMED.exec(text.slice(at, end))); ) at += m[0].length;
+  return at;
+}
 /** Whether the `_` at `at` runs on from an @mention, whose name would take it in. */
 function joinsName(text: string, at: number): boolean {
   if (text[at] !== "_") return false;
@@ -100,9 +106,7 @@ function pieces(text: string, start: number, end: number, spans: readonly Format
     const first = line.start + lead + (BLOCK_START.exec(words.slice(lead))?.[0].length ?? 0);
     const p = { start: Math.max(start, first), end: Math.min(end, line.end) };
     while (p.start < p.end && /\s/.test(text[p.start])) p.start++;
-    if (f !== "code" && (p.start === line.start || /\s/.test(text[p.start - 1]))) {
-      for (let m; (m = NAMED.exec(text.slice(p.start, line.end))); ) p.start += m[0].length;
-    }
+    if (f !== "code") p.start = pastNames(text, p.start, line.end);
     while (p.end > p.start && /\s/.test(text[p.end - 1])) p.end--;
     if (p.start >= p.end) continue;
     for (let grew = true; grew; ) {
@@ -235,6 +239,7 @@ function endAt(text: string, spans: readonly FormatSpan[], s: FormatSpan, caret:
     at = inner.end;
   }
   const words = text.slice(s.start + s.open, caret).trimEnd().length + s.start + s.open;
+  if (words < caret && joinsName(text.slice(0, words) + text.slice(caret), words)) return null;
   const insert = words < caret ? text.slice(caret, s.end) + text.slice(words, caret) : "";
   return insert ? { start: words, end: s.end, insert, from: s.end, to: s.end } : { start: caret, end: caret, insert, from: s.end, to: s.end };
 }
@@ -419,7 +424,7 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
 /** What a new line at the caret does where it isn't a plain line break. In a list it starts the next
  *  item, or, on an item with no words yet, ends the list. Formats that hold the caret end before the
  *  break, and start again after it if words of theirs follow: their markers don't reach over a
- *  paragraph or a list item. */
+ *  paragraph or a list item. A name right after the break stays in front of them. */
 export function nextItem(text: string, start: number, end: number): DraftEdit | null {
   if (start !== end) return null;
   const real = atCaret(text, start).pairs.length ? [] : formatSpans(text);
@@ -435,7 +440,17 @@ export function nextItem(text: string, start: number, end: number): DraftEdit | 
   // An empty pair goes.
   const pair = pairs[pairs.length - 1];
   const [a, b] = pair ? [pair.start, pair.end - 1] : [at, at];
+  // Each line of a quote has its own `>`, which markers can't go around.
+  if (held.some((s) => /\n {0,3}>/.test(text.slice(s.start, s.end)))) return null;
   let [from, to, close, open] = [a, b, "", ""];
+  const inner = Math.min(...held.map((s) => s.end - s.close));
+  let names = b;
+  if (held.length) {
+    while (names < inner && /\s/.test(text[names])) names++;
+    to = pastNames(text, names, inner);
+    if (to === names) names = to = b;
+  }
+  const past = to;
   for (const s of [...held].reverse()) {
     // A marker formats nothing beside a space.
     while (from > s.start + s.open && /\s/.test(text[from - 1])) from--;
@@ -448,6 +463,7 @@ export function nextItem(text: string, start: number, end: number): DraftEdit | 
     if (first) from = s.start;
     if (last) to = s.end;
   }
+  if (joinsName(text.slice(0, from) + close, from)) return null;
   const line = linesAt(text, a, a)[0];
   const words = text.slice(line.start, line.end);
   const lead = LEAD.exec(words)![0];
@@ -460,7 +476,7 @@ export function nextItem(text: string, start: number, end: number): DraftEdit | 
   // Line breaks already there, before and after the caret, stay.
   const breaks = (part: string) => part.replace(/[^\n]/g, "");
   const above = close + (from < a ? breaks(text.slice(from, a)) : "") + next;
-  const below = to > b ? breaks(text.slice(b, to)) : "";
+  const below = breaks(text.slice(b, names)) + text.slice(names, past) + (to > past ? breaks(text.slice(past, to)) : "");
   const caret = from + above.length + (below ? 0 : open.length);
   return { start: from, end: to, insert: above + below + open, from: caret, to: caret };
 }

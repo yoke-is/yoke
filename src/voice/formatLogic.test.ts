@@ -138,6 +138,7 @@ describe("inline formats", () => {
     // Spaces typed at the end go after the marker, or it would show.
     expect(on("**Owner: |**")).toEqual(["strong"]);
     expect(press("**Owner: |**", "strong")).toBe("**Owner:** |");
+    expect(press("_ask @app |_", "em")).toBe("ask @app |");
     expect(press("say **on|e** now", "strong")).toBe("say on|e now");
   });
 
@@ -359,6 +360,10 @@ describe("lists", () => {
     expect(enter("|- one")).toBeNull();
     expect(enter("```\n- one|")).toBeNull();
     expect(enter("one|\n\ntwo")).toBeNull();
+    // The marker would run on from the name, or go around a quote's own.
+    expect(enter("_ask @app| to check_")).toBeNull();
+    expect(enter("> **one|\n> two**")).toBeNull();
+    expect(enter("> **one\n> |two**")).toBeNull();
   });
   it.each([
     ["- **docs|**", "- **docs**\n- |"],
@@ -372,6 +377,10 @@ describe("lists", () => {
     ["- **|docs**", "- \n- **|docs**"],
     ["- a\n- **|**", "- a\n|"],
     ["~~|~~", "\n|"],
+    // A name after the break stays one: nothing goes right before its @.
+    ["**ask |@app to check**", "**ask**\n|@app **to check**"],
+    ["- **ask| @app, @sam to check**", "- **ask**\n- |@app, @sam **to check**"],
+    ["- **ask |@app**", "- **ask**\n- |@app"],
     ["**one|**", "**one**\n|"],
     ["**one|two**", "**one**\n**|two**"],
     ["**one\n|two**", "**one**\n\n**|two**"],
