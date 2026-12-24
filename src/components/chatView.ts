@@ -37,7 +37,7 @@ import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
-import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -169,6 +169,9 @@ export const CHAT_OPENING = 30;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
 let jump: { project: string; key: string; until: number; thread?: boolean } | null = null;
+/** The message in a channel the last jump went to: shown whole, as what they came for can be anywhere
+ *  in it, and until they go to another, so it isn't cut while they read. */
+let arrived: { project: string; key: string } | null = null;
 /** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
 export const JUMP_MS = 3000;
 /** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
@@ -367,6 +370,8 @@ export function chatView(p: Project): HTMLElement {
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
     else if (t && openThread(p.id)?.root !== root) dropThread();
+    // One that opened its thread is whole there.
+    if (t && !openThread(p.id)) arrived = { project: p.id, key: jump.key };
   }
   const reading = openThread(p.id);
   if (reading && chat.threads.has(p.id) && !groups.some(([first]) => first.id === reading.root)) dropThread();
@@ -836,6 +841,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     identity(savedMemoryList(p.id)),
     channelsOf(p.id).channels.map((c) => [c.id, c.name]),
     readAloudOffered(aiStatusNow()),
+    arrived?.project === p.id ? arrived.key : null,
     connectionsRunning(),
     readingsVersion(),
     canShareSecretItem(p.id),
@@ -1403,7 +1409,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const author = mine ? "me" : `${authorName(t.author)} (${authorPlace(t.author)})`;
   const grouped = group.length > 1;
   // Help's messages have no thread to open.
-  const cut = (key: string, words: Child[]): Child[] => (isHelpTurn(t) ? words : [clamped(p, key, words)]);
+  const cut = (key: string, words: Child[]): Child[] => (isHelpTurn(t) || (arrived?.project === p.id && (arrived.key === key || group.some((x) => x.id === arrived!.key))) ? words : [clamped(p, key, words)]);
   if (!t.posted && t === group[0]) {
     // What the message carries shows as thumbnails under its words, not as its list of paths.
     const files = sentAttachments(t.text);
@@ -1415,6 +1421,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const keepable = hostFiles && p.kitchen.host === "local";
     // Each other person's message carries their photo, or their initials.
     const face = mine ? null : factsIn(p, t.author);
+    const words = sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id));
+    // One that @-mentions the viewer shows whole: seeing it on screen marks the mention read.
+    const tellsViewer = t.text.includes("@") && mentionsAny(t.text, mine ? selfHandles(p) : ownHandles(p));
     const copySent = () => withImages(p.id, t.text);
     const sentText = () => sentWithFiles(t.text);
     // The message as the thread has it now: a kept row outlives the turns it was drawn from.
@@ -1438,7 +1447,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       h(
         "div",
         { class: "bubble" },
-        ...cut(t.id, sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id))),
+        ...(tellsViewer ? words : cut(t.id, words)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
@@ -1475,8 +1484,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     const words = paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey));
-    // A question still waiting for its answer shows whole.
-    const waiting = r.isFinal && needsAnswer(r.text) && settledBy === undefined;
+    // A question still waiting for its answer shows whole, as does a reading still to be agreed.
+    const waiting = (r.isFinal && needsAnswer(r.text) && settledBy === undefined) || (!!reading && !reading.closed);
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },

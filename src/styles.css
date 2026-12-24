@@ -785,9 +785,9 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 @container clamp-more (max-height: 1px) { .thread .clamp-more > button { display: none; } }
 /* A picture is made to fit rather than cut across. */
 .thread .clamp .message-image img { max-height: 104px; }
-/* Read aloud, or reached by the keyboard, the words show whole. */
-.thread .msg:has(> .who .listen-button.on) .clamp, .thread .clamp:has(.clamp-words :focus-visible) { max-height: none; overflow-y: visible; }
-.thread .msg:has(> .who .listen-button.on) .clamp-more, .thread .clamp:has(.clamp-words :focus-visible) .clamp-more { display: none; }
+/* Read aloud, reached by the keyboard, or with a paste shown as text, the words show whole. */
+.thread .msg:has(> .who .listen-button.on) .clamp, .thread .clamp:has(.clamp-words :focus-visible), .thread .clamp:has(.paste-plain) { max-height: none; overflow-y: visible; }
+.thread .msg:has(> .who .listen-button.on) .clamp-more, .thread .clamp:has(.clamp-words :focus-visible) .clamp-more, .thread .clamp:has(.paste-plain) .clamp-more { display: none; }
 .msg .listen-button { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .listen-button::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--listen-icon) center / contain no-repeat; mask: var(--listen-icon) center / contain no-repeat; }
 .msg .listen-button.on::before { -webkit-mask-image: var(--listen-stop-icon); mask-image: var(--listen-stop-icon); }

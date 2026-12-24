@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
+import type { Bead } from "../boardLogic";
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: null, projects: [] as unknown[], selected: "tall", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 vi.mock("../board", () => ({ openBead: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 const p = { id: "tall", name: "Project", folder: "/project", kitchen: { host: "local", name: "project" } };
 beforeEach(() => { app.state.projects = [p]; app.render.mockClear(); });
 
@@ -43,4 +45,35 @@ it("leaves Help's messages whole, as they have no thread", async () => {
   expect(view.querySelector('[data-msg="h#0"]')!.textContent).toContain("Press Share.");
   expect(more(view, "h")).toBeUndefined();
   expect(more(view, "h#0")).toBeUndefined();
+});
+
+it("shows a proposed reading whole until it is settled", async () => {
+  const { chat, noteBeads } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  noteBeads(p.id, [{ id: "yoke-7k2.4", issue_type: "task", title: "Speed", status: "open", priority: 1, labels: [], parent: null, assignee: null, dependencies: [], description: "", created_at: null, updated_at: null, closed_at: null } as Bead]);
+  const READING = "01MA2R7PVQZH4EQDN36ZJBBQ8K";
+  const proposal = post(READING, 3, "<!-- yoke:one-reading bead=task-7k2.4 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01M9MAJBPEPKKS6V7RJBGMYF00 -->\nTwo asks clash.\n\nProposed reading: keep both.");
+  chat.threads.set(p.id, [proposal]);
+  let view = chatView(p);
+  expect(view.querySelector(".reading-card")).not.toBeNull();
+  expect(more(view, `${READING}#0`)).toBeUndefined();
+  chat.threads.set(p.id, [proposal, post("r2", 4, "Settled.\n\n<!-- yoke:resolved msg-01MA2R7PVQZH4EQDN36ZJBBQ8K -->")]);
+  view = chatView(p);
+  expect(more(view, `${READING}#0`)).toBeDefined();
+});
+
+it("shows the message a jump went to whole, until the next jump", async () => {
+  const { chat } = await import("../chat");
+  const { showInChat } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
+  chat.threads.set(p.id, [post("a", 1, "First"), post("b", 2, "Second")]);
+  chatView(p);
+  showInChat(p.id, "a");
+  let view = chatView(p);
+  expect(more(view, "a#0")).toBeUndefined();
+  expect(more(view, "b#0")).toBeDefined();
+  showInChat(p.id, "b#0");
+  view = chatView(p);
+  expect(more(view, "a#0")).toBeDefined();
+  expect(more(view, "b#0")).toBeUndefined();
 });

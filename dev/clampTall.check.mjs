@@ -26,6 +26,7 @@ const events = [
   ask('mine', 6, lines(14, 'My long message')),
   ask('theirs', 7, lines(14, 'Their long message'), { author: sam }),
   ask('filed', 8, 'Look at this, please.\n\nAttached:\n- /tmp/yoke/shot.png'),
+  ask('pasted', 8.5, `Look:\n\n\`\`\`\`pasted\n${lines(30, 'Pasted')}\n\`\`\`\``),
   ask('last', 9, 'Thanks!'),
 ];
 const TALL = ['long#0', 'code#0', 'mixed#0', 'mine', 'theirs'];
@@ -93,6 +94,16 @@ async function run(engine) {
     await msg('long#0').locator('.listen-button').evaluate((el) => el.classList.add('on'));
     assert.equal(await shown('long#0'), true, `${name}: whole while it is read aloud`);
     await msg('long#0').locator('.listen-button').evaluate((el) => el.classList.remove('on'));
+    // A paste asked for as text, by mouse, shows all of it.
+    await msg('pasted').locator('.paste-open').click();
+    await page.getByRole('button', { name: /as (regular )?text/i }).click();
+    await msg('pasted').locator('.paste-plain').waitFor();
+    assert.equal(await shown('pasted'), true, `${name}: a paste shown as text`);
+    // A jump shows its message whole, and it stays so.
+    await page.evaluate(async (id) => { const { showInChat } = await import('/src/components/chatView.ts'); showInChat(id, 'mixed#0'); }, ID);
+    await msg('mixed#0').locator('.clamp').waitFor({ state: 'detached' });
+    await page.waitForTimeout(5000);
+    assert.equal(await msg('mixed#0').locator('.clamp').count(), 0, `${name}: whole while it is read`);
     await more('long#0').click();
     const panel = page.locator('.thread-panel');
     const whole = panel.locator('[data-msg="long#0"]');
@@ -123,6 +134,15 @@ async function run(engine) {
     await panel.waitFor({ state: 'detached' });
     assert.equal(await more('theirs').evaluate((el) => el === document.activeElement), true, `${name}: closing goes back to Read more`);
     assert.deepEqual(errors, []);
+
+    // A mention of the viewer at the end of a long message is on screen before it counts as read.
+    await page.goto(`${process.env.YOKE_MOCK_URL}?people&mentioned&relay=up&signedin=1&silent=1&update=none`);
+    await page.locator('.msg', { hasText: 'the launch date moved' }).first().waitFor();
+    await page.evaluate((text) => window.__mentionNow(text), `${lines(14, 'Background')}\n\n@Ana thoughts on this?`);
+    const told = page.locator('.thread .msg', { hasText: 'thoughts on this?' });
+    await told.waitFor();
+    assert.equal(await told.getByRole('button', { name: 'Read more' }).count(), 0, `${name}: one that mentions the viewer shows whole`);
+    assert.ok(await told.evaluate((el) => el.offsetHeight > 300), `${name}: all its lines`);
     console.log(`${name}: ok`);
   } finally {
     await browser.close();
