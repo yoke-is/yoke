@@ -68,16 +68,21 @@ describe("inline formats", () => {
     expect(press("[a*b]", "strong")).toBe("__[a*b]__");
     // Each line takes its own.
     expect(press("[a*b\nmy_var]", "strong")).toBe("__[a*b__\n**my_var]**");
+    expect(press("[a*b\n\nc*d]", "strong")).toBe("__[a*b__\n\n__c*d]__");
+    // Here the stars pair up: words already italic over two lines are held whole.
+    expect(press("[a*b\nc*d]", "strong")).toBe("**[a*b\nc*d]**");
+    expect(press("[__a*b__ rest\nmy_var]", "strong")).toBe("__[a*b rest__\n**my_var]**");
     // None would format these.
     expect(press("[a~~b]", "del")).toBeNull();
   });
 
   it("doesn't hold up the box over thousands of lines that need different markers", () => {
-    const text = "a*b and my_var\nplain *words* here\nmy_var\n".repeat(1600);
+    const text = "a*b\n\nplain *words* here\nmy_var\n\n".repeat(1600);
     const start = process.cpuUsage().user;
-    expect(toggleFormat(text, 0, text.length, "strong")).not.toBeNull();
+    const edit = toggleFormat(text, 0, text.length, "strong")!;
     // About 0.3 s; reading the whole draft again for each line takes over 10.
     expect((process.cpuUsage().user - start) / 1000).toBeLessThan(3000);
+    expect(edit.insert.startsWith("__a*b__\n\n**plain *words* here**\n**my_var**\n\n__a*b__\n")).toBe(true);
   }, 60_000);
 
   it("does nothing in code, where markers would show as words", () => {
@@ -165,4 +170,27 @@ it("a second press puts the draft back as it was, wherever the words are", () =>
     }
   }
   expect(tried).toBeGreaterThan(5000);
+});
+
+it("formats every line it says it does, whatever stray marks they hold", () => {
+  let seed = 23;
+  const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const bits = ["one", "*", "_", "**", "__", "~~", "`", " ", "\n", "\n\n", "a*b", "my_var", "- "];
+  let done = 0;
+  for (let i = 0; i < 6000; i++) {
+    const text = Array.from({ length: 1 + next(10) }, () => bits[next(bits.length)]).join("");
+    const a = next(text.length + 1);
+    const b = a + next(text.length + 1 - a);
+    if (a === b) continue;
+    for (const f of ["strong", "em", "del", "code"] as const) {
+      const was = formatsAt(text, a, b).has(f);
+      const e = toggleFormat(text, a, b, f);
+      if (!e || was) continue;
+      done++;
+      const now = text.slice(0, e.start) + e.insert + text.slice(e.end);
+      expect(formatsAt(now, e.from, e.to).has(f), JSON.stringify([text, a, b, f, now, e.from, e.to])).toBe(true);
+      expect(now.replace(/[*_~` ]/g, ""), JSON.stringify([text, now])).toBe(text.replace(/[*_~` ]/g, ""));
+    }
+  }
+  expect(done).toBeGreaterThan(3000);
 });

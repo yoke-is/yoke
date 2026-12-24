@@ -153,23 +153,35 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   const on = parts.map((p) => holding(spans, f, p, false));
   if (parts.length && on.every(Boolean)) return asEdit(text, [...new Set(on as FormatSpan[])].flatMap(takeOff), sel);
   const off = parts.filter((_, i) => !on[i]);
-  const formats = (changes: Change[]): DraftEdit | null => {
-    const edit = asEdit(text, changes, sel);
-    return edit && formatsAt(text.slice(0, edit.start) + edit.insert + text.slice(edit.end), edit.from, edit.to).has(f) ? edit : null;
-  };
-  const markers = f === "code" ? ["`"] : MARKERS[f];
-  for (const m of markers) {
-    const edit = formats(off.flatMap((p) => put(text, spans, p, f, m)));
-    if (edit) return edit;
-  }
-  if (off.length < 2 || markers.length < 2) return null;
-  // Lines that need different markers: each is tried alone, not in the whole draft each time. Words
-  // with stray marks of their own can keep any from formatting: then nothing goes in.
-  return formats(off.flatMap((p) => {
+  // Each part takes the first markers that format it, tried on its words alone. Words with stray marks
+  // of their own can keep any from doing so, there or beside the others: then nothing goes in.
+  const changes: Change[] = [];
+  const wrapped: Line[] = [];
+  let moved = 0;
+  for (const p of off) {
     const words = text.slice(p.start, p.end);
-    const works = markers.find((m) => formatSpans(m + words + m).some((s) => s.kind === f && s.start === 0 && s.end === words.length + 2 * m.length));
-    return put(text, spans, p, f, works ?? markers[0]);
-  }));
+    const whole = { start: 0, end: words.length };
+    const inWords = formatSpans(words);
+    const made = (f === "code" ? ["`"] : MARKERS[f]).map((m) => put(words, inWords, whole, f, m)).find((cs) => {
+      const now = applied(words, cs);
+      return wraps(formatSpans(now), f, { start: 0, end: now.length });
+    });
+    if (!made) return null;
+    const grew = made.reduce((n, c) => n + c.insert.length - c.remove, 0);
+    changes.push(...made.map((c) => ({ ...c, at: c.at + p.start })));
+    wrapped.push({ start: p.start + moved, end: p.end + moved + grew });
+    moved += grew;
+  }
+  const spansNow = formatSpans(applied(text, changes));
+  return wrapped.every((w) => wraps(spansNow, f, w)) ? asEdit(text, changes, sel) : null;
+}
+
+/** Whether one span of format `f` runs from the start of `w` to its end. */
+const wraps = (spans: readonly FormatSpan[], f: Format, w: Line) => spans.some((s) => s.kind === f && s.start === w.start && s.end === w.end);
+
+function applied(text: string, changes: Change[]): string {
+  const edit = asEdit(text, changes, { start: 0, end: 0 });
+  return edit ? text.slice(0, edit.start) + edit.insert + text.slice(edit.end) : text;
 }
 
 /** The changes that put `marker` around `p`. */

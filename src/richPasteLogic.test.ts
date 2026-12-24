@@ -57,6 +57,9 @@ describe("pastedWords", () => {
     expect(pastedWords("Owner: Sam and Lee", '<b>Owner:</b> Sam <a href="and Lee', "", 0)).toBe("Owner: Sam and Lee");
     expect(pastedWords("docs then read the guide", '<p><a href="https://example.com/a/very/long/path">docs</a> then <a href="read the guide', "", 0)).toBe("docs then read the guide");
   });
+  it("is the plain words where an address in them was cut off", () => {
+    expect(pastedWords("Note: see https://example.com/guide", '<b>Note:</b> see <a href="https://example.com/guide', "", 0)).toBe("Note: see https://example.com/guide");
+  });
   it("is the rich text's Markdown where the plain words write a link's address out", () => {
     expect(pastedWords("Owner: see docs <https://example.com/guide>", '<p><b>Owner:</b> see <a href="https://example.com/guide">docs</a></p>', "", 0)).toBe("**Owner:** see [docs](https://example.com/guide)");
   });

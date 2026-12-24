@@ -241,12 +241,15 @@ export function pastedWords(plain: string, html: string, draft: string, at: numb
   if (only && (only.name === "PRE" || styleOf(only, "white-space").startsWith("pre") && /mono|menlo|consolas|courier/.test(styleOf(only, "font-family")))) return plain;
   const words = htmlToMarkdown(html);
   const says = formatSpans(words).length > 0 || /\]\(https?:/.test(words) || /^> /m.test(words);
-  // Nothing that was copied goes missing, however its HTML was written. Addresses aren't counted: only
-  // one of the two may write a link's out.
-  return says && letters(words) >= letters(plain) ? words : plain;
+  // Nothing that was copied goes missing, however its HTML was written. Addresses are looked
+  // for apart: the plain words may leave a link's out.
+  return says && letters(words) >= letters(plain) && addresses(plain).every((a) => words.includes(a)) ? words : plain;
 }
 
-const letters = (words: string) => words.replace(/https?:\/\/[^\s<>()]+/gi, "").match(/[\p{L}\p{N}]/gu)?.length ?? 0;
+const ADDRESS = /https?:\/\/[^\s<>()]+/gi;
+/** The web addresses in `words`, without the punctuation after them. */
+const addresses = (words: string) => (words.match(ADDRESS) ?? []).map((a) => a.replace(/[\/.,;:!?'"]+$/, ""));
+const letters = (words: string) => words.replace(ADDRESS, "").match(/[\p{L}\p{N}]/gu)?.length ?? 0;
 
 const STARTS_LINE = /^\s*(?:#{1,6}\s|[-*+]\s|\d{1,9}[.)]\s|>|`{3})/;
 
