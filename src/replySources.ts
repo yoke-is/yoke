@@ -71,6 +71,13 @@ export function sourceAt(events: ChatEvent[], anchor: string): ReplyReference | 
   return row ? { id: row.id, source: row.source, from: row.from, text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) } : null;
 }
 
+/** The quoted message as it was written, for a quote to draw as the chat draws it; null for a quote of
+ *  one image, or when the message isn't in `events`. */
+export function sourceWords(events: ChatEvent[], ref: ReplyReference): string | null {
+  const row = ref.image === undefined ? rowOf(events, ref) : undefined;
+  return row ? compactQuote(stripMarkers(row.part.text)) : null;
+}
+
 /** The picture a quote of one image points at, numbered as its message shows them; null when the
  *  quote isn't of an image, or the message or its image isn't in `events`. */
 export function sourceImage(events: ChatEvent[], ref: ReplyReference): { src: string; alt: string } | null {

@@ -1005,6 +1005,9 @@ describe("tasks that concern the guest", () => {
 });
 
 describe("pending turns", () => {
+  // Drawing a message reads who its @-mentions can name.
+  beforeEach(() => { app.call.mockResolvedValue(null); });
+
   // A guest's reply waits in the room outbox until the host acknowledges it; while it waits it
   // still shows the message it quotes, not an empty selection line.
   it("shows a queued reply's quote", () => {
@@ -1015,6 +1018,14 @@ describe("pending turns", () => {
     const el = pendingTurns(project as never)[0];
     expect(el.textContent).toContain("Can we ship Friday?");
     expect(el.textContent).not.toContain("Selected:");
+  });
+
+  it("draws a queued message's heading and bold, as it will show once sent", () => {
+    app.state.role = "guest";
+    app.state.joined = view({ admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "## Testing\n**now**" }] });
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const bubble = pendingTurns(project as never)[0].querySelector(".bubble")!;
+    expect([bubble.querySelector("h4")?.textContent, bubble.querySelector("strong")?.textContent, bubble.textContent]).toEqual(["Testing", "now", "Testingnow"]);
   });
 
   it("names the channel a message was written for once that channel is gone", () => {

@@ -19,6 +19,7 @@ import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logi
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
+import { markdown } from "./markdownView";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
  *  `card` is set on a question asked inside another card's conversation: it opens that one. */
@@ -344,7 +345,7 @@ function drawTalk(source: CardSource) {
   const list = talk.el.querySelector(".card-chat-lines")!;
   list.replaceChildren(
     ...(lines.length ? [] : [h("p", { class: "muted" }, `These go to ${lead}. They stay in this card, not the main chat, until you take them there.`)]),
-    ...lines.map((l) => h("div", { class: l.reply ? "card-chat-line reply" : "card-chat-line", "data-msg": l.key }, h("b", {}, l.who), h("p", {}, l.text))),
+    ...lines.map((l) => h("div", { class: l.reply ? "card-chat-line reply" : "card-chat-line", "data-msg": l.key }, h("b", {}, l.who), ...markdown(l.text, undefined, undefined, `card:${l.key}`, undefined, p?.id ?? null))),
     ...(waiting ? [h("p", { class: "muted", role: "status" }, `Waiting for ${lead}…`)] : []),
   );
   list.scrollTop = list.scrollHeight;

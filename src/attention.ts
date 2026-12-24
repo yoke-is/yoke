@@ -94,7 +94,7 @@ export function firstLine(text: string, max = 140): string {
     stripMarkers(text)
       .replace(REF_LINE, "")
       .split("\n")
-      .map((l) => l.replace(/^\s*(#+|[-*>]|\d+[.)])\s+/, "").replace(/[*_`]/g, "").trim())
+      .map((l) => l.replace(/^\s*(?:(?:#+|[-*>]|\d+[.)])\s+)+/, "").replace(/[*_`]/g, "").trim())
       .find((l) => l && !l.startsWith("<!--")) ?? "";
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }

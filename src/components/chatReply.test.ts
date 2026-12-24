@@ -51,3 +51,23 @@ it("falls back to the quote's words when the quoted image can't be shown", () =>
     expect([shown.querySelector(".reply-quote-media"), shown.querySelector(".reply-quote-text")?.textContent?.startsWith("[Image")]).toEqual([null, true]);
   }
 });
+
+it("draws a quoted message as the chat draws it, with no Markdown marks left", () => {
+  const text = `## Testing\n\n> **A. The agent** waits\n\nRun \`a ** b ** c\`\n\n![Look](${A})`;
+  const from: ChatEvent[] = [{ type: "sent", id: "md", at: 1, text, to: "p", label: "AD" }];
+  const thread = { project: "p", events: () => from, choose: vi.fn(), show: vi.fn() };
+  const words = quotedContext(encodeReply({ id: "md", source: "message|md", from: "AD", text: "Testing" }), thread).querySelector(".reply-quote-text")!;
+  expect(words.querySelector("h4")?.textContent).toBe("Testing");
+  expect(words.querySelector("blockquote strong")?.textContent).toBe("A. The agent");
+  expect(words.querySelector("code")?.textContent).toBe("a ** b ** c");
+  // A picture in it is named, not shown full size in the quote.
+  expect(words.querySelector("img")).toBeNull();
+  expect(words.textContent).toContain("Picture: Look");
+  expect(words.textContent).not.toMatch(/##|> /);
+});
+it("draws a saved quote's > lines as a quote once its message is gone, and leaves its other words alone", () => {
+  const thread = { project: "p", events: () => [], choose: vi.fn(), show: vi.fn() };
+  const words = quotedContext(encodeReply({ id: "gone", source: "message|gone", from: "AD", text: "Above\n> A. The agent\n> > deeper\nBelow __init__" }), thread).querySelector(".reply-quote-text")!;
+  expect([...words.childNodes].map((n) => [n.nodeName, n.textContent])).toEqual([["#text", "Above"], ["BLOCKQUOTE", "A. The agentdeeper"], ["#text", "Below __init__"]]);
+  expect(words.querySelector("blockquote blockquote")?.textContent).toBe("deeper");
+});

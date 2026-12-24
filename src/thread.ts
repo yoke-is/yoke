@@ -1446,7 +1446,7 @@ export interface BeadMention {
  *  link addresses gone. */
 function asRead(text: string): string {
   const blockRuns = (b: Block): Inline[][] =>
-    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
+    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" || b.kind === "heading" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
   return parseMarkdown(text).flatMap(blockRuns).map(inlineText).join(" ");
 }
 

@@ -50,6 +50,7 @@ describe("firstLine", () => {
   it("takes the first line or heading as plain text, cut to fit", () => {
     expect(firstLine("\n## **Done**: the board pages now\n\nMore.")).toBe("Done: the board pages now");
     expect(firstLine(`${ROOM_MARKER}\n- one\n- two`)).toBe("one");
+    expect(firstLine("> ## **A. The agent** asks\nmore")).toBe("A. The agent asks");
     expect(firstLine("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
   });
   it("shows the words that start on the line after the task a message is about", () => {

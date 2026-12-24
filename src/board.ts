@@ -13,6 +13,7 @@ import { restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./c
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
+import { headingEl } from "./components/markdownView";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
@@ -2955,6 +2956,7 @@ class Board {
       if (b.kind === "image") return [];
       if (b.kind === "quote") return [h("blockquote", { class: "md-quote" }, ...b.blocks.flatMap(draw))];
       if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
+      if (b.kind === "heading") return [headingEl(b.level, inline(b.inline))];
       if (b.kind === "code" && b.lang === "preview") return [];
       if (b.kind === "code") return [codeBlock(b.text)];
       if (b.kind === "table") return [markdownTable(b, inline)];

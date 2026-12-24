@@ -171,10 +171,11 @@ it("draws an agent's line about the epic with a pill that opens the agent-to-age
 });
 
 it("draws a line's Markdown, not its markers, with the board's ids as pills", async () => {
-  const line: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at: Date.parse("2026-12-17T10:00:00Z"), text: "**Filed:** demo-2, run `npm test`; demo-404 isn't one.", reply: false };
+  const line: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at: Date.parse("2026-12-17T10:00:00Z"), text: "## Testing\n**Filed:** demo-2, run `npm test`; demo-404 isn't one.", reply: false };
   const { el, ready } = open({ discussion: () => [line], discuss: async () => null }, "demo-2");
   await ready;
   const text = el.querySelector(".drawer .discussion-line .text")!;
+  expect(text.querySelector("h4")?.textContent).toBe("Testing");
   expect(text.querySelector("strong")?.textContent).toBe("Filed:");
   expect(text.querySelector("code")?.textContent).toBe("npm test");
   expect([...text.querySelectorAll(".pill-id")].map((p) => p.textContent)).toEqual(["task-2"]);

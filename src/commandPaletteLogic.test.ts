@@ -76,3 +76,8 @@ it("groups ranked matches by kind, each kind where its best match ranks, keeping
   expect(byKind([])).toEqual([]);
 });
 
+it("shows a message's words without its heading, quote and bold marks", () => {
+  const events: ChatEvent[] = [{ type: "sent", id: "m1", at: 1, text: "## Testing (ignore)\n> **A. The agent** waits, see https://x.test/a", to: "p", label: "AP" }];
+  const [hit] = messageMatches([{ id: "p" }], new Map([["p", events]]), "x.test agent");
+  expect(hit.text).toBe("Testing (ignore) A. The agent waits, see https://x.test/a");
+});

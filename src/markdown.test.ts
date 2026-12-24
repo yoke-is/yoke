@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { docPath, parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
+import { afterPrefix, docPath, parseMarkdown, previewWords, safeHref, type Block, type Inline } from "./markdown";
 
 const text = (t: string): Inline => ({ kind: "text", text: t });
 const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
@@ -62,11 +62,23 @@ describe("parseMarkdown blocks", () => {
     ]);
   });
 
-  it("shows a heading as a bold paragraph", () => {
-    expect(parseMarkdown("## Summary\nbody")).toEqual([
-      para({ kind: "strong", children: [text("Summary")] }),
+  it("reads a heading at its level, without its marks", () => {
+    expect(parseMarkdown("## Summary\nbody\n###### **Fine** print ##")).toEqual([
+      { kind: "heading", level: 2, inline: [text("Summary")] },
       para(text("body")),
+      { kind: "heading", level: 6, inline: [{ kind: "strong", children: [text("Fine")] }, text(" print")] },
     ]);
+    expect(parseMarkdown("#1234 and\n##no space")).toEqual([para(text("#1234 and\n##no space"))]);
+  });
+
+  it("puts words that open with a heading on their own line after a prefix", () => {
+    expect(afterPrefix("re: task-a1", "## Testing\nmore")).toBe("re: task-a1\n## Testing\nmore");
+    expect(afterPrefix("re: task-a1", "#12 is fixed")).toBe("re: task-a1 #12 is fixed");
+  });
+
+  it("gives a preview a message's words without its marks", () => {
+    expect(previewWords("## Testing (ignore)\n> **A. The agent** ran `npm test`\n> ### Next")).toBe("Testing (ignore)\nA. The agent ran npm test\nNext");
+    expect(previewWords("#1234, 2 * 3 * 4, a > b and snake_case")).toBe("#1234, 2 * 3 * 4, a > b and snake_case");
   });
 
   it("is empty for blank input", () => {

@@ -29,7 +29,7 @@ import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import type { DraftAttachment } from "../attachLogic";
-import { sourceAnchor, sourceImage } from "../replySources";
+import { sourceAnchor, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
@@ -514,7 +514,7 @@ function showRef(b: Built) {
       clearReply(p.id);
       showRef(b);
       b.text.focus();
-    }, sourceImage(events, reply), p.id)] : []),
+    }, sourceImage(events, reply), p.id, sourceWords(events, reply))] : []),
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );

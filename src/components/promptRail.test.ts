@@ -100,6 +100,13 @@ describe("the rail", () => {
   };
   const pointer = (el: HTMLElement, type: string, y: number) => el.dispatchEvent(new PointerEvent(type, { clientY: y, bubbles: true }));
 
+  it("previews a prompt's words without its Markdown marks", () => {
+    prompts[0].text = "## Testing (ignore)\n> **A. The agent**";
+    const el = mount();
+    pointer(el, "pointermove", 0);
+    expect(document.querySelector(".rail-text")?.textContent).toBe("Testing (ignore)\nA. The agent");
+  });
+
   it("measures everything before it writes, and nothing when told of a place to go back to", () => {
     const r = promptRail(thread, prompts);
     document.body.append(r.el);
