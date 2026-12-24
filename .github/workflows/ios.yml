@@ -86,9 +86,11 @@ jobs:
           scripts/ios-project.sh
       # The Xcode project's Rust build phase calls back into the running Tauri CLI, so the build
       # goes through it rather than straight to xcodebuild.
-      - name: Build for the simulator, unsigned
+      # Signed ad hoc (signing.yml), which needs no certificate: an unsigned app can't read the
+      # Keychain, so it would open on "Can't reach your Mac" instead of its first screen.
+      - name: Build for the simulator
         run: |
-          npx tauri ios build --target aarch64-sim --debug --no-sign --ci
+          npx tauri ios build --target aarch64-sim --debug --ci
           # Every .app this project's build left (gen/apple is named yoke-ios), then the simulator one.
           apps=$(find src-tauri-ios/gen/apple ~/Library/Developer/Xcode/DerivedData/yoke-ios-* -name '*.app' -type d -prune 2>/dev/null || true)
           echo "$apps"
