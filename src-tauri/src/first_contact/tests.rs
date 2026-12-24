@@ -119,7 +119,17 @@ impl Link for Fake {
             std::fs::read_to_string(f)
                 .unwrap_or_default()
                 .lines()
-                .any(|l| l.split_whitespace().next() == Some(name))
+                // As `ssh-keygen -F` does, a marked line (`@revoked name …`) is found by its name.
+                .any(|l| {
+                    let mut w = l.split_whitespace();
+                    let first = w.next();
+                    let names = if first.is_some_and(|f| f.starts_with('@')) {
+                        w.next()
+                    } else {
+                        first
+                    };
+                    names.is_some_and(|n| n.split(',').any(|n| n == name))
+                })
         }))
     }
     fn public_key(&self) -> Result<(String, bool)> {
@@ -918,4 +928,254 @@ fn a_mac_the_password_wont_be_used_for_is_shown_without_asking_for_one() {
         assert!(f.authorized.borrow().is_empty());
         assert_eq!(f.log_text(), "");
     }
+}
+
+#[test]
+fn a_key_trusted_only_under_another_name_shows_as_that_mac_and_trust_adds_the_new_name() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("100.64.0.7 ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (
+            c.step,
+            c.fingerprint.as_deref(),
+            c.key_type.as_deref(),
+            c.known_key,
+            c.known_as.as_deref()
+        ),
+        (
+            "trust",
+            Some("SHA256:abc"),
+            Some("ssh-ed25519"),
+            true,
+            Some("100.64.0.7")
+        )
+    );
+    // Nothing is saved until the person presses Trust, which adds the one line for the new name.
+    assert_eq!(f.hosts(), format!("100.64.0.7 ssh-ed25519 {KEY}\n"));
+    trust(&f, "Mini.local", "SHA256:abc").unwrap();
+    assert_eq!(
+        f.hosts(),
+        format!("100.64.0.7 ssh-ed25519 {KEY}\nmini.local ssh-ed25519 {KEY}\n")
+    );
+    let c = undo(&f, "Mini.local", "trust").unwrap();
+    assert_eq!(
+        (f.hosts(), c.undo),
+        (
+            format!("100.64.0.7 ssh-ed25519 {KEY}\n"),
+            Vec::<&str>::new()
+        )
+    );
+}
+
+#[test]
+fn a_different_key_under_another_name_changes_nothing() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("100.64.0.7 ssh-ed25519 {OTHER}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (c.step, c.fingerprint.as_deref(), c.known_key, c.known_as),
+        ("trust", Some("SHA256:abc"), false, None)
+    );
+}
+
+#[test]
+fn a_key_trusted_under_a_hashed_name_matches_without_naming_it() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("|1|c2FsdA==|aGFzaA== ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.step, c.known_key, c.known_as), ("trust", true, None));
+}
+
+#[test]
+fn a_key_in_the_macs_own_list_counts_and_names_its_first_host() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "etc/ssh_known_hosts",
+        &format!("# managed\n\nmini-office,10.0.0.9 ssh-ed25519 {KEY} comment\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (c.known_key, c.known_as.as_deref()),
+        (true, Some("mini-office"))
+    );
+}
+
+#[test]
+fn a_revoked_or_certificate_authority_line_never_makes_a_key_trusted() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("100.64.0.7 ssh-ed25519 {KEY}\n@revoked old-mini ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (c.step, c.known_key, c.known_as, c.fingerprint),
+        ("revoked", false, None, None)
+    );
+    f.write(
+        "ssh/known_hosts",
+        &format!("@cert-authority *.local ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.known_key, c.known_as), (false, None));
+}
+
+#[test]
+fn when_only_another_key_type_is_trusted_that_key_is_shown_and_saved() {
+    let f = Fake::new(ReachStep::HostKey);
+    let rsa = "AAAAB3NzaC1yc2EAAAADAQABAAABrsa";
+    f.write("ssh/known_hosts", &format!("100.64.0.7 ssh-rsa {rsa}\n"));
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (
+            c.fingerprint.as_deref(),
+            c.key_type.as_deref(),
+            c.known_as.as_deref()
+        ),
+        (Some("SHA256:rsa"), Some("ssh-rsa"), Some("100.64.0.7"))
+    );
+    trust(&f, "Mini.local", "SHA256:rsa").unwrap();
+    assert!(
+        f.hosts().ends_with(&format!("mini.local ssh-rsa {rsa}\n")),
+        "{}",
+        f.hosts()
+    );
+}
+
+#[test]
+fn an_unreadable_known_hosts_file_could_hold_a_revocation_so_the_key_counts_as_unknown() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("100.64.0.7 ssh-ed25519 {KEY}\n"),
+    );
+    // A file ssh reads that this Mac can't: a folder in its place.
+    std::fs::create_dir_all(f.dir.path().join("ssh/known_hosts2")).unwrap();
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.step, c.known_key, c.known_as), ("trust", false, None));
+}
+
+#[test]
+fn a_revocation_beside_bytes_that_arent_utf8_still_counts() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("100.64.0.7 ssh-ed25519 {KEY}\n"),
+    );
+    let mut revoked = b"# caf\xe9\n".to_vec();
+    revoked.extend(format!("@revoked old-mini ssh-ed25519 {KEY}\n").as_bytes());
+    std::fs::write(f.dir.path().join("ssh/known_hosts2"), revoked).unwrap();
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.step, c.known_key), ("revoked", false));
+}
+
+#[test]
+fn a_plain_name_found_after_a_hashed_one_is_the_one_named() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("|1|c2FsdA==|aGFzaA== ssh-ed25519 {KEY}\n100.64.0.7 ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (c.known_key, c.known_as.as_deref()),
+        (true, Some("100.64.0.7"))
+    );
+}
+
+#[test]
+fn a_line_of_only_negated_names_trusts_no_host() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("!100.64.0.7,!old-mini ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.known_key, c.known_as), (false, None));
+    f.write(
+        "ssh/known_hosts",
+        &format!("!old-mini,100.64.0.7 ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (c.known_key, c.known_as.as_deref()),
+        (true, Some("100.64.0.7"))
+    );
+}
+
+#[test]
+fn a_host_name_is_named_before_a_pattern_and_a_pattern_before_a_hashed_entry() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("|1|c2FsdA==|aGFzaA== ssh-ed25519 {KEY}\n*.lan ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.known_key, c.known_as.as_deref()), (true, Some("*.lan")));
+    f.write(
+        "ssh/known_hosts",
+        &format!("*.lan,192.168.1.? ssh-ed25519 {KEY}\nmini-office ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(c.known_as.as_deref(), Some("mini-office"));
+}
+
+#[test]
+fn a_mac_that_offers_a_key_revoked_here_is_shown_as_revoked_and_none_of_its_keys_is_saved() {
+    let f = Fake::new(ReachStep::HostKey);
+    let rsa = "AAAAB3NzaC1yc2EAAAADAQABAAABrsa";
+    let hosts = format!("100.64.0.7 ssh-rsa {rsa}\n@revoked old-mini ssh-ed25519 {KEY}\n");
+    f.write("ssh/known_hosts", &hosts);
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (c.step, c.fingerprint, c.known_key, c.known_as),
+        ("revoked", None, false, None)
+    );
+    // A window drawn before the key was revoked can't save either of the Mac's keys.
+    for fingerprint in ["SHA256:abc", "SHA256:rsa"] {
+        let c = trust(&f, "Mini.local", fingerprint).unwrap();
+        assert_eq!(c.step, "revoked");
+    }
+    assert_eq!(f.hosts(), hosts);
+    assert!(f.log_text().is_empty());
+}
+
+#[test]
+fn a_key_revoked_under_the_macs_own_name_is_told_as_revoked_not_changed() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("@revoked mini.local ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.step, c.fingerprint), ("revoked", None));
+}
+
+#[test]
+fn a_revocation_in_a_later_file_counts_though_an_earlier_one_cant_be_read() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write("ssh/known_hosts", "");
+    // A folder where a file is expected can't be read as one.
+    std::fs::create_dir_all(f.dir.path().join("ssh/known_hosts2")).unwrap();
+    f.write(
+        "etc/ssh_known_hosts",
+        &format!("@revoked old-mini ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(c.step, "revoked");
+    assert_eq!(
+        trust(&f, "Mini.local", "SHA256:abc").unwrap().step,
+        "revoked"
+    );
+    assert_eq!(f.hosts(), "");
 }

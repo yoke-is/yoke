@@ -209,7 +209,7 @@ it('keeps the reason a saved join was refused for until the page listens', async
   expect(await client.invoke('app_mode')).toMatchObject({ room: null });
   const heard: unknown[] = [];
   await client.listen('guest-forgotten', ({ payload }) => heard.push(payload));
-  expect(heard).toEqual([{ room, why: "This invite was already used, or isn't valid. Ask the host for a new link." }]);
+  expect(heard).toEqual([{ room, why: "This invite was already used, or isn't valid. Ask the owner for a new link." }]);
   await client.listen('guest-forgotten', ({ payload }) => heard.push(payload));
   expect(heard).toHaveLength(1);
   client.dispose(); store.db.close();
@@ -293,7 +293,7 @@ it('goes on when another tab used the invite first, and says when the relay is o
   await gone.invoke('guest_view');
   const whys: unknown[] = [];
   await gone.listen('guest-forgotten', ({ payload }) => whys.push(payload));
-  expect(whys).toEqual([{ room, why: "This project can't be opened any more. Ask the host for a new link." }]);
+  expect(whys).toEqual([{ room, why: "This project can't be opened any more. Ask the owner for a new link." }]);
   gone.dispose();
 
   // Someone the relay knows but won't let in now may be let in later, so the join is kept.
@@ -301,14 +301,14 @@ it('goes on when another tab used the invite first, and says when the relay is o
   const out = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
   await expect.poll(() => sockets.length).toBe(5);
   sockets[4].onclose!({ code: 4004, reason: 'not a member' } as CloseEvent);
-  await expect.poll(async () => (await out.invoke<{ problem: string | null }>('guest_view')).problem).toBe("Your Yoke account can't open this project now. Ask the host.");
+  await expect.poll(async () => (await out.invoke<{ problem: string | null }>('guest_view')).problem).toBe("Your Yoke account can't open this project now. Ask the owner.");
   expect(await store.rooms('A')).toHaveLength(1);
   out.dispose();
 
   // The relay says the project is gone when it is asked to join, too: there is nothing to try again.
   await store.removePending('A', (await store.rooms('A'))[0]);
   const early = await createWebClient(cfg, authEnv, { ...transport, fetch: (async () => Response.json({ error: 'no_room' }, { status: 404 })) as typeof fetch }, [cfg.relay], async () => true, store);
-  await expect(early.invoke('guest_join', { link: `${cfg.relay}/join/${room}#k=${encode(new Uint8Array(32))}&i=waiting`, name: 'Alice' })).rejects.toThrow("This project can't be opened any more. Ask the host for a new link.");
+  await expect(early.invoke('guest_join', { link: `${cfg.relay}/join/${room}#k=${encode(new Uint8Array(32))}&i=waiting`, name: 'Alice' })).rejects.toThrow("This project can't be opened any more. Ask the owner for a new link.");
   expect(await store.rooms('A')).toEqual([]);
   early.dispose();
 
@@ -321,7 +321,7 @@ it('goes on when another tab used the invite first, and says when the relay is o
   await expect.poll(async () => (await store.rooms('A')).length).toBe(0);
   const told: unknown[] = [];
   await second.listen('guest-forgotten', ({ payload }) => told.push(payload));
-  await expect.poll(async () => { await second.invoke('guest_view'); return told; }).toEqual([{ room, why: "This invite was already used, or isn't valid. Ask the host for a new link." }]);
+  await expect.poll(async () => { await second.invoke('guest_view'); return told; }).toEqual([{ room, why: "This invite was already used, or isn't valid. Ask the owner for a new link." }]);
   second.dispose(); store.db.close();
 }, 20_000);
 

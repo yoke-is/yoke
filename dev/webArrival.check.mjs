@@ -9,9 +9,9 @@ import { extname, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { webBuild } from './webBuild.mjs';
+import { noNetwork, webBuild } from './webBuild.mjs';
 
-const dist = webBuild();
+const dist = webBuild(), proxy = await noNetwork();
 const out = process.argv[2] ?? 'evidence/web/arrival';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
@@ -115,6 +115,8 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
   return { open, seen, done, context };
 }
 
+// WebKit on Linux reports a request that leaving the page cuts short as an access-control error.
+const settled = page => page.waitForLoadState('networkidle');
 const signedIn = page => page.getByRole('button', { name: 'Sign out', exact: true }).waitFor({ timeout: 15_000 });
 const signedOut = page => page.getByRole('button', { name: 'Sign up or log in', exact: true }).waitFor({ timeout: 15_000 });
 /** Someone else, Margo, has a project in this browser: signing in as Sam asks to remove it. */
@@ -157,11 +159,13 @@ async function check(name, browser, viewport) {
     const box = await place(note);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the explanation fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-no-projects.png` });
+    await settled(page);
     await page.reload();
     await signedIn(page);
     assert.equal(seen.authorize, 1, 'a reload keeps the sign-in');
 
     // Signing out stays signed out, here and in a new tab.
+    await settled(page);
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await signedOut(page);
     const later = await open();
@@ -229,8 +233,7 @@ async function check(name, browser, viewport) {
     await page.goto(app);
     await pressContinue(page);
     await page.getByRole('alert').getByText("Sign-in didn't finish. Try signing in again.").waitFor();
-    // WebKit reports a request the reload cuts short as an access-control error.
-    await page.waitForLoadState('networkidle');
+    await settled(page);
     await page.reload();
     await signedOut(page);
     assert.deepEqual([seen.signIn, seen.authorize], [1, 1], 'no loop');
@@ -415,7 +418,7 @@ async function check(name, browser, viewport) {
         await page.locator('main.chat').getByText('Waiting to be let in').waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the project isn't open`));
         assert.deepEqual(seen.redeem, [secret, secret, secret], `${when}: tried until it joined`);
       } else {
-        await page.locator('.web-start-join .error').getByText("This invite was already used, or isn't valid. Ask the host for a new link.").waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: no reason in the form`));
+        await page.locator('.web-start-join .error').getByText("This invite was already used, or isn't valid. Ask the owner for a new link.").waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: no reason in the form`));
         await page.waitForTimeout(1500);
         assert.deepEqual(seen.redeem, [secret, secret], `${when}: a refusal isn't tried again`);
       }
@@ -516,8 +519,10 @@ async function check(name, browser, viewport) {
         assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, 'the link is taken from the tab once read');
         kept(seen, when);
         // A second invite opened in the same tab, signed in from the start.
+        await settled(page);
         await page.goto(app);
         await signedIn(page);
+        await settled(page);
         await page.goto(invite);
         await signedIn(page);
         await holds(page, `${when}, signed in already`);
@@ -555,7 +560,7 @@ async function check(name, browser, viewport) {
       const page = await open();
       await page.goto(invite.replace(`relay=${relay}`, 'relay=https://elsewhere.example'));
       await holds(page, when);
-      await page.locator('.web-start-join .error').getByText('This invite names an untrusted server. Ask the host for a new link.').waitFor();
+      await page.locator('.web-start-join .error').getByText('This invite names an untrusted server. Ask the owner for a new link.').waitFor();
       assert.equal(seen.signIn, 0, `${when}: no sign-in for a link that can't work`);
       await page.locator('.web-invited button').click();
       await page.getByText('To sign in without it, clear the box.').waitFor();
@@ -791,7 +796,7 @@ async function check(name, browser, viewport) {
 await mkdir(out, { recursive: true });
 const failed = [];
 await Promise.all(Object.entries({ chromium, webkit }).map(async ([name, type]) => {
-  const browser = await type.launch();
+  const browser = await type.launch({ proxy });
   try {
     for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) await check(name, browser, viewport);
   } catch (error) { failed.push(`${name}: ${error.stack}`); } finally { await browser.close(); }

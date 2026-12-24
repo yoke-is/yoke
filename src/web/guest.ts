@@ -12,8 +12,8 @@ import type { Seen } from '../canvas/presence';
 import { isCanvasCursor, isCanvasCursorFromHost, isCanvasPart } from '../canvas/wire';
 
 const MEMBER_ASK_TIMEOUT = 20_000;
-const MEMBER_NO_ANSWER = "The host's Yoke didn't answer. It has to be open and online for this; try again.";
-const MEMBER_OWNER_ONLY = "Only an Owner can see who's here.";
+const MEMBER_NO_ANSWER = "The owner's Yoke didn't answer. It has to be open and online for this; try again.";
+const MEMBER_OWNER_ONLY = "Only an Admin can see who's here.";
 type MemberAck = { status?: unknown; reply?: unknown; error?: unknown };
 /** A connection that ends this soon after the host was told something may have lost it. */
 const READS_SURE = 10_000;
@@ -31,7 +31,7 @@ function encodeSend({ text, context, cook, channel }: Pending) {
 }
 
 export function parseLink(link: string, defaultRelay: string, trusted: string[], strictRelay = false) {
-  const bad = () => new Error("That isn't a Yoke invite link. Paste the whole link the host sent.");
+  const bad = () => new Error("That isn't a Yoke invite link. Paste the whole link the owner sent.");
   const [head, fragment] = link.trim().split('#');
   if (!fragment) throw bad();
   let relay: string, path: string;
@@ -41,14 +41,14 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
     if (!m || m[2].includes('@')) throw bad();
     const host = m[2].split(':')[0], octets = host.split('.').map(Number);
     const privateHost = host === 'localhost' || (octets.length === 4 && octets.every(n => Number.isInteger(n) && n >= 0 && n < 256) && (octets[0] === 127 || octets[0] === 10 || (octets[0] === 192 && octets[1] === 168) || (octets[0] === 172 && octets[1] >= 16 && octets[1] < 32) || (octets[0] === 100 && octets[1] >= 64 && octets[1] < 128)));
-    if (m[1] === 'http' && !privateHost) throw new Error("This invite link isn't secure (http). Ask the host for an https link.");
+    if (m[1] === 'http' && !privateHost) throw new Error("This invite link isn't secure (http). Ask the owner for an https link.");
     relay = `${m[1]}://${m[2]}`; path = m[3];
   }
   const field = (key: string) => fragment.split('&').find(v => v.startsWith(`${key}=`))?.slice(key.length + 1) ?? '';
   // r= is a role hint; only relay= names the original transport.
   const named = fragment.split('&').filter(v => v.startsWith('relay=')).map(v => v.slice(6)).find(Boolean)?.replace(/\/$/, '').toLowerCase();
   if (named && (strictRelay || trusted.includes(named))) relay = named;
-  if (!trusted.includes(relay)) throw new Error('This invite names an untrusted server. Ask the host for a new link.');
+  if (!trusted.includes(relay)) throw new Error('This invite names an untrusted server. Ask the owner for a new link.');
   const invite = parseInvitePath('/' + path.replace(/\/+$/, ''));
   if (!invite) throw bad();
   const room = invite.room.toLowerCase();
@@ -56,7 +56,7 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
   // A single-use invite carries a one-time token in place of the room key: the guest asks the
   // host's app for the key with it, and gets it at the host's Admit.
   const keyless = !key && !!parseKey(token);
-  if (!(keyless || parseKey(key)) || !validId(secret)) throw new Error("This invite link is damaged: its key doesn't read. Ask the host to copy it again.");
+  if (!(keyless || parseKey(key)) || !validId(secret)) throw new Error("This invite link is damaged: its key doesn't read. Ask the owner to copy it again.");
   let projectName = invite.project ?? '';
   try { projectName = decodeURIComponent(field('n')) || projectName; }
   catch { /* Use the project from the path if the legacy name is damaged. */ }
@@ -83,7 +83,7 @@ export interface GuestEnv {
   joined?: (room: GuestRoom) => void;
 }
 const LATER = "Yoke couldn't join this project just now. Try again.";
-const GONE = "This project can't be opened any more. Ask the host for a new link.";
+const GONE = "This project can't be opened any more. Ask the owner for a new link.";
 export class GuestRoom {
   socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0;
   removed = false; deleted = false; left_org = false; problem: string | null = null;
@@ -153,7 +153,7 @@ export class GuestRoom {
       .catch(() => { throw new Error(LATER); });
     if (!r.ok) {
       const code = await r.json().then(v => v?.error).catch(() => '');
-      const message = code === 'no_room' ? GONE : code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : LATER;
+      const message = code === 'no_room' ? GONE : code === 'removed' ? "The owner removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the owner for a new link." : r.status === 410 ? 'This invite has expired. Ask the owner for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the owner for a new link." : LATER;
       if (code === 'invite_used_or_unknown') {
         // Another tab, or an earlier try whose answer never came, may be what used it. With no other
         // try, someone who is in joined from another app, and a link without the project's key gives
@@ -191,7 +191,7 @@ export class GuestRoom {
       ws.onmessage = e => {
         if (ws === this.socket) this.heard = this.env.now();
         this.inbox.push({ ws, data: String(e.data) });
-        this.frames = this.frames.then(() => this.drain()).catch(() => { if (!this.stopped) { this.problem = 'Messages could not be opened. Ask the host for a new link.'; this.env.changed(); } });
+        this.frames = this.frames.then(() => this.drain()).catch(() => { if (!this.stopped) { this.problem = 'Messages could not be opened. Ask the owner for a new link.'; this.env.changed(); } });
       };
       const ended = (code: number, reason = '') => { ws.onclose = null; this.socket = null; this.connected = false; clearInterval(this.heartbeat); void this.closed(code, reason); };
       ws.onclose = e => ended(e.code, e.reason);
@@ -468,7 +468,7 @@ export class GuestRoom {
   /** Asks the host's app for its Library, waiting for a connection that is just starting. */
   async askLibrary(ask: LibraryAsk) {
     if (this.removed || this.stopped) throw new Error(LIBRARY_OFFLINE);
-    if (!this.record.admitted || this.waiting()) throw new Error('Wait for the host to let you in first.');
+    if (!this.record.admitted || this.waiting()) throw new Error('Wait for the owner to let you in first.');
     await this.library.ready();
     const ws = await this.roomSocket();
     if (!ws || ws !== this.socket || !this.record.member) throw new Error(LIBRARY_OFFLINE);
@@ -480,7 +480,7 @@ export class GuestRoom {
     if (!await this.save() || this.stopped) throw new RoomChangedError();
     if (this.record.access !== 'owner') throw new Error(MEMBER_OWNER_ONLY);
     const key = parseKey(this.record.key);
-    if (!this.record.admitted || this.waiting() || !key) throw new Error('Wait for the host to let you in first.');
+    if (!this.record.admitted || this.waiting() || !key) throw new Error('Wait for the owner to let you in first.');
     const socket = this.socket;
     if (!this.connected || this.removed || !this.host || socket?.readyState !== WebSocket.OPEN) throw new Error(MEMBER_NO_ANSWER);
     const id = crypto.randomUUID().replace(/-/g, '');
@@ -508,8 +508,8 @@ export class GuestRoom {
     } else if (ack?.status === 'refused' || ack?.status === 'failed') {
       const reason = typeof ack.error === 'string' ? ack.error : '';
       request.finish(new Error(reason.startsWith('not a message')
-        ? "The host's Yoke needs an update before an Owner can do this."
-        : reason || "The host's Yoke couldn't list the people in this project. Try again."));
+        ? "The owner's Yoke needs an update before an Admin can do this."
+        : reason || "The owner's Yoke couldn't list the people in this project. Try again."));
     } else if (ack?.status === 'answered') {
       try {
         if (typeof ack.reply !== 'string') throw new Error();
@@ -519,7 +519,7 @@ export class GuestRoom {
           m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.admitted === 'boolean'
           && (m.role === undefined || ['owner', 'lead', 'collaborator', 'viewer'].includes(m.role)))) throw new Error();
         request.finish(members);
-      } catch { request.finish(new Error("The host's Yoke didn't send a readable member list. Try again.")); }
+      } catch { request.finish(new Error("The owner's Yoke didn't send a readable member list. Try again.")); }
     }
   }
 
@@ -580,15 +580,15 @@ export class GuestRoom {
   }
   async send(text: string, context?: unknown, cook?: string, channel?: string) {
     if (!text.trim()) throw new Error('Say something first.');
-    if (this.removed) throw new Error('The host removed you from this project.');
+    if (this.removed) throw new Error('The owner removed you from this project.');
     const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(channel && channel !== GENERAL ? { channel } : {}) };
     const bytes = encodeSend(pending).length;
     if (pending.id.length + 4 + Math.ceil((bytes + 40) * 4 / 3) > 256 * 1024) throw new Error("That's too long to send in one message.");
     let refusal: string | undefined;
     if (!await this.save(record => {
-      if (record.key_ask) refusal = 'Wait for the host to let you in first.';
+      if (record.key_ask) refusal = 'Wait for the owner to let you in first.';
       else if (record.access === 'viewer') refusal = 'Viewers can read this project but cannot send messages.';
-      else if (!record.admitted && (record.outbox?.length ?? 0) >= 20) refusal = 'Wait for the host to let you in before sending more.';
+      else if (!record.admitted && (record.outbox?.length ?? 0) >= 20) refusal = 'Wait for the owner to let you in before sending more.';
       else if ((refusal = channelRefusal(record, channel, cook))) return;
       else (record.outbox ??= []).push(pending);
     })) throw new RoomChangedError();
@@ -639,7 +639,7 @@ export class GuestRoom {
   }
   private joinTrouble() {
     if (!this.record.secret || this.refused) return this.refused;
-    if (this.left_org) return "Your Yoke account can't open this project now. Ask the host.";
+    if (this.left_org) return "Your Yoke account can't open this project now. Ask the owner.";
     return this.joinFailed ? "Yoke couldn't join this project yet. Trying again…" : null;
   }
   view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem ?? this.joinTrouble(), outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
