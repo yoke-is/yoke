@@ -15,7 +15,7 @@ import { admittedOwner, isGuestIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
-import { AGENT_TYPES, guestHireText, heldHireText, folderLabel, ownAgentHelp, ownAgentStarted, signinText, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
+import { AGENT_TYPES, guestHireText, heldHireText, folderLabel, ownAgentHelp, ownAgentStarted, signinText, whoseMac, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
@@ -375,20 +375,32 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
   return form;
 }
 
-/** An admitted Owner's Add agents: their own agent on this Mac first, which nobody approves; and
- *  apart from it, one on the Mac that runs the project, which its person may have to approve. */
+/** An admitted Owner's Add agents: whose Mac the agent runs on, then that choice's form. Their own Mac
+ *  is chosen first and nobody approves it; one on the host's Mac is a request to the host. */
 function ownerAddAgentForm(p: Project): HTMLElement {
-  const there = h("details", { class: "agent-there" }, h("summary", {}, `Add one on the Mac that runs ${p.name} instead`), askForAgentForm(p));
-  // One already asked for shows with how it stands.
-  if (state.joined?.room === p.id && state.joined.hires?.length) there.open = true;
+  const text = whoseMac((state.joined?.room === p.id && state.joined.host?.name.trim()) || "");
   const running = call<[string, string][] | null>("own_agents_here").then((all) => (all ?? []).map(([n]) => n), () => []);
-  return h("div", { class: "add-agent" }, ownAgentForm(p, running), runningAgents(p, running), there);
+  const mine = h("div", {}, ownAgentForm(p, running), runningAgents(p, running));
+  const ask = askForAgentForm(p, text.request);
+  const choices = ([[text.mine, mine, "where-mine"], [text.theirs, ask.form, "where-host"]] as const).map(([[label, blurb], part, cls]) => {
+    const tile = button([h("span", { class: "product-icon" }, icon(Laptop, 22)), h("span", { class: "label" }, label), h("span", { class: "blurb" }, blurb)], () => choose(part), `where-tile ${cls}`);
+    return { tile, part };
+  });
+  const choose = (part: HTMLElement) => {
+    for (const c of choices) {
+      c.part.hidden = c.part !== part;
+      c.tile.setAttribute("aria-pressed", String(c.part === part));
+    }
+  };
+  choose(mine);
+  // What they already asked the host for shows whichever is chosen.
+  return h("div", { class: "add-agent" }, h("div", { class: "add-where", role: "group", "aria-label": "Whose Mac it runs on" }, ...choices.map((c) => c.tile)), mine, ask.form, ask.held);
 }
 
 /** Asks the host's app for a Claude or Codex agent on the host's Mac, under the host's agent login,
  *  in the project's folder. Accounts, folders, models, sessions and Plow chats are the host's own,
- *  so they stay in the host's Add agents. */
-function askForAgentForm(p: Project): HTMLElement {
+ *  so they stay in the host's Add agents. `held` lists what they asked for and how it stands. */
+function askForAgentForm(p: Project, help: string): { form: HTMLElement; held: HTMLElement } {
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
   const taken = new Set<string>(["sous", "Concierge", p.chief ?? "", ...roster.map((a) => a.name)]);
@@ -405,11 +417,11 @@ function askForAgentForm(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(runtime === backend));
     return [b];
   });
-  const add = h("button", { type: "submit", class: "btn primary" }, "Add");
+  const add = h("button", { type: "submit", class: "btn primary" }, "Send request");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (text: string) => out.replaceChildren(h("p", { class: "notice" }, text));
   let busy = false;
-  const form = h("form", { class: "hire", "aria-label": "New agent" }, h("label", {}, h("span", {}, "Name"), name), h("div", { class: "actions" }, add), out);
+  const form = h("form", { class: "hire", "aria-label": "Request an agent" }, h("label", {}, h("span", {}, "Name"), name), h("div", { class: "actions" }, add), out);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -457,14 +469,16 @@ function askForAgentForm(p: Project): HTMLElement {
     else if (shown) return clearInterval(redraw);
     drawHeld();
   }, 1000);
-  return h(
-    "div",
-    { class: "add-agent" },
-    h("p", { class: "help" }, `The host's Yoke starts it on their Mac and their agent login, and notes that you asked. While the host approves requests to their agents first, it waits for their approval.`),
-    h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...tiles.map((t) => h("li", {}, t))),
-    form,
+  return {
+    form: h(
+      "div",
+      { class: "ask-host" },
+      h("p", { class: "help" }, help),
+      h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...tiles.map((t) => h("li", {}, t))),
+      form,
+    ),
     held,
-  );
+  };
 }
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));

@@ -65,8 +65,9 @@ try {
   await sharing.getByRole('button', { name: 'Close', exact: true }).click();
   // An admitted Owner adds agents through the host's app; the command scan below covers what it asks for.
   await page.locator('.panel-add-agent').click();
-  const hire = page.getByRole('form', { name: 'New agent' });
-  await hire.getByRole('button', { name: 'Add', exact: true }).click();
+  await page.locator('.where-host').click();
+  const hire = page.getByRole('form', { name: 'Request an agent' });
+  await hire.getByRole('button', { name: 'Send request' }).click();
   await hire.getByText(/^Added .* on the host.s Mac/).waitFor();
   await page.keyboard.press('Escape');
   await hire.waitFor({ state: 'detached' });

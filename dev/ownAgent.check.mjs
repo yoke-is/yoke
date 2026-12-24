@@ -62,12 +62,20 @@ try {
   if (tag === 'after') assert.equal(await place.locator('option:checked').innerText(), 'Launch (/Users/sam/Projects)', 'the next one works there too');
 
   // The host's Mac is a choice apart, and still waits for the host.
-  await dialog.locator('.agent-there summary').click();
-  const there = dialog.locator('form[aria-label="New agent"]');
+  await dialog.locator('.where-tile', { hasText: 'Ask for one on' }).click();
+  const there = dialog.locator('form[aria-label="Request an agent"]');
   await there.locator('[name="cook"]').fill('helper');
-  await there.getByRole('button', { name: 'Add', exact: true }).click();
+  await there.getByRole('button', { name: 'Send request' }).click();
   await dialog.locator('.held-agents li').filter({ hasText: 'helper waits' }).waitFor();
   await dialog.screenshot({ path: join(output, `own-agent-there-${tag}.png`), animations: 'disabled' });
+  // A host whose name is one long word, such as an email address, leaves both choices the same width.
+  const widths = await dialog.locator('.add-where').evaluate((group) => {
+    for (const words of group.querySelectorAll('.where-host :is(.label, .blurb)')) words.textContent = words.textContent.replace(/DROdio/g, 'someone.with.a.long.name@example-company');
+    return [...group.children].map((tile) => ({ box: tile.getBoundingClientRect().width, spill: tile.scrollWidth - tile.clientWidth }));
+  });
+  assert.equal(widths.length, 2);
+  assert.ok(Math.abs(widths[0].box - widths[1].box) < 1 && widths.every((w) => w.spill <= 0), `a long host name keeps the tiles even: ${JSON.stringify(widths)}`);
+  await dialog.locator('.add-where').screenshot({ path: join(output, `own-agent-long-name-${tag}.png`), animations: 'disabled' });
   await page.keyboard.press('Escape');
 
   const row = page.locator('.owner-offer').filter({ hasText: 'builder-sam' });

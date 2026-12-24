@@ -1604,7 +1604,7 @@ describe("toolbar", () => {
     // Add agents can also ask the host's app, which starts the agent on the host's Mac.
     addAgents.click();
     const adding = (await import("./dialogs")).dialogOverlay()!;
-    const form = adding.querySelector<HTMLFormElement>('form[aria-label="New agent"]')!;
+    const form = adding.querySelector<HTMLFormElement>('form[aria-label="Request an agent"]')!;
     expect(form).not.toBeNull();
     expect(adding.querySelector('[name="folder"]')).toBeNull();
     withText(adding, "Codex")!.closest("button")!.click();
@@ -1627,14 +1627,26 @@ describe("toolbar", () => {
     const far = { id: "far", name: "Attic", folder: "/attic", kitchen: { host: "mini", name: "attic" }, subtitle: "" };
     app.state.role = "host";
     app.state.projects = [p, far, own];
-    app.state.joined = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], offers: [{ name: "builder-mary", runtime: "claude", state: "withdrawn" }] };
+    app.state.joined = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], host: { name: "Dana", photo: null }, hires: [{ id: "h1", name: "helper", state: "waiting" }], offers: [{ name: "builder-mary", runtime: "claude", state: "withdrawn" }] };
     try {
       call.mockClear();
       const { openDialog, dialogOverlay } = await import("./dialogs");
       openDialog("bots", p.id);
       const adding = dialogOverlay()!;
-      // The agent on the host's Mac is a choice apart, closed until they open it.
-      expect(adding.querySelector<HTMLDetailsElement>("details.agent-there")!.open).toBe(false);
+      // Whose Mac is a choice they can see: their own to start with, the host's as a request.
+      const places = [...adding.querySelectorAll<HTMLButtonElement>('[aria-label="Whose Mac it runs on"] button')];
+      expect(places.map((b) => [b.querySelector(".label")!.textContent, b.getAttribute("aria-pressed")])).toEqual([["On my Mac", "true"], ["Ask for one on Dana's Mac", "false"]]);
+      const asking = adding.querySelector<HTMLElement>(".ask-host")!;
+      expect(asking.hidden).toBe(true);
+      // A request they sent before shows, but never chooses the host's Mac for them.
+      expect(adding.querySelector(".held-agents")!.textContent).toContain("helper waits for the host's approval.");
+      places[1].click();
+      expect(asking.hidden).toBe(false);
+      expect(asking.querySelector(".help")!.textContent).toContain("This sends Dana a request for an agent on their Mac, not on yours.");
+      expect(asking.querySelector('button[type="submit"]')!.textContent).toBe("Send request");
+      expect(adding.querySelector<HTMLElement>('form[aria-label="Your own agent"]')!.closest("[hidden]")).not.toBeNull();
+      places[0].click();
+      expect(asking.hidden).toBe(true);
       const form = adding.querySelector<HTMLFormElement>('form[aria-label="Your own agent"]')!;
       expect(form.querySelector(".help")!.textContent).toContain("with nobody to ask");
       // A new folder for the joined project comes first, then their own projects on this Mac, never
