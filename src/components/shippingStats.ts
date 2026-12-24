@@ -115,10 +115,10 @@ function graph(person: PersonShipped, weeks: string[][], today: string, sessions
 /** Kept apart from loading so each state renders without a backend. With `only`, that person's
  *  row alone, listed even when they shipped nothing. */
 export function shippingView(projectId: string, value: ShippingData | undefined, error: boolean, now = new Date(), only?: string, sessions?: readonly AgentSession[] | null): HTMLElement {
-  const label = only === undefined ? "Shipped by person" : `Shipped by ${only}`;
+  // The person's page has no explanation, so its heading says whose work this counts.
+  const label = only === undefined ? "Shipped by person" : `Shipped tasks ${only} was Accountable for`;
   const head = [
-    // The person's page has no explanation, so its heading says whose work this counts.
-    h("h3", {}, only === undefined ? "Shipped by person" : `Shipped tasks ${only} was Accountable for`),
+    h("h3", {}, label),
     only === undefined ? h("p", {}, "Tasks each person was Accountable for, on the day they closed with a merge, release or live deploy named in the closing. A task closed without naming one, often just \"Closed\", isn't counted as shipped: an outlined square shows the day. Each person's darkest square is their busiest day.") : null,
   ];
   if (!value) {

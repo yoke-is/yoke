@@ -149,7 +149,7 @@ it("draws one person's year for their page, listed even when they shipped nothin
   const beads = [bead({ id: "a", close_reason: "Merged in #1" }), bead({ id: "b", close_reason: "Merged in #2" })];
   const value = { beads, host: "Me", members: [{ name: "Sam", admitted: true }, { name: "Vi", admitted: true, role: "viewer" }], chosen: {} };
   const mine = shippingView("p", value, false, now, "me");
-  expect(mine.getAttribute("aria-label")).toBe("Shipped by me");
+  expect(mine.getAttribute("aria-label")).toBe("Shipped tasks me was Accountable for");
   expect([...mine.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Me"]);
   expect(mine.querySelector(".ship-person span")?.textContent).toBe("2 shipped in the last year");
   // A Viewer is never Accountable, so their page says they shipped nothing rather than showing no graph.
