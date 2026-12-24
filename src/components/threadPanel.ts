@@ -5,9 +5,9 @@ import { onReaderScroll, READER_MS, whenStill } from "../scrollStill";
 import { h, mount } from "../dom";
 import type { Project } from "../logic";
 import { repliesLabel } from "../threadLogic";
-import { dropThread, markThreadRead, openThread } from "../threadOpen";
+import { closeThreadList, dropThread, markThreadRead, openThread } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
-import { ThreadIcon } from "./chatReply";
+import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadCopy, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
@@ -50,7 +50,7 @@ function close() {
   dropThread();
   render();
   // Back to the line that opened it.
-  if (root) document.querySelector<HTMLElement>(`.thread [data-focus-key="${CSS.escape(`thread:${root}`)}"]`)?.focus({ preventScroll: true });
+  if (root) document.querySelector<HTMLElement>(`:is(.thread, .threads-list) [data-focus-key="${CSS.escape(`thread:${root}`)}"]`)?.focus({ preventScroll: true });
 }
 
 function make(p: Project, root: string, key: string, beside: string): Drawn {
@@ -129,8 +129,11 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   return d.panel;
 }
 
-/** Leaving the chat closes its thread; what was being written in it is kept. */
+/** Leaving the chat closes its thread and the list of threads; what was being written in it is kept. */
 export function leaveThread() {
-  if (state.mode.kind === "view") dropThread();
+  if (state.mode.kind === "view") {
+    dropThread();
+    closeThreadList();
+  }
   drawn = null;
 }

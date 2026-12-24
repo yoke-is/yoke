@@ -525,6 +525,34 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
 .channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .dm-list { margin-bottom: 14px; }
+/* The way to every thread the person is in, above the channels, and the list it opens in the chat's place. */
+.threads-row { width: 100%; min-width: 0; display: flex; align-items: center; gap: 6px; margin-bottom: 14px; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.threads-row:hover { background: var(--side-hover); }
+.threads-row.current { background: var(--side-sel); font-weight: 600; }
+.threads-row .icon { flex: none; color: var(--muted); }
+/* In the one line the channels run in while sketching in a small window. */
+main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threads-row { width: auto; padding-block: 1px; }
+.compact-guest .threads-row { margin-bottom: 4px; }
+@media (pointer: coarse) { .compact-guest .threads-row { min-height: 44px; } }
+.threads-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.threads-list { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 20px 28px 24px; }
+.threads-list > * { max-width: 720px; margin-inline: auto; }
+.threads-list h2 { margin-block: 0 12px; font-size: 17px; }
+.threads-item { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin-bottom: 8px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.threads-item:hover { background: var(--side-hover); }
+.threads-item.current { background: var(--side-sel); }
+.threads-where { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; }
+.threads-channel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.threads-when { flex: none; }
+.threads-about, .threads-last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.threads-last { color: var(--muted); font-size: 13px; }
+.threads-last b { font-weight: 500; }
+.threads-item.unread .threads-about { font-weight: 700; }
+.threads-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.threads-new { padding: 0 6px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; }
+.threads-foot .thread-waiting { color: var(--bad, #a61b1b); font-weight: 600; }
+.threads-more { display: block; }
+.window > main.chat:is(.narrow, .compact-guest > *) .threads-list { padding-inline: 12px; }
 @media (pointer: coarse) { .compact-guest .dm-row { min-height: 44px; } }
 .channels li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
 .channel-row-actions { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 10px; padding: 0 4px 2px 22px; }
@@ -533,7 +561,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .channel-row:hover, .dm-row:hover { background: var(--side-hover); }
 .channel-row.current, .dm-row.current { background: var(--side-sel); font-weight: 600; }
 .channel-hash { color: var(--faint); font-weight: 400; }
-.channel-name, .dm-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-name, .dm-row-name, .threads-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-mentions { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--mention); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
 .channel-waiting, .dm-row-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--danger); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; }
 .channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }
