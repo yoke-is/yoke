@@ -3,9 +3,9 @@
 // (support_dm.rs) makes each request with the person's own sign-in.
 import { call, render } from "./app";
 import { provideHelpOffer } from "./help";
+import { provideSupportMention } from "./supportTeam";
 import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
-import { provideSupportMention } from "./supportTeam";
 import { founderOf, mergePage, unreadSupport, type SupportConversation, type SupportInboxItem, type SupportMember, type SupportPage } from "./supportDmLogic";
 
 const POLL_MS = 30_000;

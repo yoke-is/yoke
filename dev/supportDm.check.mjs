@@ -1,7 +1,6 @@
 // Headless check: messages with the Yoke team. The Inbox lists an unread answer from the team; its
 // row opens the conversation beside the project, which says yoke.is can read it. Help's Send DM opens
-// the founder's conversation with its first words in the box, and Send adds the message there. Picking a
-// member after @ opens the conversation with that member, and starts no ticket.
+// the founder's conversation with its first words in the box, and Send adds the message there.
 //   python3 scripts/check-ui.py -- node dev/supportDm.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
