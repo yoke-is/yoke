@@ -54,8 +54,7 @@ describe("an agent row's live preview", () => {
     // happy-dom lays nothing out: every element gets a visible box unless a test says otherwise.
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 600, left: 0, right: 300, width: 300, height: 600 } as DOMRect);
   });
-  afterEach(async () => {
-    (await import("./agentPreview")).stopPreviews();
+  afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     el?.remove();

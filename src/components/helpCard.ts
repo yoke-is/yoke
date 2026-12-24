@@ -1,11 +1,11 @@
-// Help's side of the chat: opening Help from the account menu, Help's name with its life-buoy, and the card that asks to
+// Help's side of the chat: opening Help from the sidebar, Help's name with its life-buoy, and the card that asks to
 // file the ticket a Help reply ended with. The card shows the exact diagnostics that would go (the same
 // preview as "Report a problem"), and filing posts to yoke.is/support; Help then answers with the link.
 import { LifeBuoy } from "lucide";
 import { call, render, selectedProject, setMode, setView } from "../app";
 import { helpLine, record, startHelp } from "../chat";
 import { button, h } from "../dom";
-import { HELP, type Ticket } from "../help";
+import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, type Ticket } from "../help";
 import type { Project } from "../logic";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
@@ -15,15 +15,30 @@ type Preview = { diagnostics: string };
 type Card = { email: HTMLInputElement; include: boolean; preview: Preview | null | "failed"; sending: boolean; error: string };
 const cards = new Map<string, Card>();
 
-/** Help's name in the thread, with its own avatar. */
-export const helpName = () => h("b", { class: "help-name" }, icon(LifeBuoy, 14), HELP);
+/** Help's picture in the thread. */
+export const helpFace = () => h("span", { class: "kind", title: HELP, "aria-hidden": "true" }, icon(LifeBuoy, 22));
 
-/** Ask Help in the selected project's chat: from the account menu. */
+/** Ask Help in the selected project's chat: from the sidebar. */
 export function openHelp() {
   // Help answers in the chat, so bring it into view from the board or a form.
   setMode({ kind: "view" });
   setView("chat");
   void startHelp(selectedProject());
+}
+
+/** Whether `text` is Help's greeting, which `helpOffers` follows. */
+export const isGreeting = (text: string) => text.trim() === GREETING;
+
+/** "@DROdio" in an offer's words as a pill; the rest as text. */
+const withPills = (line: string): (string | Node)[] =>
+  line.split(/(@DROdio\b)/).filter(Boolean).map((part) => (part === "@DROdio" ? h("span", { class: "mention person-mention" }, part) : part));
+
+/** Under Help's greeting: what to try, with a button for each offer whose piece works. */
+export function helpOffers(p: Project): HTMLElement {
+  const offers = readyHelpOffers().map((o) =>
+    h("li", { "data-offer": o.key }, ...withPills(o.line), " ", button(o.button, () => o.open(p, o.prefill), "btn help-offer")),
+  );
+  return h("div", { class: "help-offers" }, h("p", {}, "Try:"), h("ul", {}, h("li", {}, ASK_ANYTHING), ...offers));
 }
 
 function card(id: string): Card {
@@ -58,7 +73,16 @@ async function file(p: Project, t: Turn, ticket: Ticket, c: Card) {
   render();
 }
 
-/** "File this ticket?" under the Help reply that asked for one. */
+/** Put each card's email field in its place under `root`. The card is made ahead of going on the
+ *  page, and the field, kept across redraws, stays with the card on the page until then. */
+export function placeHelpEmails(root: Element) {
+  for (const field of root.querySelectorAll<HTMLElement>("[data-help-email]")) {
+    const { email } = card(field.dataset.helpEmail!);
+    if (email.parentNode !== field) field.append(email);
+  }
+}
+
+/** "File this ticket?" under the Help reply that asked for one; `placeHelpEmails` completes it. */
 export function helpCard(p: Project, t: Turn, ticket: Ticket): HTMLElement {
   const c = card(t.id);
   const include = h("input", { type: "checkbox", name: "include" });
@@ -72,7 +96,7 @@ export function helpCard(p: Project, t: Turn, ticket: Ticket): HTMLElement {
     h("h3", {}, "File this ticket?"),
     h("p", {}, h("strong", {}, ticket.subject)),
     h("p", { class: "summary" }, ticket.summary),
-    h("label", { class: "field" }, "Your email, for the reply", c.email),
+    h("label", { class: "field", "data-help-email": t.id }, "Your email, for the reply"),
     h("label", { class: "check" }, include, "Attach diagnostics"),
     h("pre", { class: "diagnostics", "aria-label": "Diagnostics that will be sent" }, preview),
     c.error || c.sending ? h("p", { class: `status${c.error ? " error" : ""}`, role: "status" }, c.error || "Filing…") : null,

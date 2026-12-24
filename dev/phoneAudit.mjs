@@ -17,8 +17,8 @@
 // A box of 44px can still lose taps: a neighbour drawn over its edge takes them, which a negative margin
 // makes easy. So each control that is 44px to the nearest pixel is hit tested at its centre and 21px out
 // on each side, and listed as covered when something else is there. Not tested: the rest of a bigger
-// control, and anything below the first screen. Not listed: what a dialog, or a bar that stays put on
-// scroll, lies over.
+// control, a point beside the lines of a link that wraps (so not the link at all when every point is), and
+// anything below the first screen. Not listed: what a dialog, or a bar that stays put on scroll, lies over.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 
@@ -81,7 +81,9 @@ const measure = () => {
     return true;
   };
   const taker = (el, x, y) => {
-    const hit = inView(el, x, y) ? document.elementFromPoint(x, y) : null;
+    // A link that wraps has a box per line: the space beside a short line was never its to tap.
+    const own = [...el.getClientRects()].some((r) => x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+    const hit = own && inView(el, x, y) ? document.elementFromPoint(x, y) : null;
     if (!hit || el.contains(hit) || [...(el.labels ?? [])].some((l) => l.contains(hit))) return null;
     for (let p = hit; p && !p.contains(el); p = p.parentElement) if (p.matches('dialog, [role=dialog], [aria-modal=true]') || /fixed|sticky/.test(getComputedStyle(p).position)) return null;
     return hit;

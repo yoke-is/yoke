@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart } from "./listWindow";
+import { drewAllAfterPress, earlierLabel, fillPage, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart } from "./listWindow";
 
 const ids = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `r${from + i}`);
 
@@ -92,4 +92,22 @@ it("moves to a row the window has scrolled past, even in the newest page", () =>
   w.first = "r98";
   showAround(w, ids(100), "r93");
   expect([windowStart(w, ids(100)), windowEnd(w, ids(100))]).toEqual([88, 98]);
+});
+
+it("opens with fewer rows than a page, and fills the page for a reader who left the newest row", () => {
+  const w = listWindow(10, 3);
+  expect(windowStart(w, ids(25))).toBe(22);
+  expect(fillPage(w)).toBe(false);
+  w.atBottom = false;
+  expect(fillPage(w)).toBe(true);
+  expect(windowStart(w, ids(25))).toBe(15);
+  expect(fillPage(w)).toBe(false);
+  showEarlier(w);
+  expect(windowStart(w, ids(25))).toBe(5);
+  w.atBottom = true;
+  expect(windowStart(w, ids(25))).toBe(22);
+  // One moved to an old row has a page of its own already.
+  showAround(w, ids(100), "r40");
+  expect([windowStart(w, ids(100)), windowEnd(w, ids(100))]).toEqual([35, 45]);
+  expect(fillPage(w)).toBe(false);
 });

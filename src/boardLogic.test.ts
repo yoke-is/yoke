@@ -493,6 +493,25 @@ describe("unblockPlan", () => {
     expect(unblockPlan(t, byId, [approval])?.approve).toBe(true);
     expect(unblockPlan(t, byId, [approval, c(APPROVED)])).toMatchObject({ how: "Approve the certificate change.", approve: false });
   });
+  it("offers the move to the live server as a button when that is what the person can do", () => {
+    const t = bead("t", { labels: ["needs-you"] });
+    const byId = new Map([["t", t]]);
+    const note = "Unblock:\nThe blocker: The project you share is still saved on the old staging server.\nProposed fix: Move the project to the live server.\nWhat you can do: in Yoke, open the project's menu and choose Move to the\nlive server, then share the project again.";
+    expect(unblockPlan(t, byId, [c(note)])?.appAction).toBe("move-live");
+    expect(unblockPlan(t, byId, [c("Unblock: move it to the live server.")])?.appAction).toBe("move-live");
+    // The button's words since it said what moves, and an agent's own for the same ask.
+    for (const text of ["Unblock: open Share and choose Move sharing to the live server.", "Unblock: move sharing to Yoke's live server.", "Unblock: Move the project’s sharing to Yoke’s live server.", "Unblock: move its sharing to the live server."]) {
+      expect(unblockPlan(t, byId, [c(text)])?.appAction).toBe("move-live");
+    }
+    expect(unblockPlan(t, byId, [c("Unblock: don't move sharing to Yoke's live server yet.")])?.appAction).toBeUndefined();
+    // An ask held off or turned around gets no button: the move can't be undone.
+    for (const text of ["Unblock: don't move it to the live server until Alex confirms.", "Unblock: Move the project to the live server only after Alex confirms, not before.", "Unblock: Don’t move it to the live server yet."]) {
+      expect(unblockPlan(t, byId, [c(text)])?.appAction).toBeUndefined();
+    }
+    // Only the action counts: a blocker or fix that mentions the move doesn't make it the ask.
+    expect(unblockPlan(t, byId, [c(note.replace(/What you can do:[\s\S]*/, "What you can do: Send Alex a new invite."))])?.appAction).toBeUndefined();
+    expect(unblockPlan(t, byId, [c("Unblock: approve the staging deploy.")])?.appAction).toBeUndefined();
+  });
   it("reads a structured note on a blocked task without the Needs-you label too, instead of showing its labels raw", () => {
     const t = bead("t", { status: "blocked" });
     const note = "The blocker: Staging is out of date.\nProposed fix: Deploy the new build.\nWhat you can do: Approve the deploy.";

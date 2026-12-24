@@ -134,7 +134,7 @@ it("doesn't make the log again for a write under way when the creator deletes th
   await vi.waitFor(() => expect(clerk.asked).toBeGreaterThan(asked));
   await p.stub.closeItemShares(p.host.user);
   answer();
-  expect(await write).toEqual({ status: 404, body: { error: "not_found" } });
+  expect(await write).toEqual({ status: 404, body: { error: "project_erased" } });
   const tables = await runInDurableObject(p.stub, (_, state) =>
     state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('events', 'requests')").toArray());
   expect(tables).toEqual([]);
@@ -167,4 +167,20 @@ it("takes someone removed out of a log made before it had every table", async ()
   });
   expect((await p.rooms("DELETE", `/members/${ada.user}`)).status).toBe(204);
   expect((await p.api(p.host, "GET", "/channels")).body.channels.find((c: { id: string }) => c.id === id).people).toEqual([]);
+});
+
+it("says a log erased with its creator's account apart from one the caller isn't in and a deleted room", async () => {
+  const erased = await project();
+  const ada = await erased.member("ada");
+  const outsider = await person("eve");
+  const live = await project();
+  expect(await live.api(outsider, "GET", "/events")).toEqual({ status: 403, body: { error: "not_member" } });
+  await erased.stub.closeItemShares(erased.host.user);
+  // Its creator's token may outlive the account; a member, an outsider and no sign-in at all hear the same.
+  for (const who of [erased.host, ada, outsider, null]) {
+    expect(await erased.api(who, "GET", "/events")).toEqual({ status: 404, body: { error: "project_erased" } });
+  }
+  expect(await live.api(outsider, "GET", "/events")).toEqual({ status: 403, body: { error: "not_member" } });
+  expect((await live.rooms("DELETE", "?erase=project")).status).toBe(204);
+  expect(await live.api(live.host, "GET", "/events")).toEqual({ status: 404, body: { error: "no_room" } });
 });

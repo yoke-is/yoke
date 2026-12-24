@@ -1,5 +1,5 @@
-//! Native Linear issues. Resolve the chosen key once and pin the team UUID,
-//! including when a message supplies an issue identifier from a different team.
+//! Native Linear issues, for a project connected by an earlier version. Every read and write stays
+//! in its saved team, including when a message supplies an issue identifier from a different one.
 use super::*;
 use crate::beads::{Bead, BeadDetail, Comment, Write};
 use serde_json::{json, Value};
@@ -10,9 +10,16 @@ const ISSUE: &str = "id identifier title description priority createdAt updatedA
 project { id } team { id } state { name type } assignee { displayName } parent { identifier team { id } project { id } }
 labels(first:100) { nodes { id name } pageInfo { hasNextPage } }";
 
-pub(super) fn query(dir: &Path, c: &Credentials, query: &str, variables: Value) -> Result<Value> {
+#[cfg(not(test))]
+fn api() -> String {
+    "https://api.linear.app/graphql".into()
+}
+#[cfg(test)]
+use super::tests::linear_api as api;
+
+fn query(dir: &Path, c: &Credentials, query: &str, variables: Value) -> Result<Value> {
     let response = http(dir)?
-        .post("https://api.linear.app/graphql")
+        .post(&api())
         .set("Authorization", &c.linear)
         .send_json(json!({"query":query.replace("ISSUE_FIELDS",ISSUE),"variables":variables}));
     let mut reply: Value = success(response, ERROR)?
@@ -30,19 +37,6 @@ fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 
 fn nodes(v: &Value) -> Result<&Vec<Value>> {
     v["nodes"].as_array().ok_or_else(|| refused(ERROR))
-}
-
-pub(super) fn team(dir: &Path, c: &Credentials) -> Result<String> {
-    let data = query(
-        dir,
-        c,
-        "query($key:String!){teams(filter:{key:{eq:$key}},first:2){nodes{id}}}",
-        json!({"key":c.team.to_uppercase()}),
-    )?;
-    let [one] = nodes(&data["teams"])?.as_slice() else {
-        return Err(refused("Check your Linear team key and access."));
-    };
-    Ok(string(one, "id")?.into())
 }
 
 fn in_scope(v: &Value, team: &str, project: Option<&str>) -> bool {
@@ -84,7 +78,7 @@ fn bead(v: &Value, team: &str, project: Option<&str>) -> Result<Bead> {
     .map_err(|_| refused(ERROR))
 }
 
-pub(super) fn next(connection: &Value) -> Result<Option<String>> {
+fn next(connection: &Value) -> Result<Option<String>> {
     match connection["pageInfo"]["hasNextPage"].as_bool() {
         Some(true) => Ok(Some(
             string(&connection["pageInfo"], "endCursor")?.to_owned(),

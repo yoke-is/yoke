@@ -5,6 +5,8 @@ const state = { role: "host", projects: [{ id: "p", name: "Proj" }] };
 const call = vi.fn();
 const tellAboutTask = vi.fn();
 const bannerAboutTask = vi.fn();
+const askAboutTask = vi.fn();
+vi.mock("./components/taskAsks", () => ({ askAboutTask: (...a: unknown[]) => askAboutTask(...a) }));
 vi.mock("./app", () => ({ state, call: (...a: unknown[]) => call(...a), render: vi.fn() }));
 vi.mock("./attention", () => ({ tellAboutTask: (...a: unknown[]) => tellAboutTask(...a), bannerAboutTask: (...a: unknown[]) => bannerAboutTask(...a) }));
 
@@ -18,6 +20,7 @@ beforeEach(() => {
   call.mockReset();
   tellAboutTask.mockReset();
   bannerAboutTask.mockReset();
+  askAboutTask.mockReset();
   state.role = "host";
   call.mockImplementation(async (cmd: string) => (cmd === "host_name" ? "DROdio" : cmd === "room_view" ? null : {}));
 });
@@ -163,6 +166,20 @@ describe("a guest", () => {
     // Kim signs in to the same browser, and is told of hers.
     await tellGuest("room", "kim");
     expect(tellAboutTask.mock.lastCall).toEqual(["room", "3 tasks changed · Proj", "Blocked: task-t Test it\nDone: task-t Ship it\nDone: task-t Not theirs"]);
+  });
+
+  it("is told once of being put on a task's list, beside the changes, and not of others being put there", async () => {
+    const consulted = { at: 6, id: "t", title: "Ship it", list: "consulted", by: "Dan", to: ["sam"] };
+    const kims = { at: 7, id: "u", title: "Test it", list: "informed", by: "Dan", to: ["kim"] };
+    hostSends(shipped, consulted, kims);
+    const { tellGuest } = await import("./arciTell");
+    await tellGuest("room", "sam");
+    await tellGuest("room", "sam");
+    expect(askAboutTask.mock.calls).toEqual([["room", [consulted]]]);
+    // Not taken for a blocked or done change.
+    expect(tellAboutTask.mock.calls).toEqual([["room", "Done: task-t Ship it · Proj", ""]]);
+    await tellGuest("room", "kim");
+    expect(askAboutTask.mock.lastCall).toEqual(["room", [kims]]);
   });
 
   it("isn't told on a new Mac of what changed before its first look at the host's tasks", async () => {

@@ -1,8 +1,8 @@
 //! The usage-limit mover for the kitchens of one other Mac, reached over SSH. Its agents can move
 //! only to accounts that Mac's own Kitchen can launch: those named in its `kitchen.json`, and its
 //! own login. How full each one is comes from what that Kitchen's agents report, and a move goes
-//! through its `kitchen move`, so the agent keeps its conversation. The lead waits for Kitchen's
-//! lead cutover there, as it isn't moved here.
+//! through its `kitchen move`, so the agent keeps its conversation. The lead isn't moved, as
+//! on this Mac.
 
 use super::{
     cook_of, failed, has_kitchen_move, is_limit_pause, kitchen_move, same_person, Applied, Cook,
@@ -233,6 +233,10 @@ impl Mover for Remote<'_> {
         self.stop.is_stopped()
     }
 
+    fn watcher(&self) -> String {
+        self.host.clone()
+    }
+
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
         self.live().held()
     }
@@ -345,9 +349,7 @@ impl Mover for Remote<'_> {
             return Err(failed("the agent's owner or runtime changed"));
         }
         if source.role == "sous" {
-            return Err(failed(
-                "the lead of a kitchen on another Mac waits for lead cutover",
-            ));
+            return Err(failed("the lead keeps its account"));
         }
         if source.account.as_deref() != accounts::saved_id(Some(&m.from)) {
             return Err(failed("the agent's account changed"));
@@ -362,7 +364,6 @@ impl Mover for Remote<'_> {
         kitchen_move(
             accounts::saved_id(Some(&m.to)),
             &m.cook,
-            false,
             |_| Ok(()),
             |args| {
                 if self.stopped() {
@@ -555,6 +556,8 @@ mod tests {
         rig.bridge.set_move_paused(true).unwrap();
         let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
         let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        // Its waits are its own, apart from this Mac's pass (whose watcher is "").
+        assert_eq!(Mover::watcher(&remote), "box");
         let now = super::super::now_secs();
         let out = super::super::move_next(&remote, now, "auto").unwrap();
         assert_eq!(out, super::super::Outcome::Nothing);

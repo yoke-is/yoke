@@ -6,7 +6,7 @@ import {
   problemDetail,
   isUnreachable,
   isRemoteAgent,
-  kitchenLabel,
+  hostedOn, kitchenLabel,
   projectLabel,
   orderAgents,
   toUiError,
@@ -31,7 +31,7 @@ describe("validateNewProject", () => {
   });
   it("rejects relative folders and hosts with spaces", () => {
     expect(validateNewProject({ ...form, folder: "rel/p" })).toEqual(["The folder must be an absolute path."]);
-    expect(validateNewProject({ ...form, host: "my mac" })).toEqual(["A host name has no spaces."]);
+    expect(validateNewProject({ ...form, host: "my mac" })).toEqual(["A Mac's address has no spaces."]);
   });
 });
 
@@ -54,6 +54,15 @@ describe("kitchenLabel", () => {
     expect(kitchenLabel(p("local", "yoke"))).toBe("yoke on this Mac");
     expect(kitchenLabel(p("imac", "ap"))).toBe("ap on imac");
     expect(kitchenLabel(p("imac", ""))).toBe("finding swarm on imac");
+  });
+});
+
+describe("hostedOn", () => {
+  const p = (host: string): Project => ({ id: "1", name: "x", folder: "/x", kitchen: { host, name: "x" } });
+  it("names this Mac, another Mac, or the server", () => {
+    expect(hostedOn(p("local"))).toBe("Hosted on this Mac");
+    expect(hostedOn(p("imac"))).toBe("Hosted on imac");
+    expect(hostedOn(p("local"), "yoke.is")).toBe("Hosted on yoke.is");
   });
 });
 
