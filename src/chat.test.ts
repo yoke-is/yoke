@@ -697,7 +697,7 @@ describe("sendMessage", () => {
       chat.threads.set(fanHome.id, [help, asked, said]);
       await sendMessage(fanHome as never, "The blue one.", quote("reply|d1|d1.md"));
       expect([sent.at(-1)!.cook, sent.at(-1)!.text]).toEqual([undefined, "@help The blue one."]);
-    } finally { app.call.mockReset(); }
+    } finally { app.state.role = "host"; app.call.mockReset(); }
   });
 
   it("can send to the Concierge while a Help conversation is open", async () => {
