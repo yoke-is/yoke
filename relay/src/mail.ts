@@ -231,7 +231,7 @@ export class Directory extends DurableObject<MailEnv> {
    *  holds their device chain, which deleting their account must reach (`joinedRooms`). */
   async leaveProject(room: string, at: number): Promise<void> {
     this.ctx.storage.transactionSync(() => {
-      if (this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at).rowsWritten) this.sql.exec("INSERT OR IGNORE INTO left_rooms (room) VALUES (?)", room);
+      if (this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at).rowsWritten) this.noteLeft(room);
     });
   }
 
@@ -239,9 +239,15 @@ export class Directory extends DurableObject<MailEnv> {
    *  (`joinedRooms`); it isn't one of their projects. False once they deleted their account. */
   async noteAsked(room: string): Promise<boolean> {
     if (await this.accountDeleted()) return false;
-    // A new rowid each time, so a deletion that read the note before leaves this one (`clearedRoom`).
-    this.sql.exec("INSERT INTO left_rooms (room) VALUES (?) ON CONFLICT (room) DO UPDATE SET rowid = (SELECT max(rowid) + 1 FROM left_rooms)", room);
+    this.noteLeft(room);
     return true;
+  }
+
+  /** At a new rowid each time, so a deletion that read an earlier note leaves this one (`clearedRoom`).
+   *  From the clock, as SQLite gives the last row's id again once that row is deleted. */
+  private noteLeft(room: string) {
+    const { id } = this.sql.exec<{ id: number }>("SELECT max(coalesce(max(rowid), 0) + 1, ?) AS id FROM left_rooms", Date.now()).one();
+    this.sql.exec("INSERT INTO left_rooms (rowid, room) VALUES (?1, ?2) ON CONFLICT (room) DO UPDATE SET rowid = ?1", id, room);
   }
 
   /** Drops a project whatever its note says, as a room does when the invite it noted has ended. */
@@ -258,7 +264,7 @@ export class Directory extends DurableObject<MailEnv> {
    *  device chain, and those they asked to join. Once each, with its two notes for `clearedRoom`. */
   async joinedRooms(): Promise<{ room: string; at: number | null; left: number | null }[]> {
     return this.sql.exec<{ room: string; at: number | null; left: number | null }>(
-      "SELECT room, max(at) AS at, max(left_id) AS left FROM (SELECT room, at, NULL AS left_id FROM listed UNION ALL SELECT room, NULL, rowid FROM left_rooms) GROUP BY room",
+      "SELECT room, max(at) AS at, max(left_id) AS left FROM (SELECT room, at, NULL AS left_id, rowid AS n FROM listed UNION ALL SELECT room, NULL, rowid, rowid FROM left_rooms) GROUP BY room ORDER BY max(at) IS NULL, max(at), min(n)",
     ).toArray();
   }
 

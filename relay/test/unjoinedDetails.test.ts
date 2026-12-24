@@ -2,6 +2,7 @@
 // deleted with their account. Mostly older teams' rooms, which ask Clerk's team list about every caller.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Directory } from "../src/mail";
 import { JOIN_REQUESTS_MAX } from "../src/room";
 import { call, clerk, gone, joinTeam, mockClerk, named, person, project, type Msg, type Someone } from "./projectFixture";
 
@@ -184,6 +185,44 @@ describe.each([["an older team's room", team], ["a project's room", async () => 
     await directory(ann).markDeleted();
     expect((await ask(p, ann)).status).toBe(503);
     expect(await kept(p, ann)).toEqual([]);
+  });
+});
+
+it("someone who joins again just after their account's deletion took them out is taken out again", async () => {
+  const p = await team();
+  const ann = await onTeam("ann");
+  await p.join(ann, "viewer");
+  const { body } = await p.rooms("POST", "/invites", { role: "viewer", reusable: true });
+  const proto = await runInDurableObject(p.stub, (room) => Object.getPrototypeOf(room) as { forgetJoined(user: string): Promise<void> });
+  const forget = proto.forgetJoined;
+  let again = 0;
+  vi.spyOn(proto, "forgetJoined").mockImplementation(async function (this: unknown, user: string) {
+    await forget.call(this as never, user);
+    if (!again) again = (await call(ann, "POST", `/api/rooms/${p.room}/redeem`, { invite: body.secret })).status;
+  });
+  await deleteAccount(ann);
+  expect(again).toBe(201);
+  expect(await sql(p, "SELECT id FROM members")).toEqual([]);
+  expect(await sql(p, "SELECT id FROM people")).toEqual([{ id: p.host.user }]);
+});
+
+it("a deletion drops only the notes it read, not ones made since in the same millisecond", async () => {
+  const ann = await person("ann");
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  await runInDurableObject(directory(ann), async (d: Directory) => {
+    for (const note of [() => d.noteProject("r"), () => d.noteAsked("r"), async () => {
+      await d.noteProject("r");
+      await d.leaveProject("r", (await d.notedProjects())[0].at);
+    }]) {
+      await note();
+      const [read] = await d.joinedRooms();
+      await note();
+      await d.clearedRoom("r", read.at, read.left);
+      const now = await d.joinedRooms();
+      expect(now.map((r) => r.room)).toEqual(["r"]);
+      await d.clearedRoom("r", now[0].at, now[0].left);
+      expect(await d.joinedRooms()).toEqual([]);
+    }
   });
 });
 

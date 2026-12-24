@@ -713,7 +713,8 @@ export class Room extends DurableObject<RoomEnv> {
     // Read after Clerk, so someone who left meanwhile isn't written back.
     this.passing.delete(user);
     if (user !== this.meta("owner") && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length) {
-      if (p) this.passing.set(user, { person: p, asked, checked: Date.now() });
+      // Not without a name: they may be giving one now, to try again.
+      if (p?.name) this.passing.set(user, { person: p, asked, checked: Date.now() });
       if (this.passing.size > PASSING_MAX) this.passing.delete(this.passing.keys().next().value!);
       return p;
     }
