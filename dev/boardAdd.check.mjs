@@ -19,7 +19,7 @@ try {
     if (await prompt.count()) await prompt.locator('button').first().click();
     // The Mac window is never narrower than 760; a phone has the web app, with no sidebar beside the Board.
     if (size === 'phone') await page.locator('button[aria-label*="sidebar" i]').first().click();
-    await page.locator('.build-bar button', { hasText: 'Board' }).first().click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     const bar = page.locator('.board-filters');
     await page.locator('.board-view .card').first().waitFor();
     for (const [kind, words] of [['epic', 'Plan the launch'], ['task', 'Water the plants']]) {
