@@ -49,6 +49,41 @@ const MAX_PEOPLE: usize = 200;
 /// Held across each read, change and write of a project's file, so two changes can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Each channel being removed on its project's server: the app's folder, the project and its id here.
+static REMOVING: std::sync::Mutex<Vec<(PathBuf, String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Channel `id` of `project` is being removed on its server, until this is dropped. `take` leaves
+/// it as it is meanwhile: the server's answer to the removal has who was in it last, for when it
+/// has to go back.
+pub(crate) struct Removing(PathBuf, String, String);
+
+impl Removing {
+    pub(crate) fn new(dir: &Path, project: &str, id: &str) -> Self {
+        let one = (dir.to_path_buf(), project.to_string(), id.to_string());
+        let mut all = REMOVING.lock().unwrap_or_else(|e| e.into_inner());
+        all.push(one.clone());
+        Removing(one.0, one.1, one.2)
+    }
+
+    fn has(dir: &Path, project: &str, id: &str) -> bool {
+        let all = REMOVING.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter()
+            .any(|(d, p, i)| d == dir && p == project && i == id)
+    }
+}
+
+impl Drop for Removing {
+    fn drop(&mut self) {
+        let mut all = REMOVING.lock().unwrap_or_else(|e| e.into_inner());
+        // Only this one: the same channel's removal can be asked for twice at once.
+        let this = (all.iter()).position(|(d, p, i)| (d, p, i) == (&self.0, &self.1, &self.2));
+        if let Some(at) = this {
+            all.swap_remove(at);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     pub id: String,
@@ -485,8 +520,8 @@ pub(crate) enum Took {
     /// All of it, and a channel that is gone there still has messages here: it has to be added
     /// there again.
     Lost,
-    /// Nothing: the channels here changed since the server was asked, or one it lists may be one
-    /// whose adding isn't recorded here yet.
+    /// Nothing: the channels here changed since the server was asked, one it lists may be one
+    /// whose adding isn't recorded here yet, or one with messages here is being removed there.
     Stale,
 }
 
@@ -549,6 +584,9 @@ pub(crate) fn take(
         .map(|(here, _)| here.clone())
         .partition(|here| saved.placed.values().any(|c| c == here));
     let lost = if lists_all { used } else { Vec::new() };
+    if lost.iter().any(|id| Removing::has(dir, project, id)) {
+        return Ok(Took::Stale);
+    }
     saved.channels.retain(|c| !gone.contains(&c.id));
     (saved.on_server).retain(|here, _| !gone.contains(here) && !lost.contains(here));
     if !gone.is_empty() {
@@ -596,8 +634,8 @@ pub fn remove_from(
         return Ok((view_of(dir, project, saved), channel));
     };
     if saved.placed.values().any(|c| c == id) {
-        // A message was sent in it while its server removed it: it is added there again, unless
-        // the pass has done so already.
+        // A message was sent in it while its server removed it: it is added there again. The pass
+        // has left that to this (`Removing`).
         if there.is_some() && saved.on_server.get(id).map(String::as_str) == there {
             saved.on_server.remove(id);
             // As the server had it: someone taken out there isn't let back in.
