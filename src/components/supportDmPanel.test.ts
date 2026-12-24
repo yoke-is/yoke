@@ -71,6 +71,7 @@ describe("the Yoke team panel", () => {
     await draw();
     expect(document.activeElement).toBe(composer);
     box.value = "Hi";
+    box.selectionStart = box.selectionEnd = 0;
     pick({ id: "p" } as never, DRODIO);
     await draw();
     expect(document.activeElement).toBe(box);
