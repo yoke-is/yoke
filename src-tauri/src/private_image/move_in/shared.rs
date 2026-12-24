@@ -1,0 +1,452 @@
+//! Files that hold several projects at once: which part of each is one project's, and taking that
+//! part out of the original once the image has it. Also the files that belong to one project but
+//! are named by something else, a message's id say.
+
+use super::{named, there, under, Roots, Source};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
+
+/// How a shared file says whose each part of it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    /// A line per record, each with its `project`.
+    Lines,
+    /// The same, with a preview's id, which starts with its project's.
+    Previews,
+    /// A line per command from the phone. An answer names only the ask.
+    Phone,
+    /// A line per event of the node, numbered.
+    Node,
+    /// The checklist: items by id, and the changes made to them.
+    Checklist,
+    /// `{"actions": [{"project": …}]}`
+    Actions,
+    /// An object with a project's part under its id.
+    ByProject,
+    /// `{"projects": {…}}`, with a project's part under its id.
+    Projects,
+    /// Messages waiting for an agent, and the last ticket each agent got.
+    Waiting,
+    /// What a person wrote in a project they joined and its host hasn't yet.
+    Unsent,
+}
+
+/// What says that something is the project's.
+#[derive(Debug, Default, PartialEq)]
+struct Ids {
+    project: String,
+    /// Its room on its server: the node knows a joined project by it.
+    room: Option<String>,
+    /// The messages and reviews an agent answers in a file named by their id, and such files' names.
+    replies: BTreeSet<String>,
+    /// What was asked of the person, by the id the phone answers with.
+    asks: BTreeSet<String>,
+    /// Its agents on this Mac's node.
+    agents: BTreeSet<String>,
+}
+
+impl Ids {
+    fn project(&self, id: &Value) -> bool {
+        id.as_str()
+            .is_some_and(|id| id == self.project || Some(id) == self.room.as_deref())
+    }
+
+    /// Whether the file `name` in the replies folder answers one of its messages: `<id>.md`,
+    /// `<id>.<n>.md`, or a name of the agent's own that its thread has.
+    fn reply(&self, name: &str) -> bool {
+        let id = name.split('.').next().unwrap_or(name);
+        self.replies.contains(id) || self.replies.contains(name)
+    }
+}
+
+fn has(ids: &BTreeSet<String>, id: &Value) -> bool {
+    id.as_str().is_some_and(|id| ids.contains(id))
+}
+
+/// The part of a shared file that is one project's.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Cut {
+    shape: Shape,
+    ids: Arc<Ids>,
+}
+
+/// A shared file in two: the project's part, empty when it has none, and all the rest.
+#[derive(Debug, PartialEq)]
+pub(super) struct Split {
+    pub mine: Vec<u8>,
+    pub rest: Vec<u8>,
+}
+
+impl Cut {
+    /// The project's part of the shared file `from`, and the rest of it. Reading it as one file and
+    /// not through a link, as a whole file is copied.
+    pub fn of(&self, from: &Path) -> Result<Split, String> {
+        self.split(&read(from)?)
+            .map_err(|e| format!("couldn't read {}: {e}", from.display()))
+    }
+
+    fn split(&self, bytes: &[u8]) -> Result<Split, String> {
+        if matches!(
+            self.shape,
+            Shape::Lines | Shape::Previews | Shape::Phone | Shape::Node
+        ) {
+            return Ok(self.lines(bytes));
+        }
+        let mut rest: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let Some(mine) = self.document(&mut rest) else {
+            return Ok(Split {
+                mine: Vec::new(),
+                rest: bytes.into(),
+            });
+        };
+        let text = |v: &Value| serde_json::to_vec_pretty(v).map_err(|e| e.to_string());
+        Ok(Split {
+            mine: text(&mine)?,
+            rest: text(&rest)?,
+        })
+    }
+
+    fn lines(&self, bytes: &[u8]) -> Split {
+        let (mut mine, mut rest) = (Vec::new(), Vec::new());
+        for line in bytes.split_inclusive(|b| *b == b'\n') {
+            let read = serde_json::from_slice::<Value>(line).ok();
+            let ours = match &read {
+                Some(v) => self.owns(v),
+                // Cut short by a kill, it still can't be left behind.
+                None => mentions(line, &self.ids.project),
+            };
+            if !ours {
+                rest.extend_from_slice(line);
+                continue;
+            }
+            mine.extend_from_slice(line);
+            // The node numbers its next event after the last one here, and a client asks for those
+            // after a number it has.
+            if let (Shape::Node, Some(v)) = (self.shape, read) {
+                let left = json!({"seq": v["seq"], "at": v["at"], "ev": {}});
+                rest.extend_from_slice(format!("{left}\n").as_bytes());
+            }
+        }
+        Split { mine, rest }
+    }
+
+    fn owns(&self, line: &Value) -> bool {
+        let ids = &self.ids;
+        match self.shape {
+            Shape::Previews => {
+                let preview = line["project"].as_str().unwrap_or_default();
+                crate::site_deploy::project_of(preview) == ids.project
+            }
+            Shape::Phone => {
+                ids.project(&line["command"]["project"])
+                    || ids.project(&line["undo"]["project"])
+                    || has(&ids.asks, &line["command"]["ask"])
+            }
+            Shape::Node => {
+                let ev = &line["ev"];
+                ids.project(&ev["project"])
+                    || has(&ids.agents, &ev["agent"])
+                    || ev["kind"] == "reply" && ev["file"].as_str().is_some_and(|f| ids.reply(f))
+            }
+            _ => ids.project(&line["project"]),
+        }
+    }
+
+    /// Takes the project's part out of `all`, in the shape of the whole.
+    fn document(&self, all: &mut Value) -> Option<Value> {
+        let ids = &self.ids;
+        let project = ids.project.as_str();
+        match self.shape {
+            Shape::Checklist => {
+                let items = all.get_mut("items")?.as_object_mut()?;
+                let ours: Vec<String> = (items.iter())
+                    .filter(|(_, i)| ids.project(&i["project"]))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                let items: serde_json::Map<_, _> = (ours.iter())
+                    .filter_map(|id| items.remove_entry(id))
+                    .collect();
+                let changes = take(all.get_mut("changes"), |c| {
+                    c["id"].as_str().is_some_and(|id| items.contains_key(id))
+                });
+                (!items.is_empty()).then(|| json!({"items": items, "changes": changes}))
+            }
+            Shape::Actions => {
+                let actions = take(all.get_mut("actions"), |a| ids.project(&a["project"]));
+                (!actions.is_empty()).then(|| json!({ "actions": actions }))
+            }
+            Shape::ByProject => {
+                let part = all.as_object_mut()?.remove(project)?;
+                Some(json!({ project: part }))
+            }
+            Shape::Projects => {
+                let part = all.get_mut("projects")?.as_object_mut()?.remove(project)?;
+                Some(json!({"projects": { project: part }}))
+            }
+            Shape::Waiting => {
+                let entries = take(all.get_mut("entries"), |e| ids.project(&e["project"]));
+                let last = take(all.get_mut("last"), |l| ids.project(&l[0]));
+                (!entries.is_empty() || !last.is_empty())
+                    .then(|| json!({"last": last, "entries": entries}))
+            }
+            Shape::Unsent => {
+                if ids.room.is_none() || all["room"].as_str() != ids.room.as_deref() {
+                    return None;
+                }
+                let unsent = take(all.get_mut("outbox"), |_| true);
+                (!unsent.is_empty()).then(|| json!({"room": ids.room, "outbox": unsent}))
+            }
+            Shape::Lines | Shape::Previews | Shape::Phone | Shape::Node => None,
+        }
+    }
+}
+
+/// Takes those of `list` that are `ours` out of it, in order.
+fn take(list: Option<&mut Value>, ours: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let Some(list) = list.and_then(Value::as_array_mut) else {
+        return Vec::new();
+    };
+    let (mine, rest) = std::mem::take(list).into_iter().partition(ours);
+    *list = rest;
+    mine
+}
+
+/// Whether `line` has `id` as a JSON string.
+fn mentions(line: &[u8], id: &str) -> bool {
+    let id = format!("\"{id}\"");
+    line.windows(id.len()).any(|w| w == id.as_bytes())
+}
+
+fn read(from: &Path) -> Result<Vec<u8>, String> {
+    let failed = |e| format!("couldn't read {}: {e}", from.display());
+    match (std::fs::symlink_metadata(from).map_err(failed)?).is_file() {
+        true => std::fs::read(from).map_err(failed),
+        false => Err(format!("{} isn't a file or a folder", from.display())),
+    }
+}
+
+/// The names in the folder `path` of `root`, in order; none when it isn't there. A link on the way
+/// is refused, as [`under`] does.
+fn names(root: &Path, path: &str) -> Result<Vec<String>, String> {
+    let inside = under(root, "", [format!("{path}/x")])?.remove(0);
+    let dir = inside.from.parent().expect("in a folder");
+    if !there(dir)? {
+        return Ok(Vec::new());
+    }
+    let failed = |e| format!("couldn't read {}: {e}", dir.display());
+    let mut names = Vec::new();
+    for e in std::fs::read_dir(dir).map_err(failed)? {
+        // Yoke gives no file a name that isn't text.
+        names.extend(e.map_err(failed)?.file_name().into_string());
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// The JSON in `path` of `root`, null when it isn't there or doesn't read.
+fn document(root: &Path, path: &str) -> Result<Value, String> {
+    let at = root.join(path);
+    match there(&at)? {
+        true => Ok(serde_json::from_slice(&read(&at)?).unwrap_or_default()),
+        false => Ok(Value::Null),
+    }
+}
+
+/// Every line of `path` in `root` that reads.
+fn records(root: &Path, path: &str) -> Result<Vec<Value>, String> {
+    let at = root.join(path);
+    if !there(&at)? {
+        return Ok(Vec::new());
+    }
+    Ok((read(&at)?.split(|b| *b == b'\n'))
+        .filter_map(|l| serde_json::from_slice(l).ok())
+        .collect())
+}
+
+fn strings<'a>(all: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
+    (all.into_iter())
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+}
+
+/// Where a picture a message names is kept: sketches in Yoke's folder, the rest in the Mac's folder
+/// for temporary files, straight in it or in one of these.
+const PICTURES: [&str; 3] = ["yoke-shots", "yoke-images", "yoke-clips"];
+
+/// The project's part of every shared file, and its files that aren't named by it. Whose a reply is
+/// comes from the project's thread and its reviews, so list these while both are still in place.
+///
+/// A record that names no project stays where it is: a review from before they did, its reviewer's
+/// answer, and an answer from the phone to something no longer known.
+pub(super) fn sources(
+    roots: &Roots,
+    project: &str,
+    room: Option<&str>,
+) -> Result<Vec<Source>, String> {
+    let mut ids = Ids {
+        project: project.into(),
+        room: room.map(String::from),
+        ..Ids::default()
+    };
+    let mut app: Vec<String> = Vec::new();
+
+    // The file names its messages have: a picture's says which it is, wherever the message has it.
+    let mut named_there = BTreeSet::new();
+    let thread = roots.app.join(format!("threads/{project}.jsonl"));
+    if there(&thread)? {
+        for line in read(&thread)?.split(|b| *b == b'\n') {
+            if let Ok(e) = serde_json::from_slice::<Value>(line) {
+                ids.replies.extend(strings([&e["id"], &e["file"]]));
+            }
+            let word = |b: &u8| b.is_ascii_alphanumeric() || b"._-".contains(b);
+            named_there.extend(
+                (line.split(|b| !word(b)))
+                    .filter(|w| w.len() > 26)
+                    .map(|w| String::from_utf8_lossy(w).trim_end_matches('.').to_string()),
+            );
+        }
+    }
+
+    for name in names(roots.app, "reply-reviews")? {
+        let path = format!("reply-reviews/{name}");
+        let review = document(roots.app, &path)?;
+        if ids.project(&review["project"]) {
+            ids.replies
+                .extend(strings([&review["id"], &review["earlier"]]));
+            app.push(path);
+        }
+    }
+    let review = &document(roots.app, "unblock-reviews.json")?["projects"][project];
+    let retired = review["retired"].as_array().into_iter().flatten();
+    ids.replies.extend(strings(
+        retired.map(|r| &r["id"]).chain([&review["pending"]]),
+    ));
+
+    let screens = records(roots.app, "prompt-screens.jsonl")?;
+    let of = |s: &&Value| ids.project(&s["project"]);
+    ids.asks
+        .extend(strings(screens.iter().filter(of).map(|s| &s["id"])));
+    let control = document(roots.app, "control.json")?;
+    let announced = control["announced"].as_array().into_iter().flatten();
+    ids.asks.extend(strings(
+        announced.filter(|a| ids.project(&a[1])).map(|a| &a[0]),
+    ));
+
+    let agents = document(roots.yoke, "yoked/agents/agents.json")?;
+    let agents = agents.as_object().into_iter().flatten();
+    ids.agents = agents
+        .filter(|(_, a)| ids.project(&a["project"]))
+        .map(|(id, _)| id.clone())
+        .collect();
+
+    let mut yoke: Vec<String> = Vec::new();
+    for id in &ids.agents {
+        named(id)?;
+        yoke.push(format!("yoked/agents/{id}/output.log"));
+    }
+    for folder in ["replies", "replies/shown", "replies/late"] {
+        for name in names(roots.yoke, folder)? {
+            let file = name.strip_suffix(".msg").unwrap_or(&name);
+            let note = roots.yoke.join(folder).join(format!("{file}.msg"));
+            // Beside a reply, the message it was shown under, when its name doesn't say.
+            let of = match !ids.reply(file) && there(&note)? {
+                true => String::from_utf8_lossy(&read(&note)?).trim().to_string(),
+                false => String::new(),
+            };
+            if ids.reply(file) || ids.replies.contains(&of) {
+                ids.replies.insert(file.into());
+                yoke.push(format!("{folder}/{name}"));
+            }
+        }
+    }
+
+    for preview in names(roots.app, "thumbnails")? {
+        if crate::site_deploy::project_of(&preview) == project {
+            app.push(format!("thumbnails/{preview}"));
+        }
+    }
+    for name in names(roots.app, "sketches")? {
+        // The drawing beside its picture, which is the one the message names.
+        let picture = name.replace(".excalidraw", ".png");
+        if name.starts_with("Sketch-") && named_there.contains(&picture) {
+            app.push(format!("sketches/{name}"));
+        }
+    }
+    let mut temp: Vec<String> = Vec::new();
+    for name in names(roots.temp, ".")? {
+        if name.starts_with("yoke-") && named_there.contains(&name) {
+            temp.push(name);
+        }
+    }
+    for folder in PICTURES {
+        for name in names(roots.temp, folder)? {
+            if named_there.contains(&name) {
+                temp.push(format!("{folder}/{name}"));
+            }
+        }
+    }
+
+    let mut all = under(roots.app, "app", app)?;
+    all.extend(under(roots.yoke, "yoke", yoke)?);
+    all.extend(under(roots.temp, "temp", temp)?);
+
+    let ids = Arc::new(ids);
+    let mut cut = |root: &Path, name: &str, path: String, shape| {
+        for mut s in under(root, name, [path])? {
+            s.cut = Some(Cut {
+                shape,
+                ids: ids.clone(),
+            });
+            all.push(s);
+        }
+        Ok::<_, String>(())
+    };
+    for (path, shape) in [
+        // Before the screens: they say whose the prompts it answers were.
+        ("phone-actions.jsonl", Shape::Phone),
+        ("prompt-screens.jsonl", Shape::Lines),
+        ("readings.jsonl", Shape::Lines),
+        ("room-owner-actions.jsonl", Shape::Lines),
+        ("jobs.jsonl", Shape::Lines),
+        ("deploys.jsonl", Shape::Previews),
+        ("hands.json", Shape::Checklist),
+        ("project-actions.json", Shape::Actions),
+        ("informed-notices.json", Shape::ByProject),
+        ("jobs.json", Shape::ByProject),
+        ("waiting-messages.json", Shape::Waiting),
+    ] {
+        cut(roots.app, "app", path.into(), shape)?;
+    }
+    for day in names(roots.yoke, "yoked/log")? {
+        if day.ends_with(".jsonl") {
+            cut(roots.yoke, "yoke", format!("yoked/log/{day}"), Shape::Node)?;
+        }
+    }
+    // Last: it says whose some of the replies in the node's log are.
+    cut(
+        roots.app,
+        "app",
+        "unblock-reviews.json".into(),
+        Shape::Projects,
+    )?;
+    Ok(all)
+}
+
+/// What a person wrote and hasn't sent in the project they joined as `room`.
+pub(super) fn unsent(roots: &Roots, project: &str, room: &str) -> Result<Vec<Source>, String> {
+    let ids = Arc::new(Ids {
+        project: project.into(),
+        room: Some(room.into()),
+        ..Ids::default()
+    });
+    let mut all = under(roots.app, "app", ["guest.json".to_string()])?;
+    for s in &mut all {
+        s.cut = Some(Cut {
+            shape: Shape::Unsent,
+            ids: ids.clone(),
+        });
+    }
+    Ok(all)
+}
