@@ -150,10 +150,12 @@ it("flags only a hand-resolved line in a later merge of main", () => {
     writeFileSync(join(dir, "board.ts"), readFileSync(join(dir, "board.ts"), "utf8").replace("5\n", "5, theirs\n"));
     git("commit", "-qam", "another PR");
     git("switch", "-q", "stack");
-    expect(run().status).toBe(1);
+    const conflict = run();
+    expect(conflict.status).toBe(1);
     writeFileSync(join(dir, "board.ts"), board.replace("5\n", "5, mine\n"));
     git("add", "board.ts");
     git("commit", "-q", "--no-edit");
+    expect(flaggedLines(conflict.stdout, dir)).toEqual(["< -5, theirs", "> -5"]);
     const again = run();
     expect(again.status).toBe(1);
     expect(flaggedLines(again.stdout, dir)).toEqual(["< -5, theirs", "> -5"]);
@@ -260,9 +262,17 @@ it.each(["main", "main~1"])("merging main a second time after %s, never passes w
     for (const run of ["the merge", "again"]) {
       const { status, stdout } = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
       expect(stdout, run).toContain(`checking earlier merge ${earlier}`);
-      expect(stdout, run).toContain(`not checked: earlier merge ${earlier} did not preserve`);
+      expect(stdout, run).toContain(`not checked: earlier merge ${earlier} could not be verified`);
       expect(status, run).toBe(1);
+      expect(git("rev-parse", "HEAD")).toBe(earlier);
+      expect(stdout, run).toContain("nothing merged");
+      expect(stdout, run).toContain("After reviewing that diff, merge main manually:");
     }
+    // Once the earlier diff has been reviewed, the printed route still updates the branch.
+    const manual = spawnSync("git", ["merge", git("rev-parse", "main")], {
+      cwd: dir, encoding: "utf8", env: { ...env, GIT_MERGE_AUTOEDIT: "no" },
+    });
+    expect(manual.status, manual.stderr).toBe(0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -604,7 +614,7 @@ it("leaves for a person a file the stack deleted that another PR then changed on
     git("commit", "-qm", "drop the check");
     const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
     expect(run.status).toBe(1);
-    expect(run.stdout).toContain("  dev/slider.check.mjs (your branch deleted it and main changed it since the base PR: keep it, or git rm it)");
+    expect(run.stdout).toContain("  dev/slider.check.mjs (your branch deleted it and main changed it since the base PR's head: keep it, or git rm it)");
     expect(readFileSync(join(dir, "dev/slider.check.mjs"), "utf8")).toBe("check, other PR\n");
     expect(git("rev-parse", "MERGE_HEAD")).toBe(git("rev-parse", "main"));
   } finally {

@@ -147,7 +147,7 @@ check_transition() {
         fi
         echo "stack-merge: checking earlier merge $prior"
         if ! check_transition "$held" "$(git rev-parse "$prior^1")" "$prior"; then
-          unchecked="earlier merge $prior did not preserve the branch's work"
+          unchecked="earlier merge $prior could not be verified"
           break
         fi
         base=$held
@@ -170,7 +170,7 @@ check_transition() {
 
 # A verified main already in the branch is the base of its next merge, including
 # the files to re-merge: the original PR head would resurrect main's reverted edits.
-file_base=$base
+file_base=$base; file_label="the base PR's head"
 held=$(git merge-base --all "$mine" "$main_sha" || true)
 if [[ -n $held && $held != *$'\n'* ]] &&
   ! git merge-base --is-ancestor "$main_sha" "$mine" &&
@@ -179,11 +179,11 @@ if [[ -n $held && $held != *$'\n'* ]] &&
   if [ -n "$prior" ]; then
     echo "stack-merge: checking earlier merge $prior"
     if ! check_transition "$held" "$(git rev-parse "$prior^1")" "$prior"; then
-      echo "stack-merge: not checked: earlier merge $prior did not preserve the branch's work"
-      echo "$build"
+      echo "stack-merge: not checked: earlier merge $prior could not be verified; nothing merged"
+      echo "After reviewing that diff, merge main manually: git merge $main_sha"
       exit 1
     fi
-    file_base=$held
+    file_base=$held; file_label="the earlier main"
   fi
 fi
 
@@ -218,7 +218,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
       if [ "$(git rev-parse -q --verify "$main_sha:$f" || true)" = "$(git rev-parse -q --verify "$file_base:$f" || true)" ]; then
         git --literal-pathspecs rm -q -f -- "$f"; echo "kept deleted, as your branch has it: $f"
       else
-        left+=("$f (your branch deleted it and main changed it since the base PR: keep it, or git rm it)")
+        left+=("$f (your branch deleted it and main changed it since $file_label: keep it, or git rm it)")
       fi
       continue
     fi
@@ -233,16 +233,16 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
       status=0; git merge-file -L mine -L "$file_base" -L "$main" "$ours" "$old" "$theirs" || status=$?
       if [ "$status" -eq 0 ]; then
         if [ "$clash" -eq 1 ]; then
-          echo "resolved against the base PR's head: $f"
+          echo "resolved against $file_label: $f"
         elif ! cmp -s "$ours" "$f"; then
-          echo "re-merged against the base PR's head: $f"
+          echo "re-merged against $file_label: $f"
         fi
         cat "$ours" >"$f"; git add -- "$f"
       elif [ "$clash" -eq 0 ]; then
-        echo "kept git's own merge (it doesn't re-merge against the base PR's head): $f"
+        echo "kept git's own merge (it doesn't re-merge against $file_label): $f"
       elif [ "$status" -le 127 ]; then
-        # Markers now show only what clashes against the base PR's head.
-        cat "$ours" >"$f"; left+=("$f (markers against the base PR's head)")
+        # Markers now show only what clashes against the selected baseline.
+        cat "$ours" >"$f"; left+=("$f (markers against $file_label)")
       else
         left+=("$f (left as git left it: merge-file can't merge it)")
       fi
@@ -257,7 +257,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
     [ "$has_message" -eq 0 ] || echo "  (git commit --no-edit keeps the message you passed)"
     printf '  %s\n' "${left[@]}"
     echo "then compare with your own changes; only the lines you resolved should differ:"
-    echo "  $(compare "$mine")"
+    echo "  $(base=$file_base; compare "$mine")"
     echo "$build"
     exit 1
   fi
