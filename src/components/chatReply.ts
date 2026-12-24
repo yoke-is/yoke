@@ -1,10 +1,9 @@
 import type { ChatEvent } from "../thread";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
-import { Reply } from "lucide";
 import { button, h } from "../dom";
 import { decodeCardChat } from "../cardChatLogic";
-import { maskUrl } from "./icons";
+import { maskUrl, ThreadIcon } from "./icons";
 import { msgMenu, type MessageMenuDelete } from "./msgMenu";
 import { replyQuote } from "./replyQuote";
 import { selectionTagLine } from "../drag/tag";
@@ -15,12 +14,14 @@ export interface ReplyThread {
   project: string;
   events: () => ChatEvent[];
   choose: (ref: ReplyReference) => void;
+  /** Whether a reply here opens a thread; Help's messages have none. */
+  thread?: boolean;
   show: (anchor: string) => void;
 }
 
-document.documentElement.style.setProperty("--reply-icon", maskUrl(Reply));
+document.documentElement.style.setProperty("--reply-icon", maskUrl(ThreadIcon));
 
-/** Reply quotes this message in yours. The Secret link sits between Reply and More. */
+/** Reply in thread opens the thread under this message. The Secret link sits between Reply and More. */
 export function replyActions(
   key: string, text: () => string | Promise<string>, thread: ReplyThread,
   { share, addToLibrary, remove }: { share?: HTMLButtonElement | null; addToLibrary?: (() => void) | null; remove?: MessageMenuDelete | null } = {},
@@ -30,8 +31,9 @@ export function replyActions(
     const ref = sourceAt(thread.events(), key);
     if (ref) thread.choose(ref);
   }, "message-reply");
-  reply.setAttribute("aria-label", "Reply");
-  reply.dataset.tip = "Reply";
+  const words = thread.thread === false ? "Reply" : "Reply in thread";
+  reply.setAttribute("aria-label", words);
+  reply.dataset.tip = words;
   return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove)];
 }
 

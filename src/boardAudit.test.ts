@@ -125,8 +125,8 @@ describe("a task's comments and audit log", () => {
       "Made Sam (…2222) Accountable (was Sam (…1111))",
       "Put Accountable back to the default (was Sam)",
     ]);
-    const role = (id: string) => (id === "user_2a1111" ? "Owner" : "Collaborator");
-    expect(auditLog([], changes, role)[0].text).toBe("Made Sam (Collaborator) Accountable (was Sam (Owner))");
+    const role = (id: string) => (id === "user_2a1111" ? "Admin" : "Collaborator");
+    expect(auditLog([], changes, role)[0].text).toBe("Made Sam (Collaborator) Accountable (was Sam (Admin))");
   });
 });
 
