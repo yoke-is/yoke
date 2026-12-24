@@ -119,7 +119,7 @@ afterEach(() => void vi.useRealTimers());
 const LOSSES: [string, () => void][] = [
   ["they are taken out of it", () => (app.state.joined = view([general, other]))],
   ["it is removed, and no other is left", () => (app.state.joined = view([general]))],
-  ["the host stops sharing channels", () => (app.state.joined = view(null))],
+  ["the owner stops sharing channels", () => (app.state.joined = view(null))],
 ];
 
 describe("an invited person's words, when their channel goes", () => {
@@ -1204,7 +1204,8 @@ describe("the host's words", () => {
     panel.choose("p", "general");
     await add();
     type("Our secret");
-    document.body.append(panel.channelsPanel(p as never, [], new Set()));
+    panel.openChannelSettings("p", panel.currentChannel("p"));
+    document.body.append(panel.channelSettingsPanel(p as never)!);
     document.querySelector<HTMLButtonElement>(".channel-undo")!.click();
     await flush();
     await enter();
