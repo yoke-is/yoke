@@ -229,7 +229,8 @@ off the list with that line and an Undo.
 
 Post no \"Unblocked\" message for a checklist item or a question: everyone in the project reads those.
 One that may be private is yours to decide only if you can record the decision without saying what
-it was about; otherwise it stays for the host.
+it was about, and a question only if you can record the decision and its reason as a comment on the
+task it is about; otherwise it stays for the host.
 
 Each question is a message of yours: its id and how it starts. If it is settled, or you may decide
 it, record any decision as described above, then post one ordinary outbox message, even when nothing
@@ -1005,6 +1006,9 @@ mod tests {
         assert!(port.sent.borrow()[0]
             .1
             .contains("Post no \"Unblocked\" message for"));
+        assert!(port.sent.borrow()[0]
+            .1
+            .contains("as a comment on the\ntask it is about"));
 
         // One settling since isn't news; the rest are rechecked at the usual interval.
         *port.asks.borrow_mut() = questions(&["B"]).into_inner();
