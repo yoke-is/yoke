@@ -702,9 +702,13 @@ member already in keeps their role and how they joined, and gets 200 with `alrea
 **Joining without a name.** A person's name is their first and last name in Clerk, or else their username. It counts when
 there is something in it to see and it holds no email address (`personName` in `src/text.ts`). An app that can ask for one
 sends `asks_name: true` when it redeems an invite, joins by email invite or domain, or asks to join from a shared item.
-Someone with no name who isn't in the project yet then gets 409 `name_needed`, before the invite is used or anything is
-recorded, and the same request works once they have a name. An app that doesn't send it lets them in as before. Nobody
-already in is refused for having no name, and Clerk not answering is 503 `identity_unavailable`, never "no name". The
+Someone with no name who isn't in the project yet then gets 409 `name_needed`, before the invite is used, they join or
+their request is recorded, and the same request works once they have a name. In an older team's room, a link or a shared
+item's request has by then saved what Clerk's team list has for them (role, email and photo address), as any request from
+someone on the team does. An app that doesn't send it lets them in as before. Nobody already in is refused for having no
+name, and Clerk not answering is 503 `identity_unavailable`, never "no name". The team list leaves usernames out, so in an
+older team's room a link or a shared item's request looks up the username of anyone new it has no name for, whether or not
+the app sends `asks_name`; when that lookup fails, the answer is the same 503, so nobody loses the name they have. The
 hosted sign-in page also asks for a missing name when the person continues; if Clerk won't save it, sign-in goes on.
 
 Until a member has a name, the project's creator alone is told how they came in: `joined` on `GET /members` and on `member`
