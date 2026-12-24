@@ -430,6 +430,33 @@ describe("spoken words, when their channel goes", () => {
     expect(box().value).toBe(words);
     expect(asks()).toContain("for General");
   });
+  it("still being heard when their project is removed, with the box waiting for an earlier message, they don't come back once it is joined again", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    box().value = "First";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(went()).toEqual([["First", "c1"]]);
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    await go("general");
+    (await import("../boxDrafts")).forgetBox("p");
+    app.state.projects = [];
+    composer.dropComposers(new Set());
+    app.state.projects = [p];
+    draw();
+    hear!({ type: "partial", text: words } as VoiceEvent);
+    hear!({ type: "speaking", speaking: false } as VoiceEvent);
+    hear!({ type: "speech-end" } as VoiceEvent);
+    take(null);
+    await vi.advanceTimersByTimeAsync(20_000);
+    for (const channel of ["general", "c1"]) {
+      await go(channel);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(box().value, channel).toBe("");
+    }
+    expect(went()).toEqual([["First", "c1"]]);
+  });
   it("refused while the mic closes for another box, they are kept with what was typed since", async () => {
     let refuse!: (e: unknown) => void;
     answer = () => new Promise((_, no) => (refuse = no));
@@ -1886,6 +1913,36 @@ describe("unsent words, after Yoke quits and opens again", () => {
     window.dispatchEvent(new Event("pagehide"));
     expect(box().value).toBe("");
     expect(saved()).toBe("");
+  });
+
+  it("of a removed project don't come back when the box was waiting for an earlier message before it moved", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("First");
+    await enter();
+    type("Deleted");
+    await go("general");
+    removed();
+    app.state.projects = [p];
+    draw();
+    expect(box().value).toBe("");
+    await settled();
+    take(null);
+    await flush();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(box().value).toBe("");
+    expect(asks()).toBe("");
+    expect(saved()).toBe("");
+    await enter();
+    await go("c1");
+    expect(box().value).toBe("");
+    await enter();
+    expect(went()).toEqual([["First", "c1"]]);
+    // The box is ready for new words.
+    answer = async () => null;
+    type("Hello again");
+    await enter();
+    expect(went()).toEqual([["First", "c1"], ["Hello again", "c1"]]);
   });
 
   it("of a removed project don't come back when the box was lent to another composer", async () => {

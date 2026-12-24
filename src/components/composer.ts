@@ -379,6 +379,8 @@ const restored = new Set<string>();
  *  put back, though it may be listed again by then. */
 const drops = new Map<string, number>();
 const dropsOf = (id: string) => drops.get(id) ?? 0;
+/** `drops` of the box's project when the box took its words. */
+let tookAt = 0;
 
 function restore(id: string) {
   if (restored.has(id)) return;
@@ -576,6 +578,7 @@ const landing = (id: string, spot: string) => (going.has(id) ? spotOf(id) : spot
 
 function take(b: Built, p: Project, place: string) {
   current = p;
+  tookAt = dropsOf(p.id);
   wordsOf = p.id;
   swapPlace(p.id, place);
   // Before the draft goes in: words put in the box can start Auto-send's countdown.
@@ -750,7 +753,8 @@ async function switchTo(b: Built) {
   switching = true;
   b.vc.setDisabled(true);
   try {
-    while (current && shown && (current.id !== shown.id || spotOf(current.id) !== shownPlace)) {
+    // A project that went meanwhile, though it is back by now: the box still lets go of what it had.
+    while (current && shown && (current.id !== shown.id || spotOf(current.id) !== shownPlace || dropsOf(current.id) !== tookAt)) {
       const old = current;
       // The person can move on while the box lets go; the next time round takes them there.
       const [to, place] = [shown, landing(shown.id, shownPlace)];
@@ -763,9 +767,8 @@ async function switchTo(b: Built) {
       handedOff += 1;
       b.note.textContent = `Finishing what you said${old.id === to.id ? "" : ` to ${old.name}`}…`;
       b.note.hidden = false;
-      const since = dropsOf(old.id);
       const words = await b.vc.controller.handOff();
-      keepDraft(old.id, words, since);
+      keepDraft(old.id, words, tookAt);
       take(b, to, place);
     }
   } finally {
@@ -791,7 +794,7 @@ const mic = handover({
     const b = built;
     built = null;
     const p = current;
-    const since = p ? dropsOf(p.id) : 0;
+    const since = tookAt;
     current = null;
     handedOff += 1;
     lettingGo = !!b;
@@ -839,14 +842,18 @@ export function dropComposers(keep: Set<string>) {
     going.get(id)?.end();
     going.delete(id);
   }
-  // One on its way to another project lets go of its words there (`switchTo`).
-  if (built && current && gone(current.id) && !switching) {
+  if (built && current && gone(current.id)) {
     const b = built;
-    built = current = shown = null;
-    handedOff += 1;
     // A press of Send queued behind one on its way would still send what it holds.
     b.vc.controller.holdSend();
-    b.vc.destroy();
+    // A box already moving may be on the page for another project by now, so it stays: `switchTo`
+    // drops the words still being heard.
+    if (switching) puttingBack(() => setDraft(b, ""));
+    else {
+      built = current = shown = null;
+      handedOff += 1;
+      b.vc.destroy();
+    }
   }
   dropBoxes(gone);
   dropAttachments(keep);
