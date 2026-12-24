@@ -297,7 +297,7 @@ function askWindowOnly(p: Project, now = Date.now()): Set<string> {
 
 /** The thread the chat shows: everything but what was said inside an Inbox card and not moved
  *  here, and what stays in an Ask window. */
-const chatTurns = (p: Project) => {
+export const chatTurns = (p: Project) => {
   const askOnly = askWindowOnly(p);
   return threadTurns(p.id).filter((t) => !inCardOnly(t) && !askOnly.has(t.id));
 };

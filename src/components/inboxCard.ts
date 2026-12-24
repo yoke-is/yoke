@@ -21,7 +21,7 @@ import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logi
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { readingMarker } from "../readingLogic";
-import { showInChat } from "./chatView";
+import { chatTurns, showInChat } from "./chatView";
 import { closeX } from "./closeX";
 import { leaveInboxFor } from "./inboxArrival";
 import { messageReferences } from "./messageReference";
@@ -384,7 +384,12 @@ function part(title: string, ...text: Child[]): HTMLElement {
   return h("div", { class: "inbox-card-part" }, h("strong", {}, title), h("p", {}, ...text));
 }
 
-const inThread = (projectId: string) => (id: string) => threadTurns(projectId).some((t) => t.id === id);
+/** The turns the project's chat shows: what was said only inside an Inbox card isn't there to open. */
+const shownTurns = (projectId: string) => {
+  const p = project(projectId);
+  return p ? chatTurns(p) : [];
+};
+const inThread = (projectId: string) => (id: string) => shownTurns(projectId).some((t) => t.id === id);
 
 /** Leave the Inbox for a message in the project's chat, or for the chat alone. */
 function openChat(projectId: string, key?: string) {
@@ -399,7 +404,7 @@ function openChat(projectId: string, key?: string) {
 /** The card's words, with the messages in this chat and, unless the card lists its pull requests
  *  apart (`prs` false), the pull requests they name as links. */
 function linked(text: string, projectId: string, prs: boolean): Child[] {
-  const words = (t: string): Child[] => (citedMessages(t).every(inThread(projectId)) ? messageReferences(t, (id) => openChat(projectId, id)) : [t]);
+  const words = (t: string): Child[] => messageReferences(t, (id) => openChat(projectId, id), undefined, inThread(projectId));
   return prs ? prText(text, projectId, words) : words(text);
 }
 
@@ -427,7 +432,8 @@ function leadOf(source: CardSource, card: InboxCard | null): Lead {
   if (!card || typeof task === "string" || !project(id)) return { kind: "place" };
   // An invited person's Yoke can't ask GitHub which repository a bare number is in.
   const reachable = (pr: { repo: string | null }) => !!pr.repo?.includes("/") || !isGuestIn(id);
-  if (Array.isArray(merge)) {
+  // A pull request on a card that asks for no approval is only named there: its step says where to go.
+  if (card.approve && Array.isArray(merge)) {
     if (merge.some((c) => c.status === "checking")) return { kind: "wait" };
     // The one GitHub didn't confirm is the one to look at; a merged or closed one needs nothing there.
     const look = merge.find((c) => c.status !== "confirmed" && reachable(c));
@@ -435,7 +441,7 @@ function leadOf(source: CardSource, card: InboxCard | null): Lead {
   }
   if (task.inChat) {
     const names = [source.news.id, beadLabel(source.news.id, false), beadLabel(source.news.id, true)];
-    const asked = threadTurns(id).flatMap((t) => t.replies).filter((r) => names.includes(readingMarker(r.text)?.bead ?? "")).at(-1);
+    const asked = shownTurns(id).flatMap((t) => t.replies).filter((r) => names.includes(readingMarker(r.text)?.bead ?? "")).at(-1);
     return { kind: "chat", ...(asked ? { key: asked.key } : {}) };
   }
   const step = stepPlace(card.needs, inThread(id));

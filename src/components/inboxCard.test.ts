@@ -26,7 +26,7 @@ const channels = vi.hoisted(() => ({
   showChannel: vi.fn(),
 }));
 vi.mock("./channelsPanel", () => channels);
-const chatView = vi.hoisted(() => ({ showInChat: vi.fn() }));
+const chatView = vi.hoisted(() => ({ showInChat: vi.fn(), chatTurns: vi.fn() }));
 vi.mock("./chatView", () => chatView);
 const arrival = vi.hoisted(() => ({ leaveInboxFor: vi.fn() }));
 vi.mock("./inboxArrival", () => arrival);
@@ -50,6 +50,8 @@ beforeEach(() => {
   chat.sendToLead.mockResolvedValue(true);
   chat.threadTurns.mockReset();
   chat.threadTurns.mockReturnValue([]);
+  chatView.chatTurns.mockReset();
+  chatView.chatTurns.mockImplementation((p: { id: string }) => (chat.threadTurns as (id: string) => unknown)(p.id));
   channels.channelOfMessage.mockReset();
   channels.channelOfMessage.mockResolvedValue("general");
   channels.forChosenPeople.mockReset();
@@ -676,6 +678,41 @@ it("a blocked task whose step is in a chat message leads there, only while this 
   el = await shown();
   expect(actions(el)[0]).toEqual(["Open PR #12", ""]);
   expect(el.querySelector(".msg-pill")).toBeNull();
+});
+
+it("of two messages a step cites, links the one the chat shows and leaves the other as written", async () => {
+  const other = "01MAMRY7QHME9Q8NTPMW1WD7Q8";
+  chat.threadTurns.mockReturnValue([{ id: MSG, replies: [] }]);
+  await openTaskAsking(`Compare msg-${other} with msg-${MSG}.`);
+  const el = await shown();
+  expect([...el.querySelectorAll(".inbox-card-part")][0].textContent).toContain(`Compare msg-${other} with msg-0TJJ6WP.`);
+  expect(actions(el)[0]).toEqual(["Show in the chat", ""]);
+});
+
+it("doesn't lead to a message the chat doesn't show, as one said only in an Inbox card", async () => {
+  chat.threadTurns.mockReturnValue([{ id: MSG, replies: [] }]);
+  chatView.chatTurns.mockReturnValue([]);
+  await openTaskAsking(`Decide what msg-${MSG} asks.`);
+  const el = await shown();
+  expect(actions(el)[0]).toEqual(["Open on the Board", ""]);
+  expect(el.querySelector(".msg-pill")).toBeNull();
+});
+
+it("a step that mentions merging without asking to approve it still leads to where it is done", async () => {
+  await openTaskAsking("Review PR #12 and say whether to merge it.");
+  expect(actions(await shown())[0]).toEqual(["Open PR #12", ""]);
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #12 · open"));
+  expect(actions(await shown())[0]).toEqual(["Open PR #12", ""]);
+  // One that only explains the wait isn't the step, though GitHub can't confirm it.
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "bead_show") return { ...detail, comments: [{ author: "vale", text: "Unblock: \nThe blocker: PR #12 can't merge until the key exists.\nProposed fix: Make one there.\nWhat you can do: Sign in to the portal.\n", created_at: "2026-12-17T10:00:00Z" }] };
+    if (cmd === "pull_request") return { repo: "yoke-is/yoke", state: null, url: "" };
+    return null;
+  });
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "A key" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("GitHub didn't confirm it"));
+  expect(actions(await shown())[0]).toEqual(["Open on the Board", ""]);
 });
 
 it("a blocked task that names no place leads with the Board", async () => {
