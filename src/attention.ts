@@ -215,9 +215,9 @@ export interface Channels {
   /** Where the list of threads is shown instead of a channel: whether message `id` is in the thread open
    *  beside it. Null where a channel is shown. */
   listed?(project: string): ((id: string) => boolean) | null;
-  /** Whether message `key` (a turn's id, or `id#n` for its nth reply) of the channel on screen is in a
+  /** Tells whether message `id` of the channel on screen, or with `answer` what answers it, is in a
    *  thread that isn't open, so only the thread's line shows. */
-  folded?(project: string, key: string): boolean;
+  folded?(project: string): (id: string, answer: boolean) => boolean;
   name(project: string, channel: string): string;
   /** Read the channels again. */
   refresh(project: string): Promise<void>;
@@ -238,14 +238,18 @@ function placeOf(thread: string, i: Item): string | undefined {
   if (i.key.startsWith("posted|")) return GENERAL;
   return channels?.of(thread, idOf(i)) ?? (settled.has(`${thread}|${idOf(i)}`) ? GENERAL : undefined);
 }
-const onScreen = (thread: string): OnScreen => (i) => {
-  const shown = channels?.shown(thread) ?? null;
-  const drawn = () => !channels?.folded?.(thread, i.message ?? "");
-  if (shown === null) return drawn();
-  const place = placeOf(thread, i);
-  if (place === undefined) return undefined;
-  const inOpen = channels?.listed?.(thread);
-  return inOpen ? inOpen(idOf(i)) : place === shown && drawn();
+const onScreen = (thread: string): OnScreen => {
+  // Worked out once for all the items looked at together.
+  let folded: ReturnType<NonNullable<Channels["folded"]>> | undefined;
+  return (i) => {
+    const shown = channels?.shown(thread) ?? null;
+    const drawn = () => !(folded ??= channels?.folded?.(thread))?.(idOf(i), !i.key.startsWith("sent|"));
+    if (shown === null) return drawn();
+    const place = placeOf(thread, i);
+    if (place === undefined) return undefined;
+    const inOpen = channels?.listed?.(thread);
+    return inOpen ? inOpen(idOf(i)) : place === shown && drawn();
+  };
 };
 
 /** Each thread whose channels are being read: the messages that read is for, those that came since
