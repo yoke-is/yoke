@@ -1,8 +1,8 @@
 //! The usage-limit mover for the kitchens of one other Mac, reached over SSH. Its agents can move
 //! only to accounts that Mac's own Kitchen can launch: those named in its `kitchen.json`, and its
 //! own login. How full each one is comes from what that Kitchen's agents report, and a move goes
-//! through its `kitchen move`, so the agent keeps its conversation. The lead waits for Kitchen's
-//! lead cutover there, as it isn't moved here.
+//! through its `kitchen move`, so the agent keeps its conversation. The lead isn't moved, as
+//! on this Mac.
 
 use super::{
     cook_of, failed, has_kitchen_move, is_limit_pause, kitchen_move, same_person, Applied, Cook,
@@ -253,6 +253,14 @@ impl Mover for Remote<'_> {
         self.live().kept()
     }
 
+    fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+        super::full_until(self.b.store(), &self.host)
+    }
+
+    fn set_full_until(&self, until: &BTreeMap<String, i64>) -> Result<()> {
+        super::set_full_until(self.b.store(), &self.host, until)
+    }
+
     /// The agents of this Mac's projects whose kitchens run on `host`, and the accounts there. A
     /// lead paused on a limit counts its account as paused, and stays.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
@@ -341,9 +349,7 @@ impl Mover for Remote<'_> {
             return Err(failed("the agent's owner or runtime changed"));
         }
         if source.role == "sous" {
-            return Err(failed(
-                "the lead of a kitchen on another Mac waits for lead cutover",
-            ));
+            return Err(failed("the lead keeps its account"));
         }
         if source.account.as_deref() != accounts::saved_id(Some(&m.from)) {
             return Err(failed("the agent's account changed"));
@@ -358,7 +364,6 @@ impl Mover for Remote<'_> {
         kitchen_move(
             accounts::saved_id(Some(&m.to)),
             &m.cook,
-            false,
             |_| Ok(()),
             |args| {
                 if self.stopped() {
