@@ -23,7 +23,7 @@ import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMes
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
+import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -518,7 +518,7 @@ export function chatView(p: Project): HTMLElement {
 
 /** The channels beside the chat, or beside the list of threads. */
 function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly { id: string }[]): HTMLElement | null {
-  if (!hasChannels(p.id)) return null;
+  if (!hasChannels(p.id)) return missingChannels(p.id);
   // What waits on the person, by message id, so a channel not on screen still says it has some.
   const unsent = isGuestIn(p.id) ? state.joined?.outbox ?? [] : [];
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.

@@ -605,6 +605,28 @@ describe("an invited person's Channels panel", () => {
     }
     app.state.joined = null;
   });
+
+  it("says so while the channels haven't come, and only to someone let in who still can get them", () => {
+    const note = () => panel.missingChannels("r")?.textContent;
+    const waiting = { ...joined(null), admitted: true };
+    app.state.joined = waiting;
+    expect(note()).toBe("ChannelsThe channel list hasn't arrived yet, so messages here aren't sorted by channel. If it doesn't come, the Mac that runs this project may need the newest Yoke.");
+    for (const other of [
+      { ...waiting, channels: shared },
+      { ...waiting, admitted: false },
+      { ...waiting, removed: true },
+      { ...waiting, deleted: true },
+      { ...waiting, left_org: true },
+      { ...waiting, not_let_in: true },
+      { ...waiting, other_account: true },
+      { ...waiting, server: { requests: {}, mine: false, people: [] } },
+      { ...waiting, room: "another" },
+      null,
+    ]) {
+      app.state.joined = other;
+      expect(note(), JSON.stringify(other)).toBeUndefined();
+    }
+  });
 });
 
 describe("whether a channel is for chosen people", () => {
