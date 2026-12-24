@@ -236,6 +236,31 @@ async function accept(i: Invitation, start: () => void) {
   }
 }
 
+let startWindow: () => void = () => {};
+/** What starts the window once the web app has a project open. */
+export function setBrowserStart(start: () => void) {
+  startWindow = start;
+}
+
+/** With no project open here, land on one that is still on a Mac, unless one on the server could be picked instead. */
+export function landInBrowser() {
+  if (state.projects.every((p) => p.on_mac)) state.selected = state.projects[0]?.id ?? null;
+}
+
+/** Show a project that is still on a Mac: its name, and when it opens here. */
+export function showLater(id: string) {
+  // A project still opening would take the window back.
+  ++browserOpen;
+  openingRoom = null;
+  webStep = "choose";
+  state.selected = id;
+  setMode({ kind: "view" });
+}
+
+export const laterView = (p: Project) => h("main", { class: "empty web-later" },
+  h("p", {}, `This project is still on ${p.kitchen.host}. It opens fully here once it moves to Yoke's server.`),
+  h("p", { class: "note" }, "Until then, use it in Yoke for Mac."));
+
 let browserOpen = 0;
 let openingRoom: string | null = null;
 export async function openBrowserRoom(id: string, start?: () => void) {
@@ -247,8 +272,10 @@ export async function openBrowserRoom(id: string, start?: () => void) {
     if (opening !== browserOpen) return;
     leaving = false;
     becomeGuest(room);
+    webStep = "choose";
     select(id);
-    start?.();
+    if (start) start();
+    else if (!watching) startWindow();
   } catch (error) {
     if (opening === browserOpen) toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't open the project." }));
   } finally {
@@ -370,22 +397,22 @@ export function welcome(start: () => void): HTMLElement {
   if (browserGuest) {
     const person = signedInPerson();
     const enter = () => watching ? void loadProjects() : start();
-    return h("main", { class: "form-view welcome web-welcome" }, img(logoUrl, "lockup", "Yoke"),
-      person && state.projects.length ? h("section", { class: "add-form" },
+    const adding = state.mode.kind === "add";
+    return h("main", { class: "form-view welcome web-welcome" }, person ? null : img(logoUrl, "lockup", "Yoke"),
+      person && !adding && state.projects.length ? h("section", { class: "add-form" },
         h("h2", {}, "Your projects"),
-        h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"),
+        h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => p.on_mac ? showLater(p.id) : void openBrowserRoom(p.id, enter), "btn"),
           p.on_mac ? h("span", { class: "note web-room-later" }, p.subtitle ?? "") : null)))) : null,
-      person && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
+      person && !adding && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
         h("h2", {}, listFailed ? "Couldn't load your projects" : "No projects yet"),
         h("p", { class: "note" }, listFailed
           ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
           : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
         listFailed ? null : h("p", { class: "note" }, "Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
       webStartView(enter, !!person),
-      person
-        ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
-        : button("Sign up or log in", () => void signInKeepingLink(), "link"),
-      button("Forget this browser's projects", () => void call("web_forget"), "link"),
+      // Signed in, both are in the sidebar's account menu.
+      person ? null : button("Sign up or log in", () => void signInKeepingLink(), "link"),
+      person ? null : button("Forget this browser's projects", () => void call("web_forget"), "link"),
     );
   }
   return h("main", { class: "form-view welcome" }, img(logoUrl, "lockup", "Yoke"),
@@ -437,13 +464,26 @@ function signUpForCreate() {
   signedIn("make a project on yoke.is", () => toStep("yoke"));
 }
 
-function webStartView(enter: () => void, person: boolean): HTMLElement {
-  // Read only once someone is signed in: the page is drawn signed out on the way to sign-in and back.
+/** Goes on to naming the project someone left to sign in for. Called only once someone is signed
+ *  in: the page is drawn signed out on the way to sign-in and back. */
+function resumeCreate() {
   const left = Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN));
-  if (person && left) {
-    sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
-    if (Date.now() - left < SIGN_IN_WAIT) webStep = "yoke";
-  }
+  if (!left) return;
+  sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
+  if (Date.now() - left < SIGN_IN_WAIT) webStep = "yoke";
+}
+
+/** Whether the web app's window shows Create and Join: asked for from the sidebar, partway through
+ *  one before any project is open, or with no project to show. */
+export function webStartShown(): boolean {
+  if (state.mode.kind === "add") return true;
+  if (state.role !== "fresh") return false;
+  resumeCreate();
+  return webStep !== "choose" || !state.projects.some((p) => p.id === state.selected);
+}
+
+function webStartView(enter: () => void, person: boolean): HTMLElement {
+  if (person) resumeCreate();
   const section = (title: string, ...body: (Node | null)[]) => h("section", { class: `add-form web-start web-start-${webStep}` }, h("h2", {}, title), ...body);
   switch (webStep) {
     case "choose": return section("Start", h("div", { class: "web-choices" },
@@ -513,9 +553,7 @@ async function makeProject(name: string, start: () => void) {
 
 /** Opened from the Owner's Add project button before this copy of Yoke hosts any projects. */
 export function guestAddProject(start: () => void) {
-  return browserGuest ? h("section", { class: "add-form" },
-    h("h2", {}, "Create a project in Yoke for Mac"),
-    h("p", { class: "note" }, "Set up Yoke on your Mac to create a project of your own."), downloadMac()) : hostSetup(start, true);
+  return hostSetup(start, true);
 }
 
 function hostSetup(start: () => void, joined = false): HTMLElement {

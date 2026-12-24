@@ -95,7 +95,15 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
 
 // WebKit on Linux reports a request that leaving the page cuts short as an access-control error.
 const settled = page => page.waitForLoadState('networkidle');
-const signedIn = page => page.getByRole('button', { name: 'Sign out', exact: true }).waitFor({ timeout: 15_000 });
+// Signed in, the page is the app's own window, whose bar the signed-out page has none of.
+const signedIn = page => page.locator('.app-bar').waitFor({ timeout: 15_000 });
+/** Opens the sidebar, which a phone keeps behind the bar's Projects button. */
+const openSidebar = async page => { if (page.viewportSize().width < 720) await page.getByRole('button', { name: 'Projects', exact: true }).click(); };
+const signOut = async page => {
+  await openSidebar(page);
+  await page.locator('.account button.account-row').click();
+  await page.getByRole('menuitem', { name: 'Sign out' }).click();
+};
 const signedOut = page => page.getByRole('button', { name: 'Sign up or log in', exact: true }).waitFor({ timeout: 15_000 });
 /** Someone else, Margo, has a project in this browser: signing in as Sam asks to remove it. */
 const margosProjects = page => page.evaluate(() => new Promise((resolve, reject) => {
@@ -134,7 +142,7 @@ async function check(name, browser, viewport) {
 
     // Signing out stays signed out, here and in a new tab.
     await settled(page);
-    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await signOut(page);
     await signedOut(page);
     const later = await open();
     await later.goto(app);
@@ -159,22 +167,21 @@ async function check(name, browser, viewport) {
     await done();
   }
   {
-    // A project still on the person's Mac is listed, says when it opens here, and says why it doesn't yet.
+    // Someone whose only project is still on their Mac lands on it, in the app's own layout, told when it opens here.
     const kept = { project: 'b'.repeat(32), name: null, role: 'owner', admitted: true, host: 'Sam Rivera', onServer: false };
     const { open, done } = await profile(browser, viewport, 1797500000, { projects: [kept] });
     const page = await open();
     await page.goto(app);
     await pressContinue(page);
     await signedIn(page);
-    const row = page.locator('.web-room-list li');
-    await row.waitFor();
-    assert.equal(await page.locator('.web-no-projects').count(), 0, 'no empty-screen copy when something is listed');
-    assert.match(await row.innerText(), /Project on Sam Rivera's Mac[\s\S]*Opens fully here once it moves to Yoke's server/);
-    const box = await row.boundingBox();
-    assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the row fits the window');
+    const says = page.locator('main').getByText("This project is still on Sam Rivera's Mac. It opens fully here once it moves to Yoke's server.");
+    await says.waitFor();
+    assert.equal(await page.locator('.web-welcome').count(), 0, 'no start page when something is listed');
+    const box = await says.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the line fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-mac-project.png` });
-    await row.getByRole('button').click();
-    await page.getByText("This project is still on Sam Rivera's Mac. It opens fully here once it moves to Yoke's server.").waitFor();
+    await openSidebar(page);
+    await page.locator('nav.side .project-switch').getByText("Project on Sam Rivera's Mac").waitFor();
     await done();
   }
   {
@@ -245,7 +252,9 @@ async function check(name, browser, viewport) {
     const kept = (seen, when) => assert.ok(!seen.sent.some(text => text.includes(key) || text.includes(secret)), `${when}: the secret left the page`);
     for (const refuse of [false, true]) for (const pick of ['.web-invited button', '.web-welcome > button']) {
       const when = `invite, ${pick}${refuse ? ', refused' : ''}`;
-      const { open, seen, done } = await profile(browser, viewport, 1797500000, { refuse });
+      // With a project of their own listed too, the invite still comes first.
+      const mine = { project: 'b'.repeat(32), name: 'Garden', role: 'owner', admitted: true, host: 'Sam Rivera', onServer: false };
+      const { open, seen, done } = await profile(browser, viewport, 1797500000, { refuse, projects: [mine] });
       const page = await open();
       await page.goto(invite);
       await holds(page, `${when}, signed out`);
@@ -289,7 +298,7 @@ async function check(name, browser, viewport) {
       await page.waitForLoadState('networkidle');
       await holds(page, `${when}, back on the page`);
       await page.getByText("Sign-in didn't finish. Choose Use a different account on the sign-in page to log in as Margo, or use another browser profile.").waitFor();
-      assert.equal(await page.getByRole('button', { name: 'Sign out', exact: true }).count(), 0, `${when}: signed out`);
+      assert.equal(await page.locator('.app-bar').count(), 0, `${when}: signed out`);
       await shot(page, 'invite-switch-declined');
       kept(seen, when);
       await done();
@@ -399,7 +408,7 @@ async function check(name, browser, viewport) {
     // The sign-in page remembers the first Continue for a moment, and may carry on without another.
     const continued = async (page) => {
       const proceed = page.getByRole('button', { name: 'Continue', exact: true });
-      const finished = page.getByRole('button', { name: 'Sign out', exact: true });
+      const finished = page.locator('.app-bar');
       await proceed.or(finished).first().waitFor({ timeout: 15_000 });
       if (await proceed.isVisible()) await proceed.click();
       await signedIn(page);

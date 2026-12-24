@@ -5,13 +5,17 @@
 import { state, type GuestView } from "./app";
 import { chat } from "./chat";
 import type { Project } from "./logic";
+import { browserGuest } from "./platform";
 import { featuresFor, ON_SERVER, type Access, type Features } from "./roleFeaturesLogic";
 import type { Author } from "./thread";
 
 type Id = string | null | undefined;
 
+/** Whether this window has a guest's layout and controls. The web app always does, also before a project is open. */
+export const guestWindow = () => browserGuest || state.role === "guest";
+
 export function isGuestIn(id: Id): boolean {
-  return state.role === "guest" || (state.role === "host" && !!id && state.joined?.room === id);
+  return guestWindow() || (state.role === "host" && !!id && state.joined?.room === id);
 }
 
 /** The server's side of project `id`, when it is on the server rather than someone's Mac; else undefined. */

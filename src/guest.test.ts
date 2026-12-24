@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), select: vi.fn(), loadProjects: vi.fn(async () => {}), state: { role: "guest", joined: null as unknown, selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), select: vi.fn(), loadProjects: vi.fn(async () => {}), state: { role: "guest", mode: { kind: "view" }, joined: null as unknown, selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const platform = vi.hoisted(() => ({ browser: false }));
@@ -28,7 +28,7 @@ beforeEach(async () => {
   platform.browser = false;
   setup.roleAtSetup = "";
   for (const key of Object.keys(app.state)) delete (app.state as Record<string, unknown>)[key];
-  Object.assign(app.state, { role: "guest", joined: null, selected: null, projects: [], status: new Map(), beads: new Map(), relayUp: true });
+  Object.assign(app.state, { role: "guest", mode: { kind: "view" }, joined: null, selected: null, projects: [], status: new Map(), beads: new Map(), relayUp: true });
   for (const mock of [app.call, app.render, app.setMode, app.select]) mock.mockReset();
   ({ addOrJoin, browserMacBanner, guestAddProject, guestBanner, pendingTurns, welcome } = await import("./guest"));
   ({ resetClosedBanners } = await import("./components/bannerClose"));
@@ -66,6 +66,69 @@ describe("the web app's first screen", () => {
     const listed = welcome(() => {});
     expect(listed.querySelector(".web-no-projects")).toBeNull();
     expect(listed.textContent).toContain("Rocket");
+  });
+});
+
+describe("the web app's window once signed in", () => {
+  const onMac = { id: "mac", name: "Flower shop", on_mac: true, kitchen: { host: "Dana's Mac" }, subtitle: "later" };
+  const onServer = { id: "srv", name: "Garden", kitchen: { host: "" } };
+  beforeEach(() => { platform.browser = true; Object.assign(app.state, { role: "fresh" }); sessionStorage.clear(); });
+
+  it("lands on a project still on a Mac, with its one line and no start page", async () => {
+    const { landInBrowser, laterView, webStartShown } = await import("./guest");
+    app.state.projects = [onMac];
+    expect(webStartShown()).toBe(true);
+    landInBrowser();
+    expect(app.state.selected).toBe("mac");
+    expect(webStartShown()).toBe(false);
+    expect(laterView(onMac as never).textContent).toContain("This project is still on Dana's Mac. It opens fully here once it moves to Yoke's server.");
+  });
+
+  it("offers the list instead when one on the server could be opened, and the first step with none", async () => {
+    const { landInBrowser, webStartShown } = await import("./guest");
+    app.state.projects = [onMac, onServer];
+    landInBrowser();
+    expect(app.state.selected).toBeNull();
+    expect(webStartShown()).toBe(true);
+    app.state.projects = [];
+    landInBrowser();
+    expect(app.state.selected).toBeNull();
+    expect(webStartShown()).toBe(true);
+  });
+
+  it("shows Create and Join when the sidebar asks, also with a project open", async () => {
+    const { webStartShown } = await import("./guest");
+    Object.assign(app.state, { role: "guest", projects: [onServer], selected: "srv" });
+    expect(webStartShown()).toBe(false);
+    Object.assign(app.state, { mode: { kind: "add" } });
+    expect(webStartShown()).toBe(true);
+    const page = welcome(() => {});
+    expect([...page.querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
+    expect(page.textContent).not.toContain("Garden");
+  });
+
+  it("keeps a Mac project picked while another was still opening", async () => {
+    const { openBrowserRoom, showLater } = await import("./guest");
+    app.state.projects = [onMac, onServer];
+    let opened!: (v: unknown) => void;
+    app.call.mockImplementation((cmd: string) => cmd === "guest_open" ? new Promise((r) => (opened = r)) : Promise.resolve(null));
+    const opening = openBrowserRoom("srv");
+    await vi.waitFor(() => expect(opened).toBeDefined());
+    showLater("mac");
+    opened(view({ room: "srv" }));
+    await opening;
+    expect(app.state.selected).toBe("mac");
+    expect(app.select).not.toHaveBeenCalled();
+  });
+
+  it("starts the window when the first project opens, and only then", async () => {
+    const { openBrowserRoom, setBrowserStart, watchGuest } = await import("./guest");
+    const start = vi.fn(() => watchGuest());
+    setBrowserStart(start);
+    app.call.mockImplementation(async (cmd: string) => cmd === "guest_open" ? view({ room: "srv" }) : null);
+    await openBrowserRoom("srv");
+    await openBrowserRoom("srv");
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });
 

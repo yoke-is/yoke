@@ -360,7 +360,7 @@ export async function loadThreads(projects: Project[]) {
   if (state.selected) ensureBeadIds(state.selected);
   await Promise.all(
     projects
-      .filter((p) => !chat.threads.has(p.id))
+      .filter((p) => !p.on_mac && !chat.threads.has(p.id))
       .map(async (p) => {
         try {
           // With its cursor, so the first poll reads only what came after it, not the whole

@@ -2,7 +2,7 @@
 // Someone with only an email address, start to finish: invited, signed in at app.yoke.is, joined, and at
 // work in a project that is on the server, in Chromium and WebKit at desktop and phone width. The web app
 // is the built one and the relay is the real Worker under `wrangler dev`, both on their production
-// addresses; only Clerk is stood in for. YOKE_RELAY_DIR runs another checkout's relay/.
+// addresses; only Clerk is stood in for. YOKE_RELAY_DIR runs another checkout's relay/; PART=landing runs only the signed-in landing.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -59,8 +59,8 @@ const api = async (who, method, path, body) => {
   return text ? JSON.parse(text) : {};
 };
 
-/** A project Hana made, with tasks, a channel and some talk in it, and Vera's address invited. */
-async function project(host, role) {
+/** A project Hana made, with tasks, a channel and some talk in it, and Vera's address, or another, invited. */
+async function project(host, role, email = 'vera@example.com') {
   const { room } = await api(host, 'POST', 'rooms', { org: host.org, guest_scope: 'project' });
   const at = `projects/${room}`;
   const { tasks, comments, memories, import: run } = await api(host, 'POST', `${at}/import`, { tasks: [], first: true });
@@ -70,7 +70,7 @@ async function project(host, role) {
   const { id: design } = await api(host, 'POST', `${at}/channels`, { name: 'Design' });
   await api(host, 'POST', `${at}/messages`, { text: 'Welcome. The beds go in on Monday.', channel: 'general' });
   await api(host, 'POST', `${at}/messages`, { text: 'Drawings go here.', channel: design });
-  await api(host, 'POST', `${at}/invites`, { email: 'vera@example.com', role });
+  await api(host, 'POST', `${at}/invites`, { email, role });
   return { room, at, design };
 }
 
@@ -236,10 +236,88 @@ async function creator(name, type, viewport, host, visitor) {
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await browser.close(); }
 }
 
+/** Someone signing in with no project, then with one on the server and one still on their Mac: always the app's own layout. */
+async function landing(name, type, viewport, host, gus) {
+  const size = `${viewport.width}x${viewport.height}`, phone = viewport.width < 600;
+  const { browser, page, problems } = await browserFor(type, viewport, gus);
+  const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
+  const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
+  const menu = page.locator('.project-menu');
+  const openMenu = async () => {
+    if (phone) await page.getByRole('button', { name: 'Projects', exact: true }).click();
+    await page.locator('nav.side .project-switch').click();
+    await menu.waitFor();
+  };
+  const made = [];
+  try {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.locator('.app-bar').waitFor({ timeout: 20_000 });
+    await page.locator('main .web-no-projects').getByText('No projects yet').waitFor();
+    for (const word of ['Create project', 'Join project']) await page.locator('main .web-choice', { hasText: word }).waitFor();
+    if (!phone) await page.locator('nav.side').waitFor();
+    await fits(); await shot('8-landing-none');
+
+    const p = await project(host, 'collaborator', 'gus@example.com');
+    await api(gus, 'POST', `${p.at}/join`, {});
+    made.push([host, `${p.at}/members/user_guest`]);
+    const { room: mac } = await api(gus, 'POST', 'rooms', { org: gus.org });
+    made.push([gus, `rooms/${mac}`]);
+    await api(gus, 'PATCH', `projects/${mac}/name`, { name: 'Flower shop' });
+    // Their Mac connects once, as Yoke for Mac does: until then the relay lists the project nowhere.
+    await new Promise((up, down) => {
+      const ws = new WebSocket(`${local.replace('http', 'ws')}/api/rooms/${mac}/ws`);
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: gus.token, since: 0 }));
+      ws.onmessage = e => { if (JSON.parse(e.data).type === 'hello') { ws.close(); up(); } };
+      ws.onclose = e => down(new Error(`the Mac's connection closed: ${e.code} ${e.reason}`));
+    });
+
+    await page.reload();
+    await page.locator('main').getByText('Welcome. The beds go in on Monday.').waitFor({ timeout: 20_000 });
+    assert.equal(await page.locator('.web-welcome').count(), 0, 'no page before the app');
+    await openMenu();
+    await menu.getByText('Garden').waitFor(); await menu.getByText('Flower shop').waitFor();
+    await fits(); await shot('9-landing-projects');
+
+    await menu.getByText('Flower shop').click();
+    const later = page.locator('main').getByText("This project is still on Gus Guest's Mac. It opens fully here once it moves to Yoke's server.");
+    await later.waitFor();
+    assert.equal(await page.locator('.vc-box').count(), 0, 'nowhere to write in a project that is not open');
+    await page.waitForTimeout(5_000);
+    assert.ok(await later.isVisible(), 'the line stays');
+    await fits(); await shot('10-landing-mac');
+
+    await openMenu();
+    await menu.getByText('Garden').click();
+    const composer = page.locator('.vc-box [contenteditable]').first();
+    await composer.fill(`Gus says hello from ${name}`); await composer.press('Enter');
+    await page.locator('.msg.me:not(.pending)').getByText(`Gus says hello from ${name}`).waitFor({ timeout: 20_000 });
+    await api(host, 'POST', `${p.at}/messages`, { text: 'Hello Gus.', channel: 'general' });
+    await page.locator('main').getByText('Hello Gus.').waitFor();
+
+    // Create and Join from the sidebar, and back to the project.
+    await openMenu();
+    await page.getByRole('button', { name: 'Add project' }).first().click();
+    for (const word of ['Create project', 'Join project']) await page.locator('main .web-choice', { hasText: word }).waitFor();
+    await fits(); await shot('11-landing-add');
+    await openMenu();
+    await menu.getByText('Garden').click();
+    await page.locator('main').getByText('Hello Gus.').waitFor();
+    assert.deepEqual(problems, []);
+    console.log(`${name} ${size}: the signed-in landing, with no project and with one on the server and one on a Mac, passed.`);
+  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} landing: ${e.message}\n${problems.join('\n')}` }); } finally {
+    await browser.close();
+    // The next round starts with no project again.
+    for (const [who, path] of made) await api(who, 'DELETE', path);
+  }
+}
+
 await mkdir(out, { recursive: true });
 try {
   run(process.execPath, ['scripts/fake-clerk.mjs', dir, String(clerkPort)]);
   const [host, visitor] = await until('the stand-in Clerk', () => Promise.all(['host.json', 'visitor.json'].map(async f => JSON.parse(await readFile(join(dir, f), 'utf8')))));
+  const guest = { token: /TEST_GUEST_TOKEN=(\S+)/.exec(await readFile(join(dir, 'app.env'), 'utf8'))[1], org: host.org, name: 'Gus Guest' };
   run(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--env=', '--env-file', join(dir, 'relay.env'), '--port', String(port), '--ip', '127.0.0.1', '--persist-to', join(dir, 'state'), '--show-interactive-dev-session=false']);
   await until('the relay', async () => (await fetch(`${local}/api/health`)).ok);
   const only = process.env.ONLY;
@@ -250,6 +328,8 @@ try {
         // One person asks for their projects in every round, and the relay takes 10 asks a minute.
         if (!first) await new Promise(r => setTimeout(r, 61_000));
         first = false;
+        await landing(name, type, viewport, { ...host, name: 'Hana Host' }, guest);
+        if (process.env.PART === 'landing') continue;
         await check(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });
         await creator(name, type, viewport, { ...host, name: 'Hana Host' }, visitor);
       }
