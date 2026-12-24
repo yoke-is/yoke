@@ -382,8 +382,8 @@ function ownerAddAgentForm(p: Project): HTMLElement {
   const running = call<[string, string][] | null>("own_agents_here").then((all) => (all ?? []).map(([n]) => n), () => []);
   const mine = h("div", {}, ownAgentForm(p, running), runningAgents(p, running));
   const ask = askForAgentForm(p, text.request);
-  const choices = ([[text.mine, mine], [text.theirs, ask.form]] as const).map(([[label, blurb], part]) => {
-    const tile = button([h("span", { class: "product-icon" }, icon(Laptop, 22)), h("span", { class: "label" }, label), h("span", { class: "blurb" }, blurb)], () => choose(part), "where-tile where-here");
+  const choices = ([[text.mine, mine, "where-mine"], [text.theirs, ask.form, "where-host"]] as const).map(([[label, blurb], part, cls]) => {
+    const tile = button([h("span", { class: "product-icon" }, icon(Laptop, 22)), h("span", { class: "label" }, label), h("span", { class: "blurb" }, blurb)], () => choose(part), `where-tile ${cls}`);
     return { tile, part };
   });
   const choose = (part: HTMLElement) => {

@@ -177,7 +177,7 @@ export function whoseMac(host: string): { mine: [string, string]; theirs: [strin
   return {
     mine: ["On my Mac", "Runs here, on your own Claude login. Nobody has to approve it."],
     theirs: [`Ask for one on ${their} Mac`, `A request. It runs there, on ${their} login, not yours.`],
-    request: `This sends ${host || "the host"} a request for an agent on their Mac, not on yours. It runs there on their Claude or Codex login, and their Yoke notes that you asked. It waits for their approval, unless they let requests through without asking.`,
+    request: `This sends ${host || "the host"} a request for an agent on their Mac, not on yours. It would run there on their Claude or Codex login, and their Yoke notes that you asked. Nothing starts until they approve it.`,
   };
 }
 
