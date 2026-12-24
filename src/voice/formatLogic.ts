@@ -160,8 +160,9 @@ function holding(spans: readonly FormatSpan[], f: Format, p: Line, caret: boolea
 }
 
 /** The draft with the markers of `gone` off. Formats those kept apart can then run into each other
- *  (`*~~**a** b~~*` would leave `***a** b*`), so the ones whose markers touched them take whichever
- *  of their markers keep every format reading as it did. Null where none do. */
+ *  (`*~~**a** b~~*` would leave `***a** b*`), and words that were code can hold a format's
+ *  marker. So the ones that break take whichever of their markers keep every format reading as
+ *  it did. Null where none do. */
 function withoutFormats(text: string, spans: readonly FormatSpan[], gone: FormatSpan[], sel: Line): DraftEdit | null {
   const off = gone.flatMap((s) => takeOff(text, s));
   const removed = new Uint8Array(text.length);
@@ -169,8 +170,6 @@ function withoutFormats(text: string, spans: readonly FormatSpan[], gone: Format
   /** Where each offset of `text` is once they are off. */
   const place = new Int32Array(text.length + 1);
   for (let i = 0; i < text.length; i++) place[i + 1] = place[i] + 1 - removed[i];
-  const edges = (s: FormatSpan) => [s.start, s.start + s.open, s.end - s.close, s.end];
-  const cut = new Set(gone.flatMap(edges));
   const left = new Set(gone);
   // Formats in one run of touching ones can upset each other, and no others. Every run tries its
   // combinations at once, so the draft is read a few times in all, however many runs there are.
@@ -182,9 +181,9 @@ function withoutFormats(text: string, spans: readonly FormatSpan[], gone: Format
     run.end = Math.max(run.end, s.end);
     if (left.has(s)) continue;
     run.keep.push(s);
-    if (s.kind !== "del" && run.swap.length < 5 && edges(s).some((e) => cut.has(e))) run.swap.push(s);
   }
-  for (let combo = 0; combo < 32; combo++) {
+  const most = 5;
+  for (let combo = 0; combo < 1 << most; combo++) {
     const picks = runs.map((r) => r.done ?? r.swap.filter((_, i) => combo & (1 << i)));
     const edit = asEdit(text, [...off, ...picks.flat().flatMap((s) => {
       const insert = (text[s.start] === "*" ? "_" : "*").repeat(s.open);
@@ -193,9 +192,12 @@ function withoutFormats(text: string, spans: readonly FormatSpan[], gone: Format
     if (!edit) return null;
     const drawn = new Set(formatSpans(text.slice(0, edit.start) + edit.insert + text.slice(edit.end)).map((s) => `${s.kind} ${s.start} ${s.end}`));
     runs.forEach((r, i) => {
-      r.done = r.keep.every((s) => drawn.has(`${s.kind} ${place[s.start]} ${place[s.end]}`)) ? picks[i] : null;
+      const broken = new Set(r.keep.filter((s) => !drawn.has(`${s.kind} ${place[s.start]} ${place[s.end]}`)));
+      r.done = broken.size ? null : picks[i];
+      if (!combo && broken.size) r.swap = r.keep.filter((s) => s.kind !== "del" && broken.has(s)).slice(0, most);
     });
     if (runs.every((r) => r.done)) return edit;
+    if (runs.some((r) => !r.done && combo + 1 >= 1 << r.swap.length)) return null;
   }
   return null;
 }

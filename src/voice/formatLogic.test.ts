@@ -206,6 +206,11 @@ describe("inline formats", () => {
     expect(press("*~~**v2.0 [plan]** this~~ ships*", "del")).toBe("_**v2.0 [plan]** this ships_");
     expect(press("*~~**Owner:** S|am~~*", "del")).toBe("_**Owner:** S|am_");
     expect(press("*~~**Owner:** [my_var]~~*", "del")).toBe("*__Owner:__ [my_var]*");
+    // Words that were code can hold the marker of a format round them.
+    expect(press("**run `src/**/|*.ts` now**", "code")).toBe("__run src/**/|*.ts now__");
+    expect(press("*see `2*[3]` now*", "code")).toBe("_see 2*[3] now_");
+    // Each line finds its own.
+    expect(press("[*~~**a** b~~*\n*~~**a** my_var~~*]", "del")).toBe("_[**a** b_\n*__a__ my_var*]");
     expect(press("*a*~~*[b]*~~", "del")).toBe("_a_*[b]*");
     expect(press("x*~~**a** [b]~~*", "del")).toBe("x*__a__ [b]*");
   });
@@ -213,7 +218,7 @@ describe("inline formats", () => {
   it("leaves every other format as it was when one comes off, whatever they hold", () => {
     let seed = 3;
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
-    const words = ["Owner:", "Sam", "npm", "my_var", "(today)", "2", "ok."];
+    const words = ["Owner:", "Sam", "npm", "my_var", "(today)", "2", "ok.", "`a*b`"];
     let offs = 0;
     let refused = 0;
     for (let i = 0; i < 2500; i++) {
@@ -222,9 +227,17 @@ describe("inline formats", () => {
       // Each press is on other whole words.
       for (let k = 0; k < 5; k++) {
         const at = [...text.matchAll(/[A-Za-z0-9(][\w:().]*[A-Za-z0-9:).]|\d/g)];
+        if (!at.length) break;
         const [a, b] = [at[next(at.length)], at[next(at.length)]];
         const [from, to] = [Math.min(a.index!, b.index!), Math.max(a.index! + a[0].length, b.index! + b[0].length)];
         const f = (["strong", "em", "del"] as const)[next(3)];
+        // Code comes off without upsetting the formats round it too.
+        const code = formatSpans(text).find((s) => s.kind === "code");
+        if (code) {
+          const e = toggleFormat(text, code.start + 1, code.end - 1, "code");
+          const kinds = (t: string) => formatSpans(t).map((s) => s.kind).filter((k) => k !== "code").sort().join();
+          if (e) expect(kinds(text.slice(0, e.start) + e.insert + text.slice(e.end)), JSON.stringify(text)).toBe(kinds(text));
+        }
         const was = formatsAt(text, from, to).has(f);
         const e = toggleFormat(text, from, to, f);
         const why = JSON.stringify([text, from, to, f]);
@@ -236,7 +249,7 @@ describe("inline formats", () => {
         const stray = (t: string) => marks(t).filter((m, n) => !m && "*_~".includes(t[n])).length;
         text = text.slice(0, e.start) + e.insert + text.slice(e.end);
         expect(formatsAt(text, e.from, e.to).has(f), why).toBe(!was);
-        expect(stray(text), why).toBe(plain.split("my_var").length - 1);
+        expect(stray(text), why).toBe(plain.split(/my_var|a\*b/).length - 1);
       }
     }
     expect(offs).toBeGreaterThan(1500);
