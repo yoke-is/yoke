@@ -93,8 +93,6 @@ export interface ControllerOptions {
   /** Rejecting hands the words back to the draft, unless `handOff()` ran meanwhile:
    *  then the draft is another conversation's and the words are the caller's to keep. */
   send: (text: string) => void | Promise<void>;
-  /** The draft as it is sent, when that isn't quite as it stands (spaces beside a format's marker). */
-  asSent?: (draft: string) => string;
   /** Whether Send may go with no words, because the message carries something else (an attachment). */
   canSendEmpty?: () => boolean;
   /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
@@ -117,6 +115,8 @@ export interface ControllerOptions {
   /** The id of the thread a send goes to now, which the voice log names on the line of a
    *  countdown or push-to-talk release that sends, so the message can be found after. */
   thread?: () => string | undefined;
+  /** The draft as it is sent, when that isn't quite as it stands (spaces beside a format's marker). */
+  asSent?: (draft: string) => string;
 }
 
 const MODE_KEY = "yoke.voice.mode";
@@ -245,8 +245,8 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "asSent" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread" | "roomReplies">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "asSent" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread" | "roomReplies">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -279,7 +279,7 @@ export class VoiceController {
   private destroyed = false;
 
   constructor(opts: ControllerOptions) {
-    this.o = { now: () => Date.now(), ...opts, inFront: opts.inFront ?? (() => true) };
+    this.o = { now: () => Date.now(), asSent: (draft) => draft, ...opts, inFront: opts.inFront ?? (() => true) };
     this.roomReplies = opts.roomReplies ?? { at: [] };
     const mode = (opts.prefs?.get(MODE_KEY) as Mode | null) ?? "send";
     this.s = {
@@ -1028,7 +1028,8 @@ export class VoiceController {
       this.sendQueued = true;
       return;
     }
-    const text = (this.o.asSent?.(this.s.draft) ?? this.s.draft).trim();
+    this.s.draft = this.o.asSent(this.s.draft);
+    const text = this.s.draft.trim();
     if (!text && !this.o.canSendEmpty?.()) return;
     if (this.o.waits?.()) {
       this.command = null;
