@@ -199,6 +199,31 @@ fn room_for_one(text: &str, running: usize) -> Option<bool> {
     Some(running < budget(v[0], v[1])? && room(v) > HIRE_IDLE_CPU)
 }
 
+/// Measured now: whether `host` is under the room rule's free-memory floor, where its agents are
+/// given no work. A host that can't be read counts as not short.
+pub(crate) fn short_of_memory(b: &KitchenBridge, host: &str) -> bool {
+    let read = "sysctl -n kern.memorystatus_level";
+    let out = b.run(
+        host,
+        None,
+        &["/bin/sh".into(), "-c".into(), read.into()],
+        Duration::from_secs(10),
+    );
+    let level = match out {
+        Ok(out) if out.success() => (out.stdout.trim().parse::<f64>())
+            .map_err(|_| format!("sysctl printed {:?}", out.stdout.trim())),
+        Ok(out) => Err(out.stderr.trim().to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    match level {
+        Ok(free) => free < crate::preamble::ROOM_MIN_MEMORY,
+        Err(e) => {
+            crate::applog::write(&format!("Reading the free memory of {host}: {e}"));
+            false
+        }
+    }
+}
+
 /// Measured now: whether `host` has room for one more agent, counting every agent in its
 /// running swarms as automatic staffing does. Err is for a person to read.
 pub(crate) fn room_for_another(b: &KitchenBridge, host: &str) -> std::result::Result<(), String> {
@@ -493,7 +518,8 @@ fn hire_change(p: &Pool, h: &Host, name: String, reviewer: bool, at: i64) -> Cha
 fn key(project: &str, name: &str) -> String {
     format!("{project}/{name}")
 }
-fn ready(beads: &[crate::beads::Bead]) -> usize {
+/// How many of `beads` an agent's own pull would take.
+pub(crate) fn ready(beads: &[crate::beads::Bead]) -> usize {
     let open: BTreeSet<_> = beads
         .iter()
         .filter(|b| b.status != "closed")
@@ -3535,6 +3561,43 @@ mod tests {
             "other-mac"
         );
     }
+    #[test]
+    fn a_mac_is_short_on_memory_under_the_room_rules_floor() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::with_status("{}");
+        // Each fake Mac runs the rig's own sysctl, told which Mac it is on.
+        let ssh = rig.dir.path().join("ssh");
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        let host = "host=\"$1\"\n";
+        assert_eq!(script.matches(host).count(), 1);
+        let named = format!("{host}export FAKE_MAC=\"$host\"\n");
+        std::fs::write(&ssh, script.replacen(host, &named, 1)).unwrap();
+        let sysctl = rig.dir.path().join("sysctl");
+        std::fs::write(
+            &sysctl,
+            r#"#!/bin/sh
+[ "$*" = "-n kern.memorystatus_level" ] || exit 1
+case "$FAKE_MAC" in
+  low) echo 24 ;;
+  floor) echo 25 ;;
+  odd) echo none ;;
+  *) echo 10; exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&sysctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (mac, short) in [
+            ("low", true),
+            ("floor", false),
+            ("odd", false),
+            ("broken", false),
+            ("down", false),
+        ] {
+            assert_eq!(short_of_memory(&rig.bridge, mac), short, "{mac}");
+        }
+    }
+
     #[test]
     fn retires_only_own_continuously_idle_agent_after_ten_minutes() {
         let mut s = State::default();

@@ -8243,7 +8243,9 @@ async fn agent_retire_finished(
         let project = b.store().get_project(&id)?;
         let stopped = || stop.is_stopped();
         let prs = &pull_requests::open_in;
-        let look = retire_finished::look(b, &t, &project, &cook, idle, &stopped, prs)?;
+        let short =
+            &|b: &KitchenBridge, p: &Project| autoscale::short_of_memory(b, &p.kitchen.host);
+        let look = retire_finished::look(b, &t, &project, &cook, idle, &stopped, prs, short)?;
         if look == retire_finished::Look::Retired {
             forget_retired(b, &id, &cook);
         }

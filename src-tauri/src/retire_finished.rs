@@ -2,7 +2,8 @@
 //! knows which projects opted in; this decides whether the agent is finished. One with a job still
 //! running, a task in progress or an open pull request is not, however long it has been idle. Nor
 //! is one that `Threads::holds_message` says a person's message waits for, for up to a day, or one
-//! for which any of these can't be read. The swarm's lead is told of each retirement.
+//! for which any of these can't be read. A build agent is also kept while the work order has a task
+//! it could take. The swarm's lead is told of each retirement.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::beads::{self, Bead};
-use crate::bridge::{BridgeError, KitchenBridge, Result, CHIEF_OF_STAFF};
+use crate::bridge::{AgentState, BridgeError, KitchenBridge, Result, CHIEF_OF_STAFF};
 use crate::chat::{AgentActivity, Event, Threads};
 use crate::pull_requests::OpenPr;
 use crate::store::Project;
@@ -143,6 +144,11 @@ const AWAY_TIMEOUT: Duration = Duration::from_secs(20);
 const AWAY_FRESH: Duration = Duration::from_secs(60);
 const AWAY_RETRY: Duration = Duration::from_secs(5 * 60);
 
+/// Whether a tracker read failed because the project has none.
+fn no_tracker(e: &BridgeError) -> bool {
+    matches!(e, BridgeError::Failed(why) | BridgeError::Parse(why) if why.contains("no beads database"))
+}
+
 /// A Board, None when it can't be read. Another Mac's is kept for a moment, so a look at each of
 /// several agents doesn't wait on the same Mac again.
 fn board(b: &KitchenBridge, p: &Project, timeout: Option<Duration>) -> Option<Vec<Bead>> {
@@ -169,11 +175,7 @@ fn board(b: &KitchenBridge, p: &Project, timeout: Option<Duration>) -> Option<Ve
     };
     let read = match read {
         Ok(board) => Some(board),
-        Err(BridgeError::Failed(why) | BridgeError::Parse(why))
-            if why.contains("no beads database") =>
-        {
-            Some(Vec::new())
-        }
+        Err(e) if no_tracker(&e) => Some(Vec::new()),
         Err(e) => {
             let why = format!("Reading {}'s Board to see who is finished: {e}", p.name);
             crate::applog::write(&why);
@@ -211,6 +213,30 @@ fn tasks(b: &KitchenBridge, project: &Project, names: &Names) -> Option<Vec<Bead
     mine.sort_by(|a, b| a.id.cmp(&b.id));
     mine.dedup_by(|a, b| a.id == b.id);
     Some(mine)
+}
+
+/// Whether `agent` is one the idle check hands work to (`keep_busy`) and the work order has a task
+/// it would claim. A work order that can't be read may have one.
+fn has_work_to_take(b: &KitchenBridge, project: &Project, agent: &AgentState) -> bool {
+    // An older swarm leaves the count out; the idle check reads that as none.
+    let agent = AgentState {
+        queued: agent.queued.or(Some(0)),
+        ..agent.clone()
+    };
+    if agent.name.starts_with("improver") || !crate::autoscale::free(&agent) {
+        return false;
+    }
+    match beads::ready_work(b, project) {
+        Ok(ready) => crate::autoscale::ready(&ready) > 0,
+        Err(e) if no_tracker(&e) => false,
+        Err(e) => {
+            crate::applog::write(&format!(
+                "Reading {}'s work order to see who is finished: {e}",
+                project.name
+            ));
+            true
+        }
+    }
 }
 
 fn idle_for(ms: u64) -> String {
@@ -263,7 +289,9 @@ fn tell_lead(b: &KitchenBridge, threads: &Threads, project: &Project, text: &str
 
 /// Retire `cook`, idle for `idle` ms, if it is finished, and tell its lead. `open_prs` reads the
 /// open pull requests of the project's repositories. Nothing is retired once `stopped`, however
-/// long the reads before it took, nor one kept (pinned) meanwhile.
+/// long the reads before it took, nor one kept (pinned) meanwhile. `short_of_memory` reads whether
+/// the agents' Mac is.
+#[allow(clippy::too_many_arguments)]
 pub fn look(
     b: &KitchenBridge,
     threads: &Threads,
@@ -272,6 +300,7 @@ pub fn look(
     idle: u64,
     stopped: &dyn Fn() -> bool,
     open_prs: &dyn Fn(&KitchenBridge, &Project) -> Result<Vec<OpenPr>>,
+    short_of_memory: &dyn Fn(&KitchenBridge, &Project) -> bool,
 ) -> Result<Look> {
     let history = threads.load(&project.id)?;
     // While the agents' reports can't be read, a running job wouldn't show.
@@ -300,6 +329,13 @@ pub fn look(
         return Ok(Look::Waiting);
     };
     if left.iter().any(|t| t.status == "in_progress") {
+        return Ok(Look::Waiting);
+    }
+    // A Mac short on memory is given no work, and its idle agents hold some of that memory: kept
+    // there, they could stop any work from ever starting.
+    if (status.agents.iter()).any(|a| a.name == cook && has_work_to_take(b, project, a))
+        && !short_of_memory(b, project)
+    {
         return Ok(Look::Waiting);
     }
     let open = match open_prs(b, project) {
@@ -342,7 +378,7 @@ mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::store::LOCAL;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::io::Write;
 
     const JOBS: &str = "Checks are running.\n\nSTATUS: DONE\n\nBackground work remains: [{\"command\":\"npm test\",\"id\":\"b1\",\"status\":\"running\",\"type\":\"shell\"}]. The turn has finished; these tasks are not awaited.";
@@ -362,12 +398,16 @@ mod tests {
         project: Project,
         /// What GitHub answers: its open pull requests, or that they can't be read.
         prs: RefCell<Option<Vec<OpenPr>>>,
+        short_of_memory: Cell<bool>,
     }
 
     impl Swarm {
         /// `ph-74` idle in a swarm on this Mac, with `board` as the project's tasks.
         fn new(board: &str) -> Swarm {
-            Swarm::with(board, r#"{"name":"ph-74","role":"eng","state":"idle"}"#)
+            Swarm::with(
+                board,
+                r#"{"name":"ph-74","role":"eng","state":"idle","queued":0}"#,
+            )
         }
 
         fn with(board: &str, agent: &str) -> Swarm {
@@ -384,6 +424,7 @@ mod tests {
                 threads,
                 project,
                 prs,
+                short_of_memory: Cell::new(false),
             };
             s.board(board);
             s
@@ -391,6 +432,11 @@ mod tests {
 
         fn board(&self, board: &str) {
             std::fs::write(self.rig.dir.path().join("list.json"), board).unwrap();
+        }
+
+        /// What the tracker says is ready.
+        fn ready(&self, tasks: &str) {
+            std::fs::write(self.rig.dir.path().join("ready.json"), tasks).unwrap();
         }
 
         fn open_pr(&self, number: u64, head: &str) {
@@ -404,7 +450,8 @@ mod tests {
                 read.ok_or_else(|| BridgeError::Failed("gh".into()))
             };
             let (b, t, p) = (&self.rig.bridge, &self.threads, &self.project);
-            look(b, t, p, "ph-74", idle, stopped, &prs)
+            let short = |_: &KitchenBridge, _: &Project| self.short_of_memory.get();
+            look(b, t, p, "ph-74", idle, stopped, &prs, &short)
         }
 
         fn look(&self, idle: u64) -> Look {
@@ -546,6 +593,95 @@ mod tests {
             let s = Swarm::new(&format!("[{}]", task("my-run", "in_progress", by)));
             assert_eq!(s.look(WAITS[0]), Look::Retired, "{by}");
         }
+    }
+
+    const NEXT: &str = r#"[{"id":"p-1","title":"Next","issue_type":"task","status":"open"}]"#;
+
+    #[test]
+    fn a_build_agent_is_kept_while_the_work_order_has_a_task_it_can_take() {
+        let s = Swarm::new(EMPTY);
+        s.ready(NEXT);
+        s.kept();
+        // Once another agent takes that task, the usual two minutes apply.
+        s.ready(EMPTY);
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+        // An older swarm doesn't say how much it has queued.
+        let s = Swarm::with(EMPTY, r#"{"name":"ph-74","role":"eng","state":"idle"}"#);
+        s.ready(NEXT);
+        s.kept();
+    }
+
+    #[test]
+    fn work_doesnt_keep_an_agent_on_a_mac_short_on_memory() {
+        let s = Swarm::new(EMPTY);
+        s.ready(NEXT);
+        s.short_of_memory.set(true);
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+        // Work of its own still does.
+        let s = Swarm::new(&format!("[{}]", task("my-run", "in_progress", "ph-74")));
+        s.short_of_memory.set(true);
+        s.kept();
+    }
+
+    #[test]
+    fn work_no_agent_can_take_doesnt_keep_one() {
+        for label in ["one-reading", "needs-you", "needs-access", "risk:very-high"] {
+            let s = Swarm::new(EMPTY);
+            s.ready(&format!(
+                r#"[{{"id":"p-1","title":"Held","issue_type":"task","status":"open","labels":["{label}"]}}]"#
+            ));
+            assert_eq!(s.look(WAITS[0]), Look::Retired, "{label}");
+        }
+        // The hold may sit on the epic above it alone.
+        let s = Swarm::new(
+            r#"[{"id":"p-e","title":"Held","issue_type":"epic","status":"open","labels":["one-reading"]}]"#,
+        );
+        s.ready(
+            r#"[{"id":"p-1","title":"Next","issue_type":"task","status":"open","parent":"p-e"}]"#,
+        );
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+    }
+
+    #[test]
+    fn work_doesnt_keep_an_agent_the_idle_check_never_gives_any() {
+        // A reviewer, and a build agent that is paused.
+        for (role, more) in [("reviewer", ""), ("eng", r#","paused":"limit""#)] {
+            let s = Swarm::with(
+                EMPTY,
+                &format!(r#"{{"name":"ph-74","role":"{role}","state":"idle","queued":0{more}}}"#),
+            );
+            s.ready(NEXT);
+            assert_eq!(s.look(WAITS[0]), Look::Retired, "{role}{more}");
+        }
+        let s = Swarm::with(
+            EMPTY,
+            r#"{"name":"improver","role":"cook","state":"idle","queued":0}"#,
+        );
+        s.ready(NEXT);
+        let (b, t, p) = (&s.rig.bridge, &s.threads, &s.project);
+        let look = look(
+            b,
+            t,
+            p,
+            "improver",
+            WAITS[0],
+            &|| false,
+            &|_, _| Ok(vec![]),
+            &|_, _| false,
+        );
+        assert_eq!(look.unwrap(), Look::Retired);
+    }
+
+    #[test]
+    fn a_work_order_that_cant_be_read_keeps_the_agent() {
+        let s = Swarm::new(EMPTY);
+        s.ready("not json");
+        s.kept();
+        // A project with no tracker has no work order, so there is nothing to wait for.
+        let s = Swarm::new(EMPTY);
+        s.rig
+            .kitchen_cases("  list|ready) echo 'Error: no beads database found' >&2; exit 1 ;;");
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
     }
 
     #[test]
