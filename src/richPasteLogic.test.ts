@@ -25,6 +25,10 @@ describe("htmlToMarkdown", () => {
     ["no markers where none would format the words", "<p>un<b>*</b>it and <b>x</b></p>", "un*it and **x**"],
   ])("%s", (_, html, words) => expect(htmlToMarkdown(html)).toBe(words));
 
+  it("finds the markers for many formats on one line", () => {
+    expect(htmlToMarkdown(`<p>${"<em><strong>Note:</strong> a</em> ".repeat(30)}</p>`)).toBe("_**Note:** a_ ".repeat(30).trim());
+  });
+
   it("shows none of its markers, whatever holds what", () => {
     let seed = 5;
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;

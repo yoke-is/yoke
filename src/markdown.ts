@@ -286,11 +286,6 @@ export function codeRanges(text: string, depth = 0): CodeRange[] {
   return out;
 }
 
-/**
- * A stretch of a draft the sent message formats, by offset: its markers are its first `open` and
- * last `close` characters. A list item (`ul`, `ol`) runs from its bullet or number to its line's
- * end, a heading from its `#`, a `fence` from its opening line to its closing one.
- */
 /** How many backticks the longest run of them in `words` has. */
 export function longestTicks(words: string): number {
   let most = 0;
@@ -298,6 +293,12 @@ export function longestTicks(words: string): number {
   return most;
 }
 
+/**
+ * A stretch of a draft the sent message formats, by offset: its markers are its first `open` and
+ * last `close` characters. A list item (`ul`, `ol`) runs from its bullet or number to its line's
+ * end, a heading from its `#`, a `fence` from its opening line to its closing one. A `table` runs
+ * from its header to its last row and has no markers.
+ */
 export type FormatSpan = { kind: "strong" | "em" | "del" | "code" | "heading" | "ul" | "ol" | "fence" | "table"; start: number; end: number; open: number; close: number };
 
 /**

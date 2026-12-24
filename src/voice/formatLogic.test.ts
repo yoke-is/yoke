@@ -120,16 +120,24 @@ describe("inline formats", () => {
     expect(toggleFormat(table, 0, table.length, "strong")).toBeNull();
   });
 
+  it("takes off a pair it just put in beside or inside bold words", () => {
+    for (const [was, now] of [["**a|b**", "**a*|*b**"], ["|hello **world**", "*|*hello **world**"]]) {
+      expect(press(was, "em")).toBe(now);
+      expect(on(now)).toContain("em");
+      expect(press(now, "em")).toBe(was);
+    }
+  });
+
   it("closes a code block over a quote and the words after it, and takes it off", () => {
     expect(press("[> a\nreply]", "fence")).toBe("```\n[> a\nreply]\n```");
     expect(press("```\n[> a\nreply]\n```", "fence")).toBe("[> a\nreply]");
+    expect(press("[> a\n>= 5]", "fence")).toBe("```\n[> a\n>= 5]\n```");
     expect(press("[> a\n> b]", "fence")).toBe("> ```\n[> a\n> b]\n> ```");
   });
 
-  it("takes code's spaces off with its markers, and puts nothing inside a marker", () => {
+  it("takes code's spaces off with its markers", () => {
     expect(press("[what`s it]", "code")).toBe("`` [what`s it] ``");
     expect(press("`` [what`s it] ``", "code")).toBe("[what`s it]");
-    expect(press("**bold*[]*", "em")).toBeNull();
   });
 
   it("does nothing in code, where markers would show as words", () => {

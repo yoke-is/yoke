@@ -121,7 +121,7 @@ function waiting(text: string, at: number): Set<InlineFormat> {
 /** The formats on at the selection: every word of it has each one. */
 export function formatsAt(text: string, start: number, end: number): Set<Format> {
   const spans = formatSpans(text);
-  const pair = start === end && !inMarker(spans, start) ? waiting(text, start) : new Set<Format>();
+  const pair = start === end ? waiting(text, start) : new Set<Format>();
   if (pair.size) return pair;
   const on = new Set<Format>();
   const lines = linesAt(text, start, end).filter((l, _, all) => all.length === 1 || (text.slice(l.start, l.end).trim() && !setApart(spans, l)));
@@ -133,10 +133,6 @@ export function formatsAt(text: string, start: number, end: number): Set<Format>
   }
   return on;
 }
-
-/** Whether `at` is between the characters of a marker that formats words. */
-const inMarker = (spans: readonly FormatSpan[], at: number) =>
-  spans.some((s) => isInline(s.kind) && ((s.start < at && at < s.start + s.open) || (s.end - s.close < at && at < s.end)));
 
 /** The span of format `f` that holds `p`. A caret counts just past the markers too, where a person
  *  who finished the words has it, but not outside them. */
@@ -150,7 +146,7 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   const sel = { start, end };
   // Pressed again before anything was written: the markers it put in go. Read before the spans, since
   // an empty pair can read as something else (a line of four tildes opens a code block).
-  if (start === end && !inMarker(formatSpans(text), start) && waiting(text, start).has(f)) {
+  if (start === end && waiting(text, start).has(f)) {
     const size = f === "code" ? 1 : MARKER[f].length;
     return { start: start - size, end: start + size, insert: "", from: start - size, to: start - size };
   }
@@ -161,8 +157,6 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   if (start === end) {
     const on = holding(spans, f, sel, true);
     if (on) return asEdit(text, takeOff(text, on), sel);
-    // Between the characters of a marker there is nowhere to put another.
-    if (inMarker(spans, start)) return null;
     const mark = f === "code" ? "`" : MARKER[f];
     return { start, end, insert: mark + mark, from: start + mark.length, to: start + mark.length };
   }
@@ -295,8 +289,9 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
   const to = lines[lines.length - 1].end;
   const words = text.slice(from, to);
   // In a quote, the fence's own lines are quoted too.
-  const first = /^(?: {0,3}> ?)*/.exec(words)![0];
-  const quote = lines.every((l) => text.startsWith(first.trimEnd(), l.start)) ? first : "";
+  const first = /^(?: {0,3}>(?: |$))*/m.exec(words)![0];
+  const same = new RegExp(`^(?: {0,3}>(?: |$)){${first.split(">").length - 1}}`);
+  const quote = lines.every((l) => same.test(text.slice(l.start, l.end))) ? first : "";
   const mark = "`".repeat(Math.max(2, longestTicks(words)) + 1);
   const open = `${quote}${mark}\n`;
   const at = (n: number) => open.length + n;

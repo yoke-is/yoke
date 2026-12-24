@@ -279,9 +279,16 @@ function marked(words: string): string {
     const drawn = new Set(formatSpans(now).map((s) => `${s.kind} ${s.start} ${s.end}`));
     const bad = looks.filter((l) => l.pick < l.look.markers.length && !drawn.has(`${l.look.kind} ${l.start} ${l.end}`));
     if (!bad.length) return now;
-    // One on each line at a time, the outermost first: the others may be right once it is.
-    if (round < 12) for (const [i, l] of bad.entries()) l.pick += bad[i - 1]?.line === l.line ? 0 : 1;
-    else for (const l of round < 20 ? bad : looks) l.pick = l.look.markers.length;
+    // One on each line at a time, the outermost first: the others may be right once it is. A long
+    // line has too many for that, so later every one that isn't inside another goes on together.
+    let line = -1;
+    let end = 0;
+    for (const l of round < 20 ? bad : looks) {
+      if (round >= 20) l.pick = l.look.markers.length;
+      else if (round < 12 ? l.line !== line : l.start >= end) l.pick++;
+      line = l.line;
+      end = Math.max(end, l.end);
+    }
   }
 }
 
