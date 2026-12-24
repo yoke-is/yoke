@@ -155,11 +155,11 @@ fn quotes_private(events: &[Event], text: &str, context: Option<&str>) -> bool {
 }
 
 /// What a cancel notice quotes in place of the words of the host's iMessage.
-const IMESSAGE_CANCELLED: &str = "The host's iMessage. Its words aren't repeated here.";
+const IMESSAGE_CANCELLED: &str = "The owner's iMessage. Its words aren't repeated here.";
 
 /// The same for the host's message that quotes one, so the iMessage itself isn't taken as withdrawn.
 const QUOTING_CANCELLED: &str =
-    "The host's message about their iMessage, not the iMessage itself. Its words aren't repeated here.";
+    "The owner's message about their iMessage, not the iMessage itself. Its words aren't repeated here.";
 
 /// The first line of a host message Yoke brought in from iMessage (`imessage_inbound.rs`).
 pub const IMESSAGE_MARK: &str = "<!-- yoke:imessage ";
@@ -179,10 +179,10 @@ pub const IMESSAGE_QUOTED: &str = "<!-- yoke:imessage quoted";
 
 /// What the mark on that one tells the lead. It can ask for work, as Yoke's notices that name an
 /// iMessage do, so only the quoted words are kept closed.
-pub const IMESSAGE_QUOTES_PRIVATE: &str = "Private: this names or quotes the host's iMessage. Do what it asks, but keep the iMessage's own words to your reply here: don't post them, file them in a task or pass them to other agents.";
+pub const IMESSAGE_QUOTES_PRIVATE: &str = "Private: this names or quotes the owner's iMessage. Do what it asks, but keep the iMessage's own words to your reply here: don't post them, file them in a task or pass them to other agents.";
 
 /// What the mark tells the lead: the routes `host_only` doesn't follow are its to keep closed.
-pub const IMESSAGE_PRIVATE: &str = "Private: the host's iMessage. Answer only by replying here; don't post it, file it as a task or pass its words to other agents.";
+pub const IMESSAGE_PRIVATE: &str = "Private: the owner's iMessage. Answer only by replying here; don't post it, file it as a task or pass its words to other agents.";
 
 /// The thread's text for the host's iMessage `body`: its mark, which tells the lead it is private,
 /// then the words.

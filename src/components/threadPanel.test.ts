@@ -147,7 +147,7 @@ describe("the thread panel", () => {
     it("leaves out what only the host may see, and what answers it", async () => {
       const { open } = await shared([
         ...events,
-        sent("i", 6, "<!-- yoke:imessage quoted Private: this names or quotes the host's iMessage. -->\nPrivate words", quoting("a")), answer("i", 7, "Private answer"),
+        sent("i", 6, "<!-- yoke:imessage quoted Private: this names or quotes the owner's iMessage. -->\nPrivate words", quoting("a")), answer("i", 7, "Private answer"),
         sent("j", 8, "On the private one", quoting("i")), answer("j", 9, "More of it"),
         sent("k", 10, "For everyone", quoting("a")),
       ]);

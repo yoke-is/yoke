@@ -58,7 +58,7 @@ const LOCAL = new Set(`
   chat_send claude_pointer_offer dm_conversations ensure_project_swarms front_desks get_settings
   hands_list hands_refresh has_beads host_name item_shares_made_before jobs_list jobs_status
   kitchen_status last_project_action library_list list_projects memories_list message_timing_read node_agents
-  plugin:event|listen plugin:event|unlisten presence_state project_accountable request_cap
+  plugin:event|listen plugin:event|unlisten presence_state project_accountable
   session_members set_allocation set_badge set_title stop_state take_join_link team_shared_choice
   update_schedule voice_status voice_talk_key
 `.split(/\s+/).filter(Boolean));

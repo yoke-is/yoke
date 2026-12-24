@@ -360,6 +360,9 @@ pub struct KitchenBridge {
     /// The swarm name each iMessage send pinned to a runtime id was resolved from, by Mac and
     /// pinned name, so both ways of reaching one lead take the same recovery lock.
     pinned_names: Mutex<HashMap<(String, String), String>>,
+    /// The Macs this launch has written the next-task script to (`publish_keep_busy`), so a
+    /// ticket there can name it.
+    next_task_hosts: Mutex<std::collections::BTreeSet<String>>,
     /// Whether each project was idle (`beads::is_idle`) at its latest bead read, and when.
     idle: Mutex<HashMap<String, (bool, Instant)>>,
     /// Each local project's latest bead list, under the key of the bd store it was read from
@@ -437,6 +440,7 @@ impl KitchenBridge {
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
             pinned_names: Mutex::new(HashMap::new()),
+            next_task_hosts: Mutex::default(),
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
             unkeyed_lists: Mutex::new(HashMap::new()),
@@ -2654,6 +2658,7 @@ impl KitchenBridge {
                 .ok()
                 .and_then(|l| l.agents_brief());
         }
+        scope.next_task_script = self.next_task_script(&project.kitchen.host);
         scope
     }
 
@@ -2889,7 +2894,16 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Writes the idle check and backlog drain scripts (`keep_busy::install`) on `host`.
+    /// Whether `host` has this version's next-task script. Until it does, a ticket spells the
+    /// command out.
+    pub(crate) fn next_task_script(&self, host: &str) -> bool {
+        self.next_task_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(host)
+    }
+
+    /// Writes the next-task, idle check and backlog drain scripts (`keep_busy::install`) on `host`.
     pub fn publish_keep_busy(&self, host: &str) -> Result<()> {
         self.no_guest()?;
         // Bounded as presence's write is: both run on the presence loop.
@@ -2905,6 +2919,10 @@ impl KitchenBridge {
                 out.stderr.trim()
             )));
         }
+        self.next_task_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host.to_string());
         Ok(())
     }
 
@@ -3289,6 +3307,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         waiting: None,
         hand_off: false,
         owner: false,
+        next_task_script: false,
     }
 }
 
@@ -4785,6 +4804,38 @@ pub(crate) mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// A ticket names the next-task script only on a Mac this launch wrote it to; before that,
+    /// after a failed write, and on any other Mac it spells the command out.
+    #[test]
+    fn a_ticket_names_the_next_task_script_only_where_it_is_written() {
+        let mut rig = Rig::new();
+        let here = rig.project("local", "k", "/project");
+        let there = rig.project("box", "k", "/project");
+        let command = |rig: &Rig, p: &Project| {
+            let t =
+                preamble::render_with("01J", &rig.bridge.scope(p), &Author::default(), "", "hi", 0);
+            let spelled = t.contains(&format!("`{}`", preamble::pull_next()));
+            let named = t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE));
+            assert_ne!(spelled, named, "one or the other");
+            if named {
+                "named"
+            } else {
+                "spelled out"
+            }
+        };
+        assert_eq!(command(&rig, &here), "spelled out");
+        let home = rig.dir.path().join("agents-home");
+        fs::write(&home, "a file where the folder should be").unwrap();
+        rig.bridge.local_home = Some(home.clone());
+        assert!(rig.bridge.publish_keep_busy(LOCAL).is_err());
+        assert_eq!(command(&rig, &here), "spelled out");
+        fs::remove_file(&home).unwrap();
+        rig.bridge.publish_keep_busy(LOCAL).unwrap();
+        assert!(home.join(".yoke/keep-busy/pull-next.sh").is_file());
+        assert_eq!(command(&rig, &here), "named");
+        assert_eq!(command(&rig, &there), "spelled out");
     }
 
     #[test]

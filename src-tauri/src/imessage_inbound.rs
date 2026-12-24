@@ -220,7 +220,7 @@ fn tick_at(
                     if *tries >= TRIES {
                         // Given up, so one that never goes doesn't hold the chat for good.
                         crate::applog::write(&format!(
-                            "The host's iMessage {} couldn't reach the lead after {TRIES} tries; Yoke gave up on it: {e}",
+                            "The owner's iMessage {} couldn't reach the lead after {TRIES} tries; Yoke gave up on it: {e}",
                             m.uid
                         ));
                         state.failed.remove(&m.uid);
@@ -229,7 +229,7 @@ fn tick_at(
                         continue;
                     }
                     crate::applog::write(&format!(
-                        "The host's iMessage {} couldn't reach the lead; trying again: {e}",
+                        "The owner's iMessage {} couldn't reach the lead; trying again: {e}",
                         m.uid
                     ));
                     if let Some(seen) = state.chats.get_mut(&chat.uid) {
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(
             text,
             "<!-- yoke:imessage {\"chat\":\"cht_1\",\"message\":\"msg_1\",\"sent\":\"2026-12-21T02:00:00Z\"} \
-             Private: the host's iMessage. Answer only by replying here; don't post it, file it as \
+             Private: the owner's iMessage. Answer only by replying here; don't post it, file it as \
              a task or pass its words to other agents. -->\nBook the flight"
         );
         // It sits inside the mark's comment, which one `--` or line break would end early.
