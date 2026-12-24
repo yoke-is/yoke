@@ -1,8 +1,8 @@
 //! The usage-limit mover for the kitchens of one other Mac, reached over SSH. Its agents can move
 //! only to accounts that Mac's own Kitchen can launch: those named in its `kitchen.json`, and its
 //! own login. How full each one is comes from what that Kitchen's agents report, and a move goes
-//! through its `kitchen move`, so the agent keeps its conversation. The lead waits for Kitchen's
-//! lead cutover there, as it isn't moved here.
+//! through its `kitchen move`, so the agent keeps its conversation. The lead isn't moved, as
+//! on this Mac.
 
 use super::{
     cook_of, failed, has_kitchen_move, is_limit_pause, kitchen_move, same_person, Applied, Cook,
@@ -253,6 +253,14 @@ impl Mover for Remote<'_> {
         self.live().kept()
     }
 
+    fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+        super::full_until(self.b.store(), &self.host)
+    }
+
+    fn set_full_until(&self, until: &BTreeMap<String, i64>) -> Result<()> {
+        super::set_full_until(self.b.store(), &self.host, until)
+    }
+
     /// The agents of this Mac's projects whose kitchens run on `host`, and the accounts there. A
     /// lead paused on a limit counts its account as paused, and stays.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
@@ -273,7 +281,7 @@ impl Mover for Remote<'_> {
             let Ok(mut st) = crate::bridge::parse_status(&raw) else {
                 continue;
             };
-            crate::owners::stamp(store, &p.id, &mut st, || None)?;
+            crate::owners::stamp_mine(store, &p.id, &mut st)?;
             named_by_kitchen(&mut st);
             statuses.push(raw);
             match self.can_switch(&k.name) {
@@ -317,7 +325,7 @@ impl Mover for Remote<'_> {
         let k = b.kitchen_of(&p)?;
         let mut status =
             crate::bridge::parse_status(&b.kitchen_call(&k.host, &k.name, &["status"])?)?;
-        crate::owners::stamp(store, &p.id, &mut status, || None)?;
+        crate::owners::stamp_mine(store, &p.id, &mut status)?;
         named_by_kitchen(&mut status);
         let source = status
             .agents
@@ -341,9 +349,7 @@ impl Mover for Remote<'_> {
             return Err(failed("the agent's owner or runtime changed"));
         }
         if source.role == "sous" {
-            return Err(failed(
-                "the lead of a kitchen on another Mac waits for lead cutover",
-            ));
+            return Err(failed("the lead keeps its account"));
         }
         if source.account.as_deref() != accounts::saved_id(Some(&m.from)) {
             return Err(failed("the agent's account changed"));
@@ -358,7 +364,6 @@ impl Mover for Remote<'_> {
         kitchen_move(
             accounts::saved_id(Some(&m.to)),
             &m.cook,
-            false,
             |_| Ok(()),
             |args| {
                 if self.stopped() {
@@ -461,9 +466,13 @@ mod tests {
     /// The fake remote `box`: its Kitchen names `work` and `spare` in its `kitchen.json`, and
     /// `spare`'s launcher answers `auth status` signed in.
     fn remote_rig(signed_in: bool) -> (Rig, crate::store::Project) {
+        remote_rig_with(signed_in, &status(super::super::now_secs() + 3600))
+    }
+
+    /// [`remote_rig`], its Kitchen answering `status`.
+    fn remote_rig_with(signed_in: bool, status: &str) -> (Rig, crate::store::Project) {
         use std::os::unix::fs::PermissionsExt;
-        let now = super::super::now_secs();
-        let rig = Rig::with_status(&status(now + 3600));
+        let rig = Rig::with_status(status);
         let d = rig.dir.path();
         let claude = d.join("claude-spare");
         fs::write(
@@ -479,7 +488,7 @@ mod tests {
         fs::write(d.join(".kitchen/kitchen.json"), config.to_string()).unwrap();
         fs::write(d.join("kitchen-move"), "").unwrap();
         let p = rig.project("box", "chef", "/work/chef");
-        let mut st = crate::bridge::parse_status(&status(now + 3600)).unwrap();
+        let mut st = crate::bridge::parse_status(status).unwrap();
         crate::owners::stamp(rig.bridge.store(), &p.id, &mut st, || Some(me())).unwrap();
         (rig, p)
     }
@@ -626,6 +635,49 @@ mod tests {
         super::super::move_next(&remote, now, "auto").unwrap();
         let lines = log_lines(&rig);
         assert!(lines.iter().all(|l| l["why"] != "cant_switch"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_running_agent_on_a_full_account_moves_after_its_owner_signs_in_under_a_new_id() {
+        let now = super::super::now_secs();
+        let running = status(now + 3600)
+            .replace(r#""state":"paused""#, r#""state":"busy""#)
+            .replace(
+                r#""paused":"rate_limit: weekly limit reached""#,
+                r#""paused":null"#,
+            );
+        assert!(!running.contains("rate_limit:"));
+        let (rig, p) = remote_rig_with(true, &running);
+        let store = rig.bridge.store();
+        let me = crate::owners::tests::sign_in_again(store, &p.id, "eng1", "eng2");
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me.clone()));
+        let out = super::super::move_next(&remote, now, "auto").unwrap();
+        let super::super::Outcome::Moved { moved } = out else {
+            panic!("not moved: {out:?}");
+        };
+        assert_eq!(
+            (moved.cook.as_str(), moved.to.as_str(), moved.at_percent),
+            ("eng1", "spare", Some(100))
+        );
+        // The same agent under an account that only goes by the person's address stays, in a pass
+        // and when a move of it is asked for.
+        crate::owners::tests::sign_in_again(store, &p.id, "eng2", "eng1");
+        let out = super::super::move_next(&remote, now, "auto").unwrap();
+        assert_eq!(out, super::super::Outcome::Nothing);
+        let refused = remote.apply(&moved, "auto").err().unwrap();
+        assert!(refused.to_string().contains("owner or runtime changed"));
+        // So does it once the person says it isn't theirs; it moves when they say it is.
+        let answer = |yours| {
+            crate::owners::claim(store, "user_now", "user_other", yours).unwrap();
+        };
+        answer(Some(false));
+        let out = super::super::move_next(&remote, now, "auto").unwrap();
+        assert_eq!(out, super::super::Outcome::Nothing);
+        answer(None);
+        answer(Some(true));
+        let out = super::super::move_next(&remote, now, "auto").unwrap();
+        assert!(matches!(out, super::super::Outcome::Moved { moved } if moved.cook == "eng1"));
     }
 
     #[test]
