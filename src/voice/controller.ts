@@ -98,6 +98,8 @@ export interface ControllerOptions {
   /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
    *  and neither Send, a pause nor a push to talk moves them until this is false. */
   waits?: () => boolean;
+  /** A send that was asked for won't run: what the caller noted for it isn't for the next one. */
+  onSendDropped?: () => void;
   /** Where words are being said: read as each utterance starts, and handed to `onWords` when its
    *  words reach the draft, which can be after the person has gone elsewhere. */
   place?: () => string | undefined;
@@ -241,8 +243,8 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "onSendDropped" | "place" | "onWords" | "thread">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "onSendDropped" | "place" | "onWords" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -318,7 +320,7 @@ export class VoiceController {
     // An utterance under way was said here too, and goes on elsewhere.
     const here = this.o.place?.();
     if (this.s.speaking && here !== undefined) this.said.at(-1)?.push(here);
-    this.sendQueued = false;
+    this.dropSend();
     this.pttSendPending = false;
     this.command = null;
     if (this.s.draft.trim()) this.s.pauseWontSend = true;
@@ -579,7 +581,7 @@ export class VoiceController {
     this.handingOff = true;
     this.handOffs += 1;
     // A queued send's words go back with the draft; it mustn't send the next one.
-    this.sendQueued = false;
+    this.dropSend();
     this.s.pttHeld = false;
     this.pttSendPending = false;
     this.hold = null;
@@ -996,15 +998,21 @@ export class VoiceController {
     });
   }
 
+  private dropSend(): void {
+    this.sendQueued = false;
+    this.o.onSendDropped?.();
+  }
+
   private async doSend(): Promise<void> {
-    if (this.handingOff) return;
+    if (this.handingOff) return this.dropSend();
     if (this.sending) {
       this.sendQueued = true;
       return;
     }
     const text = this.s.draft.trim();
-    if (!text && !this.o.canSendEmpty?.()) return;
+    if (!text && !this.o.canSendEmpty?.()) return this.dropSend();
     if (this.o.waits?.()) {
+      this.dropSend();
       this.command = null;
       this.s.pauseWontSend = true;
       this.timer = noteManualSend(this.timer);
@@ -1034,7 +1042,7 @@ export class VoiceController {
       if (era !== this.handOffs) return;
       // Give the words back rather than lose them, and let the user see why before
       // anything is sent again.
-      this.sendQueued = false;
+      this.dropSend();
       const spoken = this.s.draft;
       this.s.draft = joinTranscript(text, spoken);
       // Words spoken during the send now sit after the handed-back text.

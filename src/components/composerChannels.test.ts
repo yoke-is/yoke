@@ -315,6 +315,61 @@ describe("spoken words, when their channel goes", () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(went()).toEqual([]);
   });
+  describe("after ⌥↩", () => {
+    const steer = () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true }));
+    const how = () => sends.map((s) => [s.text, (s as { steer?: boolean }).steer ? "steered" : "sent"]);
+    const took = async (a: Send) => ({ type: "sent", id: "m1", at: Date.now(), text: a.text, to: "p", label: "Builder", cook: "codex-1" });
+    beforeEach(async () => {
+      app.state.role = "host";
+      app.state.joined = null;
+      app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "codex-1", role: "eng", state: "busy", active: "t9" }] }]]);
+      panel.channelsOf("p");
+      await vi.advanceTimersByTimeAsync(10);
+      panel.choose("p", "general");
+      answer = took;
+    });
+    afterEach(() => void (app.state.status = new Map()));
+
+    /** One message on its way, and a steer pressed behind it. */
+    const steerBehindOne = async () => {
+      let end!: { ok: () => void; fail: () => void };
+      answer = (a) => new Promise((ok, no) => (end = { ok: () => ok(took(a)), fail: () => no({ kind: "failed", message: "The disk is busy." }) }));
+      type("@codex-1 first");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      type("@codex-1 use the v2 API");
+      steer();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(how()).toEqual([["@codex-1 first", "sent"]]);
+      answer = took;
+      return end;
+    };
+    it("still steers once the message ahead of it has gone", async () => {
+      (await steerBehindOne()).ok();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(how()).toEqual([["@codex-1 first", "sent"], ["use the v2 API", "steered"]]);
+    });
+    it("Auto-send queues the words when the message ahead of it failed", async () => {
+      (await steerBehindOne()).fail();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(box().value).toBe("@codex-1 first @codex-1 use the v2 API");
+      say(words);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(how().slice(1)).toEqual([[`@codex-1 first @codex-1 use the v2 API ${words}`, "sent"]]);
+    });
+    it("Auto-send queues the words when ⌥↩ was held until a channel was chosen", async () => {
+      panel.choose("p", "c1");
+      type("@codex-1 use the v2 API");
+      panel.showChannel("p", "general");
+      steer();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(how()).toEqual([]);
+      pick("general");
+      say(words);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(how()).toEqual([[`@codex-1 use the v2 API ${words}`, "sent"]]);
+    });
+  });
   it("said just before a jump and heard after it, they are for where they were said", async () => {
     hear!({ type: "speaking", speaking: true } as VoiceEvent);
     hear!({ type: "speaking", speaking: false } as VoiceEvent);
