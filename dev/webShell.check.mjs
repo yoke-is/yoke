@@ -269,7 +269,7 @@ async function checkChannels(browser, name, dir, viewport) {
     let refused = 0;
     await context.route(`${relay}/api/rooms/${room}/redeem`, route => {
       if (route.request().method() !== 'POST' || refused++) return route.fallback();
-      return route.fulfill({ status: 403, headers: { 'access-control-allow-origin': origin }, json: { error: 'invite_used_or_unknown' } });
+      return route.fulfill({ status: 403, headers: { 'access-control-allow-origin': origin }, json: { error: 'not_member' } });
     });
     const page = await context.newPage();
     const errors = [];

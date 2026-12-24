@@ -324,6 +324,50 @@ it('goes on when another tab used the invite first, and says when the relay is o
   second.dispose(); store.db.close();
 }, 20_000);
 
+for (const answer of ['hello', 'unauthorized', 'nothing'] as const) it(`asks whether it is in before giving up a used invite (${answer})`, async () => {
+  const { encode } = await import('./seal');
+  const room = 'c'.repeat(32), key = encode(new Uint8Array(32)), store = await BrowserStore.open(new IDBFactory(), `used-by-me-${answer}`);
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (async () => new Response(JSON.stringify({ access_token: `h.${btoa(JSON.stringify({ sub: 'A' }))}.s`, refresh_token: 'refresh', expires_in: 3600 }))) as typeof fetch };
+  // The relay took this person in on another try, whose answer hasn't come: the invite is spent.
+  const transport = { fetch: (async (url: string) => url.endsWith('/redeem') ? Response.json({ error: 'invite_used_or_unknown' }, { status: 403 }) : Response.json({ projects: [], invites: [] })) as typeof fetch,
+    socket: () => {
+      const socket = { close: () => {}, send: () => {
+        if (answer === 'hello') socket.onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: false, access: 'viewer' }) } as MessageEvent);
+        else socket.onclose!({ code: answer === 'nothing' ? 1006 : 4001, reason: answer === 'nothing' ? '' : 'unauthorized' } as CloseEvent);
+      } } as unknown as WebSocket;
+      setTimeout(() => socket.onopen?.({} as Event));
+      return socket;
+    }, persist: async () => {}, changed: () => {}, now: () => 1000 };
+  const client = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  const joining = client.invoke('guest_join', { link: `${cfg.relay}/join/${room}#k=${key}&i=spent`, name: 'Alice' });
+  if (answer === 'hello') {
+    await joining;
+    await expect.poll(async () => (await store.rooms('A'))[0]).toMatchObject({ room, key, member: 'member-A' });
+  } else if (answer === 'unauthorized') {
+    await expect(joining).rejects.toThrow('This invite was already used');
+    expect(await store.rooms('A')).toEqual([]);
+  } else {
+    // It couldn't be asked, so the join is kept for another try.
+    await expect(joining).rejects.toThrow("Yoke couldn't join this project just now. Try again.");
+    expect(await store.rooms('A')).toHaveLength(1);
+  }
+  client.dispose(); store.db.close();
+});
+
+it('keeps a newer invite when the one before it is refused', async () => {
+  const store = await BrowserStore.open(new IDBFactory(), 'newer-invite');
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  const link = { room: 'c'.repeat(32), relay: cfg.relay, key: 'key', name: 'Alice' };
+  const { record } = await store.stageJoin('A', { ...link, secret: 'first' });
+  await store.stageJoin('A', { ...link, secret: 'second' });
+  expect(await store.removePending('A', record)).toBe(false);
+  expect(await store.rooms('A')).toHaveLength(1);
+  store.db.close();
+});
+
 for (const recovery of ['hello', 'not-member']) it(`recovers a pending join after reloading the whole client (${recovery})`, async () => {
   const { encode } = await import('./seal');
   const factory = new IDBFactory(), database = 'reload-pending';

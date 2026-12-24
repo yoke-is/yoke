@@ -86,7 +86,7 @@ function linkField(): HTMLTextAreaElement {
 }
 
 /** An invite link Yoke was opened with goes in the Join form, where joining stays the person's click.
- *  In the web app that is one that couldn't be joined as it opened (`resumeBrowserJoin`). */
+ *  In the web app that is one from a sign-in they left, that failed, or that they began without Join. */
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
@@ -624,7 +624,7 @@ let telling: ReturnType<typeof setTimeout> | undefined;
 /** When the guest is told of tasks at the latest, while that is waiting; else 0. */
 let tellBy = 0;
 
-async function refreshGuest() {
+async function refreshGuest(): Promise<GuestView | undefined> {
   const room = state.joined?.room;
   if (!room || leavePending) return;
   const v = await call<GuestView | null>("guest_view").catch(() => null);
@@ -634,7 +634,8 @@ async function refreshGuest() {
     becomeGuest(v);
     state.selected = room;
     await loadProjects();
-    if (state.joined?.room !== room) return;
+    // More may have come while the list was read.
+    return refreshGuest();
   }
   if (browserGuest && !v.member) {
     state.joined = v;

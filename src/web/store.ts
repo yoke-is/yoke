@@ -102,7 +102,7 @@ export class BrowserStore {
     return this.transaction(async (r, rooms, tx) => {
       signedIn(r, sub);
       const current = rooms.find(room => sameJoin(room, pending));
-      const waits = !!current && !current.member && current.secret === pending.secret;
+      const waits = !!current && !current.member && !current.fallback && current.secret === pending.secret;
       if (waits) tx.objectStore('rooms').delete(pending.room);
       return !current || waits;
     });

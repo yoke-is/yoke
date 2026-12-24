@@ -82,6 +82,7 @@ export interface GuestEnv {
   /** Hello turned this connection's pending invite into a membership. */
   joined?: (room: GuestRoom) => void;
 }
+const LATER = "Yoke couldn't join this project just now. Try again.";
 const GONE = "This project can't be opened any more. Ask the host for a new link.";
 export class GuestRoom {
   socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0;
@@ -122,6 +123,26 @@ export class GuestRoom {
     this.refused = why;
     if (!await this.store.removePending(this.sub, pending).catch(() => false)) this.refused = null;
   }
+  /** Whether the relay has this person in the room, which it says with a hello; null when it can't be asked.
+   *  It takes someone in and spends their invite in one step, so this is sure once an invite is spent. */
+  private askIfIn(token: string): Promise<boolean | null> {
+    return new Promise(resolve => {
+      let ws: WebSocket;
+      try { ws = this.env.socket(this.socketUrl()); } catch { return resolve(null); }
+      const answer = (isIn: boolean | null) => {
+        clearTimeout(late);
+        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+        ws.close(); resolve(isIn);
+      };
+      const late = setTimeout(() => answer(null), 10_000);
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.record.last_seq ?? 0 }));
+      ws.onmessage = e => { try { if (JSON.parse(String(e.data))?.type === 'hello') answer(true); } catch { /* not the answer */ } };
+      ws.onclose = e => answer(e.code === 4003 || e.code === 4005 || (e.code === 4001 && e.reason === 'unauthorized') ? false : null);
+      ws.onerror = () => answer(null);
+    });
+  }
+  private socketUrl() { return `${this.record.relay.replace(/^http/, 'ws')}/api/rooms/${this.record.room}/ws`; }
+  /** Joins with the saved invite. The join still waits for its hello when another try had used it. */
   async redeem() {
     const token = await this.env.token();
     // Redeeming means the relay holds no membership from the saved invite, so a newer one goes instead.
@@ -129,15 +150,21 @@ export class GuestRoom {
     const pending = this.record;
     if (!pending.secret) return;
     const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) })
-      .catch(() => { throw new Error("Yoke couldn't join this project just now. Try again."); });
+      .catch(() => { throw new Error(LATER); });
     if (!r.ok) {
       const code = await r.json().then(v => v?.error).catch(() => '');
-      const message = code === 'no_room' ? GONE : code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : "Yoke couldn't join this project just now. Try again.";
+      const message = code === 'no_room' ? GONE : code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : LATER;
+      if (code === 'invite_used_or_unknown') {
+        // Another tab, or a try whose answer never came, may be what used it.
+        const isIn = await this.askIfIn(token);
+        if (isIn) return;
+        if (isIn === null) throw new Error(LATER);
+      }
       if (r.status === 403 || r.status === 410 || code === 'no_room') await this.refuse(pending, message);
       throw new Error(message);
     }
     const reply = await r.json();
-    if (typeof reply.member !== 'string' || typeof reply.name !== 'string') throw new Error("Yoke couldn't join this project just now. Try again.");
+    if (typeof reply.member !== 'string' || typeof reply.name !== 'string') throw new Error(LATER);
     try {
       this.record = await this.store.commitJoin(this.sub, pending, { access: reply.role, admitted: !!reply.admitted, member: reply.member, name: reply.name });
     } catch (e) { this.stoppedWriting(e); throw e; }
@@ -149,7 +176,7 @@ export class GuestRoom {
       if (!await this.save()) return;
       const token = await this.env.token(refresh);
       if (this.stopped || !await this.save() || this.stopped) return;
-      const ws = this.env.socket(`${this.record.relay.replace(/^http/, 'ws')}/api/rooms/${this.record.room}/ws`);
+      const ws = this.env.socket(this.socketUrl());
       this.socket = ws; this.heard = this.env.now(); this.sent.clear();
       ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.record.last_seq ?? 0 }));
       // A frame left over from a socket given up for the key's rejoin waits for the relay's replay.

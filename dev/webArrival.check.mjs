@@ -88,7 +88,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
   if (redeem) await context.routeWebSocket(`${relay.replace(/^http/, 'ws')}/api/rooms/${'a'.repeat(32)}/ws`, socket => socket.onMessage(message => {
     if (JSON.parse(String(message)).type !== 'auth') return;
     // As the relay does, someone it never took in is turned away.
-    if (Array.isArray(redeem) && !redeem.slice(0, seen.redeem.length).includes('ok')) return void socket.close({ code: 4003, reason: 'not a member' });
+    if (redeem !== 'ok' && ![redeem].flat().slice(0, seen.redeem.length).includes('ok')) return void socket.close({ code: 4001, reason: 'unauthorized' });
     socket.send(JSON.stringify({ type: 'hello', member: 'arrival-member', host: 'arrival-host', admitted: false, access: 'viewer' }));
   }));
   const open = async () => {
@@ -123,6 +123,16 @@ const margosProjects = page => page.evaluate(() => new Promise((resolve, reject)
 }));
 const pressContinue = page => page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 15_000 });
 
+/** Where it is on the page. A redraw can swap the element out just as it is measured, so ask again. */
+async function place(what) {
+  for (let left = 50; left; left--) {
+    const bounds = await what.boundingBox();
+    if (bounds) return bounds;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('it never held still on the page');
+}
+
 async function check(name, browser, viewport) {
   const size = `${viewport.width}x${viewport.height}`;
   {
@@ -137,7 +147,7 @@ async function check(name, browser, viewport) {
     await note.waitFor();
     assert.match(await note.innerText(), /signed in as Sam Rivera/i);
     assert.match(await note.innerText(), /Coming: see and use the projects on your Mac right here\./);
-    const box = await note.boundingBox();
+    const box = await place(note);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the explanation fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-no-projects.png` });
     await page.reload();
@@ -181,7 +191,7 @@ async function check(name, browser, viewport) {
     await row.waitFor();
     assert.equal(await page.locator('.web-no-projects').count(), 0, 'no empty-screen copy when something is listed');
     assert.match(await row.innerText(), /Project on Sam Rivera's Mac[\s\S]*Opens fully here once it moves to Yoke's server/);
-    const box = await row.boundingBox();
+    const box = await place(row);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the row fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-mac-project.png` });
     await row.getByRole('button').click();
@@ -200,7 +210,7 @@ async function check(name, browser, viewport) {
     await offer.waitFor();
     assert.match(await offer.innerText(), /Hana Ito opened Garden to everyone at acme\.example\. Join as a Collaborator\./);
     await offer.getByRole('button', { name: 'Join Garden' }).waitFor();
-    const box = await offer.boundingBox();
+    const box = await place(offer);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the offer fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-domain-offer.png` });
     await done();
@@ -240,7 +250,7 @@ async function check(name, browser, viewport) {
       const value = await box(page).inputValue();
       assert.ok(value.includes('a'.repeat(32) + '#') && value.includes(key) && value.includes(secret), `${when}: the link is in the box`);
       assert.ok(!page.url().includes(key) && !page.url().includes(secret), `${when}: the address bar has no secret`);
-      const bounds = await box(page).boundingBox();
+      const bounds = await place(box(page));
       assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width, `${when}: the box fits the window`);
     };
     // A picture may be shared, so it never shows a key or a secret, not even a made-up one.
@@ -264,7 +274,7 @@ async function check(name, browser, viewport) {
     };
     const invited = page => page.locator('.invited');
     const fits = async (page, what, when) => {
-      const bounds = await what.boundingBox();
+      const bounds = await place(what);
       assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= viewport.width, `${when}: it fits the window`);
     };
     for (const uat of [null, 1797500000]) {

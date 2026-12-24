@@ -24,7 +24,7 @@ export function waitingRoom(p: Project, where: "chat" | "board" | "library"): HT
   const v = state.joined;
   if (!v || !isGuestIn(p.id) || v.room !== p.id || chat.threads.get(p.id)?.length) return null;
   if (waitsForAdmit(v)) {
-    // The web app holds no message for someone who isn't let in: a single-use link brings the key later.
+    // The web app takes no message until the room key comes, which a single-use link brings only then.
     const writes = where === "chat" && v.access !== "viewer" && !browserGuest;
     return h("div", { class: "chat-start", role: "status" },
       h("h2", {}, "Waiting to be let in"),
