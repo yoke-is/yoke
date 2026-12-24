@@ -522,13 +522,26 @@ describe("while a deploy still has the Worker from before running", () => {
   });
 });
 
-it("an ask whose note throws is told so, and the next one is taken", async () => {
+it("an ask whose note throws is told so, and neither one waiting for it nor the next fails with it", async () => {
   const p = await team();
   const ann = await onTeam("ann");
+  await stands(p, ann);
+  let fail = false;
+  let notes = 0;
   await runInDurableObject(p.stub, (room) => {
-    vi.spyOn(room as unknown as { noteAsked(user: string): Promise<boolean> }, "noteAsked").mockRejectedValueOnce(new Error("storage"));
+    const it = room as unknown as { noteAsked(user: string): Promise<boolean> };
+    vi.spyOn(it, "noteAsked").mockImplementationOnce(async () => {
+      notes++;
+      while (!fail) await new Promise((r) => setTimeout(r, 5));
+      throw new Error("storage");
+    });
   });
-  expect((await ask(p, ann)).status).toBe(503);
-  expect((await stands(p, ann)).body).toEqual({ status: "none" });
+  const first = ask(p, ann);
+  await vi.waitFor(() => expect(notes).toBe(1));
+  const waiting = stands(p, ann);
+  await new Promise((r) => setTimeout(r, 100));
+  fail = true;
+  expect((await first).status).toBe(503);
+  expect(await waiting).toEqual({ status: 200, body: { status: "none" } });
   expect((await ask(p, ann)).status).toBe(201);
 });

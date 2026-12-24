@@ -1141,14 +1141,9 @@ export class Room extends DurableObject<RoomEnv> {
       user, person.name, person.email, person.photo ?? null, id, Date.now(),
     );
     // Without that note, deleting their account would leave the request here.
-    const noting = this.noteAsked(user);
+    const noting = this.noteAsked(user).catch(() => false);
     this.noting.set(user, noting);
-    let noted = false;
-    try {
-      noted = await noting;
-    } catch (e) {
-      console.error("noting a request to join failed:", e);
-    }
+    const noted = await noting;
     // In one step with dropping the request below: another ask of theirs waits for both.
     this.noting.delete(user);
     if (!noted) {
