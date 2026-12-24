@@ -1283,8 +1283,6 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
-      // Only you can do starts closed; its heading opens it.
-      await page.locator('section[aria-label="Only you can do"] .needs-toggle').click();
       await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor();
       await page.locator('section[aria-label="Tasks that need you"] .inbox-item').first().waitFor();
       return { selector: '.window', pad: 0 };

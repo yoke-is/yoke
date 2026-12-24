@@ -260,7 +260,7 @@ input, select { font: inherit; color: inherit; }
 .whats-new .notes ul { padding-left: 20px; }
 .whats-new .actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 
-/* Toolbar: a project's bar on Discuss, Build, Ship and Use (with "Project › Ship" or "› Use"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page */
+/* Toolbar: a project's bar on Discuss, Build, Ship and Use (with "Project › Ship" or "› Use"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page, the Inbox's naming whose it is */
 .app-bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }
 /* A project's bar starts where the General channel's highlight does, as Discuss's Chat | Sketch does. */
 /* The same on the right keeps the tabs in the middle. */
@@ -272,6 +272,9 @@ input, select { font: inherit; color: inherit; }
 .app-bar .page-breadcrumb > * { flex: none; }
 .app-bar .page-breadcrumb > .crumb-lead { flex: 0 1 auto; min-width: 0; }
 .app-bar .page-breadcrumb > [role="heading"] .breadcrumb-back { max-width: 24ch; }
+/* Alone in the bar (the Inbox), it takes the room there is. */
+.app-bar .page-breadcrumb > [role="heading"]:only-child { flex: 0 1 auto; min-width: 0; }
+.app-bar .page-breadcrumb > [role="heading"]:only-child .breadcrumb-back { max-width: 100%; }
 .app-bar .breadcrumb-back { cursor: pointer; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-bar .breadcrumb-back:hover { text-decoration: underline; }
 .app-bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; flex-shrink: 0; max-width: 28%; overflow: hidden; text-overflow: ellipsis; }

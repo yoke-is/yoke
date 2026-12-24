@@ -21,15 +21,13 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.locator('.agent-prompt[data-ask="pmock2"]').first().waitFor({ state: 'attached' });
       if (view === 'inbox') {
         await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
-        // The section starts closed.
-        await page.locator('.inbox-section.hands .needs-toggle').click();
       }
       // The Inbox lists every project's questions: this is about the first project's two.
       const list = view === 'inbox' ? page.locator('.inbox-section.hands .hands-live').first() : page.locator('.thread');
       const first = list.locator('.agent-prompt[data-ask="pmock1"]');
       const next = list.locator('.agent-prompt[data-ask="pmock2"] button').first();
-      await next.scrollIntoViewIfNeeded({ timeout: 10_000 });
-      await next.hover();
+      // It scrolls there too, and tries again when a redraw replaces the button.
+      await next.hover({ timeout: 10_000 });
       await page.waitForTimeout(500);
       const box = async (l) => l.evaluate((e) => { const r = e.getBoundingClientRect(); return { y: r.y, height: r.height }; });
       // The card's height with names of many lengths, so a heading that wraps in one state only shows.

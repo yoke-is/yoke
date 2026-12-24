@@ -20,6 +20,8 @@ import type { Author } from "../thread";
 import { admittedOwner, featuresIn, guestHere, guestShutOut } from "../role";
 import { roleName } from "../roleNames";
 import { shownPerson } from "./directoryView";
+import { searchInbox } from "./inboxView";
+import { ownName } from "../people";
 
 /** A project's bar: the Discuss | Build | Ship | Use tabs in its middle, "Project › Section" before
  *  them on Ship and Use, and after them the people in the project, with a plus to invite another,
@@ -108,7 +110,8 @@ function projectCrumb(p: Project): Crumb {
 }
 
 /** A top-level page shown with a breadcrumb instead of the project's bar: "Project › Page" for a page
- *  about one project (and "› Name" on a person's page), or "Yoke › Page" for one about none. */
+ *  about one project (and "› Name" on a person's page), the person's name for their own Inbox, or
+ *  "Yoke › Page" for one about none. */
 function pageCrumbs(): Crumb[] | null {
   const p = selectedProject() ?? null;
   const home: Crumb = {
@@ -122,7 +125,11 @@ function pageCrumbs(): Crumb[] | null {
   switch (state.mode.kind) {
     case "settings": return top("Settings", () => setMode({ kind: "settings" }));
     case "add": return top("Add project", () => setMode({ kind: "add" }));
-    case "inbox": return top("Inbox", () => setMode({ kind: "inbox" }));
+    case "inbox": {
+      const name = ownName();
+      // Pressing it brings back the whole Inbox: a search left in it is cleared.
+      return [{ label: name ? `${name}'s Inbox` : "Your Inbox", go: () => searchInbox(""), says: "Show your Inbox" }];
+    }
     case "people": {
       const everyone = () => setMode({ kind: "people" });
       const at = p ? of(p, "People", everyone) : top("People", everyone);

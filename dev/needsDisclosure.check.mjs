@@ -1,5 +1,5 @@
-// Headless check: Needs you starts open and Only you can do starts closed, in the Inbox and in a
-// task's panel; each heading opens and closes its section, a closed one still shows its count, and
+// Headless check: Needs you and Only you can do start open in the Inbox, and Needs you in a task's
+// panel; each heading opens and closes its section, a closed one still shows its count, and
 // the choice survives the Inbox's redraws.
 //   python3 scripts/check-ui.py -- node dev/needsDisclosure.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
@@ -27,7 +27,9 @@ async function inbox(browser, errors) {
   await page.screenshot({ path: `${out}/1-inbox-default${tag}.png`, fullPage: true });
   if (tag === '-before') return;
   assert.equal(await expanded(needs), 'true', 'Needs you starts open');
-  assert.equal(await expanded(hands), 'false', 'Only you can do starts closed');
+  assert.equal(await expanded(hands), 'true', 'Only you can do starts open');
+  await hands.locator('[data-hands-id]').first().waitFor();
+  await hands.locator('.needs-toggle').click();
   assert.match(await hands.locator('h2').textContent(), /^Only you can do \d+$/, 'a closed section still shows its count');
   assert.equal(await hands.locator('[data-hands-id]').first().isVisible(), false, 'its items are hidden while closed');
 
@@ -82,5 +84,5 @@ try {
   await inbox(browser, errors);
   await taskPanel(browser, errors);
   assert.deepEqual(errors, []);
-  console.log('ok Needs you starts open, Only you can do starts closed, and each heading toggles its section');
+  console.log('ok Needs you and Only you can do start open, and each heading toggles its section');
 } finally { await browser.close(); }

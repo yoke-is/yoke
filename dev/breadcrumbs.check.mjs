@@ -3,7 +3,7 @@
 // Chat and Board carry the project bar with the project's name and Discuss or Build pressed; Ship
 // and Use the project bar with a "Project › Ship" (or "› Use") breadcrumb and their tab
 // pressed; a project's People, Library and Memory a "Project › Page" breadcrumb; every other screen
-// "Yoke › Page". Every crumb is a button. The host's checks open Site, so the project's name and
+// "Yoke › Page", except the Inbox, which names whose it is. Every crumb is a button. The host's checks open Site, so the project's name and
 // Yoke's own can't be confused. Search (⌘K), Hands and Agent conversations open over a screen rather
 // than replace it, and an invited person's sidebar has no Inbox or People. Memory is an Owner's too
 // (src/roleFeaturesLogic.ts): an invited Collaborator or Viewer who lands on it gets the chat.
@@ -27,7 +27,7 @@ const screens = {
     ['shipped', 'P › Use, Use pressed', { view: 'shipped' }],
     ['library', 'P › Library', { view: 'library' }],
     ['memory', 'P › Memory', { view: 'memory' }],
-    ['inbox', 'Yoke › Inbox', { mode: 'inbox' }],
+    ['inbox', "Ana Lee's Inbox", { mode: 'inbox' }],
     ['people', 'P › People', { mode: 'people' }],
     ['settings', 'Yoke › Settings', { mode: 'settings' }],
     ['add-project', 'Yoke › Add project', { mode: 'add' }],
