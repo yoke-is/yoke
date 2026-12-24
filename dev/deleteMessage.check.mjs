@@ -28,7 +28,8 @@ try {
   await msg.hover();
   await msg.locator('.msg-menu > summary').last().click();
   const items = msg.locator('.msg-menu[open] .items');
-  await items.waitFor();
+  // The menu fills in just after it opens, all at once: its label says it has.
+  await items.locator('.draft-label').waitFor();
   const labels = await items.locator('button.item:visible').allTextContents();
   assert.deepEqual(labels.slice(0, 2), ['Add to Library', 'Delete'], labels.join(' | '));
   const b = await items.boundingBox();
@@ -57,8 +58,20 @@ try {
   await answered.waitFor();
   await page.locator('main.chat .thread .msg.me:has-text("Check the release notes.") + .thread-bar').waitFor({ timeout: 15000 });
   await answered.hover();
-  await answered.locator('.msg-menu > summary').last().click();
-  await answered.locator('.msg-menu[open] button.delete-message').click();
+  // A reply redraws the message a few times, and each closes its menu: open it until one stays open
+  // and filled in, and press Delete in it at that moment.
+  let pressed = false;
+  for (const until = Date.now() + 15000; !pressed && Date.now() < until; await page.waitForTimeout(50)) {
+    if (!(await answered.locator('.msg-menu[open]').count())) await answered.locator('.msg-menu > summary').last().click();
+    pressed = await answered.evaluate((el) => {
+      const items = el.querySelector('.msg-menu[open] .items');
+      const button = items?.querySelector('.draft-label') && items.querySelector('button.delete-message');
+      if (!button?.checkVisibility()) return false;
+      button.click();
+      return true;
+    });
+  }
+  assert.ok(pressed, 'Delete is offered on a message an agent answered');
   assert.match(await ask.locator('p').textContent(), /^Its words go from this project for everyone.*“Message deleted” and the answers stay\./);
   await page.screenshot({ path: `${out}/delete-ask-answered.png` });
   await ask.getByRole('button', { name: 'Delete message' }).click();
