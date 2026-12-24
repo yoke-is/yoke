@@ -13,7 +13,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
   const box = page.locator('.composer-wrap .vc-text');
   await box.waitFor();
-  assert.match(await box.evaluate((el) => el.placeholder), /⌥↩ to steer one mid-task$/);
+  assert.match(await box.evaluate((el) => el.placeholder), /^Message .+ — @ to ask several agents$/);
   await page.locator('.composer-wrap').screenshot({ path: `${out}/1-placeholder.png` });
   await box.click();
   await box.fill('@mock use the v2 endpoint instead');
