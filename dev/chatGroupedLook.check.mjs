@@ -76,7 +76,7 @@ async function run(engine, view, width, height) {
     await page.evaluate(async (id) => {
       const { chat } = await import('/src/chat.ts');
       const { render } = await import('/src/app.ts');
-      const list = chat.threads.get(id).map((e) => (e.type === 'reply' && e.id === 'build' && e.is_final ? { ...e, text: `_Shown before review._\n\n${e.text}` } : e.type === 'reply' && e.id === 'demo' && e.is_final ? { ...e, text: `<!-- yoke:needs-answer -->\n${e.text}` } : e));
+      const list = chat.threads.get(id).map((e) => (e.type === 'reply' && e.id === 'build' && e.is_final ? { ...e, text: `${e.text}\n\n_Reviewer edit: says it plainly_\n\n**Original reply**\n\n${e.text}` } : e.type === 'reply' && e.id === 'demo' && e.is_final ? { ...e, text: `<!-- yoke:needs-answer -->\n${e.text}` } : e));
       const demo = list.findIndex((e) => e.id === 'demo');
       const { at, to, author } = list[demo];
       list.splice(demo, 0, { type: 'posted', id: 'note', at: at - 60_000, file: 'note.md', text: 'The notes for the demo are up to date.' });

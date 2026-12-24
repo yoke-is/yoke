@@ -16,7 +16,7 @@ describe("drag-to-ask spotlight", () => {
 
   it("leaves the selected box clear and dims everything else about half", () => {
     expect(box.background).toBe("transparent");
-    const shadow = box["box-shadow"].match(/^0 0 0 100vmax rgba\(\d+, \d+, \d+, ([\d.]+)\)$/);
+    const shadow = box["box-shadow"].match(/^0 0 0 100vmax rgb\(var\(--shade\) \/ ([\d.]+)\)$/);
     expect(shadow).not.toBeNull();
     expect(Number(shadow![1])).toBeGreaterThanOrEqual(0.45);
     expect(Number(shadow![1])).toBeLessThanOrEqual(0.55);
