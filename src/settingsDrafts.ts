@@ -98,5 +98,11 @@ export function keptEntry(name: string, box: Box): { sent: () => void } {
   box.value = settingsDraft(name) ?? "";
   const keep = () => keepSettingsDraft(name, box.value || null);
   box.addEventListener("input", keep);
-  return { sent: () => { box.value = ""; keep(); } };
+  return {
+    sent: () => {
+      // Another Settings opened since may hold newer words.
+      if (settingsDraft(name) === box.value) keepSettingsDraft(name, null);
+      box.value = "";
+    },
+  };
 }

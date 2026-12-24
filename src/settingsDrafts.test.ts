@@ -187,6 +187,40 @@ it("words put back during a save stay when Settings is left, or left and opened 
   }
 });
 
+it("a save that lands after Settings was left leaves the words typed since alone", async () => {
+  const { done } = await saving();
+  await leave();
+  const newer = { guidelines: "Newer.", "autonomy-instructions": "Mine", "Write, row 1": "Someone" };
+  const again = await open();
+  for (const [name, words] of Object.entries(newer)) again.type(name, words);
+  await leave();
+  await done();
+  const back = await open(true);
+  for (const [name, words] of Object.entries(newer)) expect(back.box(name).value, name).toBe(words);
+});
+
+it("an autonomy save or an account added after Settings was left leaves the words typed since alone", async () => {
+  const s = await open();
+  let done!: () => void;
+  const gate = new Promise<void>((r) => (done = r));
+  const base = call.getMockImplementation()!;
+  call.mockImplementation(async (cmd, args) => { if (cmd === "set_autonomy_instructions" || cmd === "account_add") await gate; return base(cmd, args); });
+  s.type("autonomy-instructions", "First");
+  s.type("Account name", "Work");
+  await s.press("Save autonomy");
+  await s.press("Add account", s.el.querySelector(".accounts")!);
+  await leave();
+  const again = await open();
+  again.type("autonomy-instructions", "Second");
+  again.type("Account name", "Home");
+  await leave();
+  done();
+  await settle();
+  call.mockImplementation(base);
+  const back = await open(true);
+  expect([back.box("autonomy-instructions").value, back.box("Account name").value]).toEqual(["Second", "Home"]);
+});
+
 it("a box saved here follows what is saved elsewhere afterwards", async () => {
   const { s, done } = await saving();
   await done();

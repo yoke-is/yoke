@@ -250,10 +250,15 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
   let reads = 0;
+  // Once left, Settings keeps nothing more: its words were kept as they were typed, and one opened
+  // since may hold newer ones.
+  const left = () => view !== el;
   const load = async (beforeDraw?: () => void) => {
+    if (left()) return;
     const read = ++reads;
     try {
       const now = await call<SettingsData>("get_settings");
+      if (left()) return;
       // An older read may come back last.
       if (read === reads) {
         data = now;
@@ -279,8 +284,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     }
     await load(beforeDraw);
     saves--;
-    if (!saving()) for (const box of boxes) box.loaded();
-    if (view !== el) reload?.();
+    if (left()) reload?.();
+    else if (!saving()) for (const box of boxes) box.loaded();
   };
 
   // Inputs that keep their text across redraws.
@@ -357,6 +362,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     levelsNote.show(names.length ? `Agent instructions not saved yet at ${names.join(", ")}.` : null);
   };
   const setInstructionDrafts = (to: InstructionDrafts) => {
+    if (left()) return;
     instructionDrafts = to;
     const levels = data?.autonomy_instructions ?? [];
     for (const { code } of AUTONOMY_LEVELS) keepSettingsDraft(`autonomy-${code}`, instructionsToSave(levels, to, code) === null ? null : to[code] ?? null);
