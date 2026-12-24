@@ -41,7 +41,7 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { boxEmptied, channelGone, channelName, channelsOf, channelsRead, channelsWritten, chooseFor, currentChannel, isWritten, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
+import { boxEmptied, channelGone, channelName, channelsOf, channelsRead, channelsWritten, chooseFor, currentChannel, isWritten, onLeaving, swapWritten, undecided, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
@@ -338,14 +338,22 @@ function fold(id: string, spot: string) {
   drafts.set(id, text);
 }
 
-/** The person chose `channel` for what the box holds: it goes there, with what waited there. */
+/** The person chose `channel` for what the box holds: it goes there, with what waited there. What
+ *  waits there for a choice of its own changes places with it instead: this choice wasn't for that. */
 function carryTo(p: Project, channel: string) {
   const to = channelSpot(channel);
   // A thread's words stay in the thread.
   if (!placeOf(p.id) && spotOf(p.id) !== to) {
     const live = built && current?.id === p.id ? built : null;
     if (live) drafts.set(p.id, live.text.value);
-    fold(p.id, to);
+    const [there, from] = [parked(p.id, to), parked(p.id, spotOf(p.id))];
+    if (undecided(there, channel)) {
+      eachMap((map) => {
+        const had = map.get(there);
+        map.delete(there);
+        if (had !== undefined) map.set(from, had);
+      });
+    } else fold(p.id, to);
     places.set(p.id, to);
     if (live) take(live, p, to);
   }
@@ -359,12 +367,16 @@ function takeUpLost(b: Built, p: Project) {
   const lost = waitingSpots(p.id).find((spot) => spot.startsWith("#") && channelGone(p.id, spot.slice(1)));
   if (!lost) return;
   fold(p.id, lost);
-  wroteIn(p.id, lost.slice(1));
+  if (!isWritten(p.id)) wroteIn(p.id, lost.slice(1));
   take(b, p, spotOf(p.id));
 }
 
 /** Projects whose saved words were taken up since Yoke opened. */
 const restored = new Set<string>();
+/** How often each project has gone from the window. Words still on their way when it went are never
+ *  put back, though it may be listed again by then. */
+const drops = new Map<string, number>();
+const dropsOf = (id: string) => drops.get(id) ?? 0;
 
 function restore(id: string) {
   if (restored.has(id)) return;
@@ -582,6 +594,7 @@ function showPastes(b: Built) {
   const spot = p ? spotOf(p.id) : "";
   /** Where they are kept by now: the box may have moved while a paste's dialog was open. */
   const held = () => heldAt(p!.id, spot);
+  const since = p ? dropsOf(p.id) : 0;
   const without = (paste: { text: string }) => {
     if (!p) return;
     const left = (pastes.get(held()) ?? []).filter((x) => x !== paste);
@@ -593,6 +606,7 @@ function showPastes(b: Built) {
   b.pasted.replaceChildren(
     ...(list.length ? [h("div", { class: "paste-strip" }, ...list.map((paste, i) => pastedPill(paste.text, i + 1, {
       asText: () => {
+        if (p && dropsOf(p.id) !== since) return;
         const here = !!p && current?.id === p.id && held() === p.id;
         // Still written where it was pasted.
         puttingBack(() => {
@@ -747,8 +761,9 @@ async function switchTo(b: Built) {
       handedOff += 1;
       b.note.textContent = `Finishing what you said${old.id === to.id ? "" : ` to ${old.name}`}…`;
       b.note.hidden = false;
+      const since = dropsOf(old.id);
       const words = await b.vc.controller.handOff();
-      keepDraft(old.id, words);
+      keepDraft(old.id, words, since);
       take(b, to, place);
     }
   } finally {
@@ -774,6 +789,7 @@ const mic = handover({
     const b = built;
     built = null;
     const p = current;
+    const since = p ? dropsOf(p.id) : 0;
     current = null;
     handedOff += 1;
     lettingGo = !!b;
@@ -784,7 +800,7 @@ const mic = handover({
       if (b) {
         try {
           const words = await b.vc.controller.release();
-          if (p) keepDraft(p.id, words);
+          if (p) keepDraft(p.id, words, since);
         } finally {
           lettingGo = false;
           b.vc.destroy();
@@ -802,20 +818,33 @@ export function composerShown() {
   built?.vc.refreshFront();
 }
 
-/** Keep `words` as a project's draft, after any sent earlier that came back meanwhile. */
-function keepDraft(id: string, words: string) {
-  if (state.projects.some((x) => x.id === id)) drafts.set(id, [drafts.get(id) ?? "", words].filter(Boolean).join(" "));
+/** Keep `words` as a project's draft, after any sent earlier that came back meanwhile, unless it has
+ *  gone from the window `since`. */
+function keepDraft(id: string, words: string, since: number) {
+  if (dropsOf(id) === since && state.projects.some((x) => x.id === id)) drafts.set(id, [drafts.get(id) ?? "", words].filter(Boolean).join(" "));
 }
 
-/** Forget drafts of projects that are gone. */
+/** Forget what the boxes of projects that are gone hold, the one on screen and any on its way included. */
 export function dropComposers(keep: Set<string>) {
   const gone = (id: string) => !keep.has(id.split("\0")[0]);
   for (const id of places.keys()) if (gone(id)) places.delete(id);
-  for (const id of drafts.keys()) if (gone(id)) drafts.delete(id);
-  for (const id of refs.keys()) if (gone(id)) refs.delete(id);
-  for (const id of taskMentions.keys()) if (gone(id)) taskMentions.delete(id);
-  for (const id of pastes.keys()) if (gone(id)) pastes.delete(id);
-  for (const id of restored) if (gone(id)) restored.delete(id);
+  eachMap((map) => {
+    for (const id of map.keys()) if (gone(id)) map.delete(id);
+  });
+  for (const id of restored) if (gone(id)) {
+    restored.delete(id);
+    drops.set(id, dropsOf(id) + 1);
+    if (going.delete(id)) movedOn();
+  }
+  // One on its way to another project lets go of its words there (`switchTo`).
+  if (built && current && gone(current.id) && !switching) {
+    const b = built;
+    built = current = shown = null;
+    handedOff += 1;
+    // A press of Send queued behind one on its way would still send what it holds.
+    b.vc.controller.holdSend();
+    b.vc.destroy();
+  }
   dropBoxes(gone);
   dropAttachments(keep);
   dropReplies(keep);
@@ -1059,6 +1088,7 @@ function build(): Built {
       const p = current;
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
       const at = handedOff;
+      const since = dropsOf(p.id);
       /** A redraw here can't change how the send ended: by then the message went out or was kept
        *  back with its reason, and a throw would hand back sent words or replace that reason. */
       const redraw = (draw = render) => {
@@ -1101,6 +1131,7 @@ function build(): Built {
         } finally {
           waitingSends -= 1;
         }
+        if (dropsOf(p.id) !== since) return;
         if (current?.id !== p.id || currentChannel(p.id) !== from || spotOf(p.id) !== fromPlace || waitingWords(p.id)) {
           wroteIn(p.id, from);
           const message = "The chat moved while your last message was being sent. Check where this one goes, then press Send.";
@@ -1163,6 +1194,7 @@ function build(): Built {
       } catch (error) {
         failed = { error };
       }
+      if (dropsOf(p.id) !== since) return settled();
       // The same send pressed again soon after a failure is a retry of this press: it keeps its id,
       // so a send that went out after all isn't sent twice.
       if (ok) retries.delete(p.id);

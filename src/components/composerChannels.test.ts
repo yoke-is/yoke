@@ -281,6 +281,32 @@ describe("an invited person's words, when their channel goes", () => {
     expect(box().value).toBe("Second");
   });
 
+  it("two messages whose channels are gone go one at a time, each where the person says", async () => {
+    type("first");
+    await loseFromGeneral();
+    expect(asks()).toContain("is gone");
+    await go("c2");
+    type("second");
+    app.state.joined = view([general]);
+    draw();
+    await settled();
+    expect(box().value).toBe("second");
+    pick("general");
+    await settled();
+    expect(box().value).toBe("second");
+    await enter();
+    expect(went()).toEqual([["second", "general"]]);
+    await settled();
+    expect(box().value).toBe("first");
+    expect(asks()).toContain("is gone");
+    await enter();
+    expect(went()).toHaveLength(1);
+    pick("general");
+    await settled();
+    await enter();
+    expect(went()).toEqual([["second", "general"], ["first", "general"]]);
+  });
+
   it("a long paste with no words waits as words do", async () => {
     const paste = new Event("paste", { bubbles: true, cancelable: true });
     Object.assign(paste, { clipboardData: { files: [], getData: () => "secret line\n".repeat(80) } });
@@ -1313,6 +1339,31 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
+  it("a past sketch waiting in the channel chosen for other words doesn't go with them", async () => {
+    pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
+    keptSketch = { scene, note: "Move the logo", channel: "general" };
+    await launch();
+    await canvas();
+    document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+    await flush();
+    await attach();
+    await go("c1");
+    type("second");
+    hostChannels = [general];
+    await panel.mentionChannels.refresh("p");
+    draw();
+    await settled();
+    expect(box().value).toBe("second");
+    pick("general");
+    await settled();
+    await enter();
+    expect(went()).toEqual([["second", "general"]]);
+    await settled();
+    expect(document.querySelector(".attach-strip")).not.toBeNull();
+    expect(asks()).toBe(unknown);
+  });
+
   it("a past sketch in a thread's box can go only where the thread is", async () => {
     pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
     await launch();
@@ -1570,6 +1621,7 @@ describe("unsent words, after Yoke quits and opens again", () => {
     Object.assign(e, { clipboardData: { files, getData: () => text } });
     box().dispatchEvent(e);
   };
+  let boxes: typeof import("../boxDrafts");
   /** Quits, unless `quit` is false (it crashed), and loads this window's modules as a fresh launch does. */
   const relaunch = async (quit = true) => {
     if (quit) window.dispatchEvent(new Event("pagehide"));
@@ -1577,6 +1629,7 @@ describe("unsent words, after Yoke quits and opens again", () => {
     vi.resetModules();
     composer = await import("./composer");
     panel = await import("./channelsPanel");
+    boxes = await import("../boxDrafts");
     (await import("../stopSignal")).observeStop(false);
     document.body.replaceChildren();
     draw();
@@ -1794,6 +1847,118 @@ describe("unsent words, after Yoke quits and opens again", () => {
     draw();
     window.dispatchEvent(new Event("pagehide"));
     expect(store.has("yoke.box-drafts.p")).toBe(false);
+  });
+
+  /** What the app does when a project is removed, and then when it is back on the list. */
+  const removed = () => {
+    boxes.forgetBox("p");
+    app.state.projects = [];
+    composer.dropComposers(new Set());
+    document.body.replaceChildren();
+  };
+  const rejoined = async () => {
+    app.state.projects = [p];
+    draw();
+    await settled();
+    window.dispatchEvent(new Event("pagehide"));
+  };
+
+  it("of a removed project don't come back when it is joined again", async () => {
+    await go("general");
+    type("Deleted");
+    await vi.waitFor(() => expect(saved()).toContain("Deleted"));
+    removed();
+    await rejoined();
+    expect(box().value).toBe("");
+    expect(saved()).toBe("");
+    type("Hello again");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(saved()).toContain("Hello again");
+  });
+
+  it("of a removed project don't come back when the box was moving to another channel", async () => {
+    type("Deleted");
+    panel.choose("p", "general");
+    removed();
+    await rejoined();
+    await flush();
+    await go("c1");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(box().value).toBe("");
+    expect(saved()).toBe("");
+  });
+
+  it("of a removed project don't come back when the box was lent to another composer", async () => {
+    type("Deleted");
+    composer.parkComposer({});
+    removed();
+    app.state.projects = [p];
+    await flush();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(composer.hasComposerDrafts()).toBe(false);
+    expect(saved()).toBe("");
+  });
+
+  it.each(["goes", "comes back"])("being sent when the project is removed don't come back once it is joined again and the send %s", async (how) => {
+    let take!: (e: unknown) => void;
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((yes, no) => ([take, refuse] = [yes, no]));
+    await go("general");
+    type("Deleted");
+    await enter();
+    type("Deleted too");
+    await enter();
+    removed();
+    await rejoined();
+    type("Hello again");
+    if (how === "goes") take(null);
+    else refuse({ kind: "failed", message: "no" });
+    await flush();
+    await flush();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(box().value).toBe("Hello again");
+    expect(saved()).not.toContain("Deleted");
+    expect(went()).toEqual([["Deleted", "general"]]);
+  });
+
+  it("waiting for an earlier message when the project is removed are never sent, and it holds up nothing written since", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    await go("general");
+    type("Deleted");
+    await enter();
+    const by = {};
+    await composer.parkComposer(by);
+    await composer.unparkComposer(by, async () => {});
+    type("Deleted too");
+    await enter();
+    const first = take;
+    removed();
+    await rejoined();
+    type("Hello again");
+    await enter();
+    const sent = [["Deleted", "general"], ["Hello again", "general"]];
+    expect(went()).toEqual(sent);
+    first(null);
+    await flush();
+    take(null);
+    await flush();
+    await flush();
+    expect(went()).toEqual(sent);
+  });
+
+  it("a long paste of a removed project, shown as text once it is joined again, stays gone", async () => {
+    paste(long);
+    document.querySelector<HTMLButtonElement>(".paste-strip button")!.click();
+    const show = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Show as regular text")!;
+    removed();
+    await rejoined();
+    await go("general");
+    show.click();
+    await flush();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(box().value).toBe("");
+    expect(saved()).toBe("");
   });
 
   it("waiting in another channel hold up no update once saved, unless something is attached to them", async () => {

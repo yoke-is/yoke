@@ -276,6 +276,9 @@ export const isWritten = (project: string) => written.has(project);
 /** The channels what the message box holds was written in. */
 export const channelsWritten = (project: string): readonly string[] => written.get(project) ?? [];
 
+/** Whether what is kept under `key` still needs the person to say where it goes, for the box in `channel`. */
+export const undecided = (key: string, channel: string) => channelsWritten(key).some((c) => c !== channel) || unplaced.attached(key);
+
 /** The message box holds nothing: what is written next is for the channel on screen. */
 export const boxEmptied = (project: string) => void written.delete(project);
 
