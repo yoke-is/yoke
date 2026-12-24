@@ -3914,6 +3914,10 @@ mockIPC(async (cmd, args) => {
       linksOf(String(a.id)).push({ id: random(), used: null, name: String(a.name) });
       return `https://relay-staging.yoke.is/preview/ydp-${a.id}#link=${random()}`;
     }
+    case "product_link_email":
+      linksOf(String(a.id)).push({ id: crypto.randomUUID().replace(/-/g, ""), used: null, name: String(a.email) });
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`mail to ${a.email} about ${a.name}`);
+      return null;
     case "product_link_remove":
       productLinks.set(String(a.id), linksOf(String(a.id)).filter((l) => l.id !== a.link));
       return null;

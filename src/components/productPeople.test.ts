@@ -112,7 +112,7 @@ it.each([
 it("makes a link for the person named and copies it, from inside the press", async () => {
   await opened(product());
   await flush();
-  press("Add people");
+  press("Secret link");
   expect(document.activeElement).toBe($(".shipped-people input"));
   expect(panel().textContent).toContain("Works once, for 7 days.");
   // Nothing to call it by yet.
@@ -136,14 +136,14 @@ it("makes a link for the person named and copies it, from inside the press", asy
   expect(access()).toBe("Signed-in project members, and anyone who used a link below");
   expect($(".shipped-people [role=status]")!.textContent).toBe("Link for Sam copied.");
   expect($(".shipped-people input")).toBeNull();
-  expect(document.activeElement!.textContent).toBe("Add people");
+  expect(document.activeElement!.textContent).toBe("Secret link");
   expect(document.body.innerHTML).not.toContain("the-secret");
 });
 
 it("copies the same link again when the first copy failed, without making another", async () => {
   await opened(product());
   await flush();
-  press("Add people");
+  press("Secret link");
   answers.product_link_make = URL_;
   vi.mocked(navigator.clipboard.write).mockRejectedValueOnce(new Error("NotAllowedError"));
   name("Sam");
@@ -163,7 +163,7 @@ it("copies the same link again when the first copy failed, without making anothe
 it("brings the form back when a link it was making couldn't be copied, so the link can be", async () => {
   await opened(product());
   await flush();
-  press("Add people");
+  press("Secret link");
   let give!: (url: string) => void;
   answers.product_link_make = () => new Promise((r) => { give = r; });
   vi.mocked(navigator.clipboard.write).mockRejectedValueOnce(new Error("NotAllowedError"));
@@ -184,7 +184,7 @@ it("brings the form back when a link it was making couldn't be copied, so the li
 it("never copies a link that was removed", async () => {
   await opened(product());
   await flush();
-  press("Add people");
+  press("Secret link");
   answers.product_link_make = URL_;
   vi.mocked(navigator.clipboard.write).mockRejectedValueOnce(new Error("NotAllowedError"));
   name("Sam");
@@ -201,7 +201,7 @@ it("never copies a link that was removed", async () => {
 it("makes a new link when the name changed after a failed copy", async () => {
   await opened(product());
   await flush();
-  press("Add people");
+  press("Secret link");
   answers.product_link_make = URL_;
   vi.mocked(navigator.clipboard.write).mockRejectedValueOnce(new Error("NotAllowedError"));
   name("Sam");
@@ -216,7 +216,7 @@ it("makes a new link when the name changed after a failed copy", async () => {
 it("says why a link wasn't made, and keeps the name", async () => {
   await opened(product());
   await flush();
-  press("Add people");
+  press("Secret link");
   for (const [why, says] of [
     [new Error("This product has 50 links, the most it can. Remove one first."), "This product has 50 links, the most it can. Remove one first."],
     [{ kind: "stopped", message: "Everything is stopped. Resume to add people to a product." }, "Everything is stopped. Resume to add people to a product."],
@@ -240,7 +240,7 @@ it("removes a link and reads the list again, whether or not it went through", as
   await flush();
   expect(calls("product_link_remove")).toEqual([{ id: "p1.docs", link: sam.id }]);
   expect(rows()).toEqual(["For Ada · used Dec 16Remove"]);
-  expect(document.activeElement!.textContent).toBe("Add people");
+  expect(document.activeElement!.textContent).toBe("Secret link");
   answers.product_link_remove = new Error("The link wasn't removed. Try again in a minute.");
   press("Remove the link for Ada");
   await flush();
@@ -255,7 +255,7 @@ it("removes a link and reads the list again, whether or not it went through", as
 it("keeps a name being typed across redraws, and Escape closes the form before the panel", async () => {
   await opened(product());
   await flush();
-  press("Add people");
+  press("Secret link");
   const field = $<HTMLInputElement>(".shipped-people input")!;
   field.value = "Sa";
   field.setSelectionRange(1, 1);
@@ -266,12 +266,12 @@ it("keeps a name being typed across redraws, and Escape closes the form before t
   field.dispatchEvent(escape);
   expect(escape.defaultPrevented).toBe(true);
   expect($(".shipped-people input")).toBeNull();
-  expect(document.activeElement!.textContent).toBe("Add people");
+  expect(document.activeElement!.textContent).toBe("Secret link");
   expect(panel()).not.toBeNull();
-  press("Add people");
+  press("Secret link");
   expect($<HTMLInputElement>(".shipped-people input")!.value).toBe("");
   press("Cancel");
-  expect(document.activeElement!.textContent).toBe("Add people");
+  expect(document.activeElement!.textContent).toBe("Secret link");
   expect(closeSidePanel()).toBe(true);
 });
 
@@ -308,4 +308,52 @@ it("reads the links again once a product that went public is private again", asy
   press("Private");
   await flush();
   expect(rows()).toEqual(["For Ada · used Dec 16Remove", "For Sam · not used yetRemove"]);
+});
+
+it("offers project members, an email invite or a secret link, and one click on Private opens that choice", async () => {
+  const pr = product({ visibility: "public" });
+  await opened(pr);
+  $<HTMLButtonElement>(".side-panel-close")!.click();
+  expect($(".side-panel")).toBeNull();
+  answers.site_access_set = () => { pr.visibility = "private"; };
+  const tilePrivate = () => [...document.querySelectorAll<HTMLButtonElement>(".shipped-tile .shipped-visibility button")].find((b) => b.textContent === "Private")!;
+  tilePrivate().click();
+  await flush();
+  expect(calls("site_access_set")).toEqual([{ id: "p1.docs", access: "permissioned" }]);
+  expect($(".shipped-members")!.textContent).toBe("Project members, signed in");
+  expect([...document.querySelectorAll(".shipped-way")].map((b) => b.textContent)).toEqual(["Invite by email", "Secret link"]);
+  // Already private, it changes nothing and goes to the choice.
+  tilePrivate().click();
+  expect(calls("site_access_set")).toHaveLength(1);
+  expect(document.activeElement!.textContent).toBe("Invite by email");
+  // Nor does it drop an address being typed.
+  press("Invite by email");
+  name("sam@exam");
+  tilePrivate().click();
+  expect($<HTMLInputElement>(".shipped-people input")!.value).toBe("sam@exam");
+  expect(document.activeElement).toBe($(".shipped-people input"));
+});
+
+it("opens a message to the address typed, and keeps the address when none opened", async () => {
+  await opened(product());
+  await flush();
+  press("Invite by email");
+  expect(document.activeElement).toBe($('.shipped-people input[type="email"]'));
+  press("Write email");
+  expect(calls("product_link_email")).toEqual([]);
+  answers.product_link_email = new Error("Couldn't open your mail app. Use Secret link instead.");
+  name("sam@example.com");
+  press("Write email");
+  await flush();
+  expect($(".shipped-people [role=alert]")!.textContent).toBe("Couldn't open your mail app. Use Secret link instead.");
+  expect($<HTMLInputElement>(".shipped-people input")!.value).toBe("sam@example.com");
+  answers.product_link_email = () => { answers.product_links = [{ ...sam, name: "sam@example.com" }]; };
+  press("Write email");
+  await flush();
+  expect(calls("product_link_email").at(-1)).toEqual({ id: "p1.docs", name: "Metrics dashboard", email: "sam@example.com" });
+  expect($(".shipped-people [role=status]")!.textContent).toBe("The message to sam@example.com is open in your mail app. Send it from there.");
+  expect(rows()).toEqual(["For sam@example.com · not used yetRemove"]);
+  expect(document.activeElement!.textContent).toBe("Invite by email");
+  expect(calls("product_link_make")).toEqual([]);
+  expect(written).toHaveLength(0);
 });

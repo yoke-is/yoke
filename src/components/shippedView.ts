@@ -67,6 +67,19 @@ async function setVisibility(pr: Product, s: Shelf, access: "public" | "permissi
   if (failed) { s.error = failed; render(); }
 }
 
+/** Private: only the project's members from now on, with the panel open to let others in. */
+function goPrivate(pr: Product, s: Shelf) {
+  const key = productKey(pr);
+  if (s.open !== key) {
+    s.open = key;
+    s.people = undefined;
+  }
+  if (pr.visibility === "private") render();
+  else void setVisibility(pr, s, "permissioned");
+  // The choice isn't there while its links are read.
+  [".shipped-way", ".shipped-add input", ".side-panel-close"].some((control) => focusInPanel(control));
+}
+
 /** Private | Public, pressed as the relay answers (neither while it's asked again), or the question
  *  before `pr` goes public. `place` is where this copy is drawn; `home` has focus when the switch
  *  can't take it. */
@@ -79,15 +92,15 @@ function visibility(pr: Product, s: Shelf, place: "tile" | "panel", home: string
   });
   const hint = switchHint(pr);
   const side = (value: "private" | "public", face: (Node | string)[], act: () => void, next: string) => {
-    const b = focusKeyed(button(face, () => { if (pr.visibility !== value) act(); }, ""), `${at}:${value}`, next);
+    const b = focusKeyed(button(face, act, ""), `${at}:${value}`, next);
     b.disabled = s.loading || !pr.can_switch;
     if (hint) b.title = hint;
     b.setAttribute("aria-pressed", String(!s.loading && pr.visibility === value));
     return b;
   };
   return h("div", { class: "modes shipped-visibility", role: "group", "aria-label": "Visibility" },
-    side("private", [icon(Lock, 14), "Private"], () => void setVisibility(pr, s, "permissioned"), home),
-    side("public", [icon(Globe, 14), "Public"], () => { s.asking = at; render(); }, `${at}:cancel`));
+    side("private", [icon(Lock, 14), "Private"], () => goPrivate(pr, s), home),
+    side("public", [icon(Globe, 14), "Public"], () => { if (pr.visibility !== "public") { s.asking = at; render(); } }, `${at}:cancel`));
 }
 
 /** Open the product's page. A private one opens through the host's own one-use link: its bare

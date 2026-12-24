@@ -65,7 +65,7 @@ pub fn list(store: &Store, base: &str, token: &Token, id: &str) -> Option<Vec<Li
     Some(links)
 }
 
-/// Makes a link for `name` and returns it. One that can't be logged is taken back.
+/// Makes a link for `name` and returns it.
 pub fn make(
     store: &Store,
     base: &str,
@@ -81,6 +81,54 @@ pub fn make(
     if name.chars().count() > MAX_NAME {
         return Err(format!("Use a name of {MAX_NAME} characters or fewer."));
     }
+    make_for(store, base, token, id, &name, by).map(|(_, url)| url)
+}
+
+/// Makes a link for `email` and hands the message holding it to `open`, for the person to send
+/// themselves. When no message opens, the link is removed again.
+#[allow(clippy::too_many_arguments)]
+pub fn email(
+    store: &Store,
+    base: &str,
+    token: &Token,
+    id: &str,
+    product: &str,
+    email: &str,
+    by: Option<String>,
+    open: impl FnOnce(&str, &str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let email = email.trim();
+    if !crate::links::is_email(email) {
+        return Err("That isn't an email address.".into());
+    }
+    let (link, url) = make_for(store, base, token, id, email, by.clone())?;
+    let (subject, body) = message(product, &url);
+    open(email, &subject, &body).map_err(|why| match remove(store, base, token, id, &link, by) {
+        Ok(()) => why,
+        Err(_) => format!("{why} The link made for {email} is still listed below: remove it."),
+    })
+}
+
+/// The message that carries a link: its subject and body.
+fn message(product: &str, url: &str) -> (String, String) {
+    let product = product.split_whitespace().collect::<Vec<_>>().join(" ");
+    (
+        format!("Open {product}"),
+        format!(
+            "You're invited to open {product}.\n\nOpen this and sign in to Yoke (works once, within 7 days):\n{url}\n\nWhoever opens this first gets in, so don't forward it.\n"
+        ),
+    )
+}
+
+/// Makes a link logged as for `name`: its id and address. One that can't be logged is taken back.
+fn make_for(
+    store: &Store,
+    base: &str,
+    token: &Token,
+    id: &str,
+    name: &str,
+    by: Option<String>,
+) -> Result<(String, String), String> {
     let made = ask("POST", base, token, id, "").map_err(|(code, e)| not_made(code, &e))?;
     let (Some(link), Some(url)) = (
         made["id"].as_str().filter(|l| is_link_id(l)),
@@ -88,11 +136,11 @@ pub fn make(
     ) else {
         return Err(not_made(200, ""));
     };
-    if let Err(e) = log(store, id, "make_link", link, Some(&name), by) {
+    if let Err(e) = log(store, id, "make_link", link, Some(name), by) {
         let _ = ask("DELETE", base, token, id, &format!("/{link}"));
         return Err(e);
     }
-    Ok(url.into())
+    Ok((link.into(), url.into()))
 }
 
 /// Removes `link`: whoever used it can't open the product any more, and nobody else can use it.
@@ -285,6 +333,86 @@ mod tests {
             seen.lock().unwrap()[1].0,
             format!("DELETE /api/deploys/p/links/{ADA} HTTP/1.1")
         );
+    }
+
+    #[test]
+    fn an_invite_by_email_opens_a_message_with_its_own_link() {
+        let (_dir, store) = store();
+        let (base, seen) = relay(vec![("200 OK", MADE)]);
+        let mut opened = None;
+        email(
+            &store,
+            &base,
+            &token(),
+            "p",
+            "Metrics\n board",
+            " sam@example.com ",
+            None,
+            |to, subject, body| {
+                opened = Some([to, subject, body].map(String::from));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            opened.unwrap(),
+            [
+                "sam@example.com",
+                "Open Metrics board",
+                "You're invited to open Metrics board.\n\nOpen this and sign in to Yoke (works once, within 7 days):\nhttps://relay.example.test/preview/ydp-aaaaaaaaaaaaaaaaaaaa#link=the-secret\n\nWhoever opens this first gets in, so don't forward it.\n",
+            ]
+        );
+        let log = logged(&store);
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            (&log[0]["action"], &log[0]["for"]),
+            (&"make_link".into(), &"sam@example.com".into())
+        );
+        // The relay is told neither the address nor what the message says.
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [("POST /api/deploys/p/links HTTP/1.1".into(), String::new())]
+        );
+    }
+
+    #[test]
+    fn an_invite_whose_message_doesnt_open_leaves_no_link() {
+        let (_dir, store) = store();
+        let shut = |_: &str, _: &str, _: &str| Err("No mail app.".to_string());
+        let (base, seen) = relay(vec![("200 OK", MADE), ("200 OK", r#"{"ok":true}"#)]);
+        let said = email(
+            &store,
+            &base,
+            &token(),
+            "p",
+            "Docs",
+            "sam@example.com",
+            None,
+            shut,
+        );
+        assert_eq!(said, Err("No mail app.".into()));
+        assert_eq!(
+            seen.lock().unwrap()[1].0,
+            format!("DELETE /api/deploys/p/links/{ADA} HTTP/1.1")
+        );
+        let actions: Vec<_> = logged(&store).iter().map(|l| l["action"].clone()).collect();
+        assert_eq!(actions, ["make_link", "remove_link"]);
+        // One that couldn't be removed either is said to be there.
+        let (base, _) = relay(vec![("200 OK", MADE), ("502 Bad Gateway", "{}")]);
+        let said = email(
+            &store,
+            &base,
+            &token(),
+            "p",
+            "Docs",
+            "sam@example.com",
+            None,
+            shut,
+        );
+        assert!(said.unwrap_err().contains("still listed below"));
+        // Not an address: the relay isn't asked, or this would say it can't be reached.
+        let said = email(&store, NOWHERE, &token(), "p", "Docs", "sam", None, shut);
+        assert_eq!(said, Err("That isn't an email address.".into()));
     }
 
     #[test]
