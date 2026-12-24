@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { REVOKED, offersPair, refusalText, seenText, yourMacRows, type NodeMac } from "./yourMacsLogic";
+import { REVOKED, offersPair, seenText, yourMacRows, type NodeMac } from "./yourMacsLogic";
 
 const NOW = 1_800_000_000_000;
 const mac = (over: Partial<NodeMac>): NodeMac => ({ id: "n1", name: "Studio", online: false, seen: null, this_mac: false, ...over });
@@ -38,13 +38,6 @@ it("offers Pair only once the list is read and this Mac isn't on it", () => {
   expect(offersPair([mac({ this_mac: true })])).toBe(false);
   // Pairing with a revoked key always fails, after a Touch ID prompt: Unpair comes first.
   expect(offersPair([mac({ this_mac: true, revoked: { at: 1, reason: "revoked" } })])).toBe(false);
-});
-
-it("shows the backend's fixed words for a refusal, or a plain fallback", () => {
-  expect(refusalText("Yoke couldn't pair this Mac. Try again.")).toBe("Yoke couldn't pair this Mac. Try again.");
-  expect(refusalText({ message: "This Mac is already pairing." })).toBe("This Mac is already pairing.");
-  expect(refusalText(undefined)).toBe("That didn't work. Try again.");
-  expect(refusalText({})).toBe("That didn't work. Try again.");
 });
 
 it("never says a Mac whose key was revoked is online or was last seen", () => {

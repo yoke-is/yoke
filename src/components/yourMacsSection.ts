@@ -2,7 +2,8 @@
 // seen, with Pair for this Mac when it isn't paired and Unpair on its own row. Read when Settings
 // opens and every few seconds while it stays open.
 import { button, h } from "../dom";
-import { offersPair, refusalText, yourMacRows, type NodeMac } from "../yourMacsLogic";
+import { plainSentence } from "../logic";
+import { offersPair, yourMacRows, type NodeMac } from "../yourMacsLogic";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -73,7 +74,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
       readError = null;
     } catch (e) {
       macs = null;
-      readError = refusalText(e);
+      readError = plainSentence(call, e, { from: "Yoke's server", failed: "Yoke couldn't read your list of Macs." });
     }
     if (!stopped) draw();
   };
@@ -93,7 +94,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
     try {
       await call(cmd);
     } catch (e) {
-      actionError = refusalText(e);
+      actionError = plainSentence(call, e, { from: "This Mac's Yoke node", failed: `Yoke couldn't ${cmd === "node_pair" ? "pair" : "unpair"} this Mac.` });
     }
     // The list still shows how things were, and even a refused action may have changed them, so
     // its buttons wait for a new read.

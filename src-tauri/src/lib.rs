@@ -8482,8 +8482,8 @@ fn node_sign_in(e: auth::AuthError) -> BridgeError {
     }
 }
 
-/// Run `ask` with the person's access token. Its error is already worded for the person, so the
-/// window gets it as it is.
+/// Run `ask` with the person's access token. Its error reaches the window with no "command
+/// failed: " before it; the window leaves out one that holds the system's own text.
 fn with_node_sign_in<T>(
     token: Result<String, auth::AuthError>,
     ask: impl FnOnce(&str) -> Result<T, String>,
