@@ -1,5 +1,6 @@
 // A conversation with Yoke's customer success group, beside any project: who the other person is,
-// the messages, and a box to write the next. yoke.is keeps it and can read it, which the panel says.
+// the messages, and a box to write the next. yoke.is keeps it and can read it, which the privacy page
+// (yoke.is/docs/privacy) says, not the panel.
 import { MessageCircle } from "lucide";
 import { render, state } from "../app";
 import { button, h } from "../dom";
@@ -11,8 +12,6 @@ import { closeAgentPanel } from "./agentPanel";
 import { closePersonPanel } from "./personPanel";
 import type { SupportConversation, SupportMessage } from "../supportDmLogic";
 import { sidePanel } from "./sidePanel";
-
-export const SITE_READS = "yoke.is keeps this conversation and can read it: unlike messages in a shared project, it isn't sealed. No agent sees it, and a message you send can't be recalled.";
 
 interface Drawn {
   key: string;
@@ -109,8 +108,7 @@ function make(key: string, prefill: string): Drawn {
       go();
     }
   });
-  const notice = h("p", { class: "note dm-notice support-dm-notice" }, SITE_READS);
-  const form = h("div", { class: "dm-compose support-dm-compose" }, notice, box, h("div", { class: "dm-actions" }, error, d.send));
+  const form = h("div", { class: "dm-compose support-dm-compose" }, box, h("div", { class: "dm-actions" }, error, d.send));
   d.panel = sidePanel({ name: "support-dm", label: "Message to the Yoke team", kicker: "Yoke team", icon: MessageCircle, title: "", onClose: () => { closeSupport(); render(); } }, d.card, d.list, form);
   d.panel.classList.add("dm-panel", "support-dm-panel");
   return d;

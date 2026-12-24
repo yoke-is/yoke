@@ -1,5 +1,5 @@
 // Headless check: messages with the Yoke team. The Inbox lists an unread answer from the team; its
-// row opens the conversation beside the project, which says yoke.is can read it. Help's Send DM opens
+// row opens the conversation beside the project, with no notice over its box. Help's Send DM opens
 // the founder's conversation with its first words in the box, and Send adds the message there.
 //   python3 scripts/check-ui.py -- node dev/supportDm.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
@@ -33,7 +33,7 @@ try {
   const panel = page.locator('.support-dm-panel');
   await panel.waitFor();
   assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'DROdio');
-  assert.match(await panel.locator('.support-dm-notice').innerText(), /^yoke\.is keeps this conversation and can read it/);
+  assert.doesNotMatch(await panel.innerText(), /yoke\.is|sealed|recalled/, 'no notice about who can read it');
   assert.match(await panel.locator('.support-dm-who').first().innerText(), /DROdio is on the Yoke team\./);
   assert.deepEqual(await panel.locator('.support-dm-line .dm-text').allInnerTexts(), [
     'Hey @DROdio, I wanted to share this with you: the Board feels great.',

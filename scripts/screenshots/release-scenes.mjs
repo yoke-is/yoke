@@ -291,7 +291,6 @@ export const SCENES = {
     alt: 'A conversation with DROdio, the founder of Yoke, beside the chat',
     query: 'signedin=1&supportdm',
     steps: [
-      { text: 'yoke.is keeps this conversation, and your agents don’t see it.', at: '.support-dm-panel .support-dm-notice' },
       { text: 'Answers show here, and in your Inbox.', at: '.support-dm-panel .support-dm-line:nth-last-child(1 of .support-dm-line)' },
       { text: 'Write your message here.', at: '.support-dm-panel textarea.support-dm-box' },
     ],
