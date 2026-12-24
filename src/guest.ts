@@ -15,10 +15,11 @@ import { plainWords, type KitchenStatus, type Project, type UiError } from "./lo
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
-import { dropScrollers, showInChat } from "./components/chatView";
+import { dropScrollers, showInChat, time } from "./components/chatView";
+import { ownSpeaker } from "./components/messageFace";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
-import { admittedOwner, isGuestIn, onServer, shutOut, viewerOf } from "./role";
+import { admittedOwner, isGuestIn, onServer, shutOut, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
@@ -951,7 +952,8 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
     if (cancel && isCancelling(m.id)) (cancel as HTMLButtonElement).disabled = true;
     return h(
       "div",
-      { class: "msg me pending" },
+      { class: "msg spoken me pending" },
+      h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
