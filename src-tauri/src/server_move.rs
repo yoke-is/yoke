@@ -352,7 +352,8 @@ const UNSURE: &str = "Yoke couldn't confirm whether the project server finished 
 const CHECK_AGAIN: &str = "Press Finish the move to check again.";
 const UNSETTLED: &str = "A move of this project to its project server isn't settled, so bd on this Mac may be read-only. Press Finish the move in Project details.";
 const NOTHING: &str = "The move to the project server didn't go through, and nothing was moved";
-const UNCONFIRMED: &str = "Couldn't confirm whether the move to the project server finished";
+const NOT_BEGUN: &str =
+    "Sent nothing to the project server: Yoke couldn't save where the project moves to";
 const REOPENED: &str = "The earlier move didn't go through, and bd on this Mac takes writes again. You can try the move again.";
 const OPENED: &str =
     "bd on this Mac takes writes again after a move to the project server that didn't go through";
@@ -553,7 +554,7 @@ impl Move<'_> {
             chat_from: before.as_ref().and_then(|b| b.chat_from),
         };
         if let Err(why) = write(self.dir, id, &binding) {
-            self.log_end(if earlier { UNCONFIRMED } else { NOTHING });
+            self.log_end(NOT_BEGUN);
             return Err(why);
         }
         let binding = RefCell::new(binding);
@@ -593,7 +594,7 @@ impl Move<'_> {
             ),
             Err(Failed::OnServer) => self.done(binding, FOUND),
             Err(Failed::Unknown(why)) => {
-                self.log_end(UNCONFIRMED);
+                self.log_end("Couldn't confirm whether the move to the project server finished");
                 Err(match why.as_str() {
                     STOPPED => format!(
                         "{UNSURE} {CHECK_AGAIN} Everything is stopped now: press Resume first."

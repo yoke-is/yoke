@@ -910,6 +910,27 @@ mod tests {
         assert_eq!((kept.name.as_str(), kept.folder.as_str()), ("YOKE", "/y"));
         // Its name still changes.
         assert_eq!(edit("Other", "/y").unwrap().name, "Other");
+
+        // Where the folder is now has the bd its move shut, and another folder has one of its own.
+        let bd = rig.dir.path().join("bd");
+        let at = "#!/bin/sh\nprintf '{\"path\":\"%s/.beads\"}' \"$PWD\"\n";
+        std::fs::write(&bd, at).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let folder = |name: &str, settings: &str| {
+            let beads = rig.dir.path().join(name).join(".beads");
+            std::fs::create_dir_all(&beads).unwrap();
+            std::fs::write(beads.join("config.yaml"), settings).unwrap();
+            rig.dir.path().join(name).display().to_string()
+        };
+        let own = folder("own", "");
+        assert!(edit("Other", &own).is_err());
+        let shut =
+            "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
+        let another = folder("another", &format!("{shut} (room r2)\n"));
+        assert!(edit("Other", &another).is_err());
+        let now = folder("now", &format!("{shut} (room room)\n"));
+        assert_eq!(edit("Other", &now).unwrap().folder, now);
     }
 
     #[test]

@@ -1357,6 +1357,9 @@ fn a_move_whose_record_cant_be_saved_is_logged_as_ended() {
         why.starts_with("Yoke couldn't save where the project moves to"),
         "{why}"
     );
-    assert_eq!(rig.log().pop().unwrap().2, NOTHING);
+    assert_eq!(
+        rig.log().pop().unwrap().2,
+        "Sent nothing to the project server: Yoke couldn't save where the project moves to"
+    );
     assert_eq!(rig.config(), config);
 }
