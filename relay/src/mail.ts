@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { LINK_TABLE, type Side, linkExpiry, linkPut, linkRead } from "./link";
+import { type Put, type Read, TRANSFER_TABLES, transferExpiry, transferPut, transferRead, type Write } from "./linkTransfer";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { AUTH_TIMEOUT_MS, cleanName } from "./room";
 import { jsonWithin } from "./body";
@@ -85,12 +86,13 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS left_rooms (room TEXT PRIMARY KEY);
     `);
     this.sql.exec(LINK_TABLE);
+    this.sql.exec(TRANSFER_TABLES);
   }
 
   /** The pairing mailbox of Link a device (`link.ts`), with an alarm to delete it when it lapses. */
   async linkPut(side: Side, frame: string): Promise<{ n: number; expires: number } | "full"> {
     const put = linkPut(this.sql, side, frame, Date.now());
-    if (put !== "full") await this.ctx.storage.setAlarm(put.expires);
+    await this.alarm();
     return put;
   }
 
@@ -102,9 +104,23 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec("DELETE FROM link_frames");
   }
 
+  /** The hand-over transfer of Link a device (`linkTransfer.ts`). */
+  async transferPut(id: string, write: Write): Promise<Put> {
+    const put = transferPut(this.sql, id, write, Date.now());
+    // Only these two start a clock.
+    if (write.kind === "open" || write.kind === "end") await this.alarm();
+    return put;
+  }
+
+  async transferRead(id: string, after: number, place: number | null): Promise<Read> {
+    return transferRead(this.sql, id, after, place, Date.now());
+  }
+
+  /** Deletes what is due of the mailbox and the transfer, and comes back for whichever goes next. */
   async alarm(): Promise<void> {
-    const expires = linkExpiry(this.sql, Date.now());
-    if (expires !== null) await this.ctx.storage.setAlarm(expires);
+    const now = Date.now();
+    const next = [linkExpiry(this.sql, now), transferExpiry(this.sql, now)].filter((at) => at !== null);
+    if (next.length) await this.ctx.storage.setAlarm(Math.min(...next));
   }
 
   /** Count one invite email this person sends at `now`, unless they already sent `perDay` in

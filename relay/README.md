@@ -791,7 +791,7 @@ a client's address: `front.mjs` takes the requests (WebSockets included) on `YOK
 certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` set to what it saw, replacing any a
 client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
 client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::`), which one client usually
-holds whole, so the limits per address count it once (`clientKey`, which the hosted relay uses too). `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
+holds whole, so the limits per address count it once (`clientKey`, which the hosted relay uses too). `ROOMS_RL`, `SPEECH_RL` and `LINK_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 The launcher embeds a `.wasm` module as `wasm` and the bundle's other extra modules as `text`. The redactor isn't in
@@ -917,6 +917,29 @@ closes it when the token expires.
   a limit.
 - Mail not acked within 7 days is deleted, and the sending Mac gets
   `{"type":"expired","seq","id","to"}` in its own mailbox, acked like mail.
+
+### Link a device's transfer (not used yet)
+
+Once a person has confirmed the code their two Macs show, the old Mac answers the new Mac's asks through a
+transfer in the person's `Directory`, beside the pairing mailbox (`/api/link`): one ask at a time, its signed
+answer, and the answer's chunks. The relay checks no signature. It files each record by the numbers sent beside it,
+and the Macs trust only what the other one signed. One per person; it goes 30 minutes after its Open. Not yet
+routed on yoke.is. `<id>` is 16 bytes in base64url, `record` and `data` are base64url, and each write counts
+against `LINK_RL` (600 a minute per person).
+
+| Route | Result |
+|---|---|
+| `GET /api/link/transfer/<id>?after=&place=` | `{open, expires, ask, answer, chunk, ended}`, each null when not held: the ask and its answer only when numbered above `after`, the chunk at `place`, and `ended` `{new, old}` once the id has ended, with each Mac's End |
+| `POST …/open` `{record}` | Opens it. Another transfer of the person's is deleted and its id kept as ended |
+| `POST …/ask` `{n, record}` | `n` above the last ask's. Deletes that one's answer and chunks |
+| `POST …/answer` `{n, chunks, record}` | For the current ask, once; `chunks` is 0 to 32 |
+| `POST …/chunk` `{n, place, data}` | At most 65,536 characters, in a request of at most 70 KB. Each place once, after the answer |
+| `POST …/end` `{side, record}` | `side` is `new` or `old`. Deletes the transfer. Taken for any id, which is kept as ended for 30 minutes |
+
+A write answers 200, and so does the same one sent again. Otherwise nothing changed: 410 `ended`, 404 `gone` (no
+transfer with that id), 409 `stale` (not the current ask), `conflict` (another record is there) or `too_many` (20 ids
+are kept as ended: no new Open, and no End for another id, until the oldest goes), 400 `bad_place` or `bad_record`,
+413 over a size, 429 `rate_limited`.
 
 ### Browser guests
 
