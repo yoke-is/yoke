@@ -73,6 +73,7 @@
 //                       access=owner so do the agents Sam adds
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
+//   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
@@ -91,6 +92,7 @@
 //   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
 //   library=demo        the Library starts with demo items
 //   lifecycle           history from a short-lived agent that is gone
+//   codex=old|new       two saved Codex accounts, on a swarm that can't run agents on them yet, or can (with accounts)
 //   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
 //   limitpause          every agent but the Concierge is paused on a spend limit
 //   links=two|fail      a room's reusable links: two used ones, or the read fails
@@ -101,6 +103,8 @@
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
+//   idsshown            a host message in the chat has a link for anyone, hidden before Hide hid task,
+//                       epic and PR numbers
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
@@ -180,6 +184,7 @@
 //   remotecooks         the remote project shows AP and four agents
 //   macs                with signedin: the first project's agents are DROdio's, recorded under his sign-in and
 //                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
+//   namesake            with macs: one more agent, of another account with DROdio's shown name
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
@@ -232,6 +237,8 @@
 //   worker-low-disk     Worker setup: the worker is low on disk
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
+//   worker-known-key    With worker-new-mac: the key it offers is already trusted here as 100.101.7.12
+//   worker-revoked-key  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust
 //   worker-no-password=proxied|not_own_key  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
@@ -254,7 +261,7 @@ import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, 
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
-import { itemShareMock, madeBeforeMock } from "./mockItemShare";
+import { IDS_SHOWN_MESSAGE, itemShareMock, madeBeforeMock } from "./mockItemShare";
 import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
@@ -407,6 +414,8 @@ const silent = params.has("silent");
 let shots = 0;
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
+// Log links made from Copy logs in this page, newest first (log_link.rs keeps them in log-links.json).
+let mockLogLinks: { url: string; expires_at: string }[] = [];
 let mockKwInstalled = false;
 const mockReviews = new Map<number, number>();
 const mockOpenPulls = [
@@ -506,6 +515,8 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81), spend: spendOf, same_login_as: params.has("maclogin") ? "Personal" : null }),
       ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34), spend: params.has("spend") ? { used_percent: null, as_of: Math.floor(Date.now() / 1000) } : null })]),
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
+      // `&codex=old|new`: a saved Codex account, on a swarm that can't run agents on it yet or can; and one that needs a fresh sign-in.
+      ...(params.has("codex") ? [mockAccount("01jcodex", "codex", "Codex work", { meter: meterOf(8, 20) }), mockAccount("01jdeep", "codex", "Codex old")] : []),
       // `&dup`: a second sign-in to the work account's login, flagged as a likely duplicate.
       ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "work@example.com", duplicate_of: "work@example.com" })] : []),
       // `&maclogin`: this Mac's own Claude login is signed in to a saved account, listed once as that account.
@@ -1026,12 +1037,16 @@ const remoteSample = (id: string) => (params.has("remotecooks") || params.has("m
 /** `?macs`: one person's agents on two Macs, recorded under two names, and a guest's. */
 const macsMe = { name: "DROdio", this_mac: true };
 const macsSignedIn = { name: "ana@example.com", user_id: "user_mock", this_mac: false };
+/** An earlier account of the same person's, as the core marks it, and someone else with their shown name. */
+const macsEarlier = { name: "ana@example.com", user_id: "user_before", this_mac: false, same_as: "user_mock" };
+const macsNamesake = { name: "DROdio", user_id: "user_namesake", this_mac: false };
 const macsGuest = { name: "Mark Ku", user_id: "user_mark", this_mac: false };
 const macsAgents: KitchenStatus["agents"] = [
   { name: "sous", role: "sous", state: "idle", active: null, backend: "claude", owner: macsMe },
   { name: "hazel", role: "eng", state: "busy", active: "424d9c61", backend: "claude", owner: macsSignedIn },
-  { name: "maple", role: "eng", state: "busy", active: "a0ec9e61", backend: "codex", owner: macsSignedIn },
+  { name: "maple", role: "eng", state: "busy", active: "a0ec9e61", backend: "codex", owner: macsEarlier },
   { name: "otter", role: "reviewer", state: "idle", active: null, backend: "claude", owner: macsMe },
+  ...(params.has("namesake") ? [{ name: "twin", role: "eng", state: "idle", active: null, backend: "claude", owner: macsNamesake }] : []),
   { name: "mark-1", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", owner: macsGuest },
   { name: "mark-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
 ];
@@ -1150,6 +1165,9 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
   said("01MSGDESIGN1", "Let's settle the icon before anyone else sees it.", "c-design", 12);
   said("01MSGHIRING1", "Bo, two candidates for the support role are in.", "c-hiring", 8);
 }
+if (params.has("idsshown") && !thread(seed[0].id).some((e) => e.id === IDS_SHOWN_MESSAGE))
+  // Not record(): that announces the line, and nothing answers an event until mockIPC below.
+  localStorage.setItem(threadKey(seed[0].id), JSON.stringify([...thread(seed[0].id), { type: "sent", id: IDS_SHOWN_MESSAGE, at: Date.now() - 10 * 60_000, text: "Ship task-mb2 once PR 41 is merged.", to: seed[0].id, label: "AD" }]));
 if (params.has("dms") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGDMPRIYA"))
   record("01SEEDLOCAL", { type: "sent", id: "01MSGDMPRIYA", at: Date.now() - 30 * 60_000, text: "I'll take the onboarding copy pass this afternoon.", to: "AP", label: "AP", author: { id: "m0", name: "Priya Nair", role: "guest" } } as ChatEvent);
 if (params.has("personpanel") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGPANEL1")) {
@@ -1627,7 +1645,7 @@ mockIPC(async (cmd, args) => {
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost");
-  if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null);
+  if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null, params.has("idsshown") ? load()[0].id : null);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
     // `?worker-slow`: sign-in answers take 3 s, so a code typed meanwhile can be watched surviving
@@ -2159,7 +2177,7 @@ mockIPC(async (cmd, args) => {
       if (cmd === "worker_contact_undo") { workerContactUndo = workerContactUndo.filter((w) => w !== a.what); workerContact = a.what === "trust" ? "trust" : "login"; }
       const noPassword = workerContact === "login" ? params.get("worker-no-password") : null;
       if (noPassword) return { step: "own_key", no_password: noPassword, address: a.host, fingerprint: null, key_type: null, undo: workerContactUndo };
-      return { step: workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", undo: workerContactUndo };
+      return { step: params.has("worker-revoked-key") && workerContact === "trust" ? "revoked" : workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", known_key: params.has("worker-known-key"), known_as: params.has("worker-known-key") ? "100.101.7.12" : null, undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,
@@ -2392,6 +2410,8 @@ mockIPC(async (cmd, args) => {
     case "set_badge":
       mockBadge = (args as { count: number | null } | undefined)?.count ?? 0;
       document.title = mockBadge ? `(${mockBadge}) ${mockTitle}` : mockTitle;
+      return null;
+    case "set_theme":
       return null;
     case "set_title":
       mockTitle = (args as { title: string }).title;
@@ -2692,6 +2712,34 @@ mockIPC(async (cmd, args) => {
           "yoke: closing the removed project's room: connection reset",
         ].join("\n"),
       };
+    case "log_copy_text":
+      // What src-tauri/src/log_copy.rs builds: only what is known to be safe.
+      await new Promise((r) => setTimeout(r, 300));
+      return [
+        `Yoke ${version}`, "macos 15.1 aarch64", "",
+        "Yoke's recent log (5 lines). It keeps only what Yoke knows to be safe: the fixed words of its own log lines, times, counts, durations, its own ids and the kinds of errors. Everything else reads [hidden]: chat, names, projects, file contents, paths, links, keys and tokens, email addresses, phone numbers, street and IP addresses, the rest of an error, and any line Yoke doesn't recognize.",
+        "",
+        "2026-12-21 10:02:11 -0800 yoke: kitchen [hidden] on [hidden] is not open; starting it again",
+        "2026-12-21 10:02:14 -0800 stop: couldn't reach [hidden] to reopen kitchen [hidden], trying again in 30s: [hidden] (connection refused)",
+        "2026-12-21 10:03:40 -0800 yoke: joined room: no word from the relay; reconnecting",
+        "2026-12-21 10:04:12 -0800 yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen",
+        "2026-12-21 10:05:02 -0800 [hidden]",
+      ].join("\n");
+    case "log_links":
+      return mockLogLinks;
+    case "log_link_make": {
+      // What src-tauri/src/log_link.rs answers once yoke.is made the link, or with `?loglinks=off`,
+      // while yoke.is makes none.
+      await new Promise((r) => setTimeout(r, 300));
+      if (params.get("loglinks") === "off") throw { kind: "failed", message: "yoke.is isn't making log links right now. You can still paste the copied logs." };
+      const link = { url: `https://yoke.is/logs/${"5e".repeat(24)}`, expires_at: new Date(Date.now() + 7 * 86400e3).toISOString() };
+      mockLogLinks = [link, ...mockLogLinks.filter((l) => l.url !== link.url)];
+      return link;
+    }
+    case "log_link_delete":
+      await new Promise((r) => setTimeout(r, 200));
+      mockLogLinks = mockLogLinks.filter((l) => l.url !== (args as { url: string }).url);
+      return "deleted";
     case "report_send":
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -3561,6 +3609,8 @@ mockIPC(async (cmd, args) => {
       return p;
     }
     // The core's lists (agent_models.rs) and the project's last choice for the runtime.
+    case "codex_accounts":
+      return { supported: params.get("codex") === "new", sign_in_again: ["01jdeep"] };
     case "agent_models":
       return {
         models: a.backend === "codex" ? ["sol", "luna", "astra"] : ["fable", "opus", "sonnet"],

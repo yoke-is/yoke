@@ -30,9 +30,9 @@ try {
   // Adding another takes the first one's Undo.
   await add('later');
   await row('ideas').click();
-  assert.equal(await page.locator('.channels li').filter({ has: row('ideas') }).locator('.channel-undo').count(), 0);
   await page.locator('.channel-settings').click();
   await side.locator('.channel-remove').waitFor();
+  assert.equal(await side.locator('.channel-undo').count(), 0);
   await page.screenshot({ path: `${out}/channel-remove-offered.png` });
   await side.locator('.channel-remove').click();
   await side.waitFor({ state: 'detached' });
