@@ -66,8 +66,9 @@ input, select { font: inherit; color: inherit; }
 .side-panel-resize:hover::after, .side-panel-resize:focus-visible::after, .resizing .side-panel-resize::after { background: var(--line); }
 .side-panel-resize:focus-visible { outline: none; }
 /* Its cell is named, not left to auto-placement: a redraw takes the sidebar and header out for a moment,
-   and the main view would be laid out in the sidebar's cell meanwhile. */
-.window > main { grid-area: 2 / 2; min-height: 0; overflow: auto; }
+   and the main view would be laid out in the sidebar's cell meanwhile. The last row, not the second:
+   a strip under the toolbar (inboxArrival.css) takes a row of its own. */
+.window > main { grid-area: -2 / 2; min-height: 0; overflow: auto; }
 
 /* Projects and the right panel share the main view's row in narrow guest windows. */
 .window.compact-guest { width: 100%; height: 100dvh; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--bar-h) minmax(0, 1fr); }
@@ -1520,7 +1521,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .task-id-pill .pill-open { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .task-id-pill .pill-open:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .chip.task-id-pill .prio { border-radius: 4px; }
-.task-id-pill .pill-size { border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 2px 4px; border: 1px solid var(--rule); font: 700 10.5px/1 system-ui, sans-serif; }
+:is(.task-id-pill, .task-labels) .pill-size { border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 2px 4px; border: 1px solid var(--rule); font: 700 10.5px/1 system-ui, sans-serif; }
 
 .task-id-pill .pill-badges { display: inline-flex; align-items: center; flex: none; gap: 4px; }
 .task-id-pill .pill-open { min-width: 0; max-width: 100%; }
