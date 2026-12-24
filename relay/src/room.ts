@@ -719,8 +719,9 @@ export class Room extends DurableObject<RoomEnv> {
     const caller = await this.caller(request);
     if (caller instanceof Response || caller.user === this.meta("owner") || !this.newNameless(caller.user, caller.person)) return caller;
     try {
-      const name = (await profile(this.env, caller.user, caller.person.issuer))?.name ?? "";
-      return { ...caller, person: { ...caller.person, name } };
+      const found = await profile(this.env, caller.user, caller.person.issuer);
+      // `verified` too, so `endInvitesOnceIn` needn't ask for the same account again.
+      return { ...caller, person: { ...caller.person, name: found?.name ?? "", verified: found?.verified } };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;

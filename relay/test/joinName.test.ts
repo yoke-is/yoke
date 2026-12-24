@@ -148,7 +148,7 @@ describe("an older team's room", () => {
     expect((await ask(await una())).status).toBe(201);
   });
 
-  // Every app but the newest: none of these requests says `asks_name`.
+  // None of these requests says `asks_name`.
   describe("from an app that can't ask for a name", () => {
     const sharing = async () => {
       const p = await team();
@@ -170,6 +170,19 @@ describe("an older team's room", () => {
       const told = await host.until((m) => m.type === "member" && m.member === u.user);
       expect(told.name).toBe("una");
       expect(told).not.toHaveProperty("joined");
+    });
+
+    it("asks Clerk about them once, for their username and for the invites their addresses end", async () => {
+      const p = await team();
+      const u = await una();
+      expect((await p.invite(`${u.user}@example.com`)).status).toBe(201);
+      const waiting = async () => JSON.stringify((await p.api(p.host, "GET", "/invites")).body).includes(`${u.user}@example.com`);
+      expect(await waiting()).toBe(true);
+      const use = await link(true)(p);
+      const before = clerk.asked;
+      expect((await use(u, {})).status).toBe(201);
+      expect(clerk.asked - before).toBe(2); // The team list, then their account.
+      expect(await waiting()).toBe(false);
     });
 
     it("someone with only a username asks to join under it", async () => {
