@@ -15,8 +15,7 @@
 //! interrupted, or a helper has the message. An interrupted one waits for a person's Ask again. A
 //! retry whose own send fails is tried again after the gap that follows. Once a copy of the words
 //! arrived before a pause cut it off, or may have arrived, they say from then on that they may be a
-//! second copy (known limit: not after Yoke restarts, which forgets it, except for one the waiting
-//! list sent again).
+//! second copy (known limit: not after Yoke restarts, which forgets it).
 
 use super::*;
 
@@ -322,7 +321,8 @@ impl Threads {
         if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) {
             self.may_have_arrived(thread, message);
         }
-        // One sent from the waiting list was a file its agent may have read before that.
+        // One sent from the waiting list was a file its agent may have read before that. The thread
+        // says so, so unlike the rest this is still known after Yoke restarts.
         let from_list = |e: &Event| matches!(e, Event::AskedAgain { id, retry: Some(FROM_LIST), .. } if id == message);
         let maybe_sent = events.iter().any(from_list) || {
             let all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
