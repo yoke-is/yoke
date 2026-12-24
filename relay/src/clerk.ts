@@ -2,6 +2,7 @@ import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTV
 import { addressDomain } from "./emailDomain";
 import { isEmail } from "./inviteEmail";
 import { personName } from "./text";
+import { provesMailbox } from "./mailboxProof";
 
 /** Clerk's public config (vars) and secret key (a Worker secret). Unset means every Clerk check fails closed. */
 export interface ClerkEnv {
@@ -82,27 +83,24 @@ export interface Person {
   issuer?: string;
   /** The org's own name, when Clerk gave it. */
   org_name?: string;
-  /** Every address Clerk verified is theirs, as `inviteAddress` writes it. Only `profile` gives these. */
+  /** The addresses that let them take an invite, as `inviteAddress` writes them. Only `profile` gives these. */
   verified?: string[];
+  /** Every address Clerk calls verified, however it was: never enough to let them in, but what ends
+   *  the invites waiting for them when they leave or are removed. A false primary address can end
+   *  someone else's invite this way. Only `profile` gives these. */
+  addresses?: string[];
   /** Each domain at which they hold an address Clerk verified by a mailbox proof (`verifiedDomains`).
    *  Only `profile` gives these, and only from an instance that counts (`countsForDomains`). */
   domains?: string[];
 }
 
-/** Verification strategies that prove the person controls the mailbox. Another OAuth provider's word
- *  doesn't count: some, Microsoft's multi-tenant sign-in among them, let a tenant claim any address. */
-const MAILBOX_PROOF = new Set(["email_code", "email_link", "from_oauth_google"]);
-
 type ClerkAddress = { id: string; email_address: string; verification?: { status?: string; strategy?: string } | null };
-
-/** Clerk's reserved test addresses, which reach no mailbox. */
-const TEST_ADDRESS = /\+clerk_test.*@/isu;
 
 /** The domains, in the form `emailDomain.ts` stores, of a user's addresses verified by a mailbox proof. */
 export function verifiedDomains(addresses: ClerkAddress[] | undefined): string[] {
   const out = new Set<string>();
   for (const a of addresses ?? []) {
-    if (a.verification?.status !== "verified" || !MAILBOX_PROOF.has(a.verification.strategy ?? "") || TEST_ADDRESS.test(a.email_address)) continue;
+    if (!provesMailbox(a)) continue;
     const d = addressDomain(inviteAddress(a.email_address) ?? "");
     if (d) out.add(d);
   }
@@ -271,8 +269,11 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   return person;
 }
 
-/** Verified Clerk profile for a project-scoped room; project admission is kept by the room. */
-export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined): Promise<Person | null> {
+/** Verified Clerk profile for a project-scoped room; project admission is kept by the room. Its
+ *  `verified` addresses are those that prove who the person is to an invite: verified by a mailbox
+ *  proof, in an instance that counts (`countsForDomains`). `uncounted` is filled with the person's
+ *  other verified ones. */
+export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined, uncounted?: string[]): Promise<Person | null> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   let res: Response;
@@ -291,9 +292,15 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
+  const claimed = data.email_addresses ?? [];
+  data.email_addresses = countsForDomains(settings, issuer) ? claimed.filter(provesMailbox) : [];
+  for (const e of claimed) {
+    const address = e.verification?.status === "verified" && inviteAddress(e.email_address);
+    if (address && !data.email_addresses.includes(e)) uncounted?.push(address);
+  }
   const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
-  const verified = (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
-  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified, domains: countsForDomains(settings, issuer) ? verifiedDomains(data.email_addresses) : [] };
+  const listed = (list: typeof claimed) => list.flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
+  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed), domains: verifiedDomains(data.email_addresses) };
 }
 
 /** Whether `user` can sign in with an address at exactly `domain` that Clerk verified by a mailbox
