@@ -89,6 +89,8 @@ expect allow 'git commit -m "Say when roborev review is refused"'
 expect allow "git commit -m \"don't run roborev review by hand\""
 expect allow 'printf "%s\n" roborev review HEAD'
 expect allow 'echo roborev review HEAD'
+expect allow 'grep -rn roborev review AGENTS.md'
+expect allow 'rg roborev review AGENTS.md'
 expect block 'echo asking; roborev review HEAD'
 expect allow 'git status # then roborev review HEAD'
 expect allow "cat > notes.md <<'EOF'

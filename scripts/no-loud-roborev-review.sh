@@ -5,8 +5,8 @@
 # Best-effort text matching, not a sandbox: heredoc bodies, comments, redirections and quoted text
 # of more than one word are dropped first, so naming the command isn't running it, while a $(...) or
 # `...` is still read, inside double quotes too. It doesn't see roborev run from a script, a
-# variable, `bash -c`, eval or anything in a heredoc's body, and $'...' or an escaped quote outside
-# quotes can confuse it.
+# variable, `bash -c`, eval, text printed into a shell (echo ... | sh) or anything in a heredoc's
+# body, and $'...' or an escaped quote outside quotes can confuse it.
 set -uo pipefail
 for tool in jq perl; do
   command -v $tool >/dev/null || { echo "no-loud-roborev-review: $tool not found, so roborev commands are not checked" >&2; exit 0; }
