@@ -20,7 +20,7 @@ async function open({ headers = {}, method = "GET", env = {}, answer = () => new
   const allow = { limit: async () => ({ success: true }) };
   const full = {
     CONTENT_DOMAIN: "users.example.test", LOGIN_ORIGIN: "https://relay.example.test", ACCESS_CHECK_KEY: "local-only-test-key-not-a-real-secret",
-    DISPATCHER: { get: () => ({ fetch: async () => answer() }) }, POSTHOG_PROJECT_TOKEN: "phc_test", VISITOR_SALT: "salt", VISITOR_VIEWS_RL: allow, PAGE_VIEWS_RL: allow, ...env,
+    DISPATCHER: { get: () => ({ fetch: async () => answer() }) }, POSTHOG_PROJECT_TOKEN: "phc_test", VISITOR_SALT: "s".repeat(32), VISITOR_VIEWS_RL: allow, PAGE_VIEWS_RL: allow, ...env,
   } as unknown as HostingEnv;
   const response = await dispatcher.fetch(new Request(url, { method, headers: all }), full, { waitUntil: (p: Promise<unknown>) => { work.push(p); } } as unknown as ExecutionContext);
   await Promise.all(work);
@@ -59,6 +59,7 @@ describe("hosted page views", () => {
     ["no address", { headers: { "cf-connecting-ip": null } }],
     ["no PostHog token", { env: { POSTHOG_PROJECT_TOKEN: undefined } }],
     ["no key for the visitors' ids", { env: { VISITOR_SALT: undefined } }],
+    ["a key short enough to guess", { env: { VISITOR_SALT: "s".repeat(31) } }],
     ["no visitor limit", { env: { VISITOR_VIEWS_RL: undefined } }],
     ["no page limit", { env: { PAGE_VIEWS_RL: undefined } }],
     ["a visitor past the limit", { env: { VISITOR_VIEWS_RL: { limit: async () => ({ success: false }) } } }],

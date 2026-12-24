@@ -6,7 +6,7 @@ import { senderAddress } from "../../relay/src/senderAddress";
 
 interface RateLimit { limit(options: { key: string }): Promise<{ success: boolean }> }
 export interface ViewsEnv {
-  /** The PostHog project's public token. Without it, or without VISITOR_SALT, nothing is counted. */
+  /** The PostHog project's public token. Without it, or without a VISITOR_SALT of 32 characters or more, nothing is counted. */
   POSTHOG_PROJECT_TOKEN?: string;
   /** Keys the visitors' ids: anyone with it could work out an id's address by trying them all. */
   VISITOR_SALT?: string;
@@ -43,8 +43,8 @@ export async function visitorId(request: Request, salt: string, now = new Date()
 /** Counts a view of `page` if this was one. Never throws: a failed count changes nothing for the visitor. */
 export async function countView(page: string, request: Request, response: Response, env: ViewsEnv, send: typeof fetch = fetch): Promise<void> {
   try {
-    if (!env.POSTHOG_PROJECT_TOKEN || !env.VISITOR_SALT || !env.VISITOR_VIEWS_RL || !env.PAGE_VIEWS_RL || !request.headers.has("cf-connecting-ip") || !isView(request, response)) return;
-    const visitor = await visitorId(request, env.VISITOR_SALT);
+    if (!env.POSTHOG_PROJECT_TOKEN || (env.VISITOR_SALT?.length ?? 0) < 32 || !env.VISITOR_VIEWS_RL || !env.PAGE_VIEWS_RL || !request.headers.has("cf-connecting-ip") || !isView(request, response)) return;
+    const visitor = await visitorId(request, env.VISITOR_SALT!);
     if (!(await env.VISITOR_VIEWS_RL.limit({ key: `${page}:${visitor}` })).success) return;
     if (!(await env.PAGE_VIEWS_RL.limit({ key: page })).success) return;
     const answer = await send(CAPTURE, {

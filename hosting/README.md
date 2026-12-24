@@ -46,7 +46,7 @@ Changing accounts or planes does not migrate an existing live Worker. Take exist
 
 ## Page views
 
-With two secrets set on the dispatcher, it counts views of hosted pages in PostHog (`src/views.ts`): `POSTHOG_PROJECT_TOKEN`, the PostHog project's public token, and `VISITOR_SALT`, a random string of at least 32 characters that nothing else uses. Without either, it sends nothing. Set them with `npx wrangler secret put NAME --config hosting/wrangler.toml`, adding `--env production` for production.
+With two secrets set on the dispatcher, it counts views of hosted pages in PostHog (`src/views.ts`): `POSTHOG_PROJECT_TOKEN`, the PostHog project's public token, and `VISITOR_SALT`, a random string of at least 32 characters that nothing else uses. Without either, or with a shorter salt, it sends nothing. Set them with `npx wrangler secret put NAME --config hosting/wrangler.toml`, adding `--env production` for production.
 
 Each page a person opens sends one `hosted_page_viewed` event with the preview's id (`page`) and a visitor's id for the day: a keyed hash of their network address (an IPv6 one by its /64), browser and the Pacific date. So unique visitors are counted per day: someone who comes on two days counts on each, and two people on one network with the same browser count once. The event leaves out the page's address, path and project name, the referrer, the country and who is signed in. It isn't sent for a page's files, a frame, a prefetch, a refused or failed visit, a bot or a headless browser, or for a visitor who sends Do Not Track or Global Privacy Control. A page that changes view without loading again counts once.
 
