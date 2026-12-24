@@ -215,6 +215,7 @@ describe("a mention in a channel that isn't on screen", () => {
     of: (_: string, id: string) => placed[id],
     shown: vi.fn((): string | null => "general"),
     listed: vi.fn((): ((id: string) => boolean) | null => null),
+    folded: vi.fn((_project: string): ((id: string, answer: boolean) => boolean) => () => false),
     name: (_: string, c: string) => ({ general: "General", design: "Design review" })[c] ?? c,
     refresh: vi.fn(async () => {}),
   };
@@ -241,6 +242,7 @@ describe("a mention in a channel that isn't on screen", () => {
     for (const k of Object.keys(placed)) delete placed[k];
     channels.shown.mockReturnValue("general");
     channels.listed.mockReturnValue(null);
+    channels.folded.mockReturnValue(() => false);
     channels.refresh.mockImplementation(async () => {});
     vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => ({ inert: false }) });
   });
@@ -287,6 +289,42 @@ describe("a mention in a channel that isn't on screen", () => {
     channels.listed.mockReturnValue(null);
     see();
     expect(badge()).toEqual({ count: null });
+  });
+
+  it.each([["General", "general", "#General"], ["a project with no channels", null, "Site"]] as const)("is told of inside a closed thread of the open channel, in %s, until the thread is opened", async (_, shown, where) => {
+    channels.shown.mockReturnValue(shown);
+    const { note, see } = await open("host");
+    Object.assign(placed, { a: "general", b: "general", c: "general" });
+    const closed = new Set(["a"]);
+    channels.folded.mockReturnValue((id, answer) => answer && closed.has(id));
+    const answered = (id: string, text: string): ChatEvent[] => [sent(id, sam), { type: "reply", id, at: 2, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text } as ChatEvent];
+    // One in a closed thread, one in the open thread, and one in a message of the channel itself.
+    const all = [...answered("a", "@Mark folded"), ...answered("b", "@Mark in the open thread"), said("c", "@Mark in the channel")];
+    note(all);
+    expect(toast.mock.calls).toEqual([[`Dragon mentioned you in ${where}: @Mark folded`, { plain: true }]]);
+    expect(banners()).toEqual([]);
+    see();
+    expect(badge()).toEqual({ count: 1 });
+    closed.clear();
+    see();
+    expect(badge()).toEqual({ count: null });
+    note(all);
+    expect(toast).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts an answer's edit as in the answer's thread, and sorts the channel into threads once a look", async () => {
+    const { note } = await open("host");
+    Object.assign(placed, { a: "general", b: "general" });
+    channels.folded.mockReturnValue((_id, answer) => answer);
+    const reply = (id: string, file: string, text: string) => ({ type: "reply", id, at: 2, file, seq: null, is_final: true, from: "Dragon", text }) as ChatEvent;
+    const first = [sent("a", sam), reply("a", "a.md", "_Shown before review._\n\nReady."), sent("b", sam)];
+    note(first);
+    channels.folded.mockClear();
+    const edit = reply("a", "a-2.md", "_Reviewer edit: asks you_\n\n@Mark is it ready?\n\n<!-- yoke:reviews a.md -->");
+    note([...first, edit, reply("b", "b.md", "@Mark and this")]);
+    expect(turns([...first, edit])[0].replies).toHaveLength(1);
+    expect(toast.mock.calls).toEqual([["Dragon mentioned you (+1 more) in #General: @Mark and this", { plain: true }]]);
+    expect(channels.folded).toHaveBeenCalledTimes(1);
   });
 
   it.each(["host", "guest"] as const)("is a banner while Yoke isn't in front, for the %s", async (role) => {
