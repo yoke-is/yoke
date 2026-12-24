@@ -1,4 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the Agents panel's Add agents.
+import { sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
@@ -682,6 +683,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       autonomySection,
       ai.element,
       readAloud.element,
+      sendKeySection(),
       h(
         "section",
         {},

@@ -3,6 +3,7 @@
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
+import { sendKeyHint, sendsNow } from "./sendKey";
 import { blockedFor, noteBlockStarts } from "./blockedFor";
 import type { RiskSettings } from "./autonomyLogic";
 import { button, focusAgain } from "./dom";
@@ -3093,7 +3094,7 @@ class Board {
     const send = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.discussing ? "Sending…" : "Send");
     send.disabled = this.discussing;
     const why = this.discussionErrors.get(id);
-    const form = h("form", { class: "comment-box discussion-box" }, text, why ? h("p", { class: "discussion-error", role: "alert" }, why) : null, h("div", {}, h("span", { class: "muted" }, "Posts in the project chat. @ an agent to ask it."), send));
+    const form = h("form", { class: "comment-box discussion-box" }, text, sendKeyHint(), why ? h("p", { class: "discussion-error", role: "alert" }, why) : null, h("div", {}, h("span", { class: "muted" }, "Posts in the project chat. @ an agent to ask it."), send));
     const submit = async () => {
       const words = text.value;
       if (this.discussing || !words.trim()) return;
@@ -3120,7 +3121,9 @@ class Board {
       void submit();
     });
     text.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit();
+      if (!sendsNow(e)) return;
+      e.preventDefault();
+      void submit();
     });
     return form;
   }

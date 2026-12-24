@@ -156,6 +156,31 @@ describe("@ a cook", () => {
     expect(text.value).toBe("just a note");
   });
 
+  it("where ⌘↩ sends, ⌥↩ still steers and Return alone sends nothing", async () => {
+    await load();
+    const { setCmdReturnSends } = await import("../sendKey");
+    setCmdReturnSends(true);
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
+    const press = (words: string, init: KeyboardEventInit) => {
+      text.value = words;
+      text.dispatchEvent(new Event("input"));
+      text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }));
+    };
+    const sends = () => call.mock.calls.filter(([c]) => c === "chat_send").length;
+    press("@codex-1 use the v2 API", { altKey: true });
+    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "use the v2 API", cook: "codex-1", steer: true }));
+    press("@codex-1 then add tests", {});
+    await new Promise((done) => setTimeout(done, 50));
+    expect(sends()).toBe(1);
+    expect(text.value).toBe("@codex-1 then add tests");
+    press("@codex-1 then add tests", { metaKey: true });
+    await vi.waitFor(() => expect(sends()).toBe(2));
+    expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)![1]).not.toHaveProperty("steer");
+  });
+
   it("lets no guest steer: an Owner is told the host approves their requests first", async () => {
     Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
     let m = await load();

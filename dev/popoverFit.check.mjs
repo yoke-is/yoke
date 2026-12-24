@@ -12,10 +12,10 @@ const cases = [
   ['desktop, the whole window', { width: 1280, height: 800 }, { left: 0, top: 0, right: 1280, bottom: 800 }],
   ['desktop, short window', { width: 1280, height: 420 }, { left: 200, top: 150, right: 700, bottom: 300 }],
   // Just enough room on one side for the popover as it opens, not for what comes later.
-  ['desktop, just room below', { width: 1280, height: 800 }, { left: 200, top: 0, right: 700, bottom: 588 }, 'below'],
-  ['desktop, just room above', { width: 1280, height: 800 }, { left: 200, top: 212, right: 700, bottom: 790 }, 'above'],
+  ['desktop, just room below', { width: 1280, height: 800 }, { left: 200, top: 0, right: 700, bottom: 568 }, 'below'],
+  ['desktop, just room above', { width: 1280, height: 800 }, { left: 200, top: 232, right: 700, bottom: 790 }, 'above'],
   // A pixel or two short of room below once its border counts: it must not open there and scroll.
-  ['desktop, a border short of room below', { width: 1280, height: 800 }, { left: 200, top: 0, right: 700, bottom: 591 }],
+  ['desktop, a border short of room below', { width: 1280, height: 800 }, { left: 200, top: 0, right: 700, bottom: 571 }],
   ['phone, near the foot', { width: 390, height: 844 }, { left: 20, top: 700, right: 370, bottom: 830 }],
   ['phone, the whole window', { width: 390, height: 844 }, { left: 0, top: 0, right: 390, bottom: 844 }],
 ];

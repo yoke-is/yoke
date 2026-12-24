@@ -117,22 +117,29 @@ describe("account menu", () => {
     const browser = { permission: "default", requestPermission: vi.fn(async () => (browser.permission = "granted")) };
     vi.stubGlobal("Notification", browser);
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual(["Help"]);
+    expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Help"]);
     platform.browserGuest = true;
-    expect(labels(draw())).toEqual(["Turn on notifications", "Help"]);
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Turn on notifications", "Help"]);
     press(draw(), "Turn on notifications");
     expect(browser.requestPermission).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual(["Help"]);
+    expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Help"]);
     browser.permission = "denied";
-    expect(labels(draw())).toEqual(["Help"]);
+    expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Help"]);
   });
 
-  it("a guest gets no Settings", () => {
+  it("a guest gets no Settings, and picks the key that sends here", () => {
     app.state.role = "guest";
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual(["Help"]);
+    expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Help"]);
+    const tick = () => draw().querySelector<HTMLElement>("[role=menuitemcheckbox]")!;
+    expect(tick().getAttribute("aria-checked")).toBe("false");
+    tick().click();
+    expect(tick().getAttribute("aria-checked")).toBe("true");
+    tick().click();
+    expect(tick().getAttribute("aria-checked")).toBe("false");
   });
 
   it("closes on Escape and once a click outside is done, not on a press inside", async () => {

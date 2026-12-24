@@ -25,7 +25,7 @@ describe("steerRefusal", () => {
   });
 
   it("tells each role who may steer in words that name Owners, never the host as a role of its own", () => {
-    const refused = "Only an Owner can steer an agent. Press Enter to send it to the Concierge.";
+    const refused = "Only an Owner can steer an agent. Press Send to send it to the Concierge.";
     const said = (role: "host" | "guest" | "fresh", access?: string) => steerRefusal(role, cook("go"), undefined, access);
     expect(said("host")).toMatchObject({ body: "go" });
     expect(said("guest", "owner")).toBe(OWNER_STEER_HELD);
