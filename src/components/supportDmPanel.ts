@@ -190,6 +190,14 @@ export function supportDmPanel(): HTMLElement | null {
   // On screen and in front is read; a window in the background leaves it unread.
   const visible = typeof document === "undefined" || (document.visibilityState === "visible" && document.hasFocus());
   if (c && visible) markSupportRead(c.id);
+  if (o.toBox) {
+    o.toBox = false;
+    queueMicrotask(() => {
+      if (!d.box.isConnected) return;
+      d.box.focus();
+      d.box.selectionStart = d.box.selectionEnd = d.box.value.length;
+    });
+  }
   if (messages.length !== d.count) {
     d.count = messages.length;
     queueMicrotask(() => {

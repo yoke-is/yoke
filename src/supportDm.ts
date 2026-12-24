@@ -31,6 +31,8 @@ export interface SupportOpen {
   /** Why the last read or send failed, shown in the panel. */
   error: string | null;
   sending: boolean;
+  /** Picked in a message box: the caret goes to this one at the next draw. */
+  toBox?: boolean;
 }
 let open: SupportOpen | null = null;
 
@@ -236,6 +238,8 @@ function writeToMember(to: SupportMember): void {
   const c = openConversation();
   const already = c ? c.as === "user" && c.with.handle === to.handle : open?.to?.handle === to.handle;
   if (!already) openSupportTo(to, "");
+  // Left in the project's message box, the caret would send words meant for them into the project's chat.
+  if (open) open.toBox = true;
   // Said before anything is written; the site would refuse the message too.
   if (open && to.handle === member) open.error = "That's you: Yoke can't send you a message from yourself.";
   render();

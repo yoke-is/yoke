@@ -73,7 +73,19 @@ try {
   await page.getByRole('complementary', { name: 'Conversation with Ada Park' }).waitFor();
   assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'Ada Park');
   assert.match(await panel.locator('.support-dm-who').first().innerText(), /Ada Park is on the Yoke team\./);
-  assert.equal(await box.inputValue(), '');
+  // Typed on without a click, the words go to Ada, never into the project's draft.
+  await page.keyboard.type('Hi Ada');
+  assert.equal(await box.inputValue(), 'Hi Ada');
+  assert.equal((await value()).trim(), 'Ask');
+  // Picked again with Enter while her conversation is open: the caret goes back to her box, after what is there.
+  await composer.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' @ada');
+  await member.waitFor();
+  await page.keyboard.press('Enter');
+  await member.waitFor({ state: 'hidden' });
+  await page.keyboard.type(', hello');
+  assert.equal(await box.inputValue(), 'Hi Ada, hello');
   assert.equal((await value()).trim(), 'Ask');
   assert.equal(await page.locator('aside.ticket-panel').count(), 0, 'no ticket starts');
   await page.screenshot({ path: `${out}/support-dm-5-from-mention${tag}.png` });

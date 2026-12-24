@@ -72,7 +72,7 @@ describe("messages with the Yoke team", () => {
       pick(P, ADA);
       expect(cleared).toHaveBeenCalledOnce();
       expect(app.render).toHaveBeenCalled();
-      expect(s.supportOpen()).toEqual({ conversation: null, to: ADA, prefill: "", error: null, sending: false });
+      expect(s.supportOpen()).toEqual({ conversation: null, to: ADA, prefill: "", error: null, sending: false, toBox: true });
       expect(tickets.openTicket()).toBeNull();
       // Nothing is asked of yoke.is until Send, which goes to the member picked.
       expect(app.call).not.toHaveBeenCalled();
