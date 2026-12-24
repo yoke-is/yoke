@@ -103,12 +103,12 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     // that list, which they haven't opened since, aren't in it), and out of those they left that keep
     // their device chain or asked to join. A failed room stays on the list for the retry.
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
-    // Again while the marker is refused: a room can note itself after the list was read.
+    // Again while the marker is refused: a room can note itself after it was cleared, or after the list was read.
     for (let tries = 0; ; tries++) {
-      for (const room of await directory.joinedRooms()) {
+      for (const { room, at, left } of await directory.joinedRooms()) {
         await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(person.user);
         // Off the list once done, so a retry after a failure goes on from there.
-        await directory.forgetProject(room);
+        await directory.clearedRoom(room, at, left);
       }
       if (await directory.markDeleted()) break;
       if (tries === 4) return answer("joined_projects_failed", 502);

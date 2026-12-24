@@ -219,7 +219,7 @@ export class Directory extends DurableObject<MailEnv> {
   /** Notes a project to ask when listing: one this person joined or, in an invited address's object
    *  (`invitedAt`), one that address is invited to. It grants nothing: the room says who is let in. */
   async noteProject(room: string): Promise<void> {
-    this.sql.exec("INSERT INTO listed (room, at) VALUES (?1, ?2) ON CONFLICT (room) DO UPDATE SET at = ?2", room, Date.now());
+    this.sql.exec("INSERT INTO listed (room, at) VALUES (?1, ?2) ON CONFLICT (room) DO UPDATE SET at = max(at + 1, ?2)", room, Date.now());
   }
 
   /** Drops a project whose room said no, unless it was noted again since it was read. */
@@ -239,7 +239,8 @@ export class Directory extends DurableObject<MailEnv> {
    *  (`joinedRooms`); it isn't one of their projects. False once they deleted their account. */
   async noteAsked(room: string): Promise<boolean> {
     if (await this.accountDeleted()) return false;
-    this.sql.exec("INSERT OR IGNORE INTO left_rooms (room) VALUES (?)", room);
+    // A new rowid each time, so a deletion that read the note before leaves this one (`clearedRoom`).
+    this.sql.exec("INSERT INTO left_rooms (room) VALUES (?) ON CONFLICT (room) DO UPDATE SET rowid = (SELECT max(rowid) + 1 FROM left_rooms)", room);
     return true;
   }
 
@@ -254,11 +255,18 @@ export class Directory extends DurableObject<MailEnv> {
   }
 
   /** Every room that may hold something of this person's: those listed, those they left that keep their
-   *  device chain, and those they asked to join. */
-  async joinedRooms(): Promise<string[]> {
-    const left = this.sql.exec<{ room: string }>("SELECT room FROM left_rooms ORDER BY rowid").toArray();
-    // Once each: one they came back to can be in both.
-    return [...new Set([...(await this.notedProjects()), ...left].map((r) => r.room))];
+   *  device chain, and those they asked to join. Once each, with its two notes for `clearedRoom`. */
+  async joinedRooms(): Promise<{ room: string; at: number | null; left: number | null }[]> {
+    return this.sql.exec<{ room: string; at: number | null; left: number | null }>(
+      "SELECT room, max(at) AS at, max(left_id) AS left FROM (SELECT room, at, NULL AS left_id FROM listed UNION ALL SELECT room, NULL, rowid FROM left_rooms) GROUP BY room",
+    ).toArray();
+  }
+
+  /** Drops the notes `joinedRooms` read of a room that holds nothing of this person's any more. One
+   *  made since stays: the room may hold something of theirs again. */
+  async clearedRoom(room: string, at: number | null, left: number | null): Promise<void> {
+    this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at);
+    this.sql.exec("DELETE FROM left_rooms WHERE room = ? AND rowid = ?", room, left);
   }
 
   async rooms(): Promise<{ room: string; org: string; kind: string; created: number }[]> {

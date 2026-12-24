@@ -149,7 +149,7 @@ describe.each([["an older team's room", team], ["a project's room", async () => 
   it("goes too when it is made while their account is being deleted", async () => {
     const p = await make();
     const ann = await onTeam("ann");
-    const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { joinedRooms(): Promise<string[]> });
+    const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { joinedRooms(): Promise<unknown[]> });
     const read = proto.joinedRooms;
     let asked = 0;
     vi.spyOn(proto, "joinedRooms").mockImplementation(async function (this: unknown) {
@@ -159,6 +159,22 @@ describe.each([["an older team's room", team], ["a project's room", async () => 
     });
     await deleteAccount(ann);
     expect(asked).toBe(201);
+    expect(await kept(p, ann)).toEqual([]);
+  });
+
+  it("goes too when it is made again just after their account's deletion cleared the first one", async () => {
+    const p = await make();
+    const ann = await onTeam("ann");
+    expect((await ask(p, ann)).status).toBe(201);
+    const proto = await runInDurableObject(p.stub, (room) => Object.getPrototypeOf(room) as { forgetJoined(user: string): Promise<void> });
+    const forget = proto.forgetJoined;
+    let again = 0;
+    vi.spyOn(proto, "forgetJoined").mockImplementation(async function (this: unknown, user: string) {
+      await forget.call(this as never, user);
+      if (!again) again = (await ask(p, ann)).status;
+    });
+    await deleteAccount(ann);
+    expect(again).toBe(201);
     expect(await kept(p, ann)).toEqual([]);
   });
 
