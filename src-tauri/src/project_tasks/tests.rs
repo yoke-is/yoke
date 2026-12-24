@@ -1086,6 +1086,51 @@ fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_
     assert_eq!(asked(&seen), 3);
 }
 
+#[test]
+fn a_refusal_is_said_without_the_servers_code() {
+    use crate::site_deploy::tests::{relay, token};
+    const LOG: &str = "Yoke's log says why.";
+    for (status, body, said) in [
+        (
+            "403 Forbidden",
+            r#"{"error":"not_member"}"#,
+            NOT_THEIRS.to_string(),
+        ),
+        (
+            "403 Forbidden",
+            r#"{"error":"host_only"}"#,
+            NOT_THEIRS.to_string(),
+        ),
+        (
+            "400 Bad Request",
+            r#"{"error":"bad_labels","task":"tt-2"}"#,
+            "The project server can't take the labels of tt-2. Change it in bd, then try again."
+                .into(),
+        ),
+        (
+            "409 Conflict",
+            r#"{"error":"new_code","task":"tt-2"}"#,
+            format!("The project server didn't take tt-2. {LOG}"),
+        ),
+        (
+            "413 Payload Too Large",
+            "",
+            "What Yoke sent is too big for the project server.".into(),
+        ),
+        (
+            "409 Conflict",
+            r#"{"error":"import_differs"}"#,
+            format!("The project server refused what Yoke asked. {LOG}"),
+        ),
+    ] {
+        let (url, _) = relay(vec![(status, body)]);
+        let server = Project::new(&url, "r1", token());
+        let r = server.ask("POST", "/import", Some(json!({}))).unwrap_err();
+        assert_eq!(r.why, said);
+        assert!(r.code.is_some());
+    }
+}
+
 /// Records each write and answers it as `answer` says.
 struct Records {
     sent: RefCell<Vec<(String, String, Value)>>,

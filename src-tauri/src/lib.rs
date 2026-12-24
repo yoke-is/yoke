@@ -7174,10 +7174,7 @@ fn shared_bd(b: &KitchenBridge, project: &Project, room: &str) -> Option<String>
             path: path.clone(),
             room: room.into(),
         };
-        let shut = || bd(project).shut_here().unwrap_or(false);
-        Ok(server_move::shared_bd(project, &others, &shut, &|p| {
-            bd(p).home()
-        }))
+        Ok(server_move::shared_bd(project, &others, &|p| bd(p).home()))
     };
     checked().unwrap_or_else(|e| {
         applog::write(&format!("who uses the bd of {}: {e}", project.name));

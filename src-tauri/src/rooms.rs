@@ -1616,6 +1616,8 @@ impl Rooms {
         if old_gone.is_err() && !removed {
             return old_gone.and(items);
         }
+        // A move may have started while those were asked.
+        crate::server_move::keep_room(&self.dir, project)?;
         // A removed project's record goes with it, so nothing can try its old room again: that
         // stays logged, not promised.
         let closed = self.close_project_room(project, removed, shares);
@@ -2848,6 +2850,31 @@ mod tests {
         assert!(ended.still_shared);
         assert_eq!(*test_held.lock().unwrap(), [TEST_ROOM], "the old room went");
         assert_eq!(*own_held.lock().unwrap(), [ROOM], "the new one didn't");
+        assert!(room::path(d.path(), "Moved").exists());
+    }
+
+    #[test]
+    fn a_move_that_starts_while_a_projects_sharing_stops_keeps_its_room() {
+        let d = tempfile::tempdir().unwrap();
+        let down = Arc::default();
+        let (own, held) = server(&[ROOM, OLD_ROOM], &down);
+        let mut r = on_servers(d.path(), &own, NOWHERE);
+        let old = room::new_room("Moved", &own, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+        let record = d.path().join("project-server/Moved.json");
+        let binding = serde_json::json!({"relay": own, "room": ROOM, "by": "Ada", "asked": 1});
+        let token = Arc::clone(&r.token);
+        r.token = Arc::new(move || {
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(&record, binding.to_string()).unwrap();
+            token()
+        });
+        let shares = crate::item_shares::Shares::new(d.path().to_path_buf());
+        assert_eq!(
+            r.close("Moved", false, &shares),
+            Err(crate::server_move::MAYBE_KEPT.to_string())
+        );
+        assert_eq!(*held.lock().unwrap(), [ROOM], "only the old one went");
         assert!(room::path(d.path(), "Moved").exists());
     }
 

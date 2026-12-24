@@ -5,8 +5,10 @@
 //! `project_tasks::import` does the moving; there is no way back from it.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,9 @@ pub struct Binding {
     /// takes writes again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_there: bool,
+    /// The project's folder, whose bd that is: the project may be gone from Yoke by then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
     /// How many events the project's thread held just before the server was last asked to finish. If
     /// it did, that is where its chat there starts, however long its answer took to reach this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,18 +61,22 @@ pub fn read(dir: &Path, project: &str) -> io::Result<Option<Binding>> {
 }
 
 /// `read`, whose error is for the person. It is asked for every few seconds, so what the system said
-/// is logged only when it changes.
+/// is logged only when it changes for that record.
 pub fn record(dir: &Path, project: &str) -> Result<Option<Binding>, String> {
-    static LOGGED: Mutex<String> = Mutex::new(String::new());
+    static LOGGED: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
     read(dir, project).map_err(|e| {
         let line = format!("{DIR}/{project}.json: {e}");
         let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
-        if *logged != line {
+        if changed(&mut logged, path(dir, project), &line) {
             crate::applog::write(&line);
-            *logged = line;
         }
         format!("Yoke can't read its record of whether this project moved to its project server ({DIR}/{project}.json in Yoke's data folder), so it can't tell whether its tasks and chat here are current. Until it can, nothing here is sent there or changed.")
     })
+}
+
+/// Whether `line` isn't what was last logged of the record at `path`, which it then is.
+fn changed(logged: &mut BTreeMap<PathBuf, String>, path: PathBuf, line: &str) -> bool {
+    logged.insert(path, line.into()).as_deref() != Some(line)
 }
 
 /// The server `project` lives on, once it has moved there. A record that can't be read is an error,
@@ -176,17 +185,12 @@ pub enum State {
 
 /// Why `project` can't move for the bd it uses, if so. bd becomes read-only where it is, for good, so
 /// one that another of `others` uses too stays: that one has no server to write to. `home` says where
-/// a project's bd is, or none when it has none; one it can't say counts as shared. `shut` is whether bd
-/// was shut for this project already, by a move that is to be settled.
+/// a project's bd is, or none when it has none; one it can't say counts as shared.
 pub fn shared_bd(
     project: &Project,
     others: &[Project],
-    shut: &dyn Fn() -> bool,
     home: &dyn Fn(&Project) -> Result<Option<PathBuf>, String>,
 ) -> Option<String> {
-    if shut() {
-        return None;
-    }
     let mine = match home(project) {
         Ok(Some(mine)) => mine,
         Ok(None) => return Some("Yoke can't find this project's bd.".into()),
@@ -291,7 +295,8 @@ pub struct Move<'a> {
     /// False once everything is stopped.
     pub running: &'a dyn Fn() -> bool,
     pub now: &'a dyn Fn() -> u64,
-    /// Why the project can't move, if so. A move already started isn't held up by it.
+    /// Why the project can't move, if so. A move already started is settled then, and goes no
+    /// further.
     pub refused: &'a dyn Fn() -> Option<String>,
     /// How many events the project's thread holds.
     pub said: &'a dyn Fn() -> Result<usize, String>,
@@ -301,9 +306,13 @@ pub struct Move<'a> {
 }
 
 const STOPPED: &str = "Everything was stopped, so nothing was moved.";
-const UNSURE: &str = "Yoke couldn't confirm whether the project server finished the move, so bd on this Mac stays read-only until it can. Press Finish the move to check again.";
+const UNSURE: &str = "Yoke couldn't confirm whether the project server finished the move, so bd on this Mac stays read-only until it can.";
+const CHECK_AGAIN: &str = "Press Finish the move to check again.";
+const UNSETTLED: &str = "A move of this project to its project server isn't settled, so bd on this Mac may be read-only. Press Finish the move in Project details.";
 const NOTHING: &str = "The move to the project server didn't go through, and nothing was moved";
 const REOPENED: &str = "The earlier move didn't go through, and bd on this Mac takes writes again. The project can be moved now.";
+const OPENED: &str =
+    "bd on this Mac takes writes again after a move to the project server that didn't go through";
 const FOUND: &str = "Moved the project to its project server. This can't be undone";
 const LEFT: &str = "Copies already sent may still be on the project server, where only you can open them. The next try deletes them first.";
 
@@ -345,6 +354,84 @@ impl Server for WhileRunning<'_> {
 /// One move at a time on this Mac, so a second press never runs beside the first.
 static ONE_MOVE: Mutex<()> = Mutex::new(());
 
+/// Whether a move is under way on this Mac.
+static MOVING: AtomicBool = AtomicBool::new(false);
+
+struct Moving;
+
+impl Moving {
+    fn now() -> Moving {
+        MOVING.store(true, Ordering::SeqCst);
+        Moving
+    }
+}
+
+impl Drop for Moving {
+    fn drop(&mut self) {
+        MOVING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// What the Board says of a `project` whose move was cut off, so that whoever finds bd read-only
+/// knows why. Nothing while a move is under way.
+pub fn unsettled(dir: &Path, project: &str) -> Option<&'static str> {
+    let cut_off = matches!(read(dir, project), Ok(Some(b)) if b.moved.is_none());
+    (OFFERED && cut_off && !MOVING.load(Ordering::SeqCst)).then_some(UNSETTLED)
+}
+
+/// Opens each bd that a move left shut though the server holds nothing, once it can be: its folder
+/// was away, or couldn't be written to. Its project may be gone from Yoke since.
+pub fn open_left(
+    dir: &Path,
+    running: &dyn Fn() -> bool,
+    now: &dyn Fn() -> u64,
+    search: &mut dyn FnMut() -> crate::bridge::Result<String>,
+) -> crate::bridge::Result<()> {
+    let files = match std::fs::read_dir(dir.join(DIR)) {
+        Ok(files) => files,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for file in files.flatten() {
+        let name = file.file_name().to_string_lossy().to_string();
+        let Some(project) = name.strip_suffix(".json") else {
+            continue;
+        };
+        let left = || {
+            let b = read(dir, project).ok()??;
+            let folder = b.folder.filter(|f| b.nothing_there && f.exists())?;
+            Some((folder, b.room))
+        };
+        if left().is_none() {
+            continue;
+        }
+        let path = search()?;
+        // Read again once no move is under way: one may have settled it.
+        let Ok(_one) = ONE_MOVE.try_lock() else {
+            return Ok(());
+        };
+        let Some((folder, room)) = left().filter(|_| running()) else {
+            continue;
+        };
+        if (Bd { folder, path, room }).unlock().is_err() {
+            continue;
+        }
+        std::fs::remove_file(self::path(dir, project))?;
+        let yoke = Actor {
+            name: "Yoke".into(),
+            kind: "yoke".into(),
+            id: None,
+        };
+        let fact = Fact::new(now(), "server_move", OPENED.into(), yoke);
+        if let Err(e) = audit::record(dir, project, &[fact]) {
+            crate::applog::write(&format!(
+                "audit log of {project}: {e}; not entered: {OPENED}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Move<'_> {
     fn log(&self, action: &str) -> io::Result<()> {
         let fact = Fact::new((self.now)(), "server_move", action.into(), self.by.clone());
@@ -378,6 +465,7 @@ impl Move<'_> {
         if !(self.running)() {
             return Err(STOPPED.into());
         }
+        let _moving = Moving::now();
         let id = &self.project.id;
         let before = record(self.dir, id)?;
         if before.as_ref().is_some_and(|b| b.moved.is_some()) {
@@ -386,18 +474,19 @@ impl Move<'_> {
         if before.as_ref().is_some_and(|b| b.nothing_there) {
             return Err(self.reopen());
         }
-        let mut earlier = before.is_some();
-        if !earlier {
-            if let Some(why) = (self.refused)() {
-                if !(self.running)() {
-                    return Err(STOPPED.into());
-                }
-                // One that finished is settled though its record here is gone.
-                let there = self.server.ask("GET", IMPORT, None);
-                if !there.is_err_and(|r| r.code.as_deref() == Some("tasks_on_server")) {
-                    return Err(why);
-                }
-                earlier = true;
+        let earlier = before.is_some();
+        let refused = (self.refused)();
+        if let Some(why) = refused.as_ref().filter(|_| !earlier) {
+            if !(self.running)() {
+                return Err(STOPPED.into());
+            }
+            // One that was started, or finished, is settled though its record here is gone.
+            let there = || {
+                let ask = self.server.ask("GET", IMPORT, None);
+                ask.is_err_and(|r| r.code.as_deref() == Some("tasks_on_server"))
+            };
+            if !self.bd.shut_here().unwrap_or(false) && !there() {
+                return Err(why.clone());
             }
         }
         self.log("Asked to move the project's tasks and memories to its project server")
@@ -412,6 +501,7 @@ impl Move<'_> {
             asked: (self.now)(),
             moved: None,
             nothing_there: false,
+            folder: Some(self.bd.folder.clone()),
             // An earlier finish may turn out to have gone through.
             chat_from: before.as_ref().and_then(|b| b.chat_from),
         };
@@ -423,6 +513,10 @@ impl Move<'_> {
             running: self.running,
             finishing: Default::default(),
             before_finish: &|| {
+                // Another project may have been added while this one was sent.
+                if let Some(why) = (self.refused)() {
+                    return Err(why);
+                }
                 let said = (self.said)()
                     .map_err(|e| format!("Yoke couldn't read the project's chat: {e}"))?;
                 let mut binding = binding.borrow_mut();
@@ -430,7 +524,14 @@ impl Move<'_> {
                 write(self.dir, id, &binding)
             },
         };
-        let end = project_tasks::import(self.bd, &server, earlier);
+        let end = match refused {
+            Some(why) => Err(project_tasks::settle(
+                self.bd,
+                &server,
+                format!("{NOTHING}. {why}"),
+            )),
+            None => project_tasks::import(self.bd, &server, earlier),
+        };
         let binding = binding.borrow().clone();
         match end {
             Ok(m) => self.done(
@@ -443,9 +544,13 @@ impl Move<'_> {
             Err(Failed::OnServer) => self.done(binding, FOUND),
             Err(Failed::Unknown(why)) => {
                 self.log_end("Couldn't confirm whether the move to the project server finished");
-                Err(match why == STOPPED {
-                    true => format!("{UNSURE} Everything is stopped now: press Resume first."),
-                    false => format!("{UNSURE} {why}"),
+                Err(match why.as_str() {
+                    STOPPED => format!(
+                        "{UNSURE} {CHECK_AGAIN} Everything is stopped now: press Resume first."
+                    ),
+                    // Pressed again as the same person, it would say the same.
+                    project_tasks::NOT_THEIRS => format!("{UNSURE} {why}"),
+                    _ => format!("{UNSURE} {CHECK_AGAIN} {why}"),
                 })
             }
             Err(Failed::Unmoved { why, left, shut }) => {
@@ -525,6 +630,7 @@ pub(crate) fn keep_moved(dir: &Path, project: &str) {
         asked: 1,
         moved: Some(2),
         nothing_there: false,
+        folder: None,
         chat_from: None,
     };
     write(dir, project, &binding).unwrap();

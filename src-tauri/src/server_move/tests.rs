@@ -215,7 +215,8 @@ fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
     assert_eq!(
         saved,
         json!({ "relay": "https://yoke.is", "room": "r1", "by": "Ada",
-            "asked": 1_800_000_000_000_u64, "moved": 1_800_000_000_000_u64, "chat_from": 1 })
+            "asked": 1_800_000_000_000_u64, "moved": 1_800_000_000_000_u64, "chat_from": 1,
+            "folder": rig.bd.folder })
     );
     assert_eq!(
         crate::bd_mirror::kept_here(rig.dir(), &rig.project),
@@ -305,7 +306,10 @@ fn a_move_whose_end_is_unknown_keeps_bd_shut_until_the_server_says() {
         }
         lost.get().then(|| Err(refusal(None, "offline")))
     });
-    assert_eq!(rig.run(&server).unwrap_err(), format!("{UNSURE} offline"));
+    assert_eq!(
+        rig.run(&server).unwrap_err(),
+        format!("{UNSURE} {CHECK_AGAIN} offline")
+    );
     assert!(!rig.bd_takes_writes());
     assert_eq!(read(rig.dir(), ID).unwrap().unwrap().moved, None);
     assert_eq!(
@@ -428,6 +432,7 @@ fn a_move_cut_short_by_a_quit_is_opened_again_when_the_server_has_nothing() {
         asked: 1,
         moved: None,
         nothing_there: false,
+        folder: None,
         chat_from: None,
     };
     write(rig.dir(), ID, &binding).unwrap();
@@ -499,6 +504,7 @@ fn a_bd_another_moved_project_uses_is_never_opened_or_moved_again() {
         asked: 1,
         moved: None,
         nothing_there: false,
+        folder: None,
         chat_from: None,
     };
     for before in [None, Some(left)] {
@@ -522,7 +528,7 @@ fn a_bd_shut_by_a_move_whose_record_was_lost_stays_shut_until_the_server_answers
     rig.bd.lock().unwrap();
     let away = Says(Err(refusal(None, "offline")));
     let why = rig.run(&away).unwrap_err();
-    assert_eq!(why, format!("{UNSURE} offline"));
+    assert_eq!(why, format!("{UNSURE} {CHECK_AGAIN} offline"));
     assert!(!rig.bd_takes_writes());
     // It says nothing moved, so the project moves.
     rig.run(&Fake::default()).unwrap();
@@ -565,6 +571,7 @@ fn bd_settings_that_cant_be_read_are_never_replaced() {
         asked: 1,
         moved: None,
         nothing_there: false,
+        folder: None,
         chat_from: None,
     };
     write(rig.dir(), ID, &left).unwrap();
@@ -583,6 +590,7 @@ fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
         asked: 1,
         moved: None,
         nothing_there: false,
+        folder: None,
         chat_from: None,
     };
     write(rig.dir(), ID, &binding).unwrap();
@@ -621,13 +629,14 @@ fn a_try_again_signed_in_as_someone_else_keeps_bd_shut() {
         asked: 1,
         moved: None,
         nothing_there: false,
+        folder: None,
         chat_from: None,
     };
     write(rig.dir(), ID, &binding).unwrap();
     rig.bd.lock().unwrap();
-    let not_theirs = Says(Err(refusal(Some("host_only"), "not yours")));
+    let not_theirs = Says(Err(refusal(Some("not_member"), project_tasks::NOT_THEIRS)));
     let why = rig.run(&not_theirs).unwrap_err();
-    assert_eq!(why, format!("{UNSURE} not yours"));
+    assert_eq!(why, "Yoke couldn't confirm whether the project server finished the move, so bd on this Mac stays read-only until it can. Only the person who shared this project can do that on its server. Sign in to Yoke as them, then try again.");
     assert!(!rig.bd_takes_writes());
     assert!(read(rig.dir(), ID).unwrap().is_some());
 }
@@ -687,6 +696,7 @@ fn a_records_server_is_signed_in_to_only_when_yoke_knows_it() {
         asked: 1,
         moved: None,
         nothing_there: false,
+        folder: None,
         chat_from: None,
     };
     write(app.path(), ID, &binding).unwrap();
@@ -842,6 +852,7 @@ fn started() -> Binding {
         asked: 1,
         moved: None,
         nothing_there: false,
+        folder: None,
         chat_from: None,
     }
 }
@@ -1016,7 +1027,7 @@ fn a_project_whose_bd_another_one_uses_isnt_moved() {
         let room = String::new();
         Bd { folder, path, room }.home()
     };
-    let shared = |others: &[Project]| shared_bd(&rig.project, others, &|| false, &home);
+    let shared = |others: &[Project]| shared_bd(&rig.project, others, &home);
 
     // Itself, one with no bd, and one on another Mac.
     let none = project("p2", "Green", "local", elsewhere.path());
@@ -1027,11 +1038,9 @@ fn a_project_whose_bd_another_one_uses_isnt_moved() {
     let others = [none, blue];
     let why = shared(&others).unwrap();
     assert_eq!(why, "Blue uses the same bd as this project, so moving this one would make bd read-only for Blue too, for good. Remove Blue from Yoke or give it a bd of its own, then try again.");
-    // A move that shut bd already is to be settled, whatever became of its record.
-    let shut = || rig.bd.shut_here().unwrap();
-    assert!(shared_bd(&rig.project, &others, &shut, &home).is_some());
+    // So it does once a move of this one shut that bd.
     rig.bd.lock().unwrap();
-    assert_eq!(shared_bd(&rig.project, &others, &shut, &home), None);
+    assert_eq!(shared(&others), Some(why.clone()));
     rig.bd.unlock().unwrap();
     // One whose folder is away can't be told apart from that.
     let away = project("p5", "Away", "local", &elsewhere.path().join("away"));
@@ -1062,12 +1071,31 @@ fn a_project_whose_bd_another_one_uses_isnt_moved() {
     assert!(rig.log().is_empty());
     assert_eq!(rig.config(), config);
     assert_eq!(read(rig.dir(), ID).unwrap(), None);
-    // One already started is settled all the same.
-    write(rig.dir(), ID, &started()).unwrap();
-    rig.run(&Fake::default()).unwrap();
-    // So is one that finished, though its record is gone.
-    std::fs::remove_file(path(rig.dir(), ID)).unwrap();
-    rig.bd.unlock().unwrap();
+    // One already started, with its record or without, only takes back what it sent.
+    for record in [Some(started()), None] {
+        if let Some(b) = &record {
+            write(rig.dir(), ID, b).unwrap();
+        }
+        rig.bd.lock().unwrap();
+        let fake = Fake::default();
+        let server = Seen::new(&fake, |_, _| None);
+        assert_eq!(rig.run(&server).unwrap_err(), format!("{NOTHING}. {why}"));
+        assert_eq!(*server.asked.borrow(), ["POST /import"]);
+        rig.unmoved(&config);
+    }
+    // One added while the tasks are sent is seen before the finish.
+    let refused = rig.refused.take();
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |what, _| {
+        if what == "POST /import" {
+            rig.refused.replace(refused.clone());
+        }
+        None
+    });
+    assert_eq!(rig.run(&server).unwrap_err(), why);
+    assert!(!server.finished());
+    rig.unmoved(&config);
+    // One that finished is settled, though its record is gone.
     // Not known to have failed when its server can't be asked again.
     let fake = Fake::default();
     let asked = Cell::new(false);
@@ -1077,10 +1105,85 @@ fn a_project_whose_bd_another_one_uses_isnt_moved() {
             true => refusal(None, "offline"),
         }))
     });
-    assert_eq!(rig.run(&once).unwrap_err(), format!("{UNSURE} offline"));
+    assert_eq!(
+        rig.run(&once).unwrap_err(),
+        format!("{UNSURE} {CHECK_AGAIN} offline")
+    );
     assert!(read(rig.dir(), ID).unwrap().is_some());
     std::fs::remove_file(path(rig.dir(), ID)).unwrap();
     let there = Says(Err(refusal(Some("tasks_on_server"), "there")));
     rig.run(&there).unwrap();
     assert!(read(rig.dir(), ID).unwrap().unwrap().moved.is_some());
+}
+
+#[test]
+fn a_bd_left_shut_is_opened_once_its_folder_is_back_even_if_the_project_is_gone_from_yoke() {
+    let Some(mut rig) = Rig::new() else { return };
+    let config = rig.config();
+    write(rig.dir(), ID, &started()).unwrap();
+    rig.bd.lock().unwrap();
+    // The folder is away as the move is settled.
+    let home = rig.bd.folder.clone();
+    let away = home.with_extension("away");
+    std::fs::rename(&home, &away).unwrap();
+    rig.run(&Fake::default()).unwrap_err();
+    let searched = Cell::new(0);
+    let open = |running: bool| {
+        let mut search = || {
+            searched.set(searched.get() + 1);
+            Ok(rig.bd.path.clone())
+        };
+        open_left(rig.dir(), &|| running, &|| 7, &mut search).unwrap();
+        (searched.get(), read(rig.dir(), ID).unwrap().is_some())
+    };
+    assert_eq!(open(true), (0, true));
+    std::fs::rename(&away, &home).unwrap();
+    // Not once everything is stopped.
+    assert_eq!(open(false), (1, true));
+    assert!(!rig.bd_takes_writes());
+    assert_eq!(open(true), (2, false));
+    assert_eq!(rig.config(), config);
+    assert!(rig.bd_takes_writes());
+    let end = rig.log().pop().unwrap();
+    assert_eq!(end, (7, "Yoke".into(), OPENED.into()));
+    // One whose server may hold the tasks stays shut.
+    write(rig.dir(), ID, &started()).unwrap();
+    rig.bd.lock().unwrap();
+    assert_eq!(open(true), (2, true));
+    assert!(!rig.bd_takes_writes());
+    rig.bd.folder = home;
+}
+
+#[test]
+fn the_board_says_a_move_was_cut_off_but_not_while_one_is_under_way() {
+    let Some(rig) = Rig::new() else { return };
+    let board = || {
+        let copy = || unreachable!("bd here isn't a copy yet");
+        let said = crate::bd_mirror::on_board(rig.dir(), &rig.project, copy).unwrap();
+        said.and_then(|c| c.unread)
+    };
+    assert_eq!(board(), None);
+    write(rig.dir(), ID, &started()).unwrap();
+    assert_eq!(board().unwrap(), "A move of this project to its project server isn't settled, so bd on this Mac may be read-only. Press Finish the move in Project details.");
+    let fake = Fake::default();
+    let during = RefCell::new(Vec::new());
+    let server = Seen::new(&fake, |_, _| {
+        during.borrow_mut().push(board());
+        None
+    });
+    rig.run(&server).unwrap();
+    let during = during.borrow();
+    assert!(
+        !during.is_empty() && during.iter().all(Option::is_none),
+        "{during:?}"
+    );
+}
+
+#[test]
+fn records_that_cant_be_read_are_each_logged_once() {
+    let mut logged = BTreeMap::new();
+    let mut say = |name: &str, why: &str| changed(&mut logged, name.into(), why);
+    assert!(say("one", "torn") && say("two", "torn"));
+    assert!(!say("one", "torn") && !say("two", "torn"));
+    assert!(say("one", "denied") && !say("two", "torn"));
 }

@@ -1,7 +1,7 @@
 //! Moves a project's tasks and memories from bd on its creator's Mac to the project server, once, and from then on
 //! keeps bd there as a read-only copy of the server's log. bd refuses direct writes; what gets into it
-//! some other way is put back to what the server says, and named. The app doesn't move a project
-//! yet; for one that has moved, it keeps bd's copy current (`bd_mirror`) and sends the Board's
+//! some other way is put back to what the server says, and named. No released build moves a project
+//! yet (`OFFERED` in `server_move`); for one that has moved, the app keeps bd's copy current (`bd_mirror`) and sends the Board's
 //! writes ([`board`]) and agents' memories ([`remember`]) to the server.
 
 use crate::exec::{self, Spec};
@@ -124,6 +124,26 @@ impl From<Refusal> for String {
     }
 }
 
+/// Said when the person signed in isn't the one whose project it is.
+pub(crate) const NOT_THEIRS: &str = "Only the person who shared this project can do that on its server. Sign in to Yoke as them, then try again.";
+
+/// What the person is told when the server refused with `code`, naming the `task` it did, if any.
+/// The code itself goes to Yoke's log.
+fn refused(code: &str, task: Option<&str>) -> String {
+    match (code, code.strip_prefix("bad_"), task) {
+        ("not_member" | "host_only" | "owner_only", ..) => NOT_THEIRS.into(),
+        ("http_413", ..) => "What Yoke sent is too big for the project server.".into(),
+        (_, Some(field), Some(task)) => format!(
+            "The project server can't take the {} of {task}. Change it in bd, then try again.",
+            field.replace('_', " ")
+        ),
+        (_, _, Some(task)) => {
+            format!("The project server didn't take {task}. Yoke's log says why.")
+        }
+        _ => "The project server refused what Yoke asked. Yoke's log says why.".into(),
+    }
+}
+
 /// Said when the server doesn't take the sign-in Yoke sent.
 pub(crate) const SIGN_IN_AGAIN: &str =
     "The project server didn't accept your sign-in. Sign out, log in again, then try again.";
@@ -205,16 +225,17 @@ impl Project {
                 // A timeout or a busy server is worth asking again, like a 5xx.
                 Err(ureq::Error::Status(code, r)) if code < 500 && !retried(code) => {
                     let said: Value = r.into_json().unwrap_or_default();
-                    let named = said["task"].as_str().map(|t| format!(" for {t}"));
-                    let error = said["error"].as_str().unwrap_or("no reason given");
+                    let task = said["task"].as_str();
                     // It answered, so it has a code even when its body names none.
-                    let named_code = said["error"].as_str().map(str::to_string);
+                    let named = said["error"].as_str().map(str::to_string);
+                    let named = named.unwrap_or_else(|| format!("http_{code}"));
+                    log_failure(&format!(
+                        "the project server refused {method} {path}: {code} {named}{}",
+                        task.map(|t| format!(" for {t}")).unwrap_or_default()
+                    ));
                     return Err(Refusal {
-                        code: Some(named_code.unwrap_or_else(|| format!("http_{code}"))),
-                        why: format!(
-                            "The project server refused ({code} {error}){}.",
-                            named.unwrap_or_default()
-                        ),
+                        why: refused(&named, task),
+                        code: Some(named),
                     });
                 }
                 Err(ureq::Error::Status(code, _)) => format!("it answered {code}"),
@@ -298,12 +319,7 @@ impl Bd {
 
     /// Puts in Yoke's log why bd failed. Never bd's output, which may hold tasks.
     fn failed(&self, what: &str, out: &exec::Output) {
-        static SAID: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
-        let line = self.failure(what, out);
-        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        if say_again(&mut said, &line, Instant::now()) {
-            crate::applog::write(&line);
-        }
+        log_failure(&self.failure(what, out));
     }
 
     fn failure(&self, what: &str, out: &exec::Output) -> String {
@@ -465,6 +481,15 @@ impl Bd {
             Self::set_settings(&config, &open)?;
         }
         Ok(())
+    }
+}
+
+/// Logs `line`, unless it was lately.
+fn log_failure(line: &str) {
+    static SAID: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if say_again(&mut said, line, Instant::now()) {
+        crate::applog::write(line);
     }
 }
 
@@ -815,28 +840,40 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
         },
     };
     let unsure = earlier || finishing;
-    let mut left = false;
-    if unsure || sent {
-        // An empty first batch drops what was sent and the import it belonged to. So once it is
-        // taken, a finish still on its way finds nothing to finish.
-        match server.ask("POST", "/import", Some(json!({ "first": true }))) {
-            Ok(_) => {}
-            Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
-                return Err(keep_shut(bd, Failed::OnServer))
-            }
-            Err(r) => match r.gone() {
-                Some(why) => return Err(gone(bd, why)),
-                None if unsure => return Err(keep_shut(bd, Failed::Unknown(r.why))),
-                None => left = true,
-            },
+    Err(match unsure || sent {
+        true => take_back(bd, server, unsure, why),
+        false => unmoved(bd, why, false),
+    })
+}
+
+/// Settles an import started before without going on with it, for this reason. The server has it all,
+/// or drops what it was sent.
+pub fn settle(bd: &Bd, server: &dyn Server, why: String) -> Failed {
+    take_back(bd, server, true, why)
+}
+
+/// Drops what an import that failed for this reason sent. `unsure` is whether the server may have
+/// finished it all the same.
+fn take_back(bd: &Bd, server: &dyn Server, unsure: bool, why: String) -> Failed {
+    // An empty first batch drops what was sent and the import it belonged to. So once it is taken, a
+    // finish still on its way finds nothing to finish.
+    let left = match server.ask("POST", "/import", Some(json!({ "first": true }))) {
+        Ok(_) => false,
+        Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
+            return keep_shut(bd, Failed::OnServer)
         }
-    }
+        Err(r) => match r.gone() {
+            Some(why) => return gone(bd, why),
+            None if unsure => return keep_shut(bd, Failed::Unknown(r.why)),
+            None => true,
+        },
+    };
     // Said of one write; by here it is known that none of it counts.
     let why = match why == UNREAD_WRITE {
         true => UNREAD_MOVE.to_string(),
         false => why,
     };
-    Err(unmoved(bd, why, left))
+    unmoved(bd, why, left)
 }
 
 /// Nothing moved, for this reason: bd takes writes again, when it can be made to.
@@ -862,7 +899,7 @@ fn gone(bd: &Bd, why: &str) -> Failed {
 const UNREAD_MOVE: &str =
     "Yoke couldn't read the project server's answer, so nothing was moved. Try again in a moment.";
 
-pub(crate) const NO_FOLDER: &str = "Nothing was moved, but Yoke can't find the project's folder, so bd there may still be read-only. Once the folder is back, press Finish the move to open it.";
+pub(crate) const NO_FOLDER: &str = "Nothing was moved, but Yoke can't find the project's folder, so bd there may still be read-only. Once the folder is back, Yoke opens it.";
 
 /// `end`, with bd read-only.
 fn keep_shut(bd: &Bd, end: Failed) -> Failed {

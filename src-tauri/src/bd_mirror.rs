@@ -197,7 +197,7 @@ pub(crate) fn may_be_kept_here(dir: &Path, project: &Project) -> bool {
 }
 
 /// What the Board says of `project`'s bd: what `copy` finds when it is a copy, that Yoke can't tell
-/// when its record can't be read, and nothing for any other project.
+/// when its record can't be read, that a move of it was cut off, and nothing for any other project.
 pub(crate) fn on_board(
     dir: &Path,
     project: &Project,
@@ -205,11 +205,17 @@ pub(crate) fn on_board(
 ) -> Result<Option<Copy>> {
     match kept_here(dir, project) {
         Ok(true) => copy().map(Some),
-        Ok(false) => Ok(None),
-        Err(why) => Ok(Some(Copy {
-            unread: Some(why),
-            ..Copy::default()
-        })),
+        Ok(false) => {
+            Ok(crate::server_move::unsettled(dir, &project.id).map(|why| unread(why.into())))
+        }
+        Err(why) => Ok(Some(unread(why))),
+    }
+}
+
+fn unread(why: String) -> Copy {
+    Copy {
+        unread: Some(why),
+        ..Copy::default()
     }
 }
 
@@ -227,6 +233,10 @@ pub(crate) fn tick(
     running: &dyn Fn() -> bool,
 ) -> Result<()> {
     let dir = bridge.store().dir();
+    let mut search = || bridge.local_search_path();
+    if let Err(e) = crate::server_move::open_left(dir, running, &crate::chat::now_ms, &mut search) {
+        crate::applog::write(&format!("bd left read-only by a move: {e}"));
+    }
     let projects = bridge.store().load_projects()?.unwrap_or_default();
     tick_with(
         dir,
