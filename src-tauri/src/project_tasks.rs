@@ -672,6 +672,11 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
             Err(_) => left = true,
         }
     }
+    // Said of one write; by here it is known that none of it counts.
+    let why = match why == UNREAD_WRITE {
+        true => UNREAD_MOVE.to_string(),
+        false => why,
+    };
     let (why, shut) = match bd.unlock() {
         Ok(()) => (why, false),
         Err(_) if !bd.folder.exists() => (NO_FOLDER.to_string(), true),
@@ -679,6 +684,9 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
     };
     Err(Failed::Unmoved { why, left, shut })
 }
+
+const UNREAD_MOVE: &str =
+    "Yoke couldn't read the project server's answer, so nothing was moved. Try again in a moment.";
 
 pub(crate) const NO_FOLDER: &str = "Nothing was moved, but Yoke can't find the project's folder, so bd there may still be read-only. Once the folder is back, press Finish the move to open it.";
 

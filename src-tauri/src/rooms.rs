@@ -914,11 +914,11 @@ impl Rooms {
                 still_shared: true,
             });
         }
-        // A move may have started while the old room was being deleted. Asked for that one, it ended.
+        // A move may have started while the old room was being deleted. That one ended all the same.
         match crate::server_move::keep_room_id(&self.dir, &now) {
-            Err(_) if now != room => {
+            Err(_) if old.is_some() => {
                 return Ok(Ended {
-                    rooms: vec![room.to_string()],
+                    rooms: old.map(|f| f.room.clone()).into_iter().collect(),
                     still_shared: true,
                 });
             }
@@ -2821,10 +2821,10 @@ mod tests {
             std::fs::write(&record, binding.to_string()).unwrap();
             token()
         });
-        assert_eq!(
-            r.delete(ROOM, &own),
-            Err(crate::server_move::MAYBE_KEPT.to_string())
-        );
+        // The caller ends the streams of each room named here, and says the project is still shared.
+        let ended = r.delete(ROOM, &own).unwrap();
+        assert_eq!(ended.rooms, [OLD_ROOM]);
+        assert!(ended.still_shared);
         assert_eq!(*test_held.lock().unwrap(), [TEST_ROOM], "the old room went");
         assert_eq!(*own_held.lock().unwrap(), [ROOM], "the new one didn't");
         assert!(room::path(d.path(), "Moved").exists());

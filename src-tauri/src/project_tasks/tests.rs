@@ -866,6 +866,18 @@ fn an_import_that_does_not_match_moves_nothing_and_leaves_bd_open() {
     );
     server.offline.set(false);
 
+    // An answer that couldn't be read says what became of the move, not only of that one write.
+    let unread = UnreadBatch(&server, Cell::new(false));
+    assert_eq!(
+        import(&bd, &unread).unwrap_err(),
+        "Yoke couldn't read the project server's answer, so nothing was moved. Try again in a moment."
+    );
+    assert!(unread.1.get() && !server.moved.get());
+    assert_eq!(
+        std::fs::read_to_string(bd.config().unwrap()).unwrap(),
+        config
+    );
+
     // Run again, it moves. When the answer to that is lost, bd stays shut.
     server.lose_answer.set(true);
     assert_eq!(import(&bd, &server).unwrap_err(), "OnServer");
@@ -1340,4 +1352,21 @@ fn an_ask_made_once_isnt_sent_again_when_no_answer_comes() {
     let why = server.ask_once("POST", "/import/finish", Some(json!({})));
     assert_eq!(why.unwrap_err().code, None);
     assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// Loses what it answers to the first batch with anything in it, and nothing after.
+struct UnreadBatch<'a>(&'a Fake, Cell<bool>);
+
+impl Server for UnreadBatch<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let batch = body.as_ref().is_some_and(|b| b.get("tasks").is_some());
+        let said = self.0.ask(method, path, body)?;
+        if batch && !self.1.replace(true) {
+            return Err(Refusal {
+                code: None,
+                why: UNREAD_WRITE.into(),
+            });
+        }
+        Ok(said)
+    }
 }

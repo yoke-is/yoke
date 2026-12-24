@@ -479,6 +479,10 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
             "the project has changed since, so this can't be undone".into(),
         ));
     }
+    if a.kind == ActionKind::Added {
+        // Before the Library: Remove, which its refusal sends people to, refuses this one too.
+        crate::server_move::keep_room(b.store().dir(), &a.project).map_err(BridgeError::Refused)?;
+    }
     match (&a.kind, &a.before) {
         (ActionKind::OwnTeam, Some(before)) if before.name.is_empty() => {
             return Err(BridgeError::Invalid(
@@ -490,9 +494,6 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
         }
         (ActionKind::Added, _) => {
-            // Before the Library: Remove, which its refusal sends people to, refuses this one too.
-            crate::server_move::keep_room(b.store().dir(), &a.project)
-                .map_err(BridgeError::Refused)?;
             // Undo doesn't ask, so it deletes only an empty Library; Remove asks first.
             if crate::project_forget::library_held(b, &a.project)? {
                 return Err(BridgeError::Invalid(

@@ -75,17 +75,6 @@ pub struct Place {
     pub secret: String,
 }
 
-impl Place {
-    /// For a thread that held `held` events when the project moved.
-    fn from_here(held: usize) -> Place {
-        Place {
-            posted: held,
-            start: held,
-            ..Place::default()
-        }
-    }
-}
-
 fn path(dir: &Path, project: &str) -> PathBuf {
     dir.join(DIR).join(format!("{project}.json"))
 }
@@ -107,11 +96,13 @@ pub fn start(
     from: Option<usize>,
 ) -> Result<(), String> {
     let held = threads.load(project).map_err(|e| e.to_string())?.len();
-    save(
-        dir,
-        project,
-        &Place::from_here(from.unwrap_or(held).min(held)),
-    )
+    let from = from.unwrap_or(held).min(held);
+    let place = Place {
+        posted: from,
+        start: from,
+        ..Place::default()
+    };
+    save(dir, project, &place)
 }
 
 /// Whether `project`'s chat has been brought up to date with its server at least once, so its
@@ -162,7 +153,14 @@ pub fn sync(
         None if !project_tasks::finished(server)? => return Ok(Place::default()),
         // First seen moved: what the thread held before stays on this Mac, and only what is said
         // from now on goes to the server.
-        None => Place::from_here(threads.load(project).map_err(|e| e.to_string())?.len()),
+        None => {
+            let held = threads.load(project).map_err(|e| e.to_string())?.len();
+            Place {
+                posted: held,
+                start: held,
+                ..Place::default()
+            }
+        }
     };
     // A place saved before rooms were kept takes the room it is in now as its own.
     if room.is_some() {
