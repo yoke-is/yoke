@@ -385,6 +385,22 @@ describe("the thread panel", () => {
     }
   });
 
+  it("opens the agents' log beside the list of threads for a quote of an agent's own line, and leaves the list for a message", async () => {
+    await start();
+    const { showInChat } = await import("./chatView");
+    const { listThreads, setThread, threadsListed } = await import("../threadOpen");
+    const { agentChatLogOpen, hideAgentChatLog } = await import("./agentChatLogPanel");
+    hideAgentChatLog();
+    // The quote is in the thread open beside the list.
+    listThreads("p");
+    setThread("p", "a");
+    showInChat("p", "agent_chat|n");
+    expect(agentChatLogOpen("p")).toBe(true);
+    expect(threadsListed("p")).toBe(true);
+    showInChat("p", "a");
+    expect(threadsListed("p")).toBe(false);
+  });
+
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {
     const { draw, to } = await start();
     const pick = async (key: string) => {
