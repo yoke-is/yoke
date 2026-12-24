@@ -32,7 +32,7 @@ const MAX_PEOPLE: usize = 50;
 const MAX_NAME: usize = 120;
 
 /// Why YOLO is refused without the owner's word that they stay responsible.
-pub const YOLO_NOTE: &str = "While Settings is at YOLO too, this agent runs Owners' requests without asking you, and you stay responsible for what it runs. Tick that you understand to turn it on.";
+pub const YOLO_NOTE: &str = "While Settings is at YOLO too, this agent runs Admins' requests without asking you, and you stay responsible for what it runs. Tick that you understand to turn it on.";
 /// Why Undo won't put an agent back at YOLO.
 pub const UNDO_NO_YOLO: &str = "Undo can't turn YOLO back on. Pick YOLO and tick that you stay responsible to turn it on again.";
 /// Why a change is refused when the agent's setting changed since the window read it.

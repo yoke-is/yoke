@@ -7,7 +7,7 @@ describe("agent autonomy", () => {
   it("says that below YOLO others' requests wait, except from the people let through", () => {
     expect(requestsLine("senior", "yolo", "Dragon", [])).toBe("Other people's requests to Dragon wait for your Approve in your Inbox.");
     expect(requestsLine("intern", "teammate", "Dragon", [{ id: "m1", name: "Megan" }])).toContain("Requests from Megan go ahead.");
-    expect(requestsLine("yolo", "yolo", "Dragon", [])).toBe("Dragon runs Owners' requests without asking you. Team leads' and Collaborators' wait for your Approve in your Inbox. You stay responsible for what it runs.");
+    expect(requestsLine("yolo", "yolo", "Dragon", [])).toBe("Dragon runs Admins' requests without asking you. Team leads' and Collaborators' wait for your Approve in your Inbox. You stay responsible for what it runs.");
     expect(requestsLine("yolo", "yolo", "Dragon", [{ id: "m1", name: "Megan" }])).toContain("Requests from Megan go ahead.");
     // Its own YOLO never goes above the owner's level.
     expect(requestsLine("yolo", "senior", "Dragon", [])).toBe("Other people's requests to Dragon wait for your Approve in your Inbox while Settings is below YOLO.");

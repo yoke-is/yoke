@@ -37,7 +37,7 @@ it("names the agents at YOLO whose owner's own level is lower", async () => {
   await tellRoleAutonomyAfterUpdate();
   const text = roleAutonomyNotice(false)!.textContent;
   expect(text).toContain("wait for you too: app (Chef), rev (Site).");
-  expect(text).not.toContain("At YOLO, Owners' requests");
+  expect(text).not.toContain("At YOLO, Admins' requests");
 });
 
 const merging = "A PR someone you invited asks for can merge without asking you";

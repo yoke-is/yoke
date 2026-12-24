@@ -43,7 +43,7 @@ export function roleAutonomyNotice(covered: boolean): HTMLElement | null {
   const { yolo, agents, merges } = pending;
   const close = () => { pending = null; render(); };
   const lines = [
-    yolo ? "At YOLO, Owners' requests go straight to your agents. Team leads' and Collaborators' wait for your Approve in your Inbox." : "",
+    yolo ? "At YOLO, Admins' requests go straight to your agents. Team leads' and Collaborators' wait for your Approve in your Inbox." : "",
     agents.length ? `Your own level is below YOLO, so other people's requests to agents you set to YOLO wait for you too: ${agents.join(", ")}.` : "",
     merges ? "A PR someone you invited asks for can merge without asking you, below the merge threshold for their role. You can turn that off under Fine-tune this level." : "",
   ].filter(Boolean);

@@ -29,7 +29,7 @@ export const levelName = (l: Level): string => LEVELS.find((x) => x.key === l)?.
 export function requestsLine(level: Level, follows: Level, shown: string, approves: AutonomyPerson[]): string {
   const through = approves.map((p) => p.name);
   const but = through.length ? ` Requests from ${through.join(", ")} go ahead.` : "";
-  if (level === "yolo" && follows === "yolo") return `${shown} runs Owners' requests without asking you. Team leads' and Collaborators' wait for your Approve in your Inbox.${but} You stay responsible for what it runs.`;
+  if (level === "yolo" && follows === "yolo") return `${shown} runs Admins' requests without asking you. Team leads' and Collaborators' wait for your Approve in your Inbox.${but} You stay responsible for what it runs.`;
   const until = level === "yolo" ? " while Settings is below YOLO" : "";
   return `Other people's requests to ${shown} wait for your Approve in your Inbox${until}.${but}`;
 }

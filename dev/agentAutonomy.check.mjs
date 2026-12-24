@@ -59,7 +59,7 @@ try {
   await dialog.locator("label.follow-settings", { hasText: "Follow Settings (YOLO)" }).waitFor();
   if (!(await follow.isChecked())) throw new Error("an agent with no level of its own doesn't follow Settings");
   const follows = await dialog.locator(".help").first().innerText();
-  if (!follows.includes("runs Owners' requests without asking you")) throw new Error(`at Settings' YOLO it says: ${follows}`);
+  if (!follows.includes("runs Admins' requests without asking you")) throw new Error(`at Settings' YOLO it says: ${follows}`);
   await page.screenshot({ path: `${out}/autonomy-4-follows-settings.png` });
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });

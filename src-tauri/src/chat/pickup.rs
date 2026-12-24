@@ -2205,43 +2205,85 @@ pub(crate) mod tests {
         assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
     }
 
+    /// Ana, an Admin at the host's YOLO, wrote `m2`, which joined a ticket that ended without
+    /// answering it. Her project's open room.
+    fn anas_message_is_left(s: &Swarm) -> crate::room::HostRoom {
+        use crate::room::{HostRoom, Member, RoomRole};
+        let dir = s.rig.bridge.store().dir().to_path_buf();
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(&dir, &yolo).unwrap();
+        let mut room =
+            crate::room::new_room(&s.project.id, "https://relay.invalid", "r1", "org", 0);
+        room.members.push(Member {
+            id: "ana".into(),
+            name: "Ana".into(),
+            admitted: true,
+            role: RoomRole::Owner,
+            ..Default::default()
+        });
+        let mut room = HostRoom::new(&dir, room).unwrap();
+        let listed = room.room.members.clone();
+        room.merge(listed);
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        let (bridge, host) = (&s.rig.bridge, s.rig.bridge.host_author());
+        bridge
+            .send_to_sous_with(&s.project, "first", None, &host)
+            .unwrap();
+        let ana = Author::guest("ana", "Ana");
+        bridge
+            .send_ticket_with_id(&s.project, "sous", "second", None, &ana, "m2")
+            .unwrap();
+        s.message("m2", "t1");
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
+        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        room
+    }
+
+    #[test]
+    fn the_wait_for_a_senders_role_isnt_spent_while_it_can_be_read() {
+        let s = Swarm::on("box");
+        let mut room = anas_message_is_left(&s);
+        let (now, nobody) = (now_ms(), HashSet::new());
+        let settle = |minutes: std::ops::RangeInclusive<u64>| {
+            for at in minutes {
+                let at = now + at * MINUTE;
+                (s.threads).settle_waiting(&s.rig.bridge, &s.project.id, &nobody, at);
+            }
+            tickets_sent(&s).len()
+        };
+        let risks = s.rig.bridge.store().dir().join("risk-levels.json");
+        let saved = fs::read(&risks).unwrap();
+        // Her role is known, and nothing can go for another reason.
+        fs::write(&risks, "{").unwrap();
+        assert_eq!(settle(0..=14), 1);
+        // That time doesn't count once her role can't be read.
+        fs::write(&risks, &saved).unwrap();
+        let listed = room.room.members.clone();
+        room.lost_track();
+        assert_eq!(settle(15..=23), 1);
+        // Nor does this, once it was read again.
+        fs::write(&risks, "{").unwrap();
+        room.merge(listed);
+        assert_eq!(settle(24..=24), 1);
+        fs::write(&risks, &saved).unwrap();
+        room.lost_track();
+        assert_eq!(settle(25..=33), 1);
+        assert_eq!(settle(34..=36), 2);
+    }
+
     #[test]
     fn an_invited_persons_message_sent_again_says_what_their_role_allows_then() {
-        use crate::room::{HostRoom, Member, RoomRole};
+        use crate::room::RoomRole;
         for comes_back in [true, false] {
             let s = Swarm::on("box");
             let dir = s.rig.bridge.store().dir().to_path_buf();
-            let yolo = crate::risk::Definitions {
-                autonomy: Some(crate::risk::Autonomy::Yolo),
-                ask_before_merging_at: crate::risk::Level::VeryHigh,
-                ..Default::default()
-            };
-            crate::risk::save(&dir, &yolo).unwrap();
-            let mut room =
-                crate::room::new_room(&s.project.id, "https://relay.invalid", "r1", "org", 0);
-            room.members.push(Member {
-                id: "ana".into(),
-                name: "Ana".into(),
-                admitted: true,
-                role: RoomRole::Owner,
-                ..Default::default()
-            });
-            let mut room = HostRoom::new(&dir, room).unwrap();
-            let listed = room.room.members.clone();
-            room.merge(listed);
-            s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
-            let (bridge, host) = (&s.rig.bridge, s.rig.bridge.host_author());
-            bridge
-                .send_to_sous_with(&s.project, "first", None, &host)
-                .unwrap();
-            let ana = Author::guest("ana", "Ana");
-            bridge
-                .send_ticket_with_id(&s.project, "sous", "second", None, &ana, "m2")
-                .unwrap();
-            s.message("m2", "t1");
-            s.rig
-                .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
-            s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+            let bridge = &s.rig.bridge;
+            let mut room = anas_message_is_left(&s);
             let (now, nobody) = (now_ms(), HashSet::new());
             let settle = |minutes: u64| {
                 let at = now + minutes * MINUTE;
