@@ -187,7 +187,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     // While this composer has the mic, the project's marked answers are counted here.
     restoreRoomHandler = chat.onRoomConversation;
     chat.onRoomConversation = (id) => {
-      if (id === p.id) vc?.controller.noteRoomConversation();
+      if (id === p.id) vc?.noteRoomConversation();
     };
     composerRoom = 0;
     slot.replaceChildren(vc.el);
@@ -233,7 +233,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
       h(
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text, r.review)),
+        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.review)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id, undefined, /* agent */ true),
       ),
     );
