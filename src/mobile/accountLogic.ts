@@ -23,7 +23,7 @@ export type Pending = "sign_in" | "sign_out" | null;
 
 /** `account` is null until the app has read it. */
 export function accountView(account: Account | null, pending: Pending): AccountView {
-  const signIn = { label: "Sign in", does: "sign_in" as const, busy: false };
+  const signIn = { label: "Sign up or log in", does: "sign_in" as const, busy: false };
   if (pending === "sign_in") {
     return {
       lines: ["Finish signing in on the page that opened."],
@@ -35,7 +35,7 @@ export function accountView(account: Account | null, pending: Pending): AccountV
     case "not_configured":
       return { lines: ["Sign-in isn't set up in this build of Yoke."], action: null };
     case "signed_out":
-      return { lines: ["Sign in with the same Yoke account as your Mac."], action: signIn };
+      return { lines: ["Log in with the same Yoke account as your Mac."], action: signIn };
     case "signed_in": {
       const { name, email } = account.person;
       const lines = [`Signed in as ${name || email || "you"}`];

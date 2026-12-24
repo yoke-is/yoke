@@ -232,7 +232,7 @@ def publish(support, outbox, research_path, proposals_path):
         for i, u in enumerate(updates, 1):
             body.extend([f"{i}. {u['target']}", "", "Replace: " + u["replace"] if u.get("replace") else "Add:",
                          u["text"], "", "Why: " + u["why"], "Source: " + u["source"], ""])
-        body.append("Review each update in Settings → Agents: Accept or Skip. Nothing changes until you accept.")
+        body.append("Nothing changes until you accept. Will you accept or skip each update in Settings → Agents?")
         # A failed outbox write is retryable only with the identical review payload.
         if scan.exists() and scan.read_text() != text:
             raise ScanError("This scan already has different proposals; preserve its review decisions.")

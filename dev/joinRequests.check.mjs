@@ -22,7 +22,7 @@ try {
   assert.equal(await page.locator('[aria-label="Omar Haddad asked to join"]').count(), 0, 'an invited request has no card');
   await card.screenshot({ path: `${out}/${tag}-request-card.png` });
 
-  await page.locator('button.bar-act[aria-label="Invite people"]').click();
+  await page.locator('.side button.people-invite').click();
   const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
   const lena = dialog.locator('.share-person.request', { hasText: 'Lena Fischer' });
   const omar = dialog.locator('.share-person.request', { hasText: 'Omar Haddad' });

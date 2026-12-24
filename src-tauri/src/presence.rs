@@ -4,6 +4,7 @@ use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::chat::{Event, Role, Threads};
 use crate::presence_media::Media;
 use crate::store;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
@@ -11,7 +12,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +93,10 @@ struct Saved {
     plow_home: Option<String>,
     began: u64,
     human_at: u64,
+    /// When it last turned Away (milliseconds since the epoch): the host's message sent in Yoke
+    /// after this brings it back Here.
+    #[serde(default)]
+    away_since: u64,
     cursors: BTreeMap<String, Cursor>,
     jobs: Vec<Job>,
     problem: Option<String>,
@@ -106,6 +111,7 @@ impl Saved {
             plow_home: None,
             began: now,
             human_at: now,
+            away_since: 0,
             cursors: BTreeMap::new(),
             jobs: Vec::new(),
             problem: None,
@@ -192,6 +198,11 @@ impl Presence {
         let fresh = loaded.is_none();
         let mut state = loaded.unwrap_or_else(|| Saved::new(now));
         let old = state.clone();
+        // Saved Away before it said since when: Away from now on, so old messages don't end it.
+        // After `old`, so the stamp is saved and holds still from then on.
+        if state.mode == Mode::Away && state.away_since == 0 {
+            state.away_since = now;
+        }
         let value = change(&mut state)?;
         if fresh || state != old {
             self.audit(&old, &state, now)?;
@@ -262,6 +273,10 @@ impl Presence {
             }
             if mode == Mode::Here {
                 s.acknowledge(now);
+            } else {
+                // Each press of Away counts, even when already Away: a message read after it but
+                // sent before it doesn't undo the press.
+                s.away_since = now;
             }
             s.mode = mode;
             s.automatic = false;
@@ -373,10 +388,16 @@ impl Presence {
                 let cursor = s.cursors.get(&p.id).map_or(0, |c| c.rows);
                 if cursor <= events.len() {
                     for (index, event) in events.iter().enumerate().skip(cursor) {
-                        if let Some(at) =
-                            host_response(event).filter(|at| *at >= s.began && *at > s.human_at)
-                        {
-                            s.acknowledge(at.min(now));
+                        if let Some(at) = host_response(event) {
+                            if at >= s.began && at > s.human_at {
+                                s.acknowledge(at.min(now));
+                            }
+                            // The host wrote in Yoke after going Away, whoever set it: they're
+                            // here. Setting Away again undoes it.
+                            if s.mode == Mode::Away && at > s.away_since {
+                                s.mode = Mode::Here;
+                                s.automatic = false;
+                            }
                         }
                         if let Some(feedback) = feedback(&p.id, &events, event) {
                             if feedback.at >= s.began
@@ -428,6 +449,7 @@ impl Presence {
                     {
                         s.mode = Mode::Away;
                         s.automatic = true;
+                        s.away_since = now;
                     }
                 }
             }
@@ -627,9 +649,21 @@ impl Presence {
                 }
                 let plow = bots::owner_line(b, &dest.id)?;
                 let events = threads.load(&job.project)?;
-                let item = job.feedback(&events).ok_or_else(|| {
-                    BridgeError::Invalid("This update is no longer in the saved chat.".into())
-                })?;
+                let Some(item) = job.feedback(&events) else {
+                    // A routine post queued by a version of Yoke that copied every post.
+                    if matches!(events.get(job.index), Some(Event::Posted { id, .. }) if job.key == format!("post:{id}"))
+                    {
+                        return self.edit(now, |s| {
+                            for j in s.jobs.iter_mut().filter(|j| j.id == job.id) {
+                                j.dismissed = true;
+                            }
+                            Ok(())
+                        });
+                    }
+                    return Err(BridgeError::Invalid(
+                        "This update is no longer in the saved chat.".into(),
+                    ));
+                };
                 let media = Media::from_markdown(&self.dir, &copy_text(&item.text))?;
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
@@ -765,6 +799,29 @@ const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
 /// A message holding this asks the person something, wherever it stands, as `needsAnswer` in
 /// src/thread.ts decides.
 const NEEDS_ANSWER_MARKER: &str = "<!-- yoke:needs-answer -->";
+/// Whether a message holds two people's asks that need one reading, as `readingMarker` in
+/// src/readingLogic.ts decides.
+fn needs_one_reading(text: &str) -> bool {
+    prose(text).lines().any(|line| {
+        line.trim()
+            .strip_prefix("<!--")
+            .and_then(|l| l.trim_start().strip_prefix("yoke:one-reading"))
+            .is_some_and(|l| !l.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    })
+}
+/// Whether a message asks a question outside code and quotes, for an ask its agent didn't mark, as
+/// `asksUnmarked` in src/attention.ts decides (test-fixtures/unasked-posts.json).
+fn asks_unmarked(text: &str) -> bool {
+    static RE: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [quotation, question] = RE.get_or_init(|| {
+        [r#""[^"]*"|“[^“”]*”"#, r"[？؟]|\?(?:$|[^\p{L}\p{N}])"]
+            .map(|p| Regex::new(p).expect("valid"))
+    });
+    prose(text)
+        .lines()
+        .map(str::trim)
+        .any(|line| !line.starts_with('>') && question.is_match(&quotation.replace_all(line, "")))
+}
 /// What an Away copy says: without the markers for Yoke, which agents write at its start or on
 /// lines of their own (after a review notice, say). A marker quoted in a code block stays.
 fn copy_text(text: &str) -> Cow<'_, str> {
@@ -803,6 +860,11 @@ fn copy_text(text: &str) -> Cow<'_, str> {
 /// Whether `marker` stands on a line of its own outside code, as `hasMarker` in src/thread.ts
 /// decides: a review notice may come before it, and a marker quoted in code is only an example.
 fn has_marker(text: &str, marker: &str) -> bool {
+    prose(text).lines().any(|line| line.trim() == marker)
+}
+
+/// `text` with each code block and span replaced by the word "code".
+fn prose(text: &str) -> String {
     let mut prose = String::with_capacity(text.len());
     let mut i = 0;
     while i < text.len() {
@@ -827,7 +889,7 @@ fn has_marker(text: &str, marker: &str) -> bool {
         prose.push(c);
         i += c.len_utf8().max(1);
     }
-    prose.lines().any(|line| line.trim() == marker)
+    prose
 }
 
 fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
@@ -842,7 +904,9 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
     match e {
-        Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
+        // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
+        // src/attention.ts decides for this Mac's banners.
+        Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
         Event::AgentChat { id, at, .. } => {
             let text = crate::chat::phone_text(project, events, e)?;
             Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
@@ -1457,12 +1521,18 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         writeln!(f, "{}", serde_json::to_string(e).unwrap()).unwrap();
     }
 
+    /// A post that needs the person, so Away copies it.
     fn post(s: &Setup, id: &str, at: u64, text: &str) {
+        post_as_written(s, id, at, &format!("{NEEDS_ANSWER_MARKER}\n{text}"));
+    }
+
+    fn post_as_written(s: &Setup, id: &str, at: u64, text: &str) {
         let e = Event::Posted {
             id: id.into(),
             at,
             file: format!("{id}.md"),
             text: text.into(),
+            by_concierge: false,
         };
         add(s, &e);
     }
@@ -1606,6 +1676,78 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         );
     }
 
+    #[test]
+    fn away_texts_a_post_only_when_it_needs_the_person() {
+        const MINUTE: u64 = 60_000;
+        let s = setup();
+        post_as_written(&s, "r1", MINUTE, "Merged the login fix.");
+        // Routine posts wait on no one, so they don't turn Away on either.
+        let snap = tick(&s, 20 * MINUTE, true);
+        assert_eq!((snap.mode, snap.pending), (Mode::Here, 0));
+        s.presence.set(Mode::Away, 21 * MINUTE, false).unwrap();
+        tick(&s, 22 * MINUTE, true);
+        assert!(sends(&s.plow).is_empty());
+
+        for (i, (text, said)) in [
+            ("<!-- yoke:needs-answer -->\nMerge it?", "Merge it?"),
+            ("Should I publish it?", "Should I publish it?"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = (23 + i as u64) * MINUTE;
+            post_as_written(&s, &format!("n{i}"), at, text);
+            tick(&s, at + 1, true);
+            let sent = sends(&s.plow);
+            assert_eq!(sent.len(), i + 1, "{sent:?}");
+            assert_eq!(sent[i].1, format!("Yoke · Yoke\n{said}"));
+        }
+    }
+
+    #[test]
+    fn away_texts_the_same_posts_the_mac_announces() {
+        // src/attention.test.ts reads the same cases through the banner's own rule.
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            text: String,
+            notifies: bool,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../test-fixtures/unasked-posts.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let post = Event::Posted {
+                id: "p1".into(),
+                at: 1,
+                file: "p1.md".into(),
+                text: case.text,
+                by_concierge: true,
+            };
+            let copied = feedback("p", &[], &post).is_some();
+            assert_eq!(copied, case.notifies, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn a_routine_post_queued_before_the_update_is_dropped_without_an_error() {
+        let s = setup();
+        post(&s, "o1", 2_000, "Merged the login fix.");
+        assert_eq!(tick(&s, 3_000, true).pending, 1);
+        // The same length, so the thread file reads as unchanged.
+        let thread =
+            (s.rig.bridge.store().dir().join("threads")).join(format!("{}.jsonl", s.project));
+        let was = fs::read_to_string(&thread).unwrap();
+        let now = was.replace(NEEDS_ANSWER_MARKER, &"x".repeat(NEEDS_ANSWER_MARKER.len()));
+        assert_ne!(was, now);
+        fs::write(&thread, now).unwrap();
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty());
+        assert_eq!((snap.pending, snap.can_retry), (0, false), "{snap:?}");
+        assert!(snap.problem.is_none(), "{snap:?}");
+    }
+
     /// A line of Yoke's own about message `about`, as the thread file has it.
     fn yokes_line(s: &Setup, kind: &str, about: &str, at: u64, text: &str) -> serde_json::Value {
         serde_json::json!({
@@ -1719,11 +1861,12 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     #[test]
     fn a_single_away_copy_leaves_out_protocol_markers_even_after_a_review_notice() {
         let s = setup();
+        // Asked before going Away: a message sent in Yoke after it would bring it back Here.
+        host_says(&s, "m1", 1_500);
         post(&s, "u1", 2_000, "<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nThe release needs an immediate decision.");
         s.presence.set(Mode::Away, 3_000, false).unwrap();
         tick(&s, 4_000, true);
         // An ask the agent also marked as room conversation still needs the person, as in Chat.
-        host_says(&s, "m1", 5_000);
         let reply: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"m1","at":6_000,"file":"m1.md","seq":null,"is_final":true,
             "text":"_Unreviewed: reply review is paused._\n\n<!-- yoke:room-conversation -->\n<!-- yoke:needs-answer -->\nCan I ship it?"})).unwrap();
         add(&s, &reply);
@@ -1916,6 +2059,107 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post(&s, "o2", 2_000 + 13 * 60_000, "Another");
         tick(&s, 2_000 + 14 * 60_000, true);
         assert_eq!(sends(&s.plow).len(), 1, "back Here: nothing more goes out");
+    }
+
+    #[test]
+    fn a_message_the_host_sends_in_yoke_brings_a_chosen_away_back_here() {
+        let s = setup();
+        s.presence.set(Mode::Away, 5_000, false).unwrap();
+        // Sent before they went Away, though read after: still Away.
+        host_says(&s, "m0", 4_000);
+        let snap = tick(&s, 6_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, false));
+
+        host_says(&s, "m1", 7_000);
+        let snap = tick(&s, 8_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Here, false));
+        // Recorded as a routing change, so the log shows it; Away again undoes it.
+        let log =
+            fs::read_to_string(s.rig.bridge.store().dir().join("presence-actions.jsonl")).unwrap();
+        let last = log
+            .lines()
+            .rfind(|l| l.contains("routing_change_requested"))
+            .unwrap();
+        assert!(last.contains(r#""mode":"here""#), "{last}");
+        let snap = s.presence.set(Mode::Away, 9_000, false).unwrap();
+        assert_eq!(snap.mode, Mode::Away);
+        assert_eq!(
+            tick(&s, 10_000, true).mode,
+            Mode::Away,
+            "an older message doesn't undo it"
+        );
+    }
+
+    #[test]
+    fn pressing_away_again_after_an_unread_message_stays_away() {
+        let s = setup();
+        s.presence.set(Mode::Away, 2_000, false).unwrap();
+        host_says(&s, "m1", 3_000);
+        // Pressed again before a tick read that message.
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, false));
+    }
+
+    #[test]
+    fn an_away_saved_before_it_said_since_when_isnt_ended_by_old_messages() {
+        let s = setup();
+        host_says(&s, "m1", 3_000);
+        // As an earlier version saved it: Away, with no record of since when.
+        let path = s.rig.bridge.store().dir().join("presence.json");
+        let mut saved: serde_json::Value = serde_json::to_value(Saved::new(1_000)).unwrap();
+        saved["mode"] = "away".into();
+        saved["recipient"] = serde_json::json!({"id": "cht_me", "name": "Me"});
+        saved.as_object_mut().unwrap().remove("away_since");
+        fs::write(&path, saved.to_string()).unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert_eq!(snap.mode, Mode::Away, "an old message doesn't end it");
+        host_says(&s, "m2", 6_000);
+        assert_eq!(tick(&s, 7_000, true).mode, Mode::Here, "a new one does");
+    }
+
+    #[test]
+    fn an_old_away_stamped_on_a_read_holds_that_stamp_for_the_next_message() {
+        let s = setup();
+        let path = s.rig.bridge.store().dir().join("presence.json");
+        let mut saved: serde_json::Value = serde_json::to_value(Saved::new(1_000)).unwrap();
+        saved["mode"] = "away".into();
+        saved["recipient"] = serde_json::json!({"id": "cht_me", "name": "Me"});
+        saved.as_object_mut().unwrap().remove("away_since");
+        fs::write(&path, saved.to_string()).unwrap();
+        // The window reads it, with nothing new in the thread.
+        assert_eq!(s.presence.state(2_000, false).unwrap().mode, Mode::Away);
+        host_says(&s, "m1", 3_000);
+        // Read later than the message: the stamp from the first read still holds.
+        assert_eq!(tick(&s, 9_000, true).mode, Mode::Here);
+    }
+
+    #[test]
+    fn yokes_own_retry_of_the_hosts_message_leaves_away_on() {
+        let s = setup();
+        host_says(&s, "m1", 1_000);
+        post(&s, "o1", 2_000, "A question for you");
+        let snap = tick(&s, 2_000 + 10 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        for (retry, resent) in [(1, true), (2, false)] {
+            add(
+                &s,
+                &Event::AskedAgain {
+                    id: "m1".into(),
+                    at: 2_000 + (10 + u64::from(retry)) * 60_000,
+                    resent,
+                    ticket: Some("t1".into()),
+                    retry: Some(retry),
+                    author: Author {
+                        role: Role::Notice,
+                        name: "Yoke".into(),
+                        ..Author::default()
+                    },
+                },
+            );
+        }
+        let snap = tick(&s, 2_000 + 13 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
     }
 
     #[test]
@@ -2222,6 +2466,7 @@ mod hands_feedback_tests {
             at: 1,
             file: "quiet.md".into(),
             text: "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
+            by_concierge: false,
         };
         assert!(feedback("p", &[], &quiet).is_none());
         let urgent = Event::Posted {
@@ -2229,6 +2474,7 @@ mod hands_feedback_tests {
             at: 2,
             file: "urgent.md".into(),
             text: "<!-- yoke:needs-answer -->\nA decision cannot wait.".into(),
+            by_concierge: false,
         };
         assert!(feedback("p", &[], &urgent).is_some());
     }

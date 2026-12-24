@@ -11,7 +11,7 @@ export async function openPreview(clerk, config, options = {}) {
   const explain = (text) => {
     status.textContent = text + ' ';
     const link = status.ownerDocument.createElement('a');
-    link.href = login; link.textContent = 'Sign in'; status.append(link);
+    link.href = login; link.textContent = 'Sign up or log in'; status.append(link);
   };
   const refused = "Couldn't open this preview. Try again or ask the project's host for access.";
   let returnTo = '/';
@@ -66,7 +66,7 @@ export async function openPreview(clerk, config, options = {}) {
     const key = 'yoke-preview-login:' + config.name;
     if (!clerk.session) {
       const previous = Number(storage.getItem(key));
-      if (now() - previous < 60_000) { explain('Sign in to continue to this preview.'); return; }
+      if (now() - previous < 60_000) { explain('Sign up or log in to continue to this preview.'); return; }
       storage.setItem(key, String(now())); location.replace(login); return;
     }
     storage.removeItem(key);

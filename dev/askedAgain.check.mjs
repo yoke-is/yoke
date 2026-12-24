@@ -18,7 +18,7 @@ try {
   await card.waitFor();
   assert.match(await card.textContent(), /They were in before\. Check with them/);
   await card.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-card.png` });
-  await page.locator('button.bar-act[aria-label="Invite people"]').click();
+  await page.locator('.side button.people-invite').click();
   const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
   await dialog.getByRole('button', { name: 'Admit Wren Ito' }).waitFor();
   assert.ok(await dialog.getByText('Asked to join again').count() >= 1, 'the People row says so');

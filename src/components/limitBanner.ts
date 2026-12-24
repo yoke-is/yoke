@@ -8,6 +8,7 @@ import { agents } from "../agents";
 import { button, focusKeyed, h } from "../dom";
 import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type KeptCook, type LastMove, LEAD_PENDING_FOR_SEC, type LimitLevel, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, signedOutBanner, type UsageLimitBanner } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
+import { withSettingsLinks } from "../settingsLink";
 import { stop } from "../stop";
 import { closeControl, closedAs, forgetBanner, isClosed } from "./bannerClose";
 import { iconButton } from "./icons";
@@ -133,7 +134,7 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const key = lastMove ? moveKey(lastMove) : null;
   const moved = key && !moveDismissed(key) ? movedLine(lastMove, nowSec, { given: givenName, project: projectName }) : null;
   const back = moved && lastMove && key
-    ? h("div", { class: "limit-moved" }, h("span", {}, moved), moveActions(lastMove, key))
+    ? h("div", { class: "limit-moved limit-info" }, h("span", {}, ...withSettingsLinks(moved)), moveActions(lastMove, key))
     : null;
   const recent = failures.filter(({ at }) => nowSec - at <= FAILURE_FOR_SEC);
   const handoffs = recent.map(({ detail }) => detail);
@@ -155,7 +156,7 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const level = handoffs.length && problems.length ? "danger" : paused?.level ?? compact?.level ?? (usage ? "usage" : signedOut?.level ?? "info");
   // Limit pauses need an immediately visible action. Restore the disclosure state once they clear.
   const warning = paused
-    ? [h("div", { class: "limit-main" }, h("span", {}, paused.text), paused.moveTo ? moveButton() : null, closeControl(PAUSED, paused.key ?? "", "Close paused-agents warning"))]
+    ? [h("div", { class: "limit-main" }, h("span", {}, ...withSettingsLinks(paused.text)), paused.moveTo ? moveButton() : null, closeControl(PAUSED, paused.key ?? "", "Close paused-agents warning"))]
     : compact
       ? [h("div", { class: "limit-main" }, h("span", {}, "Agents paused on a limit."), moveButton())]
       : usage ? usageDetails(usage) : [];
@@ -166,8 +167,8 @@ export function limitBar(now = Date.now()): HTMLElement | null {
     signedOut ? signedOutRow(signedOut.text, signedOut.key ?? "", signedOut.level) : null,
     ...warning,
     back,
-    asked ? h("p", { class: "limit-asked" }, asked) : null,
-    ...problems.map((text, i) => h("p", { class: "limit-problem" }, h("span", {}, text), i === last ? closeControl(PROBLEMS, problemsKey, "Close these problems") : null)),
+    asked ? h("p", { class: "limit-asked" }, ...withSettingsLinks(asked)) : null,
+    ...problems.map((text, i) => h("p", { class: "limit-problem" }, h("span", {}, ...withSettingsLinks(text)), i === last ? closeControl(PROBLEMS, problemsKey, "Close these problems") : null)),
   );
 }
 
@@ -177,7 +178,7 @@ function signedOutRow(text: string, key: string, level: LimitLevel): HTMLElement
     setMode({ kind: "settings" });
     focusSettingsSection("Accounts");
   }, "btn signed-out-open"), "signed-out-open");
-  return h("div", { class: `limit-main limit-signed-out limit-${level}` }, h("span", {}, text), open, closeControl(SIGNED_OUT, key, "Close sign-in warning"));
+  return h("div", { class: `limit-main limit-signed-out limit-${level}` }, h("span", {}, ...withSettingsLinks(text)), open, closeControl(SIGNED_OUT, key, "Close sign-in warning"));
 }
 
 function usageDetails(b: UsageLimitBanner): HTMLElement[] {
@@ -196,10 +197,10 @@ function usageDetails(b: UsageLimitBanner): HTMLElement[] {
   const agents = b.moveFrom ? planLines(movePlan, b.moveFrom, planNames()) : [];
   const details = h("div", { id: "limit-details", class: `limit-details ${tone}` },
     h("div", { class: "limit-copy" },
-      h("div", { class: "limit-reading" }, h("strong", {}, b.text), reading ? h("span", {}, reading) : null),
+      h("div", { class: "limit-reading" }, h("strong", {}, ...withSettingsLinks(b.text)), reading ? h("span", {}, reading) : null),
       b.plan ? h("div", { class: "limit-plan" },
-        h("span", {}, h("strong", {}, "What Yoke will do"), ` · ${b.plan}`),
-        h("span", {}, h("strong", {}, "What you can do"), ` · ${b.action ?? "Nothing."}`),
+        h("span", {}, h("strong", {}, "What Yoke will do"), " · ", ...withSettingsLinks(b.plan)),
+        h("span", {}, h("strong", {}, "What you can do"), " · ", ...withSettingsLinks(b.action ?? "Nothing.")),
       ) : null,
       agents.length ? h("ul", { class: "limit-agents", "aria-label": "Agents on this account" }, ...agents.map((line) => h("li", {}, line))) : null,
     ),

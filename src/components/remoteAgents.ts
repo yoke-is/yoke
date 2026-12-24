@@ -10,11 +10,11 @@ import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, t
 import { ensureBrief } from "../agents";
 import { ensureBeadIds } from "../chat";
 import { cachedForm } from "./forms";
-import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
-import { hasAgentTalk } from "./inboxView";
 import { renameForm } from "./sidebar";
 import { trashButton } from "./trash";
 import { remoteProblem } from "../remoteStatus";
+import { macRestartSays, restartOf } from "../kitchenRestartLogic";
+import { restartNote } from "./kitchenRestart";
 import { remoteProblemNote } from "./remoteProblem";
 import { CircleAlert, Monitor, Unplug } from "lucide";
 import { icon } from "./icons";
@@ -24,6 +24,18 @@ import { openLive } from "./liveView";
 
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
 export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
+
+/** How each other Mac's agents fold under its row. */
+export interface MacFold {
+  /** The button that folds or shows the Mac's agents, beside its mark. */
+  caret: (r: Project) => HTMLElement;
+  /** Whether the Mac's agents are folded, by its own caret or its person's. */
+  shut: (r: Project) => boolean;
+  /** The rows still shown while folded: those that need the person, unless the Mac itself is folded. */
+  keep: (r: Project, a: AgentState) => boolean;
+  /** The person's own group is folded: a Mac's row shows only for a problem or a row it keeps. */
+  personShut: boolean;
+}
 
 /** The Mac the person opened from a project's panel, and that project, for the Mac's way back. */
 let openedFrom: { from: string; to: string } | null = null;
@@ -36,12 +48,19 @@ export function otherMacs(here: Project): Project[] {
 
 /** Each other Mac's row, with `counts` of its agents (how many are working and idle), then its lead
  *  with its agents nested under it. */
-export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null): HTMLElement[] {
+export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null, fold?: MacFold): HTMLElement[] {
   return otherMacs(here).flatMap((r) => {
     const head = remoteRow(r, here);
+    const who = head.querySelector(":scope > .who");
     const badge = counts?.(r);
-    if (badge) head.querySelector(":scope > .who")?.append(badge);
-    return [head, remoteCooks(r, agentRow)].filter((x): x is HTMLElement => !!x);
+    if (badge) who?.append(badge);
+    // A row being renamed has no caret to show its agents again, so it folds nothing meanwhile.
+    const kind = who?.querySelector(":scope > .kind");
+    if (fold && kind) kind.after(fold.caret(r));
+    const shut = !!fold && !!kind && fold.shut(r);
+    const cooks = remoteCooks(r, agentRow, shut ? (a) => fold.keep(r, a) : undefined);
+    if (shut && fold.personShut && !cooks && !head.matches(".problem, .disconnected")) return [];
+    return [head, cooks].filter((x): x is HTMLElement => !!x);
   });
 }
 
@@ -52,17 +71,25 @@ export function thisMacHead(p: Project): HTMLElement {
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. */
-function remoteCooks(r: Project, agentRow: AgentRowOf): HTMLElement | null {
+function remoteCooks(r: Project, agentRow: AgentRowOf, keep?: (a: AgentState) => boolean): HTMLElement | null {
   const st = state.status.get(r.id);
   const wrap = (...children: HTMLElement[]) => h("li", { class: "remote-cooks" }, ...children);
-  if (!st || st === "loading") return wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
+  if (!st || st === "loading") return keep ? null : wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
+  const restart = restartOf(st);
+  if (restart) {
+    // Folded, only a failed one stays: it waits for the person.
+    if (keep && restart.state === "starting") return null;
+    return wrap(restartNote(r, restart, macRestartSays(restart, r.kitchen.host)));
+  }
   if ("kind" in st) return wrap(h("p", { class: "note remote-cook-state" }, isUnreachable(st) ? `Can't reach ${r.kitchen.host}.` : `Couldn't read agents on ${r.kitchen.host}.`));
   if (state.role !== "guest") {
     ensureBrief(r.id, st.agents);
     ensureBeadIds(r.id);
   }
   // The Mac's lead is drawn as this Mac's is, with its agents nested under it.
-  const all = orderAgents(st.agents);
+  // Folded, only the rows `keep` picks stay, nested only under a lead that is drawn.
+  const listed = orderAgents(st.agents);
+  const all = keep ? listed.filter(keep) : listed;
   if (!all.length) return null;
   const lead = all.some((a) => a.role === "sous");
   const rows = all.map((a) => {
@@ -80,9 +107,11 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   const st = state.status.get(r.id);
   const problem = remoteProblem(r, st);
   const checking = !st || st === "loading";
+  const restart = restartOf(st);
+  const failed = restart?.state === "failed";
   const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
-  const mark = h("span", { class: "kind" }, icon(problem ? problem.connected ? CircleAlert : Unplug : Monitor));
-  mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
+  const mark = h("span", { class: "kind" }, icon(problem ? problem.connected ? CircleAlert : Unplug : failed ? CircleAlert : Monitor));
+  mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : restart ? `, its agents ${failed ? "couldn't start again" : "are starting again"}` : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
   const host = state.role !== "guest";
   const lead = conciergeName(r);
   const openChat = () => { openedFrom = { from: here.id, to: r.id }; select(r.id); };
@@ -111,15 +140,13 @@ function remoteRow(r: Project, here: Project): HTMLElement {
           ],
         )
       : null;
-  // It keeps its own agent-to-agent log, so it has its own button.
-  const log = hasAgentTalk(r.id) ? agentChatLogButton(r, `${AGENT_CHAT_LOG_TITLE}: ${r.name}`) : null;
   return h(
     "li",
-    { class: `agent mac-head remote-mac ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : checking ? "checking mark-gray" : "idle mark-gray"}` },
+    { class: `agent mac-head remote-mac ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : failed ? "problem mark-amber" : checking ? "checking mark-gray" : "idle mark-gray"}` },
     renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, mark, open),
-    more || log ? h("span", { class: "acts" }, log, more?.button) : null,
+    more ? h("span", { class: "acts" }, more.button) : null,
     more?.menu,
-    problem ? remoteProblemNote(r, problem) : checking ? h("span", { class: "now" }, "Checking connection…") : !sous ? h("span", { class: "now" }, "No Concierge in swarm") : null,
+    problem ? remoteProblemNote(r, problem) : checking ? h("span", { class: "now" }, "Checking connection…") : !sous && !restart ? h("span", { class: "now" }, "No Concierge in swarm") : null,
     asking ? forget : null,
   );
 }

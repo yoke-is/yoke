@@ -40,6 +40,19 @@ it("shows built-file scope, membership and price before publishing, then updates
   expect(chat.replaceThread).toHaveBeenCalledWith("p", [event]);
 });
 
+it("says a page card's project deploys as its own Worker, or why it can't deploy", async () => {
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, site: "public", worker: "wrangler.jsonc" } : null);
+  void deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  expect(document.body.textContent).toContain("Builds the Worker in wrangler.jsonc, then publishes it with public/. This shares the Worker and uploaded files, not the dev server.");
+  document.body.replaceChildren();
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, site: null, refused: "wrangler.toml couldn't be read as a wrangler config." } : null);
+  void deployPage(project, page);
+  await vi.waitFor(() => expect(document.body.textContent).toContain("wrangler.toml couldn't be read as a wrangler config."));
+  expect(document.body.textContent).not.toContain("No built site found");
+  expect(button("Deploy and share").disabled).toBe(true);
+});
+
 it("retries only sharing after a successful upload whose share failed", async () => {
   let attempts = 0;
   app.call.mockImplementation(async cmd => {
@@ -115,7 +128,7 @@ it.each(["public", "permissioned"])("redeploys existing %s access through the cu
   app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, live: url, access } : cmd === "site_deploy" ? { ok: true, url } : event);
   const done = deployPage(project, page);
   await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
-  expect(document.body.textContent).toContain(access === "public" ? "Public: anyone with its address" : "Only signed-in project members, and anyone who used a link from Shipped, can open this preview.");
+  expect(document.body.textContent).toContain(access === "public" ? "Public: anyone with its address" : "Only signed-in project members, and anyone who used a link from Use, can open this preview.");
   button("Deploy and share").click(); await done;
   expect(app.call.mock.calls.map(c => c[0])).toEqual(["site_deploy_state", "site_deploy", "page_preview_share"]);
 });

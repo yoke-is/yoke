@@ -24,14 +24,15 @@ try {
   await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [HERE, thread]);
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  await page.getByText("Board", { exact: true }).first().click();
-  await page.locator('button.epic[data-epic="yoke-7k2"]').click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
+  await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   const drawer = page.locator(".drawer");
   const section = drawer.locator(".epic-discussion");
   await section.waitFor();
   const agentLine = section.locator('.discussion-line[data-msg="agent_chat|01AGENTLINE1"]');
   await agentLine.waitFor();
-  const lines = await section.locator(".discussion-line").evaluateAll((ls) => ls.map((l) => l.dataset.msg));
+  // The epic's own comments sit among them too; this check is about the chat's lines.
+  const lines = await section.locator(".discussion-line:not(.card-comment)").evaluateAll((ls) => ls.map((l) => l.dataset.msg));
   console.log(await section.locator("h3").textContent(), lines);
   // In time order among the chat's messages about the epic; the unrelated agent line stays out.
   assert.deepEqual(lines, ["01EPICASK", "01EPICASK#0", "agent_chat|01AGENTLINE1"]);

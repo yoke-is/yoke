@@ -1,0 +1,1247 @@
+//! Brings back a project's kitchen that a Mac restart ended: tmux ends, every kitchen's
+//! supervisor with it, and nothing starts them again.
+//!
+//! Kitchen can't say how a kitchen went down: `kitchen status` on one the person suspended and on
+//! one whose tmux ended both fail with "is not open; run kitchen open --resume", and `kitchen ls`
+//! lists both as not running. Only a closed kitchen differs (its agents are gone, so the hint is a
+//! plain `kitchen open`). So Yoke goes by restarts: it remembers, in `kitchens-seen.json`, each
+//! kitchen it saw running and when the Mac running it last booted (`kern.boottime`), and reopens
+//! a remembered kitchen it finds "not open" only when that Mac has booted since. It reopens it
+//! once, with `kitchen open --resume` (`KitchenBridge::reopen_kitchen`, the path Resume takes),
+//! on whichever Mac runs it. A kitchen that went down with no restart (a `kitchen suspend` in
+//! Terminal, a crash) stays down and is forgotten, so a later restart doesn't bring it back
+//! either; so does one when the boot time can't be read. A boot time that moved by less than
+//! `RESTART_GAP` is a clock change, not a restart. Yoke forgets a kitchen when it suspends one
+//! itself (Stop), so Stop, a restart, then a Resume that leaves that project unticked keeps it
+//! down. A failed reopen stays failed, shown with a Try again, until it is seen running. The
+//! file is read once per run and kept in memory after, so an edit to it while Yoke runs is
+//! overwritten.
+
+use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo};
+use crate::store::KitchenRef;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const FILE: &str = "kitchens-seen.json";
+
+/// How long a reopened kitchen may still read "not open" before Yoke says it didn't come back.
+const STARTING_FOR: Duration = Duration::from_secs(180);
+
+/// Every read and write of the file, so two status reads at once start one reopen, not two.
+static LOCK: Mutex<()> = Mutex::new(());
+
+/// The file as last read or written, by app folder, so a status poll reads no file.
+static CACHE: Mutex<Option<HashMap<PathBuf, Vec<Seen>>>> = Mutex::new(None);
+
+/// How far a Mac's boot time must move to count as a restart. `kern.boottime` is the clock less
+/// the time since boot, so setting the clock moves it too; a restart moves it by the whole time
+/// the Mac was up, longer than this. The limits: a Mac that restarts again within this of the
+/// boot Yoke recorded keeps that swarm down, and a clock set forward by more than this while a
+/// swarm is suspended in Terminal reopens it.
+const RESTART_GAP: u64 = 120;
+
+/// How long a boot time read while the kitchen runs is reused. One read when it is found down is
+/// always fresh.
+const BOOT_FRESH_FOR: Duration = Duration::from_secs(600);
+
+/// `sysctl` on a Mac, run on the Mac that runs the kitchen.
+const SYSCTL: &str = "/usr/sbin/sysctl";
+
+/// Each Mac's boot time as last read, and when a read last failed, by (app folder, host).
+type Boots = HashMap<(PathBuf, String), (u64, Instant)>;
+static BOOTS: Mutex<Option<Boots>> = Mutex::new(None);
+static FAILED: Mutex<Option<HashMap<(PathBuf, String), Instant>>> = Mutex::new(None);
+
+/// Tests' stand-in for `sysctl`, by app folder.
+#[cfg(test)]
+static SYSCTL_FOR: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+enum Phase {
+    Running,
+    /// Asked to reopen at `since` (milliseconds since the epoch); not yet seen running.
+    Reopening {
+        since: u64,
+    },
+    Failed {
+        problem: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Seen {
+    host: String,
+    /// As the project names it (a name or an id).
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    /// When the Mac running it had last booted while Yoke saw it running, in seconds since the
+    /// epoch; unknown when that couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot: Option<u64>,
+    #[serde(flatten)]
+    phase: Phase,
+}
+
+impl Seen {
+    fn is(&self, k: &KitchenRef) -> bool {
+        self.host == k.host
+            && !k.name.is_empty()
+            && (self.name == k.name || self.id.as_deref() == Some(k.name.as_str()))
+    }
+
+    fn kitchen(&self) -> KitchenRef {
+        KitchenRef {
+            host: self.host.clone(),
+            name: self.name.clone(),
+        }
+    }
+}
+
+/// What a project's status shows while its kitchen is down.
+#[derive(Debug)]
+pub enum Down {
+    /// Not one to reopen: the error as kitchen gave it.
+    Error(BridgeError),
+    /// Reopening; its agents are starting again.
+    Starting,
+    /// The reopen failed: kitchen's own words, for details.
+    Failed(String),
+}
+
+/// `Some(true)` when `e` says the kitchen is down with its agents saved (`open --resume`),
+/// `Some(false)` when it is down with none (closed), `None` for any other error.
+pub fn not_open(e: &BridgeError) -> Option<bool> {
+    match e {
+        BridgeError::Failed(m)
+            if m.contains("supervisor unavailable")
+                && m.contains(" is not open; run kitchen open") =>
+        {
+            Some(m.contains("run kitchen open --resume"))
+        }
+        _ => None,
+    }
+}
+
+fn load(dir: &Path) -> Vec<Seen> {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .get_or_insert_with(HashMap::new)
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| {
+            std::fs::read(dir.join(FILE))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        })
+        .clone()
+}
+
+fn save(dir: &Path, seen: &[Seen]) {
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(dir.to_path_buf(), seen.to_vec());
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!("{FILE}.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(seen)?)?;
+        std::fs::rename(tmp, dir.join(FILE))
+    };
+    if let Err(e) = write() {
+        eprintln!("yoke: couldn't save which kitchens run: {e}");
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The seconds in `sysctl -n kern.boottime`'s `{ sec = 1766271234, usec = 5 } …`.
+fn parse_boot(out: &str) -> Option<u64> {
+    let after = out.split("sec =").nth(1)?.trim_start();
+    after
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// When `host` last booted, read on that Mac now; None when it can't be read.
+fn read_boot(b: &KitchenBridge, host: &str) -> Option<u64> {
+    #[cfg(test)]
+    let sysctl = SYSCTL_FOR
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(b.store().dir()).cloned())
+        .unwrap_or_else(|| SYSCTL.into());
+    #[cfg(not(test))]
+    let sysctl = SYSCTL.to_string();
+    let argv = [sysctl, "-n".into(), "kern.boottime".into()];
+    let boot = b
+        .run(host, None, &argv, crate::bridge::CALL_TIMEOUT)
+        .ok()
+        .filter(|o| o.success())
+        .and_then(|o| parse_boot(&o.stdout));
+    let key = (b.store().dir().to_path_buf(), host.to_string());
+    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    let failed = failed.get_or_insert_with(HashMap::new);
+    match boot {
+        Some(at) => {
+            failed.remove(&key);
+            BOOTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(key, (at, Instant::now()));
+        }
+        None => {
+            failed.insert(key, Instant::now());
+        }
+    }
+    boot
+}
+
+/// The last good read of `host`'s boot time within `BOOT_FRESH_FOR`.
+fn kept_boot(b: &KitchenBridge, host: &str) -> Option<u64> {
+    let key = (b.store().dir().to_path_buf(), host.to_string());
+    BOOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key).copied())
+        .filter(|(_, read)| read.elapsed() < BOOT_FRESH_FOR)
+        .map(|(boot, _)| boot)
+}
+
+/// A read of `host`'s boot time failed within `BOOT_FRESH_FOR`.
+fn failed_lately(b: &KitchenBridge, host: &str) -> bool {
+    let key = (b.store().dir().to_path_buf(), host.to_string());
+    FAILED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key))
+        .is_some_and(|at| at.elapsed() < BOOT_FRESH_FOR)
+}
+
+/// `k` answered its status as kitchen `id`: it runs, and a later outage after its Mac restarts is
+/// one to reopen.
+pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
+    if k.name.is_empty() {
+        return;
+    }
+    let dir = b.store().dir();
+    // Read fresh when it starts being remembered, or comes back: a boot time kept from before a
+    // restart would make the next suspend look like one.
+    let running = load(dir)
+        .into_iter()
+        .find(|s| s.is(k) && s.phase == Phase::Running);
+    // One already Running reuses a recent read, which leaves a window of `BOOT_FRESH_FOR` after
+    // an unseen restart, and isn't asked again on every poll after a read failed: it keeps the
+    // boot it has. A new one, or one back from a reopen (which carries the boot `on_down` read),
+    // is read fresh.
+    let booted = match (&running, kept_boot(b, &k.host)) {
+        (Some(s), Some(boot)) if s.boot.is_some() => Some(boot),
+        (Some(_), _) if failed_lately(b, &k.host) => None,
+        _ => read_boot(b, &k.host),
+    };
+    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = load(dir);
+    let id = (!id.is_empty()).then(|| id.to_string());
+    match seen.iter_mut().find(|s| s.is(k)) {
+        Some(s)
+            if s.phase == Phase::Running
+                && s.id == id
+                && (booted.is_none() || s.boot == booted) =>
+        {
+            return;
+        }
+        Some(s) => {
+            s.phase = Phase::Running;
+            s.id = id.or(s.id.take());
+            s.boot = booted.or(s.boot);
+        }
+        None => seen.push(Seen {
+            host: k.host.clone(),
+            name: k.name.clone(),
+            id,
+            boot: booted,
+            phase: Phase::Running,
+        }),
+    }
+    save(dir, &seen);
+}
+
+/// Yoke is suspending kitchen `id` on `host` (Stop does): it goes down on purpose, so it stays
+/// down even when its Mac restarts, until whoever stopped it brings it back.
+pub fn forget(dir: &Path, host: &str, id: &str) {
+    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = load(dir);
+    let before = seen.len();
+    seen.retain(|s| !(s.host == host && (s.id.as_deref() == Some(id) || s.name == id)));
+    if seen.len() != before {
+        save(dir, &seen);
+    }
+}
+
+/// `k`'s status failed with `e`. It is reopened only when its Mac has booted since Yoke saw it
+/// running, and never while the person keeps it down (everything stopped, or a swarm the stop
+/// suspended).
+pub fn on_down(
+    b: &Arc<KitchenBridge>,
+    stop: &Arc<crate::stop::Stop>,
+    k: &KitchenRef,
+    e: BridgeError,
+) -> Down {
+    let held = stop.is_stopped() || stop.suspended(k);
+    let dir = b.store().dir().to_path_buf();
+    let Some(saved) = not_open(&e) else {
+        return Down::Error(e);
+    };
+    // Read outside the lock (on another Mac it takes a while), and only for an outage that may be
+    // one to reopen.
+    let remembered = load(&dir).into_iter().find(|s| s.is(k));
+    let booted_now = match &remembered {
+        Some(s) if saved && !held && s.phase == Phase::Running => read_boot(b, &k.host),
+        _ => None,
+    };
+    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = load(&dir);
+    let Some(i) = seen.iter().position(|s| s.is(k)) else {
+        return Down::Error(e);
+    };
+    if !saved {
+        // Closed: its agents are gone, and it isn't Yoke's to open again.
+        seen.remove(i);
+        save(&dir, &seen);
+        return Down::Error(e);
+    }
+    if held {
+        // A swarm the stop suspended is Stop's and Resume's to bring back: a status read that
+        // raced the suspend may have remembered it again, and a restart while stopped must not
+        // make it Yoke's to reopen once Resume leaves it out.
+        if stop.suspended(k) {
+            seen.remove(i);
+            save(&dir, &seen);
+        }
+        return Down::Error(e);
+    }
+    match seen[i].phase.clone() {
+        Phase::Running => {
+            let (Some(was), Some(now)) = (seen[i].boot, booted_now) else {
+                // Can't tell whether its Mac restarted: it stays down, and is forgotten, so it is
+                // recorded afresh once it runs again.
+                seen.remove(i);
+                save(&dir, &seen);
+                return Down::Error(e);
+            };
+            if now <= was + RESTART_GAP {
+                // Down with no restart (a suspend in Terminal, a crash), or a clock change: it
+                // stays down, and a later restart doesn't bring it back either.
+                seen.remove(i);
+                save(&dir, &seen);
+                return Down::Error(e);
+            }
+            seen[i].boot = Some(now);
+            seen[i].phase = Phase::Reopening { since: now_ms() };
+            save(&dir, &seen);
+            reopen_later(b, stop, &seen[i], Phase::Running, Some(was));
+            Down::Starting
+        }
+        Phase::Reopening { since } => {
+            if now_ms().saturating_sub(since) < STARTING_FOR.as_millis() as u64 {
+                return Down::Starting;
+            }
+            let problem = format!(
+                "It was asked to start again but still isn't running after {} minutes: {e}",
+                STARTING_FOR.as_secs() / 60
+            );
+            seen[i].phase = Phase::Failed {
+                problem: problem.clone(),
+            };
+            save(&dir, &seen);
+            Down::Failed(problem)
+        }
+        Phase::Failed { problem } => Down::Failed(problem),
+    }
+}
+
+/// A project's status as the window reads it: a status that answers marks its kitchen running;
+/// one down is handled by `on_down`, held while everything is stopped or the stop suspended it.
+pub fn status(
+    b: &Arc<KitchenBridge>,
+    stop: &Arc<crate::stop::Stop>,
+    project: &crate::store::Project,
+) -> Result<crate::bridge::KitchenStatus, Down> {
+    let read = b.status(project);
+    // As saved once `status` has looked it up, so a kitchen not yet named is named here.
+    let kitchen = b
+        .store()
+        .get_project(&project.id)
+        .map_or_else(|_| project.kitchen.clone(), |p| p.kitchen);
+    match read {
+        Ok(st) => {
+            // A read that answers while the stop holds this swarm (one begun before its
+            // suspend) doesn't make it Yoke's to reopen.
+            if !stop.suspended(&kitchen) {
+                seen_running(b, &kitchen, &st.kitchen_id);
+            }
+            Ok(st)
+        }
+        Err(e) => Err(on_down(b, stop, &kitchen, e)),
+    }
+}
+
+/// The person's Try again on a failed reopen: one more reopen, or why there is none.
+pub fn retry(
+    b: &Arc<KitchenBridge>,
+    stop: &Arc<crate::stop::Stop>,
+    k: &KitchenRef,
+) -> Result<(), String> {
+    if stop.is_stopped() || stop.suspended(k) {
+        return Err("Everything is stopped. Press Resume to start the agents again.".into());
+    }
+    let dir = b.store().dir().to_path_buf();
+    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = load(&dir);
+    let Some(s) = seen.iter_mut().find(|s| s.is(k)) else {
+        // Not remembered any more (suspended or closed meanwhile): nothing to start again.
+        return Err("Yoke isn't starting these agents again: they were stopped or closed.".into());
+    };
+    match s.phase {
+        Phase::Failed { .. } => {}
+        Phase::Reopening { .. } => return Err("These agents are already starting again.".into()),
+        Phase::Running => return Err("These agents are running again.".into()),
+    }
+    let before = std::mem::replace(&mut s.phase, Phase::Reopening { since: now_ms() });
+    let s = s.clone();
+    save(&dir, &seen);
+    reopen_later(b, stop, &s, before, s.boot);
+    Ok(())
+}
+
+/// Reopen `s` off the caller's thread: a reopen on another Mac can take a while. It takes Stop's
+/// kitchen turn and checks Stop again there, so a Stop pressed meanwhile opens nothing (`s` goes
+/// back to `before` and `boot_before`, so the restart still counts after Resume), and a Stop
+/// pressed while it opens waits for it, then suspends what it
+/// opened. That pass waits at most the open's call timeout (30 s) and, when the open fails, one
+/// listing's, as it does for Resume's own reopens.
+fn reopen_later(
+    b: &Arc<KitchenBridge>,
+    stop: &Arc<crate::stop::Stop>,
+    s: &Seen,
+    before: Phase,
+    boot_before: Option<u64>,
+) {
+    let (b, stop, s) = (Arc::clone(b), Arc::clone(stop), s.clone());
+    crate::stop::spawn("kitchen-revive", move || {
+        let k = s.kitchen();
+        let answer = stop.unless_stopped_in_turn(&k, || {
+            eprintln!(
+                "yoke: kitchen {} on {} is not open; starting it again",
+                k.name, k.host
+            );
+            match b.reopen_kitchen(&k, s.id.as_deref()) {
+                // Opened meanwhile by someone else (kitchen refuses a second open): that's the
+                // outcome wanted, not a failure.
+                Err(e) if running(&b.list_kitchens(&k.host), &s) => {
+                    eprintln!("yoke: kitchen {} on {} runs already: {e}", k.name, k.host);
+                    Ok(())
+                }
+                r => r,
+            }
+        });
+        let dir = b.store().dir().to_path_buf();
+        let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = load(&dir);
+        let Some(answer) = answer else {
+            eprintln!(
+                "yoke: not starting kitchen {} on {} again: everything was stopped",
+                k.name, k.host
+            );
+            if let Some(e) = seen.iter_mut().find(|x| x.is(&k)) {
+                // Only the reopen this thread was asked for: a later Try again's stays.
+                if e.phase == s.phase {
+                    e.phase = before;
+                    e.boot = boot_before;
+                    save(&dir, &seen);
+                }
+            }
+            return;
+        };
+        if let Some(e) = seen.iter_mut().find(|x| x.is(&k)) {
+            if let (Err(err), Phase::Reopening { .. }) = (&answer, &e.phase) {
+                eprintln!(
+                    "yoke: couldn't start kitchen {} on {} again: {err}",
+                    k.name, k.host
+                );
+                e.phase = Phase::Failed {
+                    problem: err.to_string(),
+                };
+                save(&dir, &seen);
+            }
+        }
+    });
+}
+
+fn running(listed: &Result<Vec<KitchenInfo>, BridgeError>, s: &Seen) -> bool {
+    listed.as_ref().is_ok_and(|l| {
+        l.iter().any(|i| {
+            i.running
+                && match s.id.as_deref() {
+                    Some(id) => i.id == id,
+                    None => i.name == s.name,
+                }
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+    use std::fs;
+    use std::time::Instant;
+
+    /// The rig's folder, its bridge to share with reopen threads, and its call log.
+    struct Fake {
+        dir: tempfile::TempDir,
+        b: Arc<KitchenBridge>,
+        /// The global stop, finding and suspending kitchens through `b` as the app's does.
+        stop: Arc<crate::stop::Stop>,
+    }
+
+    impl Fake {
+        fn path(&self, name: &str) -> std::path::PathBuf {
+            self.dir.path().join(name)
+        }
+
+        fn calls(&self) -> Vec<Vec<String>> {
+            fs::read_to_string(self.path("kitchen.log"))
+                .unwrap_or_default()
+                .split('\x1e')
+                .filter(|l| !l.is_empty())
+                .map(|l| {
+                    l.split('\0')
+                        .filter(|a| !a.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .collect()
+        }
+
+        fn opens(&self) -> usize {
+            self.calls().iter().filter(|c| c[0] == "open").count()
+        }
+
+        /// The Mac restarts: tmux, and the kitchen with it, are gone, and it booted an hour later.
+        fn restart(&self) {
+            let _ = fs::remove_file(self.path("up"));
+            self.boot_moves(3600);
+        }
+
+        /// Its boot time moves by `by` seconds, as a restart or a clock change moves it.
+        fn boot_moves(&self, by: u64) {
+            let was: u64 = fs::read_to_string(self.path("boot"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            fs::write(self.path("boot"), (was + by).to_string()).unwrap();
+        }
+
+        fn project(&self, host: &str) {
+            self.b
+                .store()
+                .add_project("P", "/work/chef", kitchen(host))
+                .unwrap();
+        }
+    }
+
+    /// A fake kitchen `chef` (id i1) that runs while `up` exists in the rig's folder. `open`
+    /// brings it up, unless `open-fails` exists; `already` makes `open` refuse as one that runs;
+    /// `closed` makes it one closed, with no agents saved.
+    fn fake() -> Fake {
+        let rig = Rig::new();
+        rig.kitchen_cases(
+            r#"  status)
+    root=$(dirname "$0")
+    if [ -e "$root/closed" ]; then
+      echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef" >&2; exit 1
+    fi
+    [ -e "$root/up" ] && exit 99
+    echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1 ;;
+  open)
+    root=$(dirname "$0")
+    if [ -e "$root/open-block" ]; then : > "$root/opening"; while [ -e "$root/open-block" ]; do sleep 0.05; done; fi
+    if [ -e "$root/already" ]; then : > "$root/up"; echo "kitchen chef is already open" >&2; exit 1; fi
+    if [ -e "$root/open-fails" ]; then echo "Claude is not logged in" >&2; exit 1; fi
+    : > "$root/up"; exit 0 ;;
+  suspend) rm -f "$(dirname "$0")/up"; exit 0 ;;
+  ls)
+    root=$(dirname "$0")
+    if [ -e "$root/up" ]; then echo '{"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":true}]}'
+    else echo '{"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":false}]}'; fi ;;"#,
+        );
+        let Rig { dir, bridge } = rig;
+        // `sysctl -n kern.boottime` as a Mac prints it, from the boot time in `boot`; it fails
+        // while `boot` is missing.
+        let sysctl = dir.path().join("sysctl");
+        fs::write(
+            &sysctl,
+            "#!/bin/sh\nroot=$(dirname \"$0\")\n[ \"$1 $2\" = \"-n kern.boottime\" ] || exit 2\necho read >> \"$root/sysctl.log\"\nb=$(cat \"$root/boot\") || exit 1\necho \"{ sec = $b, usec = 250000 } Sun Dec 20 09:00:00 2026\"\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&sysctl, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(dir.path().join("boot"), "1766000000").unwrap();
+        let b = Arc::new(bridge);
+        SYSCTL_FOR
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(
+                b.store().dir().to_path_buf(),
+                sysctl.to_str().unwrap().to_string(),
+            );
+        let stop = Arc::new(crate::stop::Stop::load(&dir.path().join("stop")));
+        stop.set_kitchens(Arc::clone(&b) as Arc<dyn crate::stop::Kitchens>);
+        Fake { dir, b, stop }
+    }
+
+    /// One status read as the window makes it.
+    fn read(f: &Fake, k: &KitchenRef) -> Result<(), Down> {
+        let p =
+            f.b.store()
+                .load_projects()
+                .unwrap()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.kitchen.host == k.host)
+                .unwrap();
+        status(&f.b, &f.stop, &p).map(drop)
+    }
+
+    fn until(what: &str, f: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !f() {
+            assert!(Instant::now() < end, "timed out waiting until {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn phase(b: &KitchenBridge, k: &KitchenRef) -> Option<Phase> {
+        load(b.store().dir())
+            .into_iter()
+            .find(|s| s.is(k))
+            .map(|s| s.phase)
+    }
+
+    fn kitchen(host: &str) -> KitchenRef {
+        KitchenRef {
+            host: host.into(),
+            name: "chef".into(),
+        }
+    }
+
+    /// A restart ended a kitchen that was running: exactly one resume, then a normal status.
+    fn restart_reopens_once(host: &str) {
+        let f = fake();
+        let k = kitchen(host);
+        f.project(host);
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        // The Mac restarts: tmux, and the kitchen with it, are gone.
+        f.restart();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        // Another read while it starts (another view, the lights) asks for no second reopen.
+        let again = read(&f, &k);
+        assert!(matches!(again, Ok(()) | Err(Down::Starting)), "{again:?}");
+        until("the kitchen is reopened", || f.path("up").exists());
+        read(&f, &k).unwrap();
+        assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+        assert_eq!(f.opens(), 1, "{:?}", f.calls());
+        let open = f.calls().into_iter().find(|c| c[0] == "open").unwrap();
+        assert_eq!(
+            open,
+            [
+                "open",
+                "--kitchen-id",
+                "i1",
+                "--resume",
+                "--detach",
+                "--no-wait"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_kitchen_a_restart_ended_is_resumed_once_then_reads_normally() {
+        restart_reopens_once("local");
+    }
+
+    #[test]
+    fn a_kitchen_on_another_mac_a_restart_ended_is_resumed_once_too() {
+        restart_reopens_once("box");
+    }
+
+    #[test]
+    fn readers_at_once_start_one_reopen() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.restart();
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let (b, stop) = (Arc::clone(&f.b), Arc::clone(&f.stop));
+                let p = f.b.store().load_projects().unwrap().unwrap()[0].clone();
+                std::thread::spawn(move || {
+                    let _ = status(&b, &stop, &p);
+                })
+            })
+            .collect();
+        readers.into_iter().for_each(|r| r.join().unwrap());
+        until("the kitchen is reopened", || f.path("up").exists());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 1, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_kitchen_someone_else_opened_meanwhile_counts_as_reopened() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.restart();
+        fs::write(f.path("already"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("the kitchen runs", || f.path("up").exists());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(matches!(phase(&f.b, &k), Some(Phase::Reopening { .. })));
+        read(&f, &k).unwrap();
+        assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+    }
+
+    #[test]
+    fn a_stopped_suspended_or_closed_kitchen_is_left_alone() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+
+        // Everything stopped: the stop suspends it, and it stays down until Resume.
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        assert!(!f.path("up").exists(), "the stop suspended it");
+        for _ in 0..3 {
+            assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+        // Resume reopens it (its own path, once), and nothing else asks again.
+        f.stop.resume(&[]).unwrap();
+        f.stop.wait_for_reopens();
+        until("Resume reopens it", || read(&f, &k).is_ok());
+        assert_eq!(f.opens(), 1, "{:?}", f.calls());
+        // Nothing holds it once resumed: the read that answers records it running again.
+        assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+
+        // Suspended by Yoke on another path (another Mac's Stop, the node): never reopened, even
+        // with nothing stopped.
+        f.b.suspend_kitchen("local", "i1").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+
+        // Closed: kitchen's hint is a plain `open`, so its agents are gone.
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        fs::remove_file(f.path("up")).unwrap();
+        fs::write(f.path("closed"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        fs::remove_file(f.path("closed")).unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 1, "only Resume's: {:?}", f.calls());
+    }
+
+    #[test]
+    fn a_kitchen_the_stop_never_reached_stays_down_while_stopped() {
+        // Everything is stopped, but the stop couldn't reach this kitchen (its Mac was asleep),
+        // so Yoke still remembers it running; then a restart ends it.
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        let unreached = Arc::new(crate::stop::Stop::load(&f.path("other-stop")));
+        unreached.stop("key");
+        f.restart();
+        let p = f.b.store().load_projects().unwrap().unwrap()[0].clone();
+        for _ in 0..3 {
+            assert!(matches!(status(&f.b, &unreached, &p), Err(Down::Error(_))));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+        // Once nothing is stopped, the outage is one to start again.
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+    }
+
+    #[test]
+    fn suspends_in_terminal_stay_suspended_every_time() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        for _ in 0..2 {
+            fs::write(f.path("up"), "").unwrap();
+            read(&f, &k).unwrap();
+            // `kitchen suspend` in Terminal: down, and the Mac didn't restart.
+            fs::remove_file(f.path("up")).unwrap();
+            for _ in 0..3 {
+                assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+            }
+        }
+        // Nor does a restart afterwards bring back one that went down before it.
+        f.restart();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_clock_change_is_not_a_restart() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        fs::remove_file(f.path("up")).unwrap();
+        // The clock was set a minute and a half forward: the boot time moves by as much.
+        f.boot_moves(90);
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_boot_time_that_cant_be_read_reopens_nothing() {
+        let f = fake();
+        let k = kitchen("box");
+        f.project("box");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.restart();
+        fs::remove_file(f.path("boot")).unwrap();
+        for _ in 0..3 {
+            assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_read_that_raced_the_stops_suspend_doesnt_reopen_it_after_a_restart() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        f.stop.wait_for_reopens();
+        assert!(!f.path("up").exists(), "the stop suspended it");
+        // A status read begun before the suspend answers after it: running, as it was.
+        seen_running(&f.b, &k, "i1");
+        assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+        // The Mac restarts while everything is stopped; Yoke reads its status meanwhile.
+        f.restart();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert_eq!(
+            phase(&f.b, &k),
+            None,
+            "the stop holds it, so Yoke forgets it"
+        );
+    }
+
+    #[test]
+    fn a_read_answering_while_the_stop_holds_the_swarm_doesnt_record_it() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        f.stop.wait_for_reopens();
+        // The swarm answers once more after the suspend (a read begun before it).
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        assert_eq!(phase(&f.b, &k), None);
+    }
+
+    #[test]
+    fn a_swarm_reopened_after_a_restart_is_recorded_with_the_boot_it_came_back_on() {
+        // After the reopen, a suspend in Terminal is no restart since Yoke saw it running.
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.restart();
+        // Yoke's own reopen: down, read as a restart.
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("the kitchen is reopened", || f.path("up").exists());
+        read(&f, &k).unwrap();
+        assert_eq!(
+            load(f.b.store().dir())[0].boot,
+            Some(1766003600),
+            "recorded with the boot it came back on"
+        );
+        fs::remove_file(f.path("up")).unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 1, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_swarm_first_seen_after_a_restart_is_recorded_with_a_fresh_boot() {
+        // Yoke read this Mac's boot time for one swarm; the Mac restarted; another swarm there is
+        // seen for the first time. Recorded with the boot kept from before the restart, its next
+        // suspend in Terminal would look like a restart.
+        let f = fake();
+        seen_running(&f.b, &kitchen("local"), "i1");
+        f.boot_moves(3600);
+        let docs = KitchenRef {
+            host: "local".into(),
+            name: "docs".into(),
+        };
+        seen_running(&f.b, &docs, "i2");
+        let seen = load(f.b.store().dir());
+        let boot = |name: &str| seen.iter().find(|s| s.name == name).unwrap().boot;
+        assert_eq!(boot("chef"), Some(1766000000));
+        assert_eq!(boot("docs"), Some(1766003600));
+    }
+
+    #[test]
+    fn a_failed_boot_read_isnt_asked_again_each_poll_and_never_keeps_an_old_boot() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        assert_eq!(load(f.b.store().dir())[0].boot, Some(1766000000));
+        // The Mac restarts; its boot time can't be read when Yoke finds the swarm down.
+        f.restart();
+        fs::remove_file(f.path("boot")).unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        // Someone opens it; Yoke sees it running. Recorded with no boot time, not the old one,
+        // so its next suspend can't look like a restart.
+        fs::write(f.path("up"), "").unwrap();
+        let reads = || {
+            fs::read_to_string(f.path("sysctl.log"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        // Its first read records it anew, so it reads the boot time fresh; that fails too.
+        read(&f, &k).unwrap();
+        assert_eq!(load(f.b.store().dir())[0].boot, None);
+        let before = reads();
+        for _ in 0..3 {
+            read(&f, &k).unwrap();
+        }
+        assert_eq!(
+            reads(),
+            before,
+            "a failed read isn't asked again on each poll"
+        );
+        fs::remove_file(f.path("up")).unwrap();
+        fs::write(f.path("boot"), "1766003600").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_kitchen_yoke_suspended_stays_down_after_a_restart() {
+        // Stop suspends it (and forgets it), the Mac restarts, and Resume leaves it out: it
+        // stays down.
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.b.suspend_kitchen("local", "i1").unwrap();
+        f.restart();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn reads_the_seconds_of_kern_boottime() {
+        assert_eq!(
+            parse_boot("{ sec = 1766271234, usec = 123456 } Sun Dec 20 21:47:14 2026\n"),
+            Some(1766271234)
+        );
+        assert_eq!(parse_boot("sysctl: unknown oid 'kern.boottime'"), None);
+        assert_eq!(parse_boot(""), None);
+    }
+
+    #[test]
+    fn a_kitchen_never_seen_running_is_left_alone() {
+        // Down when Yoke first looked (it was suspended or stopped before): not Yoke's to start.
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_failed_resume_says_so_once_and_try_again_works() {
+        for host in ["local", "box"] {
+            let f = fake();
+            let k = kitchen(host);
+            f.project(host);
+            fs::write(f.path("up"), "").unwrap();
+            read(&f, &k).unwrap();
+            f.restart();
+            fs::write(f.path("open-fails"), "").unwrap();
+            assert!(matches!(read(&f, &k), Err(Down::Starting)));
+            until("the reopen fails", || {
+                matches!(phase(&f.b, &k), Some(Phase::Failed { .. }))
+            });
+            // Once per outage: later reads show the failure and ask kitchen nothing more.
+            for _ in 0..3 {
+                match read(&f, &k) {
+                    Err(Down::Failed(why)) => {
+                        assert!(why.contains("Claude is not logged in"), "{why}")
+                    }
+                    other => panic!("{host}: {other:?}"),
+                }
+            }
+            assert_eq!(f.opens(), 1, "{host}: {:?}", f.calls());
+
+            fs::remove_file(f.path("open-fails")).unwrap();
+            assert_eq!(retry(&f.b, &f.stop, &k), Ok(()));
+            assert_eq!(
+                retry(&f.b, &f.stop, &k),
+                Err("These agents are already starting again.".to_string()),
+                "a reopen already running isn't asked again"
+            );
+            until("Try again reopens it", || f.path("up").exists());
+            read(&f, &k).unwrap();
+            assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+            assert_eq!(f.opens(), 2, "{host}: {:?}", f.calls());
+            assert_eq!(
+                retry(&f.b, &f.stop, &k),
+                Err("These agents are running again.".to_string())
+            );
+            forget(f.b.store().dir(), host, "i1");
+            assert_eq!(
+                retry(&f.b, &f.stop, &k),
+                Err(
+                    "Yoke isn't starting these agents again: they were stopped or closed."
+                        .to_string()
+                )
+            );
+            assert_eq!(f.opens(), 2, "{host}: {:?}", f.calls());
+        }
+    }
+
+    #[test]
+    fn try_again_starts_nothing_while_everything_is_stopped() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.restart();
+        fs::write(f.path("open-fails"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("the reopen fails", || {
+            matches!(phase(&f.b, &k), Some(Phase::Failed { .. }))
+        });
+        let stopped = Arc::new(crate::stop::Stop::load(&f.path("other-stop")));
+        stopped.stop("key");
+        fs::remove_file(f.path("open-fails")).unwrap();
+        assert_eq!(
+            retry(&f.b, &stopped, &k),
+            Err("Everything is stopped. Press Resume to start the agents again.".to_string())
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 1, "{:?}", f.calls());
+        assert!(matches!(phase(&f.b, &k), Some(Phase::Failed { .. })));
+    }
+
+    #[test]
+    fn a_stop_pressed_after_the_decision_opens_nothing() {
+        for try_again in [false, true] {
+            let f = fake();
+            let k = kitchen("local");
+            f.project("local");
+            fs::write(f.path("up"), "").unwrap();
+            read(&f, &k).unwrap();
+            f.restart();
+            if try_again {
+                fs::write(f.path("open-fails"), "").unwrap();
+                assert!(matches!(read(&f, &k), Err(Down::Starting)));
+                until("the reopen fails", || {
+                    matches!(phase(&f.b, &k), Some(Phase::Failed { .. }))
+                });
+                fs::remove_file(f.path("open-fails")).unwrap();
+            }
+            let opened = f.opens();
+            // Another kitchen job holds the turn, so the reopen waits between the decision and
+            // the open; Stop is pressed then.
+            let turn = f.stop.hold_kitchen_turn();
+            if try_again {
+                assert_eq!(retry(&f.b, &f.stop, &k), Ok(()));
+            } else {
+                assert!(matches!(read(&f, &k), Err(Down::Starting)));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            f.stop.stop("key");
+            drop(turn);
+            f.stop.wait_for_reopens();
+            until("the stop settles", || f.stop.state().settled);
+            std::thread::sleep(Duration::from_millis(300));
+            f.stop.wait_for_reopens();
+            assert_eq!(f.opens(), opened, "try again {try_again}: {:?}", f.calls());
+            assert!(!f.path("up").exists());
+            // It goes back to what it was, so nothing shows it starting while stopped.
+            match phase(&f.b, &k) {
+                Some(Phase::Failed { .. }) if try_again => {}
+                Some(Phase::Running) if !try_again => {}
+                other => panic!("try again {try_again}: {other:?}"),
+            }
+            if !try_again {
+                // Its boot time from before the restart too, so once resumed the restart
+                // still counts and the swarm is started again.
+                assert_eq!(load(f.b.store().dir())[0].boot, Some(1766000000));
+                f.stop.resume(&[]).unwrap();
+                f.stop.wait_for_reopens();
+                assert!(matches!(read(&f, &k), Err(Down::Starting)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_pressed_while_it_opens_waits_then_suspends_it() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.restart();
+        fs::write(f.path("open-block"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("the open is under way", || f.path("opening").exists());
+        f.stop.stop("key");
+        std::thread::sleep(Duration::from_millis(300));
+        let suspends = || f.calls().iter().filter(|c| c[0] == "suspend").count();
+        assert_eq!(
+            suspends(),
+            0,
+            "the stop's pass waits for the open: {:?}",
+            f.calls()
+        );
+        fs::remove_file(f.path("open-block")).unwrap();
+        until("the stop suspends what was opened", || {
+            f.stop.state().settled && suspends() == 1
+        });
+        f.stop.wait_for_reopens();
+        assert!(!f.path("up").exists(), "{:?}", f.calls());
+        assert_eq!(f.opens(), 1);
+        // Suspended by the stop: forgotten, so it waits for Resume.
+        assert_eq!(phase(&f.b, &k), None);
+    }
+
+    #[test]
+    fn a_suspend_that_fails_still_forgets_the_kitchen() {
+        // It may have suspended before failing to answer: never Yoke's to start again by itself.
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        fs::write(
+            f.path("kitchen-hook"),
+            "case \"$1\" in\n  suspend) rm -f \"$(dirname \"$0\")/up\"; echo timed out >&2; exit 1 ;;\n  *) exit 99 ;;\nesac\n",
+        )
+        .unwrap();
+        assert!(f.b.suspend_kitchen("local", "i1").is_err());
+        assert_eq!(phase(&f.b, &k), None);
+    }
+
+    #[test]
+    fn a_kitchen_named_by_its_id_is_the_one_remembered_and_forgotten() {
+        let f = fake();
+        let dir = f.b.store().dir();
+        let by_id = KitchenRef {
+            host: "local".into(),
+            name: "i1".into(),
+        };
+        let other = KitchenRef {
+            host: "local".into(),
+            name: "docs".into(),
+        };
+        seen_running(&f.b, &kitchen("local"), "i1");
+        seen_running(&f.b, &other, "i2");
+        assert_eq!(phase(&f.b, &by_id), Some(Phase::Running));
+        forget(dir, "local", "i1");
+        assert_eq!(phase(&f.b, &by_id), None);
+        assert_eq!(phase(&f.b, &kitchen("local")), None);
+        assert_eq!(phase(&f.b, &other), Some(Phase::Running));
+    }
+
+    #[test]
+    fn a_reopen_that_never_comes_up_fails_after_a_while() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        // Saved before a relaunch: asked to reopen long ago, still down.
+        let mut seen = load(f.b.store().dir());
+        seen[0].phase = Phase::Reopening {
+            since: now_ms() - STARTING_FOR.as_millis() as u64 - 1,
+        };
+        save(f.b.store().dir(), &seen);
+        fs::remove_file(f.path("up")).unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Failed(_))));
+        assert_eq!(f.opens(), 0);
+    }
+
+    #[test]
+    fn only_kitchens_not_open_message_counts() {
+        let resume = BridgeError::Failed("kitchen status on local: ERR_KITCHEN supervisor unavailable: kitchen yoke is not open; run kitchen open --resume in /x".into());
+        let closed = BridgeError::Failed("kitchen status on local: ERR_KITCHEN supervisor unavailable: kitchen yoke is not open; run kitchen open in /x".into());
+        assert_eq!(not_open(&resume), Some(true));
+        assert_eq!(not_open(&closed), Some(false));
+        assert_eq!(
+            not_open(&BridgeError::Unreachable(
+                "box: is not open; run kitchen open --resume".into()
+            )),
+            None
+        );
+        assert_eq!(
+            not_open(&BridgeError::Failed(
+                "supervisor unavailable: os error 35".into()
+            )),
+            None
+        );
+    }
+}

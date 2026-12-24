@@ -50,7 +50,7 @@ const invite = (room: string) => act(room, async (s) => {
   s.email = "";
   return emailed
     ? `Invited ${email}, and emailed them.`
-    : `Invited ${email}. No email was sent: tell them to sign in at ${location.host} with that address.`;
+    : `Invited ${email}. No email was sent: tell them to sign up or log in at ${location.host} with that address.`;
 });
 
 export function serverPeople(room: string, me: string, mine: boolean, people: readonly ServerPerson[]): HTMLElement {

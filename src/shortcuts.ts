@@ -8,9 +8,12 @@ import { browserGuest } from "./platform";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
+import { keepInlineSketch } from "./components/inlineSketch";
 import { screenshot } from "./components/attachments";
 import { closeCommandPalette } from "./commandPalette";
 import { escapeReport } from "./components/reportProblem";
+import { escapeShortClip } from "./components/shortClip";
+import { escapeCopyLogs } from "./components/copyLogs";
 import { closeSidePanel } from "./components/sidePanel";
 import { escapeWhatsNew } from "./components/versionLabel";
 import { escapeAccountMenu } from "./components/accountMenu";
@@ -80,7 +83,12 @@ const ACTIONS: Record<string, () => boolean> = {
   back: goBack,
   "previous-project": () => step(-1),
   "next-project": () => step(1),
-  chat: () => show("chat"),
+  // As the Chat tab does: an open sketch closes with its drawing kept.
+  chat: () => {
+    const shown = show("chat");
+    if (shown) keepInlineSketch(state.selected!);
+    return shown;
+  },
   board: () => show("board"),
   memory: () => show("memory"),
   deploy: () => show("deploy"),
@@ -168,7 +176,7 @@ function closePanel(e: KeyboardEvent): boolean {
     render();
     return true;
   }
-  if (escapeReport() || escapeWhatsNew() || escapeProfile() || escapeAccountMenu()) return true;
+  if (escapeReport() || escapeCopyLogs() || escapeShortClip() || escapeWhatsNew() || escapeProfile() || escapeAccountMenu()) return true;
   if (e.defaultPrevented || editable(e.target) || shownPopup() || escapeOverPopup === e) return false;
   // Escape in the drawing surface cancels the current tool or selection.
   if ((e.target as Element | null)?.closest?.(".canvas-panel .canvas-host")) return false;

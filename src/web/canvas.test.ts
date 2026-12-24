@@ -155,7 +155,7 @@ it('sends cursors through presence and keeps only the latest cursor for each oth
     await guest.take();
     const cursor = { doc, x: 8, y: 20, sel: ['box'] };
     await guest.bridge.invoke('guest_canvas_cursor', { id: room, cursor });
-    const [presence] = guest.wire.filter(f => f.type === 'presence');
+    const [presence] = guest.wire.filter(f => f.type === 'presence' && f.body.startsWith('cursor.'));
     const sent = open(key, 'guest', 'presence', room, presence.body);
     expect(sent.id).toBe('cursor');
     expect(JSON.parse(new TextDecoder().decode(sent.plain))).toEqual(cursor);

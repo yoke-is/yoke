@@ -6,7 +6,7 @@ vi.mock("../app", () => app);
 const signin = vi.hoisted(() => ({
   person: null as null | { user_id: string; name: string; email: string; org: string | null; org_name: string | null },
   startSignIn: vi.fn(),
-  signOut: vi.fn(),
+  askSignOut: vi.fn(),
   openAccount: vi.fn(),
 }));
 vi.mock("../signin", () => ({
@@ -15,7 +15,7 @@ vi.mock("../signin", () => ({
   welcomeLine: () => null,
   clearWelcome: () => {},
   startSignIn: signin.startSignIn,
-  signOut: signin.signOut,
+  askSignOut: signin.askSignOut,
   openAccount: signin.openAccount,
   signInUnchecked: () => false,
   recheckSignIn: () => {},
@@ -57,10 +57,10 @@ describe("account menu", () => {
     vi.unstubAllGlobals();
   });
 
-  it("signed out, the row is Sign up / Sign in, and its caret still opens Settings, Help and the version", () => {
+  it("signed out, the row is Sign up or log in, and its caret still opens Settings, Help and the version", () => {
     const el = draw();
     expect(el.querySelector(".account-menu")).toBeNull();
-    press(el, "Sign up / Sign in");
+    press(el, "Sign up or log in");
     expect(signin.startSignIn).toHaveBeenCalled();
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
     const open = draw();

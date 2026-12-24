@@ -5,12 +5,18 @@ import { parseLink, takeFragment, type GuestEnv } from './guest';
 import { forgetTold } from '../toldKey';
 
 const JOIN_AFTER_SIGN_IN = 'yoke.web.pendingInvite';
+const LINK_AFTER_SIGN_IN = 'yoke.web.pendingLink';
 
-export function takeSignInInvite(session: WebAuthEnv['session']) {
-  const invite = session.getItem(JOIN_AFTER_SIGN_IN);
-  session.removeItem(JOIN_AFTER_SIGN_IN);
-  return invite;
-}
+const take = (session: WebAuthEnv['session'], key: string) => {
+  const link = session.getItem(key);
+  session.removeItem(key);
+  return link;
+};
+/** The invite the person pressed Join on before signing in. */
+export const takeSignInInvite = (session: WebAuthEnv['session']) => take(session, JOIN_AFTER_SIGN_IN);
+/** The invite that was in the box when they signed in without pressing Join. */
+export const takeSignInLink = (session: WebAuthEnv['session']) => take(session, LINK_AFTER_SIGN_IN);
+const dropSignInLinks = (session: WebAuthEnv['session']) => { takeSignInInvite(session); takeSignInLink(session); };
 
 export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv, transport: Omit<GuestEnv, 'token' | 'stale'>, trusted: string[], confirm: (message: string) => Promise<boolean>, store?: BrowserStore, initialInvite?: string | null) {
   const storage = store ?? await BrowserStore.open();
@@ -32,13 +38,13 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
       }
       if (!await confirm(`This browser has ${outcome.old!.name}'s projects. Signing in as ${person.name} removes them from this browser. ${outcome.unsent} unsent messages will be lost. Single-use links can't be reopened.`)) {
         stale = true; await auth.answer('auth_sign_out');
-        throw { kind: 'auth', message: `Choose Use a different account on the sign-in page to sign in as ${outcome.old!.name}, or use another browser profile.` };
+        throw { kind: 'auth', declined: true, message: `Choose Use a different account on the sign-in page to log in as ${outcome.old!.name}, or use another browser profile.` };
       }
       expected = outcome.confirm;
     }
   }
   let joinLink = initialInvite === undefined && typeof location !== 'undefined' ? takeFragment(location, history) : initialInvite ?? null;
-  let selectedInvite: string | null = null;
+  let selectedInvite: { link: string; join: boolean } | null = null;
   const invoke = async <T = unknown>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
     if (cmd === 'take_join_link') { const link = joinLink; joinLink = null; return link as T; }
     // An invite link being opened comes before the project last open here.
@@ -47,7 +53,7 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
       selectedInvite = null;
       const link = String(args.link).trim();
       parseLink(link, config.relay, trusted, true);
-      selectedInvite = link;
+      selectedInvite = { link, join: args.join !== false };
       return undefined as T;
     }
     if (cmd === 'guest_join') {
@@ -56,14 +62,14 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
       return joined;
     }
     if (cmd === 'auth_sign_in') {
-      takeSignInInvite(authEnv.session);
-      if (selectedInvite) authEnv.session.setItem(JOIN_AFTER_SIGN_IN, selectedInvite);
+      dropSignInLinks(authEnv.session);
+      if (selectedInvite) authEnv.session.setItem(selectedInvite.join ? JOIN_AFTER_SIGN_IN : LINK_AFTER_SIGN_IN, selectedInvite.link);
       try { return await auth.answer(cmd, args) as T; }
-      catch (error) { takeSignInInvite(authEnv.session); throw error; }
+      catch (error) { dropSignInLinks(authEnv.session); throw error; }
     }
     if (cmd === 'auth_cancel_sign_in') {
       selectedInvite = null;
-      takeSignInInvite(authEnv.session);
+      dropSignInLinks(authEnv.session);
     }
     if (cmd === 'auth_sign_out' || cmd === 'web_forget') {
       const forget = cmd === 'web_forget';
@@ -85,7 +91,7 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
             if (forget) forgetTold();
             selectedInvite = null;
             joinLink = null;
-            takeSignInInvite(authEnv.session);
+            dropSignInLinks(authEnv.session);
           });
         });
         if (ended) {
@@ -98,6 +104,12 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
         snapshot = await storage.snapshot();
         if ((snapshot.record?.sub ?? '') !== owner || sub() !== signedIn) return undefined as T;
       }
+    }
+    if (cmd === 'auth_person') {
+      const person = await auth.answer(cmd, args);
+      // Already signed in, so no sign-in will carry the link; a much later one must not.
+      if (person && selectedInvite && !selectedInvite.join) selectedInvite = null;
+      return person as T;
     }
     if (cmd.startsWith('auth_')) return await auth.answer(cmd, args) as T;
     return bridge.invoke<T>(cmd, args);

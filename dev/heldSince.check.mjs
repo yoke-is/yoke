@@ -12,7 +12,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
 
   // Invite people opens Share, which reads the room, which also gives the Inbox its held messages.
-  await page.locator('button.bar-act[aria-label="Invite people"]').click();
+  await page.locator('.side button.people-invite').click();
   const held = page.locator('.room-held');
   await held.first().waitFor();
   const share = await held.evaluateAll((rs) => rs.map((r) => r.querySelector('.room-held-since')?.textContent ?? null));

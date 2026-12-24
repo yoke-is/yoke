@@ -127,15 +127,26 @@ mod mac {
             &got,
         );
 
-        // A stop between two utterances silences the first and leaves the second whole.
-        let first = start(&synth, None, 1.0);
-        synth.stop();
-        let second = wait_done(&start(&synth, None, 1.0));
-        let first = first.lock().unwrap().clone();
+        // A stop between two utterances silences the first and leaves the second whole. The
+        // stop lands inside the synthesizer later, on whichever write it finds, so one try
+        // passes about half the time even when a stop can cut the next utterance: try several.
+        let tries: Vec<_> = (0..8)
+            .map(|_| {
+                let first = start(&synth, None, 1.0);
+                synth.stop();
+                let second = wait_done(&start(&synth, None, 1.0));
+                let first = first.lock().unwrap().clone();
+                (first, second)
+            })
+            .collect();
         ok &= check(
             "stop_then_speak_keeps_the_new_utterance",
-            words(&second) == expected() && !first.contains(&SynthEvent::Done),
-            (&first, &second),
+            tries.iter().all(|(first, second)| {
+                words(second) == expected() && !first.contains(&SynthEvent::Done)
+            }),
+            tries.iter().find(|(first, second)| {
+                words(second) != expected() || first.contains(&SynthEvent::Done)
+            }),
         );
 
         // Opt-in hardware verification always uses zero output gain. It never changes system

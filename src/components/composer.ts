@@ -8,8 +8,8 @@ import { botSuggestions } from "../bots";
 import { andList } from "../addAgent";
 import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
-import { h } from "../dom";
-import { codeRanges, quoteRanges } from "../markdown";
+import { button, h } from "../dom";
+import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
@@ -18,17 +18,20 @@ import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
+import { DRAFT_REPLACED } from "../voice/draftReplaced";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { X } from "lucide";
 import { isBareHelp } from "../help";
-import { chooseReply, clearReply, dropReplies, hasReplies, replyFor } from "../replyDrafts";
+import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
+import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
+import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
-import { knownMentions, mentionWorld, showInChat } from "./chatView";
+import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { kindIcon } from "./kindIcon";
@@ -37,16 +40,20 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { channelsOf } from "./channelsPanel";
+import { boxEmptied, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
+import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
 import { guestShutOut, isGuestIn, onServer, ownProjects, roleIn } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
+import { newMessageId } from "../messageIdLogic";
+import { signedInPerson } from "../signin";
+import { supportChoices, supportMentionAction, supportTeamNow, type SupportMember } from "../supportTeam";
 
 type Choice = MentionItem;
 
@@ -68,6 +75,8 @@ interface MenuData {
   chats: Channel[];
   library: LibraryItem[];
   memories: SavedMemory[];
+  /** Yoke's customer success group, offered in every project of the host's. */
+  support: SupportMember[];
 }
 const MENU_DATA_MS = 10_000;
 const menuData = new Map<string, MenuData>();
@@ -91,15 +100,19 @@ function menuDataFor(p: Project, then: () => void): MenuData {
         chats: readChannels(channels)?.channels ?? [],
         library: Array.isArray(library) ? library : [],
         memories: Array.isArray(memories) ? memories : [],
+        support: [],
       });
     }).finally(() => {
       menuReads.delete(p.id);
       then();
     });
   }
-  const data = had ?? { at: 0, chats: [], library: [], memories: [] };
+  const data = had ?? { at: 0, chats: [], library: [], memories: [], support: [] };
+  // The group is the signed-in person's to reach, whatever project they are in; read only while a
+  // pick would open something.
+  const support = !browserGuest && supportMentionAction() ? supportTeamNow(signedInPerson()?.user_id ?? null, then) : [];
   // An invited person's channels need no reading: the ones shared with them now.
-  return isGuestIn(p.id) ? { ...data, chats: channelsOf(p.id).channels } : data;
+  return isGuestIn(p.id) ? { ...data, support, chats: channelsOf(p.id).channels } : { ...data, support };
 }
 
 /** A memory's row name: its first words, on one line. */
@@ -141,7 +154,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   const memories: Choice[] = data.memories.flatMap((m) => {
     const id = memoryId({ project: pid, source: "saved", storageId: m.key });
     if (!matchesWords(query, m.text, id)) return [];
-    return [{ kind: "memories" as const, insert: `${id} `, name: memoryName(m.text), detail: m.said ? `Memory · ${shortDate(m.said.at, now)}` : "Memory" }];
+    return [{ kind: "memories" as const, insert: `${id} `, name: memoryName(m.text), detail: m.said ? shortDate(m.said.at, now) : "" }];
   });
   const guest = isGuestIn(current?.id);
   const knownCooks = !current ? [] : guest
@@ -155,7 +168,10 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   });
   // Anyone can mention the project's other people, anywhere in a message; it doesn't send to them.
   // A guest's message goes to one agent, so a guest is offered only the group of people.
-  const people = current ? [...personChoices(current, query), ...groupChoices(current, query, !guest)] : [];
+  // Yoke's customer success group: a pick opens a conversation with them beside the chat and writes
+  // nothing into the draft.
+  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: m.name, detail: "Yoke support", data: m }));
+  const people = current ? [...personChoices(current, query), ...groupChoices(current, query, !guest), ...support] : [];
   // Guests reach the room's own agents and tasks.
   if (guest) return { people, agents: cooks, chats, epics, tasks, library };
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
@@ -168,7 +184,9 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   // The host's other projects on this Mac, each by its Concierge, which a mention sends to.
   const others = ownProjects().filter((x) => x.id !== current?.id && !isRemoteAgent(x));
   const projects: Choice[] = completions(query, others.flatMap((x) => mentionables([x]).slice(0, 1)))
-    .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: `Project · @${c.handle}` }));
+    .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: "" }));
+  // Two projects of one name are told apart by the handle each inserts.
+  for (const c of projects) if (projects.some((o) => o !== c && o.name === c.name)) c.detail = c.insert!.trim();
   return { people, agents: [...kitchens, ...cooks, ...bots], chats, epics, tasks, library, memories, projects };
 }
 
@@ -180,8 +198,8 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
     .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
 }
 
-/** The project's people whose handle starts with `query`, each once, by the handle the chat shows
- *  as theirs; the writer last, to leave themself a reminder. */
+/** The project's people whose handle starts with `query`, each once, shown by full name and
+ *  inserted as the handle the chat shows as theirs; the writer last, to leave themself a reminder. */
 function personChoices(p: Project, query: string): Choice[] {
   const q = mentionKey(query);
   const seen = new Set<string>();
@@ -189,8 +207,7 @@ function personChoices(p: Project, query: string): Choice[] {
   return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
     if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    const detail = m.person.self ? "You" : m.handle === m.label ? "Person here" : `${m.label}, person here`;
-    return [{ kind: "people" as const, insert: `@${m.handle} `, name: `@${m.handle}`, detail }];
+    return [{ kind: "people" as const, insert: `@${m.handle} `, name: m.label, detail: m.person.self ? "You" : "" }];
   });
 }
 
@@ -200,6 +217,8 @@ interface Built {
   note: HTMLElement;
   /** Names who the draft will reach when that isn't the Concierge. */
   to: HTMLElement;
+  /** Asks where the words go once the channel they were written for isn't the one on screen. */
+  where: HTMLElement;
   vc: VoiceComposer;
   text: TextBox;
   terminal: HTMLButtonElement;
@@ -223,6 +242,10 @@ let switching = false;
 /** The next send steers (⌥↩): typed into the agent mid-task instead of queued. */
 let steerNext = false;
 const drafts = new Map<string, string>();
+/** The last failed send in each project: what it sent, when, and the id a retry of it sends under. */
+const retries = new Map<string, { same: string; at: number; id: string }>();
+/** How long a failed send's id waits for its retry: a send much later is a new message. */
+const RETRY_MS = 10 * 60_000;
 /** The task each project's next message is about: sent as "re: <id> " ahead of the words. */
 const refs = new Map<string, string>();
 /** Task mentions selected for each draft. */
@@ -230,17 +253,125 @@ const taskMentions = new Map<string, string[]>();
 /** Long pastes in each project's next message, sent after the words. One object per paste, so
  *  two identical pastes stay two. */
 const pastes = new Map<string, { text: string }[]>();
+/** Sends holding their words while an earlier message from the same project goes: the box is empty
+ *  by then, and only the send has them. */
+let waitingSends = 0;
+/** The box is letting its words go to another composer: neither it nor the drafts hold them yet. */
+let lettingGo = false;
 export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
   if (state.role === "guest" && state.joined?.access === "viewer") return false;
-  return hasSketchDrafts() || hasReplies() || switching || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+  // A message sent before the box was lent out is still only in its send until it goes or comes back.
+  return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends > 0 || going.size > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+}
+
+/** A message being sent: what it carries is still listed until it has gone. */
+interface Going {
+  pasted: { text: string }[];
+  mentions: string[];
+  about?: string;
+  reply?: ReplyReference;
+  sent: DraftAttachment[];
+  /** It came back, and its words aren't in the box again yet. */
+  returning: boolean;
+  over: Promise<void>;
+}
+/** The thread the message box is asked to write in. */
+let shownPlace = "";
+
+/** Move what project `id`'s box holds to where it was written, and take up what `to` holds. The
+ *  box's own words are in its draft by now. */
+function swapPlace(id: string, to: string) {
+  const from = placeOf(id);
+  if (from === to) return;
+  const swap = <T>(map: Map<string, T>) => {
+    const was = map.get(id);
+    const now = map.get(parked(id, to));
+    map.delete(id);
+    map.delete(parked(id, to));
+    if (was !== undefined) map.set(parked(id, from), was);
+    if (now !== undefined) map.set(id, now);
+  };
+  for (const map of [drafts, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) swap(map);
+  swapReplies(swap);
+  swapAttachments(swap);
+  swapWritten(swap);
+  if (to) places.set(id, to);
+  else places.delete(id);
+}
+
+/** Back to the channel's own words at once, for something that writes there. */
+function toChannel(p: Project) {
+  dropThread();
+  shownPlace = "";
+  if (!placeOf(p.id) || going.has(p.id)) return;
+  const live = built && current?.id === p.id ? built : null;
+  if (live) drafts.set(p.id, live.text.value);
+  swapPlace(p.id, "");
+  if (live) take(live, p, "");
+}
+
+/** The one on its way from each project. */
+const going = new Map<string, Going>();
+
+/** Whether project `id`'s next message carries something besides its words; what a message on its
+ *  way carries isn't the next one's. */
+function carries(id: string | undefined): boolean {
+  if (!id) return false;
+  const g = going.get(id);
+  const reply = replyFor(id);
+  return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
+    || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
+    || (refs.has(id) && refs.get(id) !== g?.about)
+    || (!!reply && reply !== g?.reply)
+    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+}
+/** The project the box's words, spoken ones included, belong to until it has let them all go. */
+let wordsOf: string | null = null;
+/** Counts the times the box gave its words up, to a project switch or another composer. */
+let handedOff = 0;
+/** The box's draft is being put back, or a pill's words moved into it: nothing is being written. */
+let restoring = false;
+/** The draft as it was before the edit under way, to tell writing from taking words out. */
+let before = "";
+function puttingBack(f: () => void) {
+  restoring = true;
+  try {
+    f();
+  } finally {
+    restoring = false;
+  }
+}
+onLeaving((id) => {
+  noteBox();
+  if (built && current?.id === id) built.vc.controller.holdSend();
+});
+
+/** Keep the note of where the box's content was written true to what it holds: none once it is
+ *  empty, and the channel on screen for anything that came without saying. */
+function noteBox() {
+  const p = current;
+  if (!built || !p || switching || restoring || going.get(p.id)?.returning) return;
+  if (!built.text.value.trim() && !carries(p.id)) boxEmptied(p.id);
+  else if (!isWritten(p.id)) wroteIn(p.id);
+}
+
+/** What the box's place asks when the channel on screen, or the one written for, is gone. */
+function whereFor(p: Project, words: boolean): HTMLElement | null {
+  const was = waitingWords(p.id);
+  // With no words to send, only a channel that is gone needs another.
+  if (!words && was?.channel !== currentChannel(p.id)) return null;
+  return was && whereLine(p.id, was, words, (channel) => {
+    choose(p.id, channel);
+    built?.text.focus();
+  }, placeOf(p.id) ? currentChannel(p.id) : undefined);
 }
 
 /** A Viewer's composer: greyed, with nothing to type into or send. */
-function viewOnly(): HTMLElement {
+function viewOnly(p: Project): HTMLElement {
   const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: "You can view only", "aria-label": "Message: you can view only" }) as HTMLTextAreaElement;
   box.disabled = true;
-  return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, box));
+  return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, whereFor(p, false), box));
 }
 
 /** In place of the composer once the guest is shut out of the project: nothing they send would reach it. */
@@ -248,33 +379,67 @@ function shutOutNote(): HTMLElement {
   return h("div", { class: "composer-wrap shut-out" }, h("div", { class: "col" }, h("p", { class: "note" }, "You can't send messages in this project any more.")));
 }
 
-export function composer(p: Project): HTMLElement {
+/** `place`: the thread to write in. The one box moves to the open thread, so the channel says so. */
+export function composer(p: Project, place = ""): HTMLElement {
   if (guestShutOut(p.id)) return shutOutNote();
-  if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly();
+  if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly(p);
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
+  if (!place && openThread(p.id)) {
+    const back = button(`Message ${channelName(p.id, currentChannel(p.id))} instead`, () => {
+      aim = { project: p.id, at: Infinity };
+      dropThread();
+      render();
+      if (built) aimBox(built);
+    }, "link");
+    return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the thread. ", back)));
+  }
   built ??= build();
+  const moved = shown?.id !== p.id || shownPlace !== place;
   shown = p;
+  shownPlace = place;
+  if (moved) movedOn();
   syncTerminalIcon(built.terminal, p);
-  syncAttachIcons(built.attach, p);
-  built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   showRef(built);
-  built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
-  built.sketch.replaceChildren(...[roleIn(p.id) === "host" ? inlineSketch(p.id) : null].filter((node): node is HTMLElement => node !== null));
   built.vc.refresh();
-  if (!current) take(built, p);
-  else if (current.id !== p.id && !switching) void switchTo(built);
-  // Each draw: switching channels can change who the box writes to.
-  else if (current.id === p.id) label(built, (current = p));
+  if (!current) take(built, p, landing(p.id, place));
+  if (current?.id === p.id) {
+    // Each draw: switching channels can change who the box writes to.
+    label(built, (current = p));
+    showAttached(built, p);
+  }
+  if ((current?.id !== p.id || placeOf(p.id) !== place) && !switching) void switchTo(built);
   return built.wrap;
 }
 
-function take(b: Built, p: Project) {
+/** What is attached to the message, why something couldn't be, and the open sketch. */
+function showAttached(b: Built, p: Project) {
+  b.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
+  b.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
+  // Anyone who may write can sketch; draw() refuses a Viewer.
+  const sketch = placeOf(p.id) === sketchPlace(p.id) ? inlineSketch(p.id) : null;
+  b.sketch.replaceChildren(...(sketch ? [sketch] : []));
+  // An open sketch changes how the composer fits a short window (styles.css).
+  b.wrap.classList.toggle("sketching", !!sketch);
+}
+
+/** Ends a wait for a message on its way: the person went somewhere else meanwhile. */
+let movedOn = () => {};
+/** Where project `id`'s box can go now to get to `place`: a message on its way may still come back to
+ *  the words it was sent from, so until it is sent the box stays with those. */
+const landing = (id: string, place: string) => (going.has(id) ? placeOf(id) : place);
+
+function take(b: Built, p: Project, place: string) {
   current = p;
+  wordsOf = p.id;
+  swapPlace(p.id, place);
   // Before the draft goes in: words put in the box can start Auto-send's countdown.
   b.vc.controller.reloadAutoSend();
-  setDraft(b, drafts.get(p.id) ?? "");
+  puttingBack(() => setDraft(b, drafts.get(p.id) ?? ""));
+  // The box has them now: what is kept from here on came back while it was letting go.
+  drafts.delete(p.id);
   label(b, p);
   showRef(b);
+  showAttached(b, p);
   showPastes(b);
 }
 
@@ -293,9 +458,14 @@ function showPastes(b: Built) {
   b.pasted.replaceChildren(
     ...(list.length ? [h("div", { class: "paste-strip" }, ...list.map((paste, i) => pastedPill(paste.text, i + 1, {
       asText: () => {
-        without(paste);
         // The box may have moved to another project while the dialog was open.
-        if (current?.id === p?.id) insertAtCaret(b, paste.text);
+        const here = current?.id === p?.id;
+        // Still written where it was pasted.
+        puttingBack(() => {
+          without(paste);
+          if (here) insertAtCaret(b, paste.text);
+        });
+        if (here) showTo(b);
         else if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, [drafts.get(p.id) ?? "", paste.text].filter(Boolean).join("\n"));
       },
       remove: () => {
@@ -350,6 +520,7 @@ function showRef(b: Built) {
   );
   // A chosen Reply can change who the message reaches.
   showTo(b);
+  label(b, p);
 }
 
 /** How often a waiting draft's "Goes to" line is worked out again. */
@@ -371,10 +542,25 @@ function assemble(p: Project, text: string) {
   return { about, mentions, pasted, references, outgoing };
 }
 
+/** Asks where the words go, when Send has to wait for that. Drawn again only when it changes, so a
+ *  redraw doesn't take the focus off its buttons. */
+function showWhere(b: Built) {
+  const p = current;
+  const was = p && waitingWords(p.id);
+  const words = !!b.text.value.trim() || carries(p?.id);
+  const key = was ? JSON.stringify([p.id, was, words, channelName(p.id, was.channel), channelsOf(p.id).channels.map((c) => [c.id, c.name])]) : "";
+  if (b.where.dataset.key === key) return;
+  b.where.dataset.key = key;
+  b.where.replaceChildren(...[was ? whereFor(p, words) : null].filter((x) => x !== null));
+  b.vc.refresh();
+}
+
 /** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
 function showTo(b: Built) {
   const p = current;
-  const reply = p ? replyFor(p.id) : null;
+  noteBox();
+  showWhere(b);
+  const reply = p ? answering(p) : null;
   const text = b.text.value;
   const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
   const said = names.length ? `Goes to ${andList(names)}` : "";
@@ -382,9 +568,12 @@ function showTo(b: Built) {
   b.to.hidden = !said;
 }
 
+/** What the box's message answers: the one chosen, else the thread it is written in. */
+const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
-  return id ? [`re: ${id}`, text].filter(Boolean).join(" ") : text;
+  return id ? afterPrefix(`re: ${id}`, text) : text;
 }
 
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
@@ -395,7 +584,9 @@ function label(b: Built, p: Project) {
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   // With no agent named, a message in a project on the server is to its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
-  b.text.placeholder = `Message ${to}${hint}`;
+  const answered = placeOf(p.id) ? answering(p) : null;
+  const whom = answered?.source.startsWith("reply|") ? ` to ${answered.from}` : "";
+  b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 
@@ -408,13 +599,22 @@ async function switchTo(b: Built) {
   switching = true;
   b.vc.setDisabled(true);
   try {
-    while (current && shown && current.id !== shown.id) {
+    while (current && shown && (current.id !== shown.id || placeOf(current.id) !== shownPlace)) {
       const old = current;
-      b.note.textContent = `Finishing what you said to ${old.name}…`;
+      // The person can move on while the box lets go; the next time round takes them there.
+      const [to, place] = [shown, landing(shown.id, shownPlace)];
+      if (old.id === to.id && going.has(to.id)) {
+        b.note.textContent = "Sending your last message…";
+        b.note.hidden = false;
+        await Promise.race([going.get(to.id)!.over, new Promise<void>((done) => (movedOn = done))]);
+        continue;
+      }
+      handedOff += 1;
+      b.note.textContent = `Finishing what you said${old.id === to.id ? "" : ` to ${old.name}`}…`;
       b.note.hidden = false;
       const words = await b.vc.controller.handOff();
-      if (state.projects.some((x) => x.id === old.id)) drafts.set(old.id, words);
-      take(b, shown);
+      keepDraft(old.id, words);
+      take(b, to, place);
     }
   } finally {
     switching = false;
@@ -438,13 +638,21 @@ const mic = handover({
     built = null;
     const p = current;
     current = null;
-    render();
-    if (!b) return;
+    handedOff += 1;
+    lettingGo = !!b;
     try {
-      const words = await b.vc.controller.release();
-      if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, words);
+      render();
     } finally {
-      b.vc.destroy();
+      // A redraw that fails still lets the words go to the drafts, and stops holding up updates.
+      if (b) {
+        try {
+          const words = await b.vc.controller.release();
+          if (p) keepDraft(p.id, words);
+        } finally {
+          lettingGo = false;
+          b.vc.destroy();
+        }
+      }
     }
   },
   takeBack: () => render(),
@@ -457,12 +665,19 @@ export function composerShown() {
   built?.vc.refreshFront();
 }
 
+/** Keep `words` as a project's draft, after any sent earlier that came back meanwhile. */
+function keepDraft(id: string, words: string) {
+  if (state.projects.some((x) => x.id === id)) drafts.set(id, [drafts.get(id) ?? "", words].filter(Boolean).join(" "));
+}
+
 /** Forget drafts of projects that are gone. */
 export function dropComposers(keep: Set<string>) {
-  for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
-  for (const id of refs.keys()) if (!keep.has(id)) refs.delete(id);
-  for (const id of taskMentions.keys()) if (!keep.has(id)) taskMentions.delete(id);
-  for (const id of pastes.keys()) if (!keep.has(id)) pastes.delete(id);
+  const gone = (id: string) => !keep.has(id.split("\0")[0]);
+  for (const id of places.keys()) if (gone(id)) places.delete(id);
+  for (const id of drafts.keys()) if (gone(id)) drafts.delete(id);
+  for (const id of refs.keys()) if (gone(id)) refs.delete(id);
+  for (const id of taskMentions.keys()) if (gone(id)) taskMentions.delete(id);
+  for (const id of pastes.keys()) if (gone(id)) pastes.delete(id);
   dropAttachments(keep);
   dropReplies(keep);
 }
@@ -473,6 +688,7 @@ export function dropComposers(keep: Set<string>) {
  * the start of the words.
  */
 export function referTo(p: Project, id: string) {
+  toChannel(p);
   const live = built && current?.id === p.id ? built : null;
   const before = live ? live.text.value : (drafts.get(p.id) ?? "");
   // "re: <one of the project's tasks> " typed at the start gives way to the pill.
@@ -485,6 +701,7 @@ export function referTo(p: Project, id: string) {
 
 /** Puts a reference to a Library item at the end of `p`'s draft and shows the chat, caret after it. */
 export function addLibraryRef(p: Project, ref: string) {
+  toChannel(p);
   const live = built && current?.id === p.id ? built : null;
   const text = withLibraryRef(live ? live.text.value : (drafts.get(p.id) ?? ""), ref);
   applyDraft(p, text, text.length);
@@ -495,28 +712,45 @@ export function quoteLines(text: string): string {
   return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
 }
 
-/** Quote `selected` at the end of `p`'s draft, then an empty line with the caret on it. */
-export function replyQuoting(p: Project, selected: string) {
+/** Quote `selected`, from message `id`, at the end of what is drafted for it, then an empty line with
+ *  the caret on it. */
+export function replyQuoting(p: Project, selected: string, id = "") {
+  draftFor(p, id, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
+}
+
+/** Rewrite what is drafted in message `id`'s thread, or in the channel for one with no thread, and
+ *  go there. */
+function draftFor(p: Project, id: string, edit: (draft: string) => string) {
+  const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
+  if (root && placeOf(p.id) !== root) {
+    // The box takes these words up as it moves there.
+    drafts.set(parked(p.id, root), edit(drafts.get(parked(p.id, root)) ?? ""));
+    aim = { project: p.id, at: Infinity };
+    setView("chat");
+    if (built) aimBox(built);
+    return;
+  }
+  if (!root) toChannel(p);
   const live = built && current?.id === p.id ? built : null;
-  const before = (live ? live.text.value : drafts.get(p.id) ?? "").trimEnd();
-  const text = `${before}${before ? "\n\n" : ""}${quoteLines(selected)}\n\n`;
+  const text = edit(live ? live.text.value : drafts.get(p.id) ?? "");
   applyDraft(p, text, text.length);
 }
 
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
-  const live = built && current?.id === p.id ? built : null;
-  const before = live ? live.text.value : drafts.get(p.id) ?? "";
-  const text = `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `;
-  applyDraft(p, text, text.length);
+  draftFor(p, key.split("#")[0], (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
 }
 
 function applyDraft(p: Project, text: string, at = 0) {
   const live = built && current?.id === p.id ? built : null;
   if (live) {
     setDraft(live, text);
+    wroteIn(p.id);
     showRef(live);
-  } else drafts.set(p.id, text);
+  } else {
+    drafts.set(p.id, text);
+    wroteIn(p.id);
+  }
   aim = { project: p.id, at };
   setView("chat");
   // The box may still be moving over from another project; that switch aims it when done.
@@ -524,9 +758,25 @@ function applyDraft(p: Project, text: string, at = 0) {
   else aim = null;
 }
 
-/** Keep the words already drafted while choosing the message they answer. */
-export function replyTo(p: Project, ref: ReplyReference) {
+/** Open the thread `ref`'s message is in, to write there. One of a single picture is quoted, to say
+ *  which, and so is a message picked in its open thread. A message with no thread is quoted in the channel,
+ *  whose words already drafted stay. */
+export function replyTo(p: Project, ref: ReplyReference, channel = currentChannel(p.id)) {
+  const from = openThread(p.id)?.root;
+  if (openThreadOf(p, ref.id)) {
+    const root = openThread(p.id)!.root;
+    if (ref.image !== undefined || from === root) {
+      chooseReply(heldAt(p.id, root), ref);
+      if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
+    }
+    aim = { project: p.id, at: Infinity };
+    setView("chat");
+    if (built) aimBox(built);
+    return;
+  }
+  toChannel(p);
   chooseReply(p.id, ref);
+  wroteIn(p.id, channel);
   const end = built && current?.id === p.id ? built.text.value.length : (drafts.get(p.id)?.length ?? 0);
   if (built && current?.id === p.id) showRef(built);
   aim = { project: p.id, at: end };
@@ -544,11 +794,25 @@ function aimBox(b: Built) {
   aim = null;
   if (current?.id !== a.project || !b.text.isConnected) return;
   b.text.focus();
-  b.text.setSelectionRange(a.at, a.at);
+  const at = Math.min(a.at, b.text.value.length);
+  b.text.setSelectionRange(at, at);
 }
 
 /** Through the composer's own input path, so it resizes and its controller hears it. */
+/** How many characters of `now` an edit of `before` at one place left as they were. A letter whose
+ *  case alone changed counts as left, so a tool that changes the case of everything keeps the words. */
+function keptOf(before: string, now: string): number {
+  const most = Math.min(before.length, now.length);
+  const same = (a: string, b: string) => a === b || a.toLowerCase() === b.toLowerCase();
+  let start = 0;
+  while (start < most && same(before[start], now[start])) start += 1;
+  let end = 0;
+  while (end < most - start && same(before[before.length - 1 - end], now[now.length - 1 - end])) end += 1;
+  return start + end;
+}
+
 function setDraft(b: Built, text: string) {
+  before = b.text.value;
   b.text.value = text;
   b.text.dispatchEvent(new Event("input"));
 }
@@ -608,15 +872,25 @@ function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = browserGuest ? [] : attachIcons(() => shown);
+  const emoji = emojiMenu(() => current?.id);
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
   const ref = h("div", { class: "ref-slot" });
   const pasted = h("div", { class: "paste-slot" });
+  /** Where each draft Undo can bring back was written. */
+  const wroteAs = new Map<string, readonly string[]>();
   const vc = createVoiceComposer({
-    tools: browserGuest ? [] : [...attach, terminal],
+    tools: browserGuest ? [emoji.button] : [...attach, terminal, emoji.button],
     above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
+    waits: () => !!current && !!waitingWords(current.id),
+    place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
+    onWords: (channel) => {
+      if (wordsOf) wroteIn(wordsOf, channel);
+      // Once they are in the box, which no redraw follows.
+      queueMicrotask(() => built && showWhere(built));
+    },
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     prefs: voicePrefs(() => current?.id),
@@ -642,24 +916,119 @@ function build(): Built {
       steerNext = false;
       const p = current;
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
-      // The controller sends one at a time.
+      const at = handedOff;
+      /** A redraw here can't change how the send ended: by then the message went out or was kept
+       *  back with its reason, and a throw would hand back sent words or replace that reason. */
+      const redraw = (draw = render) => {
+        try {
+          draw();
+        } catch (e) {
+          console.error("message box redraw after a send", e);
+        }
+      };
+      /** Words thrown back go in the box without an input event: once they are in, they are what the
+       *  next edit changes, and the box asks where they go. */
+      const handedBack = (then = () => {}) =>
+        setTimeout(() => {
+          then();
+          if (built && current?.id === p.id) before = built.text.value;
+          render();
+        });
+      /** The box let these words go while they were being sent, so only here are they still kept. */
+      const keep = (problem: string) => {
+        if (!state.projects.some((x) => x.id === p.id)) return;
+        const box = built;
+        if (box && current?.id === p.id) {
+          // A press of Send waiting in the box was for what it held; with these words back it would
+          // send them again.
+          box.vc.controller.holdSend();
+          puttingBack(() => setDraft(box, [text, box.text.value].filter(Boolean).join(" ")));
+        }
+        else drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
+        if (!chat.sendError.has(p.id)) chat.sendError.set(p.id, problem);
+      };
+      // The controller sends one at a time, but one sent before the box was lent out can still be on
+      // its way, with what it carries.
+      if (going.has(p.id)) {
+        const from = currentChannel(p.id);
+        const fromPlace = placeOf(p.id);
+        wroteIn(p.id);
+        waitingSends += 1;
+        try {
+          while (going.has(p.id)) await going.get(p.id)!.over;
+        } finally {
+          waitingSends -= 1;
+        }
+        if (current?.id !== p.id || currentChannel(p.id) !== from || placeOf(p.id) !== fromPlace || waitingWords(p.id)) {
+          wroteIn(p.id, from);
+          const message = "The chat moved while your last message was being sent. Check where this one goes, then press Send.";
+          if (at === handedOff) {
+            handedBack();
+            throw { kind: "send", message };
+          }
+          keep(message);
+          redraw();
+          return;
+        }
+        // All it had was already on its way.
+        if (!text && !carries(p.id)) return;
+      }
       let ok = false;
       let failed: { error: unknown } | null = null;
+      const channel = currentChannel(p.id);
+      let mine: Going | null = null;
+      let over = () => {};
+      const settled = () => {
+        if (mine && going.get(p.id) === mine) going.delete(p.id);
+        over();
+      };
+      // Handed back, the words are still for the channel they were sent in, whatever is on screen by
+      // then. Asked once they are in the box again.
+      const back = () => {
+        wroteIn(p.id, channel);
+        if (mine) mine.returning = true;
+        handedBack(settled);
+      };
       // A task picked while this is on its way is the next message's.
       const { about, mentions, pasted, references, outgoing } = assemble(p, text);
-      const reply = replyFor(p.id);
-      if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
+      const chosen = replyFor(p.id);
+      const place = placeOf(p.id);
+      const reply = answering(p);
+      mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
+      going.set(p.id, mine);
+      // What is written while it goes is the next message's, unless it was already there: an earlier
+      // message this one waited for may have come back to the box.
+      before = built?.text.value ?? "";
+      if (!before.trim()) boxEmptied(p.id);
+      const refuse = (message: string) => {
+        back();
+        return { kind: "send", message };
+      };
+      if (place && !reply) throw refuse("The message this thread is under is gone. Write in the channel instead.");
+      if (place && steer) throw refuse("Steer works from the channel. Press Enter to reply here.");
+      if (place && isBareHelp(outgoing.message)) throw refuse("Help works from the channel. Close the thread to open it.");
+      if (reply && isBareHelp(outgoing.message)) throw refuse("Remove the quote to open Help, or write a message about the quoted text.");
       // A steer is typed into the agent as one line, so it carries the words alone.
-      if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
+      if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw refuse("Steer sends words only. Remove what's attached, or press Enter to queue the message.");
+      // What makes this the same send: the words with what's attached, the quote it answers
+      // and the channel. In another channel it is a new message, even if the first went out after all.
+      const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel]);
+      const retry = retries.get(p.id);
+      const messageId = retry?.same === same && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId);
       } catch (error) {
         failed = { error };
       }
+      // The same send pressed again soon after a failure is a retry of this press: it keeps its id,
+      // so a send that went out after all isn't sent twice.
+      if (ok) retries.delete(p.id);
+      else retries.set(p.id, { same, at: Date.now(), id: messageId });
       if (ok) {
+        settled();
         sentWith(p.id, outgoing);
-        if (reply) clearReply(p.id, reply);
+        if (chosen) clearReply(p.id, chosen);
         if (refs.get(p.id) === about) refs.delete(p.id);
         if (mentions) {
           const remaining = (taskMentions.get(p.id) ?? []).filter((id) => !mentions.includes(id));
@@ -671,32 +1040,44 @@ function build(): Built {
           if (left.length) pastes.set(p.id, left);
           else pastes.delete(p.id);
         }
-        if (current?.id === p.id && built) {
-          showRef(built);
-          showPastes(built);
-        }
-        render();
+        redraw(() => {
+          if (current?.id === p.id && built) {
+            showRef(built);
+            showPastes(built);
+          }
+          render();
+        });
         return;
       }
       if (current?.id !== p.id) {
         // Switched away meanwhile: the words go back to their own project's draft,
         // and its thread says why when it's opened again.
         if (failed) console.error("send failed", failed.error);
-        if (state.projects.some((x) => x.id === p.id)) {
-          drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
-          if (failed && !chat.sendError.has(p.id)) chat.sendError.set(p.id, toVoiceError(failed.error, SEND_FAILED).message);
-        }
-        render();
+        keep(toVoiceError(failed?.error, SEND_FAILED).message);
+        redraw();
+        back();
         return;
       }
-      if (failed) throw failed.error;
+      if (failed && at === handedOff) {
+        back();
+        throw failed.error;
+      }
+      if (at !== handedOff) {
+        // First, so a box that can't take the words back doesn't leave this send on its way for good,
+        // and the redraw doesn't take them for the channel on screen.
+        back();
+        keep(toVoiceError(failed?.error, SEND_FAILED).message);
+        redraw();
+        return;
+      }
       const problem = chat.sendError.get(p.id) ?? SEND_FAILED;
       const message = reply && problem.startsWith("A selection goes to a Concierge")
-        ? "Quoted replies go to a Concierge or project agent. Remove the quote to message a Plow bot."
+        ? place ? "Threads reach this project's Concierge and agents. Message a Plow bot from the channel." : "Quoted replies go to a Concierge or project agent. Remove the quote to message a Plow bot."
         : problem;
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);
-      render();
+      redraw();
+      back();
       throw { kind: "send", message };
     },
   });
@@ -707,6 +1088,7 @@ function build(): Built {
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
   const list = h("div", { class: "mentions", role: "listbox", "aria-label": "Mention", hidden: "" });
   box.prepend(list);
+  emoji.attach(text, box);
   let rows: MenuRow[] = [];
   let selected = 0;
   /** The groups opened past their first rows, for the mention at `openAt`. */
@@ -758,7 +1140,7 @@ function build(): Built {
         const items = g.items.map((c) => {
           const index = n++;
           const li = h("li", { role: "option", class: "mention-row", "data-kind": c.kind },
-            icon(KIND_ICONS[c.kind], 15), h("div", { class: "mention-text" }, h("b", {}, c.name), " ", h("span", {}, c.detail)));
+            icon(KIND_ICONS[c.kind], 15), h("div", { class: "mention-text" }, h("b", {}, c.name), ...(c.detail ? [" ", h("span", {}, c.detail)] : [])));
           li.addEventListener("mousedown", (e) => {
             e.preventDefault();
             pick(index);
@@ -801,6 +1183,15 @@ function build(): Built {
   function accept(c: Choice) {
     hide();
     if (c.insert === null) {
+      const open = supportMentionAction();
+      if (c.kind === "people" && open && current && c.data) {
+        // The @ and what was typed after it go: the conversation opens beside the chat instead.
+        const caret = text.selectionStart ?? text.value.length;
+        const at = mentionAt(text.value, caret);
+        if (at) setDraft(b, text.value.slice(0, at.start) + text.value.slice(caret));
+        open(current, c.data as SupportMember);
+        return;
+      }
       setMode({ kind: "settings" });
       return;
     }
@@ -808,6 +1199,7 @@ function build(): Built {
     const at = mentionAt(text.value, caret);
     if (!at) return;
     if (c.bead && current) {
+      wroteIn(current.id);
       taskMentions.set(current.id, [...new Set([...(taskMentions.get(current.id) ?? []), c.bead])]);
       showRef(b);
     }
@@ -817,6 +1209,28 @@ function build(): Built {
   }
 
   text.addEventListener("input", () => suggest());
+  text.addEventListener("input", (e) => {
+    const now = text.value;
+    const p = current;
+    if (p && !restoring && now !== before) {
+      const kind = (e as InputEvent).inputType ?? "";
+      const back = kind.startsWith("history") ? wroteAs.get(now) : undefined;
+      const kept = keptOf(before, now);
+      wroteAs.set(before, channelsWritten(p.id));
+      // Nothing of what was there is left.
+      if ((back || !kept) && !carries(p.id)) boxEmptied(p.id);
+      if (back) back.forEach((channel) => wroteIn(p.id, channel));
+      // Taking words out writes nothing.
+      else if (now.trim() && (kept < now.length || !isWritten(p.id))) wroteIn(p.id);
+      wroteAs.set(now, channelsWritten(p.id));
+      // More than the box's own Undo keeps.
+      for (const old of wroteAs.keys()) if (wroteAs.size > 500) wroteAs.delete(old);
+    }
+    before = now;
+  });
+  // Words the voice composer put in, or handed back, come with no input event: it says so itself,
+  // so an edit after them that comes with no beforeinput still starts from them.
+  for (const edit of ["beforeinput", "keydown", "cut", DRAFT_REPLACED]) text.addEventListener(edit, () => (before = text.value), true);
   text.addEventListener("input", () => showTo(b));
   // An agent's question stops catching the next message after a while, and the voice composer
   // replaces the draft (emptied after a send, or dictated words) without an input event.
@@ -843,6 +1257,7 @@ function build(): Built {
     const words = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
     if (!current || !isLongPaste(words)) return;
     e.preventDefault();
+    wroteIn(current.id);
     pastes.set(current.id, [...(pastes.get(current.id) ?? []), { text: words }]);
     showPastes(b);
     vc.refresh();
@@ -871,6 +1286,7 @@ function build(): Built {
     "keydown",
     (e) => {
       if (e.target !== text || e.isComposing) return;
+      if (emoji.key(e)) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
       if (!browserGuest && e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !rows.length && !!text.value.trim();
       if (rows.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -901,8 +1317,9 @@ function build(): Built {
 
   const note = h("p", { class: "handoff note", hidden: "" });
   const to = h("p", { class: "composer-to", hidden: "" });
+  const where = h("div", { class: "words-for-slot" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, to, vc.el)), note, to, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
   return b;
 }

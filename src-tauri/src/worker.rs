@@ -130,6 +130,22 @@ fn script(target: &Target, body: &str) -> String {
 fn with_kitchen(kitchen: &str, script: &str) -> String {
     format!("yoke_kitchen={}\n{script}", sh_quote(kitchen))
 }
+/// Writes the idle check and backlog drain (`keep_busy`) to the worker and adds them to its swarm
+/// `engine`, so an idle agent there gets work while the board has some. False when that didn't
+/// work.
+fn keep_busy(remote: &impl Remote, target: &Target, engine: &str) -> bool {
+    let line =
+        crate::keep_busy::keep_line(&target.folder, crate::bridge::CHIEF_OF_STAFF, Some(engine));
+    // The checks run later in shells of their own, so install keeps the kitchen's path for them.
+    let body = format!(
+        "YOKE_KITCHEN=\"${{yoke_kitchen-}}\"\n{}{line} </dev/null",
+        crate::keep_busy::install()
+    );
+    remote
+        .run(&script(target, &body), Duration::from_secs(60))
+        .is_ok_and(|out| out.success())
+}
+
 #[cfg(test)]
 fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
     inspect_with(remote, target, &|_| false)
@@ -613,6 +629,27 @@ fn cleanup_detail(b: &KitchenBridge, target: &Target) -> Option<&'static str> {
         Err(_) => Some("Worker cleanup history couldn't be read. Existing agents were kept."),
     }
 }
+/// Forgets the project a disconnected connection made, as [`crate::project_forget`] does for any
+/// removal that doesn't ask. True when it is kept instead, because its Library has items that
+/// only Remove, which asks first, deletes.
+fn forget_created(b: &KitchenBridge, c: &Connection) -> Result<bool> {
+    if !c.created_project
+        || !b
+            .store()
+            .load_projects()?
+            .unwrap_or_default()
+            .iter()
+            .any(|p| p.id == c.project)
+    {
+        return Ok(false);
+    }
+    if crate::project_forget::library_held(b, &c.project)? {
+        return Ok(true);
+    }
+    crate::project_forget::remove_unasked(b, &c.project)?;
+    Ok(false)
+}
+
 fn clear_cleanup(b: &KitchenBridge, target: &Target) -> Result<()> {
     let mut entries = cleanup_entries(b)?;
     let key = target.key();
@@ -817,7 +854,7 @@ const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// sous is left. A test's stubbed `status` should list it too.
 fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
     format!(
-        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
+        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nnowait=\nkitchen open --help </dev/null 2>/dev/null | grep -q -- --no-wait && nowait=--no-wait\nkitchen open --detach $nowait {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
         a = sh_quote(attempt),
         f = sh_quote(&target.folder),
         resume = if resume { "--resume" } else { "" }
@@ -831,16 +868,31 @@ const STATUS_MARK: &str = "YOKE-WORKER-STATUS";
 /// marked since this open began counts, so an earlier attempt's reason isn't shown as this one's.
 fn supervisor_blocked(stdout: &str) -> Option<String> {
     let (_, rest) = stdout.rsplit_once(&format!("\n{STATUS_MARK} "))?;
-    let (started, status) = rest.split_once('\n')?;
-    let started: u64 = started.trim().parse().ok()?;
+    let (_, status) = rest.split_once('\n')?;
     let status: serde_json::Value = serde_json::from_str(status.trim()).ok()?;
+    sous_blocked(&status, open_started(stdout)?)
+}
+/// When the open began, by the worker's own clock (the one kitchen's `blocked.since` uses), from
+/// the mark the open prints.
+fn open_started(stdout: &str) -> Option<u64> {
+    let (_, rest) = stdout.rsplit_once(&format!("\n{STATUS_MARK} "))?;
+    rest.split_once('\n')?.0.trim().parse().ok()
+}
+fn supervisor_blocked_error(reason: &str) -> BridgeError {
+    BridgeError::Refused(format!(
+        "The swarm supervisor couldn't start. Kitchen says: {reason} Existing swarms were kept."
+    ))
+}
+/// Why the sous in a `kitchen status` is blocked, cleaned up for the person, when it blocked at
+/// or after `not_before` (seconds since the epoch).
+fn sous_blocked(status: &serde_json::Value, not_before: u64) -> Option<String> {
     let blocked = status
         .get("agents")?
         .as_array()?
         .iter()
         .find(|a| a.get("role").and_then(|r| r.as_str()) == Some("sous"))?
         .get("blocked")?;
-    if blocked.get("since").and_then(|s| s.as_u64())? < started {
+    if blocked.get("since").and_then(|s| s.as_u64())? < not_before {
         return None;
     }
     let reason = blocked.get("reason")?.as_str()?;
@@ -904,6 +956,8 @@ fn read_receipt(b: &KitchenBridge, target: &Target, attempt: &str) -> Result<Rec
     })
 }
 fn suspend_engine(b: &KitchenBridge, target: &Target, id: &str) -> bool {
+    // One suspended on purpose stays down even if its Mac then restarts.
+    crate::kitchen_revive::forget(b.store().dir(), &target.host, id);
     let body = format!("kitchen --kitchen-id {} suspend </dev/null", sh_quote(id));
     b.worker_script(
         &target.host,
@@ -1049,6 +1103,66 @@ fn wait_for_engine(
         std::thread::sleep(pause);
     }
     Err(failed("The new supervisor hasn't confirmed it is running."))
+}
+
+/// How long setup waits for a new supervisor to take tickets: long enough for Claude Code to
+/// update itself on its first launch on a Mac, which can outlast the half minute the swarm engine
+/// itself would wait.
+const SUPERVISOR_WAIT: Duration = Duration::from_secs(180);
+fn supervisor_wait() -> Duration {
+    if cfg!(test) {
+        Duration::from_secs(3)
+    } else {
+        SUPERVISOR_WAIT
+    }
+}
+
+/// Waits until the folder's supervisor (the swarm's `sous`) is ready to take tickets. A read that
+/// fails counts as not ready yet. A kitchen too old to say whether its sous is ready also opened
+/// without `--no-wait`, so its open has already waited: its listed sous counts as ready. A sous
+/// kitchen marks blocked at or after `open_began` (the worker's clock) fails at once with kitchen's
+/// reason; an older block (a resumed swarm's) is left to clear, and with no start time read none
+/// counts.
+fn wait_for_supervisor(
+    mut status: impl FnMut() -> Result<String>,
+    cancelled: impl Fn() -> bool,
+    open_began: Option<u64>,
+    pause: Duration,
+    wait: Duration,
+) -> Result<()> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if cancelled() {
+            return Err(failed("Worker setup stopped."));
+        }
+        let status = status()
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+        if let Some(reason) =
+            open_began.and_then(|since| status.as_ref().and_then(|v| sous_blocked(v, since)))
+        {
+            return Err(supervisor_blocked_error(&reason));
+        }
+        let ready = status.and_then(|v| {
+            v.get("agents")?.as_array()?.iter().find_map(|a| {
+                (a.get("role").and_then(|r| r.as_str()) == Some("sous"))
+                    .then(|| a.get("ready").and_then(|r| r.as_bool()).unwrap_or(true))
+            })
+        });
+        if ready == Some(true) {
+            return Ok(());
+        }
+        if cancelled() {
+            return Err(failed("Worker setup stopped."));
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(pause);
+    }
+    Err(failed(
+        "The swarm supervisor couldn't start. Existing swarms were kept.",
+    ))
 }
 
 fn valid_signin_code(code: &str) -> bool {
@@ -1230,6 +1344,22 @@ fn list_folders(remote: &dyn Remote, path: &str) -> Result<Folders> {
         .collect();
     folders.sort_by_key(|n| n.to_lowercase());
     Ok(Folders { path, folders })
+}
+
+/// `act`, then `close` each project a Disconnect forgot: one its setup made, which may have been
+/// shared since, so its room is closed as Remove closes it.
+pub fn act_closing(
+    b: Arc<KitchenBridge>,
+    stop: Arc<crate::stop::Stop>,
+    target: Target,
+    action: Action,
+    close: impl FnMut(String),
+) -> Result<Check> {
+    let run = || act(Arc::clone(&b), stop, target, action);
+    if !matches!(action, Action::Disconnect) {
+        return run();
+    }
+    crate::closing_dropped(&b, run, close)
 }
 
 pub fn act(
@@ -1504,17 +1634,33 @@ pub fn act(
                     let opened = remote.run(&script(&target, &body), Duration::from_secs(90))?;
                     if !opened.success() {
                         return Err(match supervisor_blocked(&opened.stdout) {
-                            Some(reason) => BridgeError::Refused(format!("The swarm supervisor couldn't start. Kitchen says: {reason} Existing swarms were kept.")),
-                            None => failed("The swarm supervisor couldn't start. Existing swarms were kept."),
+                            Some(reason) => supervisor_blocked_error(&reason),
+                            None => failed(
+                                "The swarm supervisor couldn't start. Existing swarms were kept.",
+                            ),
                         });
                     }
-                    wait_for_engine(
+                    let engine = wait_for_engine(
                         || b.list_kitchens(&target.host),
                         &target,
                         &check.folder,
                         || stop.is_stopped() || cancel.load(Ordering::SeqCst),
                         Duration::from_millis(500),
-                    )?
+                    )?;
+                    // From here a failed Start suspends this engine by its id: with --no-wait, the
+                    // receipt's status was read before the supervisor settled and may not name it.
+                    if new_engine.armed && !new_engine.before.contains(&engine.id) {
+                        new_engine.id = Some(engine.id.clone());
+                    }
+                    let cancelled = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
+                    wait_for_supervisor(
+                        || b.kitchen_call_until(&target.host, &engine.id, &["status"], &cancelled),
+                        cancelled,
+                        open_started(&opened.stdout),
+                        Duration::from_secs(1),
+                        supervisor_wait(),
+                    )?;
+                    engine
                 } else {
                     matching.unwrap().clone()
                 };
@@ -1597,7 +1743,7 @@ pub fn act(
                     });
                     if let Err(error) = save(&b, &all) {
                         if created {
-                            let _ = b.store().remove_project(&p.id);
+                            let _ = crate::project_forget::remove_unasked(&b, &p.id);
                         }
                         return Err(error);
                     }
@@ -1643,11 +1789,18 @@ pub fn act(
                 if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
                     return Err(failed("Worker setup stopped."));
                 }
+                // Its Concierge hears the project's id now, before anyone tickets it.
+                if let Err(e) = crate::concierge_brief::brief(&b, &project, &|| stop.is_stopped()) {
+                    crate::applog::write(&format!("Concierge brief for {}: {e}", project.name));
+                }
                 step.set("finishing setup");
                 clear_cleanup(&b, &target)?;
                 new_engine.armed = false;
                 check.phase = "running";
                 check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
+                if !keep_busy(&remote, &target, &engine.id) {
+                    check.detail.push_str(" Its idle check and backlog drain couldn't be added: press Start again to add them.");
+                }
                 check.project = Some(project.id);
                 Ok(check)
             })();
@@ -1777,15 +1930,7 @@ pub fn act(
                 }
             }
             clear_cleanup(&b, &target)?;
-            if c.created_project
-                && b.store()
-                    .load_projects()?
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|p| p.id == c.project)
-            {
-                b.store().remove_project(&c.project)?;
-            }
+            let kept = forget_created(&b, c)?;
             all.remove(i);
             save(&b, &all)?;
             Ok(Check {
@@ -1797,7 +1942,11 @@ pub fn act(
                 phase: "blocked",
                 tools: vec![],
                 free_gb: 0.0,
-                detail: "Worker disconnected. Installed tools and project files were kept.".into(),
+                detail: if kept {
+                    "Worker disconnected. Installed tools and project files were kept, and so was its project, whose Library has items: remove it from the sidebar to delete them.".into()
+                } else {
+                    "Worker disconnected. Installed tools and project files were kept.".into()
+                },
                 code: None,
                 url: None,
                 project: None,
@@ -2043,6 +2192,151 @@ mod tests {
             name: "Worker".into(),
             signin_code: None,
         }
+    }
+    fn sous(ready: bool) -> Result<String> {
+        Ok(format!(
+            r#"{{"agents":[{{"name":"sous","role":"sous","ready":{ready},"state":"idle"}}]}}"#
+        ))
+    }
+    #[test]
+    fn the_supervisor_open_returns_once_it_starts_and_setup_waits_for_it() {
+        // Claude Code updating itself on its first launch can outlast the swarm engine's own
+        // half-minute wait, so setup does the waiting.
+        let body = open_with_receipt(&target(), "attempt-1", false);
+        assert!(body.contains("grep -q -- --no-wait && nowait=--no-wait"));
+        const { assert!(SUPERVISOR_WAIT.as_secs() >= 120) };
+    }
+    #[test]
+    fn a_kitchen_that_doesnt_say_whether_its_sous_is_ready_counts_it_ready() {
+        let old = r#"{"agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
+        wait_for_supervisor(
+            || Ok(old.to_string()),
+            || false,
+            None,
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap();
+    }
+    #[test]
+    fn setup_waits_through_a_slow_first_launch_until_the_supervisor_is_ready() {
+        let mut replies = vec![
+            Err(failed("ssh dropped")),
+            sous(false),
+            Ok("not json".into()),
+            sous(false),
+            sous(true),
+        ]
+        .into_iter();
+        let mut reads = 0;
+        wait_for_supervisor(
+            || {
+                reads += 1;
+                replies.next().unwrap()
+            },
+            || false,
+            None,
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(reads, 5);
+    }
+    #[test]
+    fn a_supervisor_that_never_gets_ready_fails_start() {
+        let err = wait_for_supervisor(
+            || sous(false),
+            || false,
+            None,
+            Duration::from_millis(1),
+            Duration::from_millis(30),
+        )
+        .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("The swarm supervisor couldn't start"));
+    }
+    #[test]
+    fn a_supervisor_blocked_while_setup_waits_fails_at_once_with_kitchens_reason() {
+        // The open returns as soon as the sous starts, so a sous that then blocks (a sign-in, a
+        // dialog) shows only here: say why straight away, as a failed open does.
+        let blocked = r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#;
+        let mut reads = 0;
+        let err = wait_for_supervisor(
+            || {
+                reads += 1;
+                Ok(blocked.to_string())
+            },
+            || false,
+            Some(5),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "The swarm supervisor couldn't start. Kitchen says: Claude Code needs you to sign in. Existing swarms were kept."
+        );
+        assert_eq!(reads, 1);
+    }
+    #[test]
+    fn a_block_from_before_this_open_is_left_to_clear() {
+        // A resumed swarm's sous can still carry the block it stopped on.
+        let stale = r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#;
+        let mut replies = vec![Ok(stale.to_string()), sous(true)].into_iter();
+        wait_for_supervisor(
+            || replies.next().unwrap(),
+            || false,
+            Some(10),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    }
+    #[test]
+    fn no_reason_or_no_start_time_keeps_waiting_for_the_supervisor() {
+        let cases = [
+            (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":null}]}"#,
+                Some(1),
+            ),
+            (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"\u001b[31mred"}}]}"#,
+                Some(1),
+            ),
+            (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#,
+                None,
+            ),
+        ];
+        for (first, began) in cases {
+            let mut replies = vec![Ok(first.to_string()), sous(true)].into_iter();
+            wait_for_supervisor(
+                || replies.next().unwrap(),
+                || false,
+                began,
+                Duration::ZERO,
+                Duration::from_secs(5),
+            )
+            .unwrap_or_else(|e| panic!("{first} with {began:?}: {e}"));
+        }
+    }
+    #[test]
+    fn a_stopped_setup_stops_waiting_for_the_supervisor() {
+        let mut reads = 0;
+        let err = wait_for_supervisor(
+            || {
+                reads += 1;
+                sous(false)
+            },
+            || true,
+            None,
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Worker setup stopped."));
+        assert_eq!(reads, 0);
     }
     #[test]
     fn installs_missing_tools_then_requires_signin_on_the_fake_remote() {
@@ -3550,7 +3844,7 @@ printf '%s\n' "$!" > "$1/helper""#,
         let log = dir.path().join("worker.actions");
         let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
         let kitchens=serde_json::json!({"kitchens":[{"id":"i1","name":"chef","cwd":target.folder,"running":true}]}).to_string();
-        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
+        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nschedule) [ \"$2\" = ls ] && echo '[]'; printf '%s\\n' \"$*\" >> {log}.schedules ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
         std::fs::write(dir.path().join("kitchen"), body).unwrap();
         let bin = dir.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -3573,6 +3867,28 @@ printf '%s\n' "$!" > "$1/helper""#,
         .unwrap();
         assert_eq!(check.phase, "running");
         assert!(marker.exists());
+        // The new worker's swarm gets the idle check and backlog drain.
+        assert!(
+            !check.detail.contains("couldn't be added"),
+            "{}",
+            check.detail
+        );
+        let schedules = std::fs::read_to_string(format!("{}.schedules", log.display())).unwrap();
+        let adds: Vec<&str> = schedules
+            .lines()
+            .filter(|l| l.starts_with("schedule add"))
+            .collect();
+        assert_eq!(adds.len(), 2, "{schedules}");
+        // Each runs its script, written to the worker, in the swarm it was added to.
+        let home = dir.path().display();
+        assert_eq!(
+            adds,
+            [
+                format!("schedule add idle-check --every 5m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/idle-check.sh\" i1", target.folder),
+                format!("schedule add backlog-drain --every 30m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/backlog-drain.sh\" i1", target.folder),
+            ]
+        );
+        assert!(dir.path().join(".yoke/keep-busy/idle-check.sh").exists());
         let status_text = std::fs::read_to_string(dir.path().join("kitchen")).unwrap();
         let held = status_text.replace(
             "\"state\":\"idle\"",
@@ -3612,7 +3928,16 @@ printf '%s\n' "$!" > "$1/helper""#,
                 .count(),
             1
         );
-        act(Arc::clone(&bridge), stop, target, Action::Disconnect).unwrap();
+        crate::project_forget::tests::seed(&bridge, &made[0].id, false);
+        let mut closed = Vec::new();
+        let close = |id| closed.push(id);
+        act_closing(Arc::clone(&bridge), stop, target, Action::Disconnect, close).unwrap();
+        crate::project_forget::tests::assert_forgotten(&bridge, &made[0].id);
+        assert_eq!(
+            closed,
+            [made[0].id.clone()],
+            "the project its setup made is closed"
+        );
         assert!(!marker.exists());
         assert!(load(&bridge).unwrap().is_empty());
         assert!(folder.is_dir());
@@ -3641,8 +3966,15 @@ printf '%s\n' "$!" > "$1/helper""#,
     #[test]
     fn fake_mac_starts_its_own_supervisor_and_undo_or_failed_start_suspends_only_that_engine() {
         use std::os::unix::fs::PermissionsExt;
-        for mode in ["ready", "blocked", "blocked_disconnect", "stopped"] {
+        for mode in [
+            "ready",
+            "blocked",
+            "blocked_disconnect",
+            "stopped",
+            "never_ready",
+        ] {
             let blocked = mode.starts_with("blocked");
+            let sous_ready = mode != "never_ready";
             let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
             let folder = dir.path().join("project");
             std::fs::create_dir(&folder).unwrap();
@@ -3660,8 +3992,8 @@ printf '%s\n' "$!" > "$1/helper""#,
             let suspended = kitchens.replace("\"running\":true", "\"running\":false");
             let other = serde_json::json!({"kitchens":[{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
             let state = if blocked { "blocked" } else { "idle" };
-            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"},{"name":target.cook(),"role":"eng","state":state,"backend":"codex"}]}).to_string();
-            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"}]}).to_string();
+            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","ready":sous_ready,"backend":"claude"},{"name":target.cook(),"role":"eng","state":state,"backend":"codex"}]}).to_string();
+            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","ready":sous_ready,"backend":"claude"}]}).to_string();
             let body = format!(
                 r#"#!/bin/sh
 id=''
@@ -3670,14 +4002,20 @@ printf '%s %s\n' "$1" "$id" >> {log}
 [ "$id" != other ] || exit 99
 case "$1" in
 ls) if [ -f {engine} ]; then printf '%s\n' {kitchens}; elif [ -f {registered} ]; then printf '%s\n' {suspended}; else printf '%s\n' {other}; fi ;;
-open) touch {registered} {engine}; {open_pause} ;;
-status) [ -f {engine} ] || exit 44; if [ -f {cook} ]; then printf '%s\n' {status}; else printf '%s\n' {empty}; fi ;;
+open) [ "$2" != --help ] || {{ echo '      --no-wait  return once the sous starts'; exit 0; }}; printf 'open-args %s\n' "$*" >> {log}; touch {registered} {engine}; {open_pause} ;;
+status) [ -f {engine} ] || exit 44; {receipt_read} if [ -f {cook} ]; then printf '%s\n' {status}; else printf '%s\n' {empty}; fi ;;
 hire) touch {cook} ;;
 clock-out) rm -f {cook} ;;
 suspend) rm -f {engine} ;;
 esac
 "#,
                 open_pause = if mode == "stopped" { "sleep 10" } else { ":" },
+                // The receipt's bare status read fails, so it can't name the new engine.
+                receipt_read = if mode == "never_ready" {
+                    "[ -n \"$2\" ] || exit 44;"
+                } else {
+                    ""
+                },
                 log = sh_quote(&log.display().to_string()),
                 engine = sh_quote(&engine.display().to_string()),
                 registered = sh_quote(&registered.display().to_string()),
@@ -3744,8 +4082,15 @@ esac
                     "Stop was pressed before the fake engine started"
                 );
             }
-            if blocked || mode == "stopped" {
+            if blocked || mode == "stopped" || mode == "never_ready" {
                 assert!(result.is_err());
+                if mode == "never_ready" {
+                    assert!(result
+                        .as_ref()
+                        .unwrap_err()
+                        .to_string()
+                        .contains("The swarm supervisor couldn't start"));
+                }
                 assert!(
                     !engine.exists(),
                     "failed setup must suspend its newly created supervisor"
@@ -3809,6 +4154,11 @@ esac
                 }
             } else {
                 assert_eq!(result.unwrap().phase, "running");
+                let actions = std::fs::read_to_string(&log).unwrap();
+                assert!(
+                    actions.contains("open-args open --detach --no-wait"),
+                    "{actions}"
+                );
                 assert!(engine.exists());
                 assert!(load(&b).unwrap()[0].created_engine);
                 act(Arc::clone(&b), stop, target, Action::Disconnect).unwrap();
@@ -4590,6 +4940,72 @@ echo wrong-kitchen >> {}
         std::fs::read(kept[0].path()).unwrap()
     }
     #[test]
+    fn disconnecting_forgets_the_project_it_made_as_remove_would_unless_its_library_has_items() {
+        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed};
+        let rig = crate::bridge::tests::Rig::new();
+        let b = &rig.bridge;
+        let made = b
+            .store()
+            .add_project(
+                "Made",
+                "/Users/test/made",
+                KitchenRef {
+                    host: "worker.local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        let mine = b
+            .store()
+            .add_project(
+                "Mine",
+                "/Users/test/mine",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        let connection = |project: &str, created_project: bool| Connection {
+            host: "worker.local".into(),
+            folder: "/Users/test/made".into(),
+            project: project.into(),
+            cook: "c".into(),
+            kitchen: "k".into(),
+            created_project,
+            created_engine: true,
+        };
+        seed(b, &made.id, false);
+        seed(b, &mine.id, false);
+        // A project the person had before the connection is never forgotten with it.
+        assert!(!forget_created(b, &connection(&mine.id, false)).unwrap());
+        assert_kept(b, &mine.id, false);
+        assert!(!forget_created(b, &connection(&made.id, true)).unwrap());
+        assert!(b.store().get_project(&made.id).is_err());
+        assert_forgotten(b, &made.id);
+        assert_kept(b, &mine.id, false);
+        // It is on the worker's Mac, which Deploy can't publish from, so no preview of it waits
+        // to be taken down.
+        assert!(b.store().pending_preview_cleanup().unwrap().is_empty());
+
+        let held = b
+            .store()
+            .add_project(
+                "Held",
+                "/Users/test/held",
+                KitchenRef {
+                    host: "worker.local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        seed(b, &held.id, true);
+        assert!(forget_created(b, &connection(&held.id, true)).unwrap());
+        assert!(b.store().get_project(&held.id).is_ok());
+        assert_kept(b, &held.id, true);
+    }
+
+    #[test]
     fn repairing_history_keeps_the_bytes_owns_no_engine_and_keeps_every_cleanup_pending() {
         let rig = crate::bridge::tests::Rig::new();
         let dir = rig.bridge.store().dir();
@@ -4861,6 +5277,22 @@ echo wrong-kitchen >> {}
         assert!(root.join("download.link").is_symlink());
     }
     #[test]
+    fn each_way_a_mac_turns_ssh_away_gets_its_own_words() {
+        use crate::bridge::*;
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+        let said = |host: &str| folders(&bridge, Arc::clone(&stop), host, "").unwrap_err();
+        let refused = |s: &str| BridgeError::Refused(s.into());
+        assert_eq!(said("refused"), refused(WORKER_REMOTE_LOGIN_OFF));
+        assert_eq!(said("down"), refused(WORKER_ASLEEP));
+        assert_eq!(said("nowhere"), refused(WORKER_NOT_FOUND));
+        assert_eq!(said("denied"), refused(WORKER_SIGNIN_SAME_NAME));
+        assert_eq!(said("pat@denied"), refused(WORKER_SIGNIN_TYPED_NAME));
+        // Anything else ssh says stays off the screen.
+        assert_eq!(said("reset"), BridgeError::Unreachable("reset".into()));
+    }
+
+    #[test]
     fn a_resumed_noncheck_action_replaces_its_cancelled_token_before_fake_ssh() {
         let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
         let mut t = target();
@@ -4876,9 +5308,10 @@ echo wrong-kitchen >> {}
             Action::Install,
         )
         .unwrap_err();
-        assert!(
-            matches!(error, BridgeError::Unreachable(_)),
-            "it must reach fake SSH, not reuse a cancelled token: {error}"
+        assert_eq!(
+            error,
+            BridgeError::Refused(crate::bridge::WORKER_ASLEEP.into()),
+            "it must reach fake SSH, not reuse a cancelled token"
         );
         assert!(!jobs()
             .lock()
