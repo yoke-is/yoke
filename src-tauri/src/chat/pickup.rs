@@ -220,7 +220,7 @@ enum Found {
 impl Found {
     fn pickup(&self, m: &Waiting, ticket: &str) -> Pickup {
         let (unread, connected) = match self {
-            Found::Swarm(record) => return record.pickup(ticket),
+            Found::Swarm(record) => return record.pickup(ticket, m.replacement.as_deref()),
             Found::Inboxes(unread, connected) => (unread, connected),
         };
         if !unread.contains(&m.id) {
@@ -239,7 +239,9 @@ impl Found {
 }
 
 impl Record {
-    fn pickup(&self, ticket: &str) -> Pickup {
+    /// Whether the agent of `ticket` has it, or `replacement`, the one that has its work now: the
+    /// agent of a ticket that ended before a move is gone, which says nothing of its replacement.
+    fn pickup(&self, ticket: &str, replacement: Option<&str>) -> Pickup {
         let unclear = |over| Pickup::Stuck {
             why: Why::Unclear,
             over,
@@ -251,7 +253,7 @@ impl Record {
             .agents
             .iter()
             .map(|v| &v.agent)
-            .find(|a| a.name == t.cook);
+            .find(|a| a.name == replacement.unwrap_or(&t.cook));
         let hindered = match agent {
             None => Some(Why::Left),
             Some(a) if a.blocked.is_some() => Some(Why::Held("blocked")),
@@ -311,7 +313,7 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
             return Holding::Unknown;
         }
     };
-    let pickup = record.pickup(ticket);
+    let pickup = record.pickup(ticket, None);
     if held(&pickup) {
         return Holding::Has;
     }
@@ -2981,6 +2983,29 @@ pub(crate) mod tests {
         let calls = s.rig.calls();
         let notice = calls.last().unwrap().last().unwrap();
         assert!(notice.contains("to your cook eng-2"), "{notice}");
+    }
+
+    #[test]
+    fn a_joined_message_whose_ticket_failed_before_the_move_goes_to_a_replacement_that_is_there() {
+        for (team, there) in [("eng-2", true), ("sous", false)] {
+            let s = Swarm::on("box");
+            sent_to_eng(&s);
+            eng_moved(&s);
+            s.says(
+                &[(team, idle())],
+                &[("t1", "eng", "failed"), ("t2", "eng-2", "delivered")],
+            );
+            // Yoke starts when the message has waited for ten minutes, and polls as it does.
+            for seconds in [600, 630, 660, 690, 720] {
+                s.look(seconds);
+                settle(&s, s.sent + seconds * 1000);
+            }
+            let again: Vec<_> = sent_again(&s).into_iter().map(|(to, _)| to).collect();
+            let expected: &[&str] = if there { &["eng-2"] } else { &[] };
+            assert_eq!(again, expected, "{:?}", s.notes());
+            assert_eq!(left_notes(&s), usize::from(!there), "{:?}", s.notes());
+            assert_eq!(kept(&s).contains(&"m2".to_string()), there);
+        }
     }
 
     #[test]
