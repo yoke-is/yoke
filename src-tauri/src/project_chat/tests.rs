@@ -2156,9 +2156,42 @@ fn a_persons_reply_from_the_server_quotes_what_it_names_until_that_is_deleted() 
 }
 
 #[test]
+fn a_thumbs_up_from_the_web_says_which_picture_it_is_about() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let events = [host_message(ASKED, "two looks", None)];
+    threads.add_from_server(PROJECT, &events).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    for (id, re) in [
+        ("01WEBMESSAGE00000000000001", ASKED),
+        ("01WEBMESSAGE00000000000002", "01NOWHERE"),
+    ] {
+        let body = json!({"id": id, "text": "About image 2:\n\n👍", "re": re});
+        log.say("user_web", None, "general", body);
+    }
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    // Only one whose quote says which picture loses the words that did.
+    assert_eq!(texts(&threads), ["two looks", "👍", "About image 2:\n\n👍"]);
+    let thread = threads.load(PROJECT).unwrap();
+    let Event::Sent {
+        context: Some(quote),
+        ..
+    } = &thread[1]
+    else {
+        panic!("no quote")
+    };
+    assert!(quote.contains(r#""image":2"#), "{quote}");
+    assert!(quote.contains(r#""text":"[Image 2]""#), "{quote}");
+    assert!(about_image("About image 0:\n\nx").is_none());
+    assert!(about_image("About image 02:\n\nx").is_none());
+}
+
+#[test]
 fn a_reply_quotes_nothing_said_in_another_channel() {
     let said = host_message(ASKED, "ask", Some("ada"));
-    let quote = |here: bool| quoting(&[&said], ASKED, "", &|id| id == ASKED && here);
+    let quote = |here: bool| quoting(&[&said], ASKED, None, "", &|id| id == ASKED && here);
     assert!(quote(true).is_some_and(|q| q.contains(r#""text":"ask""#)));
     assert_eq!(quote(false), None);
 }
@@ -2169,6 +2202,12 @@ fn a_long_quote_is_cut_to_what_the_window_reads() {
     assert_eq!(cut.encode_utf16().count(), 8000);
     assert!(cut.ends_with("😀\n[Quote shortened]"));
     assert_eq!(quoted_words(&"a".repeat(8000)).len(), 8000);
+    let picture = "![a plan](data:image/png;base64,QUJD)";
+    let words = format!("one\n  {picture}\r\n{picture}");
+    assert_eq!(
+        quoted_words(&words),
+        "one\n[Image: a plan]\n[Image: a plan]"
+    );
 }
 
 fn to_several(ids: &[&str]) -> Vec<Event> {

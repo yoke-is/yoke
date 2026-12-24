@@ -162,6 +162,20 @@ it('finds the answer an old reply copied, by its words, and drops the copy once 
   expect(JSON.stringify(f.p.thread())).not.toContain('second');
 });
 
+it("finds the answer whose picture an old reply is about, and never quotes the picture's number as words", async () => {
+  const f = fixture(); await f.start();
+  const picture = (alt: string) => `![${alt}](data:image/png;base64,QUJD)`;
+  const about = (alt: string) => encodeReply({ id: 'm6', source: 'reply|m6|', from: 'ada', text: `[Image 1: ${alt}]`, image: 1 });
+  f.say({ type: 'event', ...message(6, 'general', 'ask', { to: { member: 'user_hana', agent: 'ada' } }) });
+  f.say({ type: 'event', ...message(7, 'general', picture('A'), { re: 'm6' }, 'ada') });
+  f.say({ type: 'event', ...message(8, 'general', picture('B'), { re: 'm6' }, 'ada') });
+  f.say({ type: 'event', ...message(9, 'general', `${about('B')}\n\n👍`, {}, undefined, ME) });
+  await vi.waitFor(() => expect(decodeReply((f.p.thread().at(-1) as any).context)).toEqual({ id: 'm6', source: 'reply|m6|server:m8', from: 'ada', text: '[Image 1]', image: 1 }));
+  f.say({ type: 'event', ...message(10, 'general', 'About image 1:\n\nLovely', { re: 'm8' }, undefined, ME) });
+  f.say({ type: 'event', ...message(11, 'general', 'Why?', { re: 'm10' }) });
+  await vi.waitFor(() => expect(contexts(f).at(-1)).toBe('Lovely'));
+});
+
 it('keeps which picture of a message a thumbs up is about', async () => {
   const f = fixture(); await f.start();
   await f.p.send('👍', encodeReply({ id: 'm1', source: 'message|m1', from: 'Hana', text: '[Image 2: the secret plan]', image: 2 }));

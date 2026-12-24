@@ -1078,7 +1078,7 @@ fn incoming(
 ) -> Event {
     let data = &ev["data"];
     let at = ev["at"].as_u64().unwrap_or_default();
-    let text = data["text"].as_str().unwrap_or_default().to_string();
+    let mut text = data["text"].as_str().unwrap_or_default().to_string();
     let agent = ev["agent"].as_str();
     if let (Some(agent), Some(re)) = (agent, data["re"].as_str()) {
         let asked = thread.iter().chain(new).find_map(|e| match e {
@@ -1110,7 +1110,18 @@ fn incoming(
     // A person's reply names what it answers; the words quoted are this Mac's own copy of it.
     let context = (data["re"].as_str().filter(|_| agent.is_none())).and_then(|re| {
         let said: Vec<&Event> = thread.iter().chain(new).collect();
-        quoting(&said, re, secret, in_its_channel)
+        let about = about_image(&text).map(|(image, words)| (image, words.to_string()));
+        let quote = quoting(
+            &said,
+            re,
+            about.as_ref().map(|a| a.0),
+            secret,
+            in_its_channel,
+        )?;
+        if let Some((_, words)) = about {
+            text = words;
+        }
+        Some(quote)
     });
     let name = names
         .names
@@ -1164,6 +1175,7 @@ fn incoming(
 fn quoting(
     said: &[&Event],
     re: &str,
+    image: Option<u16>,
     secret: &str,
     in_its_channel: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
@@ -1215,16 +1227,28 @@ fn quoting(
     if !in_its_channel(id) {
         return None;
     }
-    let quote = json!({"id": id, "source": source, "from": from, "text": quoted_words(text)});
+    let mut quote = json!({"id": id, "source": source, "from": from, "text": quoted_words(text)});
+    if let Some(image) = image.filter(|_| !text.is_empty()) {
+        quote["image"] = image.into();
+        quote["text"] = format!("[Image {image}]").into();
+    }
     Some(format!("{QUOTE_START}{quote}{QUOTE_END}"))
+}
+
+/// Which picture of the message it answers a web reply's `text` is about, and its own words: `ABOUT`
+/// in `src/web/project.ts` says it ahead of them.
+fn about_image(text: &str) -> Option<(u16, &str)> {
+    let (image, words) = (text.strip_prefix("About image ")?).split_once(":\n\n")?;
+    let number: u16 = image.parse().ok()?;
+    ((1..=999).contains(&number) && number.to_string() == image).then_some((number, words))
 }
 
 /// `text` as a quote holds it: no picture's data, and at most the 8,000 UTF-16 units that
 /// `decodeReply` reads.
 fn quoted_words(text: &str) -> String {
     let lines: Vec<String> = (text.split('\n'))
-        .map(|line| match crate::chat::image_line(line) {
-            Some((alt, _)) => format!("[Image: {}]", &line[alt]),
+        .map(|line| match crate::chat::image_line(line.trim()) {
+            Some((alt, _)) => format!("[Image: {}]", &line.trim()[alt]),
             None => line.to_string(),
         })
         .collect();

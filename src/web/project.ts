@@ -8,6 +8,8 @@ import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
 import type { ServerPerson as Person } from '../serverProjectLogic';
 import type { GuestEnv } from './guest';
+import { imageReference } from '../imageFeedbackLogic';
+import { parseMarkdown } from '../markdown';
 import { compactQuote, decodeReply, encodeReply, leadingReply, quoteText, type ReplyReference } from '../replyLogic';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
@@ -330,15 +332,24 @@ export class ServerProject {
     return e.agent && re && said.get(re)?.some(({ data: { to } }) => to?.agent === e.agent && to.member === e.by) ? String(re) : undefined;
   }
   /** The words of `e` as a quote of it shows them. */
-  private quoted(e: LogEvent) { return compactQuote(quoteText(leadingReply(e.data.text)?.text ?? e.data.text)); }
+  private quoted(e: LogEvent) {
+    const { text, re } = e.data;
+    return compactQuote(quoteText(leadingReply(text)?.text ?? (re && !e.agent ? text.replace(ABOUT, '') : text)));
+  }
+  /** Whether `ref`, a quote that copied its words, is of the answer `e`. */
+  private copied(e: LogEvent, ref: ReplyReference): boolean {
+    if (!ref.image) return this.quoted(e) === ref.text;
+    const image = parseMarkdown(e.data.text).filter(b => b.kind === 'image')[ref.image - 1];
+    return image?.kind === 'image' && imageReference(ref, ref.image, image.alt).text === ref.text;
+  }
   /** A reply's own words, and the quote it shows, read from the message it names as that is here now. */
   private reply(said: Map<string, LogEvent[]>, text: string, re?: string): { text: string; context?: string } {
     // One sent before replies named their message holds a copy of its words: only which message it is counts.
     const old = re ? null : leadingReply(text);
     if (old) {
       const { ref } = old;
-      // An answer had no name of its own then, so it is found by its words.
-      const named = quotedId(ref) ?? [...said.values()].flat().find(e => ref.source === `reply|${this.asked(said, e)}|` && this.quoted(e) === ref.text)?.data.id;
+      // An answer had no name of its own then, so it is found by its words or picture.
+      const named = quotedId(ref) ?? [...said.values()].flat().find(e => ref.source === `reply|${this.asked(said, e)}|` && this.copied(e, ref))?.data.id;
       return { text: old.text, context: this.quote(said, named ?? '', ref.image, ref.id) };
     }
     if (!re) return { text };
