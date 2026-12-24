@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// The most merged pull requests read, and the most when nothing is known to have shipped.
@@ -15,6 +15,8 @@ const MOST_MERGED: usize = 500;
 const MOST_UNSHIPPED: usize = 100;
 /// The most pull requests shown as delivered.
 const MOST_DELIVERED: usize = 100;
+/// How long one call to GitHub may take.
+const MOST_WAIT: Duration = Duration::from_secs(30);
 /// Pages of 100 commits read of what hasn't shipped.
 const COMPARE_PAGES: usize = 10;
 /// Pull requests with more commits than a page whose rest one read fetches; the next read goes on.
@@ -168,8 +170,18 @@ pub fn read(
     now: u64,
     go: &dyn Fn() -> bool,
 ) -> Result<ShipBoard, BridgeError> {
-    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
-    let gh = |args: &[String]| if go() { printed(args) } else { None };
+    read_with(bridge, id, now, go, &printed)
+}
+
+fn read_with(
+    bridge: &KitchenBridge,
+    id: &str,
+    now: u64,
+    go: &dyn Fn() -> bool,
+    run: Gh,
+) -> Result<ShipBoard, BridgeError> {
+    static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+    let gh = |args: &[String]| if go() { run(args) } else { None };
     if !go() {
         return Err(stopped());
     }
@@ -177,15 +189,17 @@ pub fn read(
     let Some(repo) = repo else {
         return Ok(no_repo(others, now));
     };
-    // Each entry is written whole, so a poisoned lock still holds good ones.
-    let mut kept = std::mem::take(&mut *KEPT.lock().unwrap_or_else(PoisonError::into_inner))
-        .unwrap_or_default();
-    let board = board(&repo, others, now, &gh, &mut kept);
-    *KEPT.lock().unwrap_or_else(PoisonError::into_inner) = Some(kept);
+    let board = board(&repo, others, now, &gh, &KEPT);
     if !go() {
         return Err(stopped());
     }
     board
+}
+
+/// Held only to look up or add an entry, never while GitHub is asked, so reads can overlap.
+fn lock(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
+    // Each entry is written whole, so a poisoned lock still holds good ones.
+    kept.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn stopped() -> BridgeError {
@@ -205,7 +219,7 @@ fn printed(args: &[String]) -> Option<String> {
         cwd: Path::new("/"),
         path: &exec::path_for(&[]),
         stdin: None,
-        timeout: Duration::from_secs(30),
+        timeout: MOST_WAIT,
     })
     .ok()
     .map(|o| o.stdout)
@@ -263,7 +277,7 @@ fn board(
     other_repos: Vec<String>,
     read_at: u64,
     gh: Gh,
-    kept: &mut Kept,
+    kept: &Mutex<Kept>,
 ) -> Result<ShipBoard, BridgeError> {
     let facts = facts(repo, gh).ok_or_else(unread)?;
     let (mut shipped, choices) =
@@ -355,7 +369,7 @@ fn http_date(s: &str) -> Option<u64> {
 const FACTS: &str = r#"query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{oid}} any:deployments(first:100,orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{environment}} production:deployments(environments:["production"],first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{databaseId commitOid createdAt latestStatus{state}}} environments(first:100){nodes{name}} latestRelease{tagName isPrerelease publishedAt tagCommit{oid}} releases(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{isDraft}}}}"#;
 
 struct Facts {
-    /// When GitHub answered, by its own clock. The branch's newest commit is from then.
+    /// The earliest GitHub can have read the branch's newest commit, by its own clock.
     at: Option<u64>,
     /// The default branch and its newest commit; none in an empty repository.
     branch: Option<(String, String)>,
@@ -386,7 +400,10 @@ fn facts(repo: &str, gh: Gh) -> Option<Facts> {
         return None;
     }
     Some(Facts {
-        at: at.and_then(http_date),
+        // The header is written once the whole answer is ready, which took no longer than a call may.
+        at: at
+            .and_then(http_date)
+            .map(|at| at.saturating_sub(MOST_WAIT.as_millis() as u64)),
         branch: named
             .filter(|(_, tip)| is_sha(tip))
             .map(|(name, tip)| (name.into(), tip.into())),
@@ -468,7 +485,12 @@ fn environments(repo: &str, found: &Value, gh: Gh) -> Option<Vec<Environment>> {
 
 /// What the project last shipped, where GitHub's records point one way, and what the host can pick
 /// from. None when any of it couldn't be read.
-fn shipment(repo: &str, facts: &Facts, gh: Gh, kept: &mut Kept) -> Option<(Shipped, Vec<Choice>)> {
+fn shipment(
+    repo: &str,
+    facts: &Facts,
+    gh: Gh,
+    kept: &Mutex<Kept>,
+) -> Option<(Shipped, Vec<Choice>)> {
     let found = facts.shipping.as_ref()?;
     let deployed = found["any"]["totalCount"].as_u64()? > 0;
     let published = (found["releases"]["nodes"].as_array()?.iter()).any(|r| r["isDraft"] == false);
@@ -533,7 +555,7 @@ fn choices(
     published: bool,
     released_at: Option<u64>,
     gh: Gh,
-    kept: &mut Kept,
+    kept: &Mutex<Kept>,
 ) -> Vec<Choice> {
     let marks: Vec<Option<bool>> = environments
         .iter()
@@ -567,9 +589,9 @@ fn choices(
     out
 }
 
-fn production_mark(repo: &str, deployment: u64, gh: Gh, kept: &mut Kept) -> Option<bool> {
+fn production_mark(repo: &str, deployment: u64, gh: Gh, kept: &Mutex<Kept>) -> Option<bool> {
     let key = (repo.to_string(), deployment);
-    if let Some(mark) = kept.marks.get(&key) {
+    if let Some(mark) = lock(kept).marks.get(&key) {
         return Some(*mark);
     }
     let endpoint = format!("repos/{repo}/deployments/{deployment}");
@@ -578,7 +600,7 @@ fn production_mark(repo: &str, deployment: u64, gh: Gh, kept: &mut Kept) -> Opti
         "false" => false,
         _ => return None,
     };
-    kept.marks.insert(key, mark);
+    lock(kept).marks.insert(key, mark);
     Some(mark)
 }
 
@@ -788,8 +810,8 @@ fn open(repo: &str, gh: Gh) -> Result<Vec<Pull>, BridgeError> {
 }
 
 /// Pull requests merged into the default branch, by last update, and the limit that cut them off
-/// if one did. `asked` is GitHub's own time when it named the branch's newest commit: one merged
-/// from then on can't be in the comparison, so nothing is known of it yet.
+/// if one did. `asked` is the earliest GitHub can have named the branch's newest commit: one merged
+/// from then on may not be in the comparison, so nothing is known of it yet.
 fn merged(
     repo: &str,
     base: &str,
@@ -829,15 +851,19 @@ fn merged(
         if next.is_none() || next == after {
             return Ok((out, None));
         }
-        // A pull request's last update is never before its merge, so past the oldest commit that
-        // hasn't shipped, no unshipped one is left to find.
+        // A pull request's last update is never before its merge. So past the oldest commit that
+        // hasn't shipped, no unshipped one is left to find; and past the merge of the 100th newest
+        // delivered one, none that would show in its place.
         let past = left.is_some_and(|l| {
-            l.all
-                && l.oldest
-                    .is_none_or(|oldest| last.is_some_and(|at| at < oldest))
+            l.oldest
+                .is_none_or(|oldest| last.is_some_and(|at| at < oldest))
         });
-        let delivered = out.iter().filter(|p| p.delivered == Some(true)).count();
-        if past && delivered >= MOST_DELIVERED {
+        let mut delivered: Vec<_> = (out.iter().filter(|p| p.delivered == Some(true)))
+            .map(|p| p.merged_at)
+            .collect();
+        delivered.sort_by_key(|at| std::cmp::Reverse(*at));
+        let full = (delivered.get(MOST_DELIVERED - 1)).is_some_and(|at| *at >= last);
+        if past && full {
             return Ok((out, None));
         }
         if out.len() >= limit {
@@ -848,21 +874,26 @@ fn merged(
 }
 
 /// Read the commits past the first page of the pull requests that have more, once for each head.
-fn read_later(repo: &str, pulls: &mut [Pull], gh: Gh, kept: &mut Kept) {
+fn read_later(repo: &str, pulls: &mut [Pull], gh: Gh, kept: &Mutex<Kept>) {
     let key = |p: &Pull| (repo.to_string(), p.number, p.head.clone());
     let long: HashSet<_> = pulls.iter().filter(|p| p.more.is_some()).map(key).collect();
-    kept.later.retain(|k, _| k.0 != repo || long.contains(k));
+    lock(kept)
+        .later
+        .retain(|k, _| k.0 != repo || long.contains(k));
+    let known = |k: &(String, u64, String)| lock(kept).later.get(k).cloned();
     let mut reads = 0;
     for p in pulls.iter_mut().filter(|p| p.more.is_some()) {
         let k = key(p);
-        if !kept.later.contains_key(&k) && reads < LONG_AT_ONCE {
+        let mut words = known(&k);
+        if words.is_none() && reads < LONG_AT_ONCE {
             reads += 1;
-            if let Some(words) = later(repo, p, gh) {
-                kept.later.insert(k.clone(), words);
+            words = later(repo, p, gh);
+            if let Some(words) = &words {
+                lock(kept).later.insert(k, words.clone());
             }
         }
-        if let Some(words) = kept.later.get(&k) {
-            p.words.extend(words.iter().cloned());
+        if let Some(words) = words {
+            p.words.extend(words);
             p.more = None;
         }
     }

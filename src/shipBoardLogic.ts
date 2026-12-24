@@ -1,6 +1,6 @@
 // The Ship board as `ship_board` answers it, and which of the project's tasks each pull request
 // carries. Pure: no DOM, no Tauri.
-import { beadReferences } from "./beadReferenceLogic";
+import { beadNamed } from "./beadReferenceLogic";
 import { shippedIn } from "./shipStageLogic";
 
 /** What a column follows: published releases, or a deployment environment by name. */
@@ -69,7 +69,7 @@ export function prTasks(
   for (const pr of board.prs) {
     const found = carried.get(pr.number)!;
     for (const word of pr.tasks) {
-      const id = beadReferences(word.id, known)[0]?.id;
+      const id = beadNamed(word.id, known);
       if (id && !found.has(id)) found.set(id, word.from);
     }
   }

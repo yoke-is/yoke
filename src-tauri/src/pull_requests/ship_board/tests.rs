@@ -170,12 +170,12 @@ impl GitHub {
         } }))
     }
 
-    fn try_board(&self, kept: &mut Kept) -> Result<ShipBoard, BridgeError> {
+    fn try_board(&self, kept: &Mutex<Kept>) -> Result<ShipBoard, BridgeError> {
         board(REPO, vec![], NOON, &|args| self.answer(args), kept)
     }
 
     fn board(&self) -> ShipBoard {
-        self.try_board(&mut Kept::default()).unwrap()
+        self.try_board(&Mutex::default()).unwrap()
     }
 
     fn pages(&self, of: &str) -> usize {
@@ -256,12 +256,21 @@ fn a_merged_pr_with_no_merge_commit_is_unknown() {
 
 #[test]
 fn one_merged_as_or_after_the_branch_was_read_waits_for_the_next_read() {
+    // GitHub dates its answer once it is ready, so the branch can have been read as long before as
+    // a call may take: 30 seconds.
+    let at = |number: u64, seconds: u64| {
+        let mut p = pull(number, 0, true);
+        p["mergedAt"] = json!(iso(NOON - seconds * 1000));
+        p
+    };
     let gh = GitHub {
-        merged: vec![pull(12, 0, true), pull(11, 1, true)],
+        merged: vec![at(14, 0), at(13, 20), at(12, 30), at(11, 31)],
         ..GitHub::released("v1")
     };
     let b = gh.board();
-    assert_eq!(column(&b, 12), (Column::Merged, true));
+    for number in [14, 13, 12] {
+        assert_eq!(column(&b, number), (Column::Merged, true), "{number}");
+    }
     assert_eq!(column(&b, 11), (Column::Delivered, false));
 }
 
@@ -410,9 +419,9 @@ fn a_mark_is_asked_once_for_each_deployment() {
         environments: vec![("web", vec![deployment(5, 30, "SUCCESS")])],
         ..GitHub::new()
     };
-    let mut kept = Kept::default();
-    gh.try_board(&mut kept).unwrap();
-    gh.try_board(&mut kept).unwrap();
+    let kept = Mutex::default();
+    gh.try_board(&kept).unwrap();
+    gh.try_board(&kept).unwrap();
     assert_eq!(gh.pages("/deployments/5"), 1);
 }
 
@@ -530,6 +539,25 @@ fn reading_stops_once_no_unshipped_pr_is_left_and_100_are_delivered() {
 }
 
 #[test]
+fn a_recent_comment_on_old_prs_doesnt_hide_a_newer_delivered_one() {
+    // 100 merged long ago were just commented on, so they come before PR 500.
+    let mut merged = many(100);
+    for (i, p) in merged.iter_mut().enumerate() {
+        p["mergedAt"] = json!(before(5000 + i as u64));
+    }
+    merged.push(pull(500, 200, true));
+    merged.extend((501..700).map(|n| pull(n, 6000 + n, true)));
+    let gh = GitHub {
+        merged,
+        ..GitHub::released("v1")
+    };
+    let b = gh.board();
+    assert_eq!(b.prs[0].number, 500);
+    assert_eq!((b.prs.len(), b.merged_limit), (100, None));
+    assert_eq!(gh.pages("states:MERGED"), 3);
+}
+
+#[test]
 fn the_limits_are_said_when_they_cut_the_read_off() {
     // Not one of 600 has shipped.
     let gh = GitHub {
@@ -638,17 +666,17 @@ fn a_long_prs_later_commits_are_read_once_for_each_head() {
         open: vec![long],
         ..GitHub::new()
     };
-    let mut kept = Kept::default();
+    let kept = Mutex::default();
     // It fails, or was pushed to since: what was read says it isn't all.
     for said in ["{}".to_string(), rest(1)] {
         gh.instead = vec![("pullRequest(number", said)];
-        let b = gh.try_board(&mut kept).unwrap();
+        let b = gh.try_board(&kept).unwrap();
         assert!(!b.prs[0].commits_all_read);
         assert_eq!(b.prs[0].tasks, []);
     }
     gh.instead = vec![("pullRequest(number", rest(900_005))];
     for _ in 0..2 {
-        let b = gh.try_board(&mut kept).unwrap();
+        let b = gh.try_board(&kept).unwrap();
         assert!(b.prs[0].commits_all_read);
         assert_eq!(b.prs[0].tasks[0].id, "notes-late");
     }
@@ -657,9 +685,9 @@ fn a_long_prs_later_commits_are_read_once_for_each_head() {
     // A new head is read again, and the old one forgotten.
     gh.open[0]["headRefOid"] = json!(sha(77));
     gh.instead = vec![("pullRequest(number", rest(77))];
-    gh.try_board(&mut kept).unwrap();
+    gh.try_board(&kept).unwrap();
     assert_eq!(gh.pages("pullRequest(number"), 4);
-    assert_eq!(kept.later.len(), 1);
+    assert_eq!(lock(&kept).later.len(), 1);
 }
 
 #[test]
@@ -669,7 +697,7 @@ fn a_failed_read_of_the_pull_requests_is_an_error() {
             instead: vec![(part, r#"{"errors":[{"type":"RATE_LIMITED"}]}"#.into())],
             ..GitHub::released("v1")
         };
-        let said = gh.try_board(&mut Kept::default()).unwrap_err().to_string();
+        let said = gh.try_board(&Mutex::default()).unwrap_err().to_string();
         assert!(
             said.contains("Couldn't read pull requests from GitHub."),
             "{said}"
@@ -678,7 +706,7 @@ fn a_failed_read_of_the_pull_requests_is_an_error() {
 }
 
 /// A project folder called `notes` holding these clones; one named "" is the folder itself.
-fn board_in(clones: &[(&str, &str)]) -> (Option<String>, Vec<String>) {
+fn folder(clones: &[(&str, &str)]) -> (tempfile::TempDir, Rig, String) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("notes");
     std::fs::create_dir(&folder).unwrap();
@@ -704,11 +732,16 @@ fn board_in(clones: &[(&str, &str)]) -> (Option<String>, Vec<String>) {
     }
     let rig = Rig::new();
     let project = rig.project(LOCAL, "k", folder.to_str().unwrap());
-    let (repo, mut others) = repos(&rig.bridge, &project.id).unwrap();
+    (dir, rig, project.id)
+}
+
+fn board_in(clones: &[(&str, &str)]) -> (Option<String>, Vec<String>) {
+    let (_dir, rig, id) = folder(clones);
+    let (repo, mut others) = repos(&rig.bridge, &id).unwrap();
     others.sort();
     if repo.is_none() {
         // The whole command answers without asking GitHub.
-        let b = read(&rig.bridge, &project.id, NOON, &|| true).unwrap();
+        let b = read(&rig.bridge, &id, NOON, &|| true).unwrap();
         assert_eq!((b.shipped.state, b.repo), (State::NoRepo, None));
         assert_eq!((b.prs.len(), b.choices.len(), b.read_at), (0, 0, NOON));
         assert_eq!(b.other_repos.len(), others.len());
@@ -748,4 +781,18 @@ fn nothing_is_read_while_everything_is_stopped() {
     });
     assert!(!said.unwrap_err().to_string().contains("stopped"));
     assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn a_stop_during_a_read_asks_github_nothing_more() {
+    let (_dir, rig, id) = folder(&[("", REPO)]);
+    let gh = GitHub::released("v1");
+    let asked = || gh.asked.borrow().len();
+    let run = |args: &[String]| gh.answer(args);
+    read_with(&rig.bridge, &id, NOON, &|| true, &run).unwrap();
+    assert!(asked() > 2);
+    gh.asked.borrow_mut().clear();
+    let said = read_with(&rig.bridge, &id, NOON, &|| asked() < 2, &run).unwrap_err();
+    assert!(said.to_string().contains("Everything is stopped"), "{said}");
+    assert_eq!(asked(), 2);
 }
