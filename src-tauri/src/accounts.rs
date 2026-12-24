@@ -1788,6 +1788,22 @@ mod tests {
     }
 
     #[test]
+    fn an_expired_folder_login_beside_a_live_one_doesnt_turn_moving_paused_agents_on() {
+        let (d, s) = store();
+        let old = folder_login(&s, "Old", "old@x.com");
+        let live = folder_login(&s, "Live", "live@x.com");
+        let on = || {
+            let views = list_with(&s, &[], |_| None, now_secs(), d.path()).unwrap();
+            crate::limit_move::moves_by_default(&s, views)
+        };
+        keep_sign_in(&live.id, Some(SignIn::In));
+        keep_sign_in(&old.id, Some(SignIn::Out));
+        assert!(!on());
+        keep_sign_in(&old.id, Some(SignIn::In));
+        assert!(on());
+    }
+
+    #[test]
     fn while_stopped_only_an_earlier_answer_counts() {
         let (_d, s) = store();
         let mut acc = folder_login(&s, "Work", "w@x.com");

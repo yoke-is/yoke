@@ -591,16 +591,14 @@ fn same_person(a: &Who, b: &Who) -> bool {
 fn claude_logins<'a>(views: impl IntoIterator<Item = &'a AccountView>) -> usize {
     let live: Vec<_> = views
         .into_iter()
-        .filter(|v| {
-            v.account.provider == "claude"
-                && v.logged_in
-                && v.sign_in != Some(SignIn::Out)
-                && v.same_login_as.is_none()
-        })
+        .filter(|v| v.account.provider == "claude" && v.logged_in && v.sign_in != Some(SignIn::Out))
         .collect();
     let counted = |label: &String| live.iter().any(|v| &v.account.label == label);
     live.iter()
-        .filter(|v| !v.duplicate_of.as_ref().is_some_and(counted))
+        .filter(|v| {
+            let mut names = v.duplicate_of.iter().chain(&v.same_login_as);
+            !names.any(counted)
+        })
         .count()
 }
 
@@ -618,8 +616,14 @@ pub fn moves_paused_with<'a>(
 pub fn moves_paused(b: &KitchenBridge) -> bool {
     let choice = b.config().move_paused;
     choice.unwrap_or_else(|| {
-        accounts::list(b.store(), &[]).is_ok_and(|views| moves_paused_with(None, &views))
+        accounts::list(b.store(), &[]).is_ok_and(|views| moves_by_default(b.store(), views))
     })
+}
+
+/// Whether `views` turn moving paused agents on with no choice saved, by the last live sign-in
+/// answers, which each read of the accounts refreshes: a folder keeps its email once expired.
+pub(crate) fn moves_by_default(store: &Store, views: Vec<AccountView>) -> bool {
+    accounts::check_sign_ins(store, views, false).is_ok_and(|v| moves_paused_with(None, &v))
 }
 
 /// The steps a move takes, so tests can run [`move_next`] without a kitchen.
@@ -731,8 +735,14 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     let (mut cooks, mut accts, me) = m.read()?;
     remember_limits(m, &cooks, &mut accts, now);
     let kept = m.kept()?;
-    let leave_paused =
-        how == "auto" && !moves_paused_with(m.move_paused(), accts.iter().map(|a| &a.view));
+    let limited = |c: &Cook| c.paused.as_deref().is_some_and(is_limit_pause);
+    let leave_paused = how == "auto"
+        && cooks.iter().any(limited)
+        && !m.move_paused().unwrap_or_else(|| {
+            let works = |v: &AccountView| matches!(m.signed_in(v), None | Some(SignIn::In));
+            let live = accts.iter().map(|a| &a.view);
+            moves_paused_with(None, live.filter(|v| v.logged_in && works(v)))
+        });
     // The watcher lets an agent whose limit is about to reset wait; a press of Move paused agents
     // moves it anyway.
     let mut soon = BTreeMap::new();
@@ -3954,6 +3964,12 @@ mod tests {
         assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
         assert!(f.applied.borrow().is_empty());
         assert!(f.stays.borrow().is_empty(), "{:?}", f.stays.borrow());
+        // An expired source still names its email, but only the destination is a working login.
+        let mut f = fake(false, false);
+        f.move_paused = None;
+        f.expired.insert("claude-default".into());
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert!(f.applied.borrow().is_empty());
         // A config saved before the choice was kept, with Off or nothing in it, is unchosen.
         let old: crate::store::Config = serde_json::from_str("{}").unwrap();
         assert_eq!(old.move_paused, None);
@@ -3984,6 +4000,12 @@ mod tests {
         let mut again = view("again", "Again", Some(5.0));
         again.duplicate_of = Some("Old".into());
         assert!(moves_paused_with(None, [&main, &dead, &again]));
+        // Nor for this Mac's own login, when that is the same one and signed in.
+        let mut mac = view("claude-default", "This Mac's Claude login", None);
+        mac.same_login_as = Some("Old".into());
+        assert!(moves_paused_with(None, [&mac, &dead, &work]));
+        dead.logged_in = true;
+        assert!(!moves_paused_with(None, [&mac, &dead]));
         assert!(!moves_paused_with(Some(false), [&main, &work]));
         assert!(moves_paused_with(Some(true), [&main]));
     }
