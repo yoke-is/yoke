@@ -10,6 +10,7 @@ import type { Project } from "../logic";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
 import { EMAIL_KEY, errorText } from "./reportProblem";
+import { closeThreadLeft } from "../threadOpen";
 
 type Preview = { diagnostics: string };
 type Card = { email: HTMLInputElement; include: boolean; preview: Preview | null | "failed"; sending: boolean; error: string };
@@ -21,6 +22,7 @@ export const helpName = () => h("b", { class: "help-name" }, icon(LifeBuoy, 14),
 /** Ask Help in the selected project's chat: from the account menu. */
 export function openHelp() {
   // Help answers in the chat, so bring it into view from the board or a form.
+  closeThreadLeft();
   setMode({ kind: "view" });
   setView("chat");
   void startHelp(selectedProject());

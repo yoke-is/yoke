@@ -61,7 +61,7 @@ import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
+import { closeThreadLeft, dropThread, openThread, setThread, threadUnread } from "../threadOpen";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
@@ -143,7 +143,7 @@ interface Back { anchor: Anchor; top: number; at: number }
 /** The reader's place as the top visible message and how far its top sits from the view's top.
  *  `id` names a reply by its event, not its place: a late progress note sorts before a turn's
  *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. */
-interface Anchor { id: string; key: string; offset: number }
+export interface Anchor { id: string; key: string; offset: number }
 /** Where the reader left a channel: the messages drawn and their place among them, and which they
  *  had there then, so what came in while they were away is offered as new. */
 type Place = Pick<Scroller, "win" | "top" | "anchor" | "seen" | "unseen">;
@@ -178,6 +178,7 @@ export const SHOWN_MS = 2000;
 
 /** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too. */
 export function showInChat(project: string, key: string, onMissing?: () => void, thread = false) {
+  closeThreadLeft();
   const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread };
   jump = requested;
   if (onMissing) setTimeout(() => {
@@ -971,7 +972,7 @@ function settledNote(p: Project, by: string, tag: "div" | "span" = "div", cls = 
  *  still change height (a picture there loads only once it shows), which would move the one being
  *  read below it; one that fills most of the view is where the reader is reading, so it holds.
  *  With `cutOnly`, the message the view starts inside, which the rail's gray dot marks. */
-function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
+export function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
   if (!el.isConnected || !el.clientHeight) return null;
   const view = el.getBoundingClientRect();
   let cut: Anchor | null = null;
@@ -1008,7 +1009,7 @@ function anchorIn(el: HTMLElement, anchor: Anchor): HTMLElement | null {
 }
 
 /** Scroll so the anchor's message sits where it was; nothing is written when it already does. */
-function holdAnchor(el: HTMLElement, anchor: Anchor) {
+export function holdAnchor(el: HTMLElement, anchor: Anchor) {
   const found = anchorIn(el, anchor);
   // An update that folded away since is held by its fold's line.
   const m = found?.closest<HTMLElement>(".chat-fold:not([open])") ?? found;
@@ -1174,6 +1175,23 @@ function regrow(s: Scroller) {
   }
   rememberScroll(s, true);
   if (s.pinned !== null) pin(s);
+}
+
+/** Make a `change` to the chat's layout and put the reader back where they were, before the next
+ *  frame shows it. The change can make the view taller and the messages shorter: the browser then
+ *  moves a reader near the end up, and left so, it would read as their own scroll. A chat off the
+ *  page isn't changed: it comes back laid out as they left it, which is what their place is in. */
+export function keepingPlace(project: string, change: () => void) {
+  const s = scrollers.get(project);
+  if (s && !s.el.isConnected) return;
+  if (!s || s.restore || readerScrolling(s)) return change();
+  const anchor = s.pinned === null && s.top > AT_END_PX ? s.anchor ?? steadyAnchor(s) : null;
+  change();
+  if (s.pinned !== null) pin(s);
+  else if (anchor) {
+    s.anchor = anchor;
+    hold(s);
+  }
 }
 
 /** Offer New messages when `seen` holds one that wasn't there before, to a reader further up:

@@ -8,16 +8,20 @@ const narrow = new WeakMap<HTMLElement, boolean>();
 
 /** Marks the chat `.narrow` while it is under NARROW_CHAT wide. Call it after each draw of the
  *  chat: it sets the mark from the last width the observer saw. The draw keeps the mark on
- *  meanwhile (see chatView), so it never flickers. */
-export function markNarrowChat(main: HTMLElement): void {
+ *  meanwhile (see chatView), so it never flickers.
+ *  `keeping` runs each change of the mark, keeping the reader's place through it, or doesn't, and the
+ *  mark stays: a chat off the page reads as 0 wide, which says nothing of the width it comes back to. */
+export function markNarrowChat(main: HTMLElement, keeping: (change: () => void) => void = (change) => change()): void {
   if (!main.classList.contains("chat")) return;
   if (!narrow.has(main)) {
     narrow.set(main, false);
     if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => {
       const now = main.clientWidth < NARROW_CHAT;
       if (now === narrow.get(main)) return;
-      narrow.set(main, now);
-      main.classList.toggle("narrow", now);
+      keeping(() => {
+        narrow.set(main, now);
+        main.classList.toggle("narrow", now);
+      });
     }).observe(main);
   }
   main.classList.toggle("narrow", narrow.get(main) === true);

@@ -26,6 +26,7 @@ import { openReport } from "./components/reportProblem";
 import { openShortClip } from "./components/shortClip";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn } from "./role";
+import { closeThreadLeft } from "./threadOpen";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
@@ -202,11 +203,11 @@ function activate(entry: PaletteEntry) {
   if (t.kind === "project") { select(t.project); setView("chat"); }
   else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
-  else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
+  else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { closeThreadLeft(); select(p.id); setView("chat"); openLive(p, t.agent); } }
   else if (t.kind === "person") openPerson(t.project, t.person);
-  else if (t.kind === "chat") { select(t.project); setMode({ kind: "view" }); setView("chat"); showChannel(t.project, t.channel); }
+  else if (t.kind === "chat") { closeThreadLeft(); select(t.project); setMode({ kind: "view" }); setView("chat"); showChannel(t.project, t.channel); }
   else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
-  else if (t.kind === "message") { select(t.project); setMode({ kind: "view" }); showInChat(t.project, t.key); }
+  else if (t.kind === "message") { closeThreadLeft(); select(t.project); setMode({ kind: "view" }); showInChat(t.project, t.key); }
   else if (t.kind === "inbox") searchInbox(t.query);
   else {
     const p = selectedProject();

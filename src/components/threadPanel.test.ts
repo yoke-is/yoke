@@ -457,4 +457,62 @@ describe("the thread panel", () => {
       vi.stubGlobal("ResizeObserver", real);
     }
   });
+
+  it("is still open on the way back from another view, where the reader left it", async () => {
+    const { to, draw, openThread } = await start();
+    const { leaveThread } = await import("./threadPanel");
+    await to("a");
+    const list = document.querySelector<HTMLElement>(".thread-list")!;
+    let height = 2000;
+    Object.defineProperty(list, "scrollHeight", { get: () => height });
+    Object.defineProperty(list, "clientHeight", { get: () => 500 });
+    const awayAndBack = async () => {
+      leaveThread();
+      document.body.replaceChildren();
+      list.scrollTop = 0; // A browser resets a list off the page.
+      leaveThread(); // The other view is drawn again.
+      draw();
+      await flush();
+    };
+    list.scrollTop = 700;
+    await awayAndBack();
+    expect(openThread("p")?.root).toBe("a");
+    expect(document.querySelector(".thread-list")).toBe(list);
+    expect(list.scrollTop).toBe(700);
+    // Drawn and left again at once, before the list has its place back.
+    leaveThread();
+    document.body.replaceChildren();
+    list.scrollTop = 0;
+    draw();
+    leaveThread();
+    document.body.replaceChildren();
+    await flush();
+    list.scrollTop = 0;
+    draw();
+    await flush();
+    expect(list.scrollTop).toBe(700);
+    height = 2400;
+    list.scrollTop = 1900;
+    await awayAndBack();
+    expect(list.scrollTop).toBeGreaterThanOrEqual(1900);
+    // The message box is back in it at once, for a key that goes there to write.
+    leaveThread();
+    document.body.replaceChildren();
+    draw();
+    expect(document.querySelector(".thread-panel .composer-wrap .vc-text")).toBe(box());
+    box().focus();
+    expect(document.activeElement).toBe(box());
+    expect((await import("../threadOpen")).placeOf("p")).toBe("a");
+    await flush();
+
+    // Something opens the chat for the channel: a thread on screen stays, one left behind doesn't cover it.
+    const { closeThreadLeft } = await import("../threadOpen");
+    closeThreadLeft();
+    expect(openThread("p")?.root).toBe("a");
+    leaveThread();
+    closeThreadLeft();
+    draw();
+    await flush();
+    expect(document.querySelector(".thread-panel")).toBeNull();
+  });
 });

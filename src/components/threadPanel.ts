@@ -1,22 +1,28 @@
 // A reply thread, laid over the right of the chat where a task's details go: the message it hangs
 // from, what answers it, and the message box, which writes in the thread while it is open.
-import { render, state } from "../app";
+import { render } from "../app";
 import { onReaderScroll, READER_MS, whenStill } from "../scrollStill";
 import { h, mount } from "../dom";
 import type { Project } from "../logic";
 import { repliesLabel } from "../threadLogic";
-import { dropThread, markThreadRead, openThread } from "../threadOpen";
+import { dropThread, markThreadRead, openThread, setThreadLeft } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./chatReply";
-import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
+import { type Anchor, holdAnchor, SHOWN_MS, threadMessages, threadSecretLink, topVisible, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
 
-interface Drawn { key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; count: number; beside: string }
+interface Drawn { key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; count: number; beside: string; left?: Left }
+/** Where the list goes once it is on the page: its end, or where the reader was as another view took it
+ *  off the page, which resets its scroll. Kept until it is there: the chat can be drawn and left again
+ *  before that. */
+interface Left { atEnd: boolean; top: number; anchor: Anchor | null }
 let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
+
+const nearEnd = (list: HTMLElement) => list.scrollHeight - list.clientHeight - list.scrollTop <= NEAR_END_PX;
 
 /** Keep a list at its end there as the message box under it grows and takes its room. */
 function followBox(list: HTMLElement) {
@@ -72,6 +78,7 @@ function make(key: string, beside: string): Drawn {
 /** The open thread of `p`, over its chat. `beside`: the side panel on screen, if any; another one
  *  opened since takes the thread's place. */
 export function threadPanel(p: Project, beside: string): HTMLElement | null {
+  setThreadLeft(false);
   const open = openThread(p.id);
   const messages = open && threadMessages(p, open.root);
   if (!open || !messages) {
@@ -91,9 +98,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   d.beside = beside;
   const { top, replies, notes, sum } = messages;
   const rest = [...replies, ...notes];
-  const atEnd = d.list.scrollHeight - d.list.clientHeight - d.list.scrollTop <= NEAR_END_PX;
-  const grew = d.count >= 0 && rest.length > d.count;
-  const first = d.count < 0;
+  if (d.count < 0 || (rest.length > d.count && nearEnd(d.list))) d.left ??= { atEnd: true, top: 0, anchor: null };
   d.count = rest.length;
   d.kicker.textContent = channelName(p.id, currentChannel(p.id));
   d.line.textContent = sum?.count ? repliesLabel(sum.count) : "";
@@ -113,10 +118,16 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   if (sum && document.visibilityState === "visible") markThreadRead(p.id, open.root, sum.lastOther);
   const show = open.show;
   open.show = undefined;
-  if (show || first || (grew && atEnd)) queueMicrotask(() => {
+  if (show || d.left) queueMicrotask(() => {
+    if (!d.list.isConnected) return;
+    const left = d.left;
+    d.left = undefined;
     const el = show ? d.list.querySelector<HTMLElement>(`[data-msg="${CSS.escape(show)}"]`) : null;
     if (!el) {
-      d.list.scrollTop = d.list.scrollHeight;
+      if (left && !left.atEnd) {
+        d.list.scrollTop = left.top;
+        if (left.anchor) holdAnchor(d.list, left.anchor);
+      } else if (left || show) d.list.scrollTop = d.list.scrollHeight;
       return;
     }
     const fold = el.closest<HTMLDetailsElement>(".chat-fold");
@@ -128,8 +139,11 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   return d.panel;
 }
 
-/** Leaving the chat closes its thread; what was being written in it is kept. */
+/** The chat's thread stays open while another view is shown, and comes back where the reader left it.
+ *  Called before that view takes the thread off the page, and on each draw until it is back. */
 export function leaveThread() {
-  if (state.mode.kind === "view") dropThread();
-  drawn = null;
+  setThreadLeft(true);
+  if (!drawn?.list.isConnected || drawn.left) return;
+  const { list } = drawn;
+  drawn.left = { atEnd: nearEnd(list), top: list.scrollTop, anchor: topVisible(list) };
 }

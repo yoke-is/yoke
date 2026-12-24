@@ -27,6 +27,7 @@ vi.mock("./components/agentChatLogPanel", () => ({ AGENT_CHAT_LOG_TITLE: "Agent-
 import { closeCommandPalette, commandPaletteButton, installCommandPalette, openCommandPalette } from "./commandPalette";
 import { chatTask, clearChatTask } from "./components/chatTaskPanel";
 import { textBox } from "./voice/textBox";
+import { openThread, resetThreads, setThread, setThreadLeft } from "./threadOpen";
 installCommandPalette();
 const local = { id: "local", name: "Yoke", folder: "/yoke", kitchen: { host: "local", name: "yoke" } };
 const remote = { id: "remote", name: "Pool House iMac", folder: "/remote", chief: "AP", kitchen: { host: "imac", name: "pool" } };
@@ -146,7 +147,11 @@ it("finds a past message across projects, marks the match, and opens that thread
   openCommandPalette(); search("invoice");
   const rows = [...document.querySelectorAll('[aria-label="Messages"] .command-option')];
   expect(rows.map((r) => [r.querySelector(".command-option-label")!.firstChild!.textContent, r.querySelector(".command-option-detail")!.textContent, r.querySelector("mark")!.textContent])).toEqual([["AP", "Pool House iMac", "invoice"], ["Lena", "Yoke", "invoice"]]);
+  setThread("remote", "m2"); setThreadLeft(true);
+  // Going there draws the chat, and the thread with it.
+  app.select.mockImplementationOnce(() => setThreadLeft(false));
   key("Enter");
+  expect(openThread("remote")).toBeFalsy();
   expect(app.select).toHaveBeenCalledWith("remote"); expect(app.setMode).toHaveBeenCalledWith({ kind: "view" }); expect(routes.showInChat).toHaveBeenCalledWith("remote", "m2#0");
 });
 it("ends every search with Search the Inbox, which opens the Inbox showing all that match", () => {
@@ -256,4 +261,19 @@ it("names a project's Mac only when it is another Mac, with no word Project", ()
   openCommandPalette();
   const projects = [...document.querySelectorAll('[aria-label="Projects"] .command-option')];
   expect(projects.map((r) => [r.querySelector(".command-option-label")!.textContent, r.querySelector(".command-option-detail")!.textContent])).toEqual([["Yoke", ""], ["Pool House iMac", "imac"]]);
+});
+it("closes a thread left open in the chat when it goes to a channel, and keeps it on the way back to the chat or its message box", () => {
+  chat.threads = new Map([["local", []]]);
+  const go = (query: string) => {
+    setThread("local", "m1"); setThreadLeft(true);
+    openCommandPalette(); search(query); key("Enter");
+    const kept = !!openThread("local");
+    resetThreads();
+    return kept;
+  };
+  expect(go("design review")).toBe(false);
+  expect(channels.choose).toHaveBeenCalledWith("local", "c2");
+  expect(go("focus message box")).toBe(true);
+  expect(go("open chat")).toBe(true);
+  expect(app.setView).toHaveBeenLastCalledWith("chat");
 });

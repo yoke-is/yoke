@@ -11,6 +11,7 @@ import type { Project } from "./logic";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
 import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
+import { closeThreadLeft } from "./threadOpen";
 
 export interface Item {
   key: string;
@@ -381,6 +382,7 @@ export function watchBanners(threads: () => Iterable<string>) {
       sayUnsaid();
       return;
     }
+    closeThreadLeft();
     setMode({ kind: "view" });
     setView("chat");
     if (state.projects.some((p) => p.id === e.payload.thread)) select(e.payload.thread);

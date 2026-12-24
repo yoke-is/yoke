@@ -12,13 +12,19 @@ vi.mock("./components/toast", () => ({ toast: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 const { openSharedItem, notHere } = await import("./sharedItemNavigation");
+const { openThread, setThread, setThreadLeft } = await import("./threadOpen");
 const message = { project: "01M9HVYV5NYG2WAZ2W2D2HCSFV", kind: "message" as const, id: "01MAB89KXCXZPW1PS1HE3E6YJK" };
 
 describe("a message link in the window", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("opens the message in its project when this Mac has it", () => {
+    setThread(message.project, message.id);
+    setThreadLeft(true);
+    // Going there draws the chat, and the thread with it.
+    select.mockImplementationOnce(() => setThreadLeft(false));
     expect(openSharedItem(message)).toBe(true);
+    expect(openThread(message.project)).toBeFalsy();
     expect(select).toHaveBeenCalledWith("01M9HVYV5NYG2WAZ2W2D2HCSFV");
     expect(showInChat).toHaveBeenCalledWith("01M9HVYV5NYG2WAZ2W2D2HCSFV", "01MAB89KXCXZPW1PS1HE3E6YJK", expect.any(Function), false);
   });

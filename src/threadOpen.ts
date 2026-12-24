@@ -12,6 +12,17 @@ export function dropThread(): boolean {
   return was;
 }
 
+/** The open thread's chat is off the page: another view or screen is shown. */
+let left = false;
+export const setThreadLeft = (is: boolean) => { left = is; };
+/** What opens the chat for something in the channel (Help's greeting, a request just sent) calls this
+ *  before the chat is drawn: a thread left open there would cover it and take the message box. One
+ *  open on screen stays. Going back to the chat by itself, or to its message box, brings the thread
+ *  back, with the box in it. */
+export function closeThreadLeft() {
+  if (left) dropThread();
+}
+
 /** The thread each project's message box writes in: absent for the channel itself. What the box holds
  *  is kept under the project's id; what it holds elsewhere there waits under `parked`. */
 export const places = new Map<string, string>();
@@ -61,6 +72,7 @@ export function markThreadRead(project: string, root: string, last: number) {
 }
 export function resetThreads() {
   open = null;
+  left = false;
   places.clear();
   cache.clear();
 }
