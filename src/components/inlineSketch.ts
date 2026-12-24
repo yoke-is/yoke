@@ -155,10 +155,11 @@ class Sketch {
       this.expand(false);
       this.expander.focus();
     });
-    new ResizeObserver(() => this.placeToast()).observe(this.host);
+    this.resized.observe(this.host);
     void this.start();
   }
 
+  private readonly resized = new ResizeObserver(() => this.placeToast());
   /** Tell inlineSketch.css how far the drawing's bottom edge is from the window's, for the toast: what
    *  is under it (the note, a footer that may wrap, kept sketches, a removed one) varies. */
   private placeToast() {
@@ -181,6 +182,7 @@ class Sketch {
     this.expander.setAttribute("title", label);
     // WebKit doesn't focus a clicked button, so the message box may still have the focus.
     if (on) this.takeFocus();
+    this.placeToast();
   }
 
   private async start() {
@@ -503,6 +505,7 @@ class Sketch {
 
   destroy() {
     this.disposed = true;
+    this.resized.disconnect();
     document.removeEventListener("focusin", this.keepFocus);
     clearTimeout(this.timer);
     this.editor?.destroy();

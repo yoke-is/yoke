@@ -5,7 +5,7 @@
 // Edit control in the middle of its bottom row, in the smallest window, and in one narrow enough that
 // the sketch's footer wraps (1000 px tall: in a shorter one the thread covers the inline sketch's
 // header, a separate bug).
-//   python3 scripts/check-ui.py -- node dev/sketchSnapshotExpanded.check.mjs OUT_DIR
+//   python3 scripts/check-ui.py --timeout 900 -- node dev/sketchSnapshotExpanded.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
