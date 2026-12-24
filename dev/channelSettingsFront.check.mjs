@@ -21,7 +21,8 @@ try {
     assert.equal(await page.locator('.side-panel').count(), 1, `only ${name} has the column`);
   };
 
-  await page.locator('.agent-log-button').first().click();
+  // These agents have said nothing to each other, so Search doesn't list their log.
+  await page.evaluate(async () => (await import('/src/components/agentChatLogPanel.ts')).openAgentChatLog((await import('/src/app.ts')).state.selected));
   await only('agent-chat-log');
   await page.screenshot({ path: `${out}/settings-front-1-log.png` });
   await gear.click();

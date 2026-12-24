@@ -1253,7 +1253,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
-    // Channels are a view of the thread kept on this Mac; adding one sends nothing.
+    // Channels are a view of the thread kept on this Mac, so adding one sends nothing. In a project
+    // on its server a change goes there, and `project_channels::server_of` refuses it.
     "channel_add",
     "channel_agents",
     "channel_people",
@@ -1289,6 +1290,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_open",
     "library_remove",
     "library_restore",
+    // Reads whether this Mac is paired from the node's own file.
+    "node_paired",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_natural_preference",
     "tts_stop",
@@ -1370,6 +1373,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_project",
     "set_badge",
     "set_chief",
+    "set_theme",
     "set_title",
     "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
