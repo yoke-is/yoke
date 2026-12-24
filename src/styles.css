@@ -197,6 +197,7 @@ input, select { font: inherit; color: inherit; }
 .side .add .icon { width: 20px; color: var(--faint); }
 .side .add[aria-current="page"], .side .add[aria-current="true"] { background: var(--side-sel); color: var(--ink); }
 .signin .actions { gap: 8px; }
+.signin .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 /* Every project stays in view of the choice: the list scrolls, the buttons under it don't. */
 .lost-projects ul { max-height: 38vh; overflow-y: auto; margin: 0 0 12px; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
 .lost-projects li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
@@ -477,7 +478,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .compact-guest .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
 .compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px var(--channel-inset); border-right: 0; border-bottom: 1px solid var(--rule); }
 .compact-guest .channels-head { display: none; }
-.compact-guest .channels ul { display: flex; gap: 4px; }
+.compact-guest .channels ul { display: flex; gap: 6px; }
 .compact-guest .channels li { flex: 0 0 auto; max-width: 220px; }
 /* With the channels above it, the thread's 64px while sketching (below) is its own row, and the box
    grows to hold the list as well (the thread's own length doesn't count), so the thread never runs
@@ -491,7 +492,8 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.dm-list, ul) { display: flex; align-items: center; gap: 4px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels .dm-list > ul { display: flex; gap: 4px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels li { flex: 0 0 auto; max-width: 220px; flex-wrap: nowrap; }
-.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.channel-row, .dm-row) { flex: 0 0 auto; padding-block: 1px; }
+.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.channel-row-line, .channel-row, .dm-row) { flex: 0 0 auto; }
+.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.channel-row, .dm-row) { padding-block: 1px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels .channel-row-actions { flex: 0 0 auto; padding: 0 4px 0 0; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels .channels-head { margin: 0; padding: 0 2px 0 4px; }
 /* A chat too narrow for the channels list and a 400px thread side by side (the Agents panel or a
@@ -511,14 +513,43 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.dm-list, ul) { display: flex; align-items: center; gap: 4px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels .dm-list > ul { display: flex; gap: 4px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels li { flex: 0 0 auto; max-width: 220px; flex-wrap: nowrap; }
-.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.channel-row, .dm-row) { flex: 0 0 auto; padding-block: 1px; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.channel-row-line, .channel-row, .dm-row) { flex: 0 0 auto; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.channel-row, .dm-row) { padding-block: 1px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels .channel-row-actions { flex: 0 0 auto; padding: 0 4px 0 0; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels .channels-head { margin: 0; padding: 0 2px 0 4px; }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
 .channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
 .channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
-.channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
+.channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .dm-list { margin-bottom: 14px; }
+/* The way to every thread the person is in, above the channels, and the list it opens in the chat's place. */
+.threads-row { width: 100%; min-width: 0; display: flex; align-items: center; gap: 6px; margin-bottom: 14px; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.threads-row:hover { background: var(--side-hover); }
+.threads-row.current { background: var(--side-sel); font-weight: 600; }
+.threads-row .icon { flex: none; color: var(--muted); }
+/* In the one line the channels run in while sketching in a small window. */
+main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threads-row { width: auto; padding-block: 1px; }
+.compact-guest .threads-row { margin-bottom: 4px; }
+@media (pointer: coarse) { .compact-guest .threads-row { min-height: 44px; } }
+.threads-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.threads-list { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 20px 28px 24px; }
+.threads-list > * { max-width: 720px; margin-inline: auto; }
+.threads-list h2 { margin-block: 0 12px; font-size: 17px; }
+.threads-item { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin-bottom: 8px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.threads-item:hover { background: var(--side-hover); }
+.threads-item.current { background: var(--side-sel); }
+.threads-where { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; }
+.threads-channel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.threads-when { flex: none; }
+.threads-about, .threads-last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.threads-last { color: var(--muted); font-size: 13px; }
+.threads-last b { font-weight: 500; }
+.threads-item.unread .threads-about { font-weight: 700; }
+.threads-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.threads-new { padding: 0 6px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; }
+.threads-foot .thread-waiting { color: var(--bad, #a61b1b); font-weight: 600; }
+.threads-more { display: block; }
+.window > main.chat:is(.narrow, .compact-guest > *) .threads-list { padding-inline: 12px; }
 @media (pointer: coarse) { .compact-guest .dm-row { min-height: 44px; } }
 .channels li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
 .channel-row-actions { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 10px; padding: 0 4px 2px 22px; }
@@ -526,28 +557,32 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .channel-row, .dm-row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .channel-row:hover, .dm-row:hover { background: var(--side-hover); }
 .channel-row.current, .dm-row.current { background: var(--side-sel); font-weight: 600; }
-.channel-hash { color: var(--faint); }
-.channel-name, .dm-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-hash { color: var(--faint); font-weight: 400; }
+.channel-name, .dm-row-name, .threads-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-mentions { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--mention); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
 .channel-waiting, .dm-row-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--danger); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; }
-.channel-undo { font-size: 12px; padding: 0 4px; }
 .channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }
 .channel-input { flex: 1 1 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); font: inherit; }
 .channel-agents { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11px; font-weight: 400; }
 .channel-agents-choice, .channel-people-choice { flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 0; border: 0; font-size: 12px; }
 .channel-agents-choice legend, .channel-people-choice legend { padding: 0; color: var(--faint); }
 .channel-note { margin: 2px 0 0; color: var(--faint); font-size: 11px; }
+.channels > .channel-note { padding-inline: 8px; }
 .channel-old { color: var(--danger); font-size: 11px; }
 .channel-gone, .channel-pick-gone { color: var(--faint); font-size: 11px; }
-.channel-row ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }
-.channel-row ~ .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
+.channel-row-line ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }
+.channel-row-line ~ .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-people { flex: 0 0 auto; color: var(--faint); font-size: 11px; font-weight: 400; white-space: nowrap; }
-.channel-agents-edit, .channel-agents-undo, .channel-people-edit, .channel-people-undo { font-size: 12px; padding: 0 4px; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
-.channel-row-line { flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: 2px; }
-.channel-settings { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); cursor: pointer; }
-.channel-settings:hover, .channel-settings[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
+.channel-row-line { position: relative; flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: 2px; }
+/* The gear sits inside the channel's pill, in a place every row keeps, so the pill is one size open or not. */
+.with-gear > .channel-row { gap: 4px; padding-right: 28px; }
+.with-gear:hover > .channel-row:not(.current) { background: var(--side-hover); }
+/* The open channel's name is bold: each name is as wide as that already, where the row is as wide as its name. */
+.channel-row > .channel-name::after { content: attr(data-name); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+.channel-settings { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); cursor: pointer; }
+.channel-settings:hover, .channel-settings[aria-expanded="true"] { background: rgb(var(--tint) / 0.1); color: var(--ink); }
 .channel-settings-form { display: flex; flex-direction: column; gap: 14px; }
 .channel-access { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; }
 .channel-access legend { padding: 0 0 6px; color: var(--faint); font-size: 12px; }
@@ -558,6 +593,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .channel-settings-form .channel-note { font-size: 12px; }
 .channel-settings-form .channel-agents-choice, .channel-settings-form .channel-people-choice { font-size: 13px; gap: 4px; }
 .channel-settings-actions { display: flex; gap: 8px; }
+.channel-settings-undo { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 12px; border-top: 1px solid var(--rule); }
 /* The prompt rail stands in for the scrollbar. */
 /* The chat keeps the reader's place itself (chatView.ts): a browser's own anchoring picks a new anchor when a redraw replaces the turns, and WebKit's then moves the view down. */
 .thread { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 28px calc(var(--chat-right) + var(--chat-inset) - var(--rail-w) - var(--rail-gap)) 8px var(--chat-inset); position: relative; scrollbar-width: none; }
@@ -1135,6 +1171,12 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .setup-mark { text-align: center; }
 .report .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .report input:not([type=checkbox]), .report textarea { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.copy-logs .copy-logs-text { max-height: 320px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgb(var(--tint) / 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.copy-logs .copy-logs-links { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
+.copy-logs .copy-logs-link { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; }
+.copy-logs .copy-logs-link code { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; font-size: 11px; }
+.copy-logs h3 { margin: 12px 0 0; font-size: 13px; }
+.copy-logs .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .report .diagnostics { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgb(var(--tint) / 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .report .status.error { color: var(--danger); }
 .report .status .link { padding: 0; font: inherit; text-decoration: underline; }
