@@ -1688,16 +1688,40 @@ class ProjectTest(unittest.TestCase):
         private.chmod(0o700)
         self.assertEqual(seen, "would-remove")
         (user / "assets").unlink()
-        for place in (Path("/System/Volumes/Data") / build.relative_to("/"), Path("/SYSTEM/volumes/Data") / build.relative_to("/"), Path(f"/.vol/{build.stat().st_dev}/{build.stat().st_ino}")):
-            (user / "target").symlink_to(place)
-            self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(user)]))["done"], "another worktree uses it", place)
-            (user / "target").unlink()
         # A checkout around someone's home isn't searched: macOS asks them about folders there.
         (user / "target").symlink_to(build)
         self.assertEqual(cleanup.links_near(str(user), {}), [str(user / "target")])
         for home in (user, user / "relay"):
             with patch.object(cleanup.Path, "home", return_value=home):
                 self.assertEqual(cleanup.links_near(str(user), {}), [])
+
+    @unittest.skipUnless(os.path.exists("/System/Volumes/Data/Users"), "only a Mac has other names for a folder")
+    def test_a_link_or_an_inner_worktree_under_a_macs_other_names_counts(self):
+        path = self.worktree("done", "app-a1b")
+        build = path / "src-tauri" / "target"
+        user = self.home / "user"
+        subprocess.run(["git", "init", "-q", str(user)], check=True)
+        for place in (Path("/System/Volumes/Data") / build.relative_to("/"), Path("/SYSTEM/volumes/Data") / build.relative_to("/"), Path(f"/.vol/{build.stat().st_dev}/{build.stat().st_ino}")):
+            (user / "target").symlink_to(place)
+            self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(user)]))["done"], "another worktree uses it", place)
+            (user / "target").unlink()
+        self.ignore("busy/")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.git("worktree", "add", "-q", "-b", "busy", f"/System/Volumes/Data{path}/busy")
+        self.assertIn(f"/System/Volumes/Data{path}/busy", self.git("worktree", "list"))
+        self.assertEqual(self.reasons()["done"], "another worktree is inside it")
+
+    def ignore(self, line):
+        exclude = self.repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        with exclude.open("a") as file:
+            file.write(line + "\n")
+
+    def test_a_project_whose_folder_is_inside_a_worktree_is_no_other_worktree(self):
+        path = self.worktree("done", "app-a1b")
+        self.ignore("app/")
+        (path / "app").mkdir()
+        self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(path / "app")]))["done"], "would-remove")
 
     def test_a_worktrees_own_links_dont_keep_it_wherever_it_is(self):
         bare = self.home / "b.git"
@@ -1711,18 +1735,12 @@ class ProjectTest(unittest.TestCase):
     def test_a_worktree_with_another_one_inside_it_is_kept(self):
         # Node looks for packages in the folders around it, so that one can use this one's with no link.
         path = self.worktree("done", "app-a1b")
-        exclude = self.repo / ".git" / "info" / "exclude"
-        exclude.parent.mkdir(exist_ok=True)
-        exclude.write_text(exclude.read_text() + "busy/\n" if exclude.exists() else "busy/\n")
+        self.ignore("busy/")
         self.assertEqual(self.reasons()["done"], "would-remove")
         self.git("worktree", "add", "-q", "-b", "busy", str(path / "busy"))
         self.assertEqual(self.reasons()["done"], "another worktree is inside it")
         shutil.rmtree(path / "busy")
         self.assertEqual(self.reasons()["done"], "would-remove")
-        self.git("worktree", "prune")
-        self.git("worktree", "add", "-q", f"/System/Volumes/Data{path}/busy", "busy")
-        self.assertIn(f"/System/Volumes/Data{path}/busy", self.git("worktree", "list"))
-        self.assertEqual(self.reasons()["done"], "another worktree is inside it")
 
     def test_a_package_link_anywhere_into_a_worktree_keeps_it(self):
         # The package it leads to loads its own packages from that worktree.

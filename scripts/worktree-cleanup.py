@@ -543,10 +543,11 @@ def leads(snapshot):
 
 
 def used_elsewhere(snapshot, artifact):
-    """Whether a link in another worktree, or its build folder, leads into this one."""
+    """Whether a link in another worktree, or its build folder, leads into this one. A folder inside this one
+    is part of it: `reason` keeps it when that folder is a worktree."""
     artifact = str(artifact)
     own = [artifact.removesuffix("/" + name) for name in ARTIFACTS]
-    return any(folder not in own and any(under(real, one) for one in own) for folder, real in leads(snapshot))
+    return any(any(under(real, one) for one in own) and not any(under(folder, one) for one in own) for folder, real in leads(snapshot))
 
 
 def reason(reader, snapshot, tree, now, idle_seconds):
