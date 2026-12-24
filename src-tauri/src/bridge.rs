@@ -1995,12 +1995,13 @@ impl KitchenBridge {
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         scope.owner = self.asked_by_owner(project, author);
+        scope.context = context.map(String::from);
         let body = preamble::render_with_risks(
             id,
             &scope,
             author,
             &guidelines,
-            &preamble::with_context(context, &text),
+            &text,
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
@@ -3158,6 +3159,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         waiting: None,
         hand_off: false,
         owner: false,
+        context: None,
     }
 }
 
@@ -7372,6 +7374,27 @@ esac
             .unwrap();
         let body = &rig.calls()[0][5];
         assert!(body.ends_with("[End of Yoke preamble. Message follows.]\n\n[Selected in Yoke]\n{\"id\":\"x-1\"}\n\nwhat is this?\n"), "{body:?}");
+    }
+
+    #[test]
+    fn a_message_to_help_about_a_selection_carries_the_help_brief() {
+        for (context, text, help) in [
+            ("[Selected in Yoke]\nx", "@help what is this?", true),
+            ("[Selected in Yoke]\n@help x", "what is this?", false),
+            ("@help x", "what is this?", false),
+        ] {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            rig.bridge
+                .send_to_sous_with(&p, text, Some(context), &rig.bridge.host_author())
+                .unwrap();
+            let body = &rig.calls()[0][5];
+            assert!(
+                body.ends_with(&format!("\n\n{context}\n\n{text}\n")),
+                "{body}"
+            );
+            assert_eq!(body.contains(preamble::HELP), help, "{context}: {body}");
+        }
     }
 
     #[test]

@@ -47,6 +47,9 @@ pub struct Scope {
     /// The message's author was invited as an Owner and let in
     /// ([`crate::room::is_admitted_owner`]): what a merge for them takes depends on it.
     pub owner: bool,
+    /// The block of what the person selected, which goes ahead of their words. Kept apart from
+    /// them: the brief depends on how the words themselves start.
+    pub context: Option<String>,
 }
 
 /// A project's share of the agents, from the split the person set in the sidebar.
@@ -755,6 +758,7 @@ fn scope(id: &str) -> Scope {
         waiting: None,
         hand_off: false,
         owner: false,
+        context: None,
     }
 }
 
@@ -1046,7 +1050,8 @@ pub fn render_with_risks(
         ],
     );
     // The stored chat keeps image bytes; the shell ticket uses the readable attachment paths.
-    let agent_text = crate::chat::text_only(text);
+    let text = with_context(project.context.as_deref(), text);
+    let agent_text = crate::chat::text_only(&text);
     format!("{head}{}{tail}", agent_text.trim_end())
 }
 
