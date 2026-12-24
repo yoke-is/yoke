@@ -255,6 +255,41 @@ describe("a message to a cook", () => {
   });
 });
 
+describe("a message Yoke couldn't confirm was delivered", () => {
+  it("says so only as a detail of its own waiting line, which claims nothing about its agent having it", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const words = "Yoke couldn't confirm that Concierge got this message. It may have arrived: check before sending it again.";
+    const at = Date.now();
+    const agents = (state: string) => new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }, { name: "build", role: "cook", state, active: null }] }]]);
+    const line = () => chatView(p as never).querySelector<HTMLElement>('.working[data-for="m1"]')!;
+    try {
+      for (const cook of [undefined, "build"]) for (const state of ["idle", "busy"]) {
+        const sent = { type: "sent", id: "m1", at, text: "Fix the login page", to: "p", label: "Concierge", ...(cook ? { cook } : {}) } as const;
+        const note = { type: "posted", id: "n1", at, file: "send-unconfirmed-m1.md", text: `<!-- yoke:urgent -->\n${words}` } as const;
+        app.state.status = agents(state);
+        chat.threads.set("p", [sent, note]);
+        const view = chatView(p as never);
+        expect([...view.querySelectorAll(".msg[data-msg]")].map((m) => m.getAttribute("data-msg"))).toEqual(["m1"]);
+        expect(view.textContent).not.toContain("couldn't confirm");
+        const name = line().textContent!.match(/^Waiting for (\w+)(, who is busy)?, \d/)?.[1];
+        expect(line().title).toBe(words.replace("Concierge", name!));
+        // Its agent wrote something on it, so it did get it.
+        chat.threads.set("p", [sent, note, { type: "reply", id: "m1", at, file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" }]);
+        expect(line().title).toBe("");
+      }
+      // With no answer after a while, the person is told, and can ask again.
+      chat.threads.set("p", [{ type: "sent", id: "m1", at: at - 11 * 60_000, text: "Fix the login page", to: "p", label: "Concierge" }, { type: "posted", id: "n1", at, file: "send-unconfirmed-m1.md", text: words }]);
+      expect(line().textContent).toBe("No answer from Concierge after 10 minutes.Ask again");
+      expect(line().title).toBe(words);
+    } finally {
+      app.state.status = new Map();
+    }
+  });
+});
+
 describe("an invited person's message the lead has picked up", () => {
   it("isn't said to be queued behind someone else's, even once the lead goes idle", async () => {
     const { chat } = await import("../chat");

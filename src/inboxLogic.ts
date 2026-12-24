@@ -5,6 +5,7 @@
  *  threads given are the backend's saved copies, which only grow. */
 import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
+import { unconfirmedSend } from "./thread";
 
 export interface InboxItem {
   project: string;
@@ -200,8 +201,9 @@ export function inboxOf(
 }
 
 /** An agent's line it marked quiet, left for Hands: an urgent one, or one asking the viewer, isn't.
- *  Only agents' lines can be quiet, so a person's message that starts with the marker still counts. */
-const quiet = (e: ChatEvent) => (e.type === "reply" || e.type === "posted" || e.type === "agent_chat") && isQuiet(e.text);
+ *  Only agents' lines can be quiet, so a person's message that starts with the marker still counts.
+ *  Yoke's note that a message may not have arrived is no news either. */
+const quiet = (e: ChatEvent) => (e.type === "reply" || e.type === "posted" || e.type === "agent_chat") && (isQuiet(e.text) || unconfirmedSend(e) !== undefined);
 
 /** Cursors for projects that have none yet: read up to their last event, so only what comes after
  *  shows. Returns the cursors to add, or null when every loaded project has one. */

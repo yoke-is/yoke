@@ -32,7 +32,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, deliveryUnconfirmed, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -1484,8 +1484,18 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = turnNodes(p, t, known, after, group);
-  for (const el of f.children) if (el.classList.contains("working")) el.setAttribute("data-for", t.id);
+  const why = undelivered(p, t);
+  for (const el of f.children) if (el.classList.contains("working")) {
+    el.setAttribute("data-for", t.id);
+    if (why && !el.hasAttribute("title")) el.setAttribute("title", why);
+  }
   return f;
+}
+
+/** What a hover over the lines under `t` says while it may not have reached its agent. */
+function undelivered(p: Project, t: Turn): string | null {
+  if (t.answered || t.cancelled || !deliveryUnconfirmed(chat.threads.get(p.id) ?? [], t)) return null;
+  return `Yoke couldn't confirm that ${answererOf(p, t)} got this message. It may have arrived: check before sending it again.`;
 }
 
 function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {

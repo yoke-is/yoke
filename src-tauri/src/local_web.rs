@@ -90,6 +90,7 @@ fn message(event: Event) -> Option<Value> {
         Event::Reply { at, text, from, .. } => {
             Some(json!({"at":at,"name":from.as_deref().unwrap_or("Concierge"),"body":text}))
         }
+        Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(&file) => None,
         Event::Posted { at, text, .. } => Some(json!({"at":at,"name":"Concierge","body":text})),
         Event::Bot { at, text, from, .. } => Some(json!({"at":at,"name":from,"body":text})),
         _ => None,
@@ -578,5 +579,23 @@ mod tests {
             gone("c1"),
         ];
         assert!(bodies(thread).is_empty());
+    }
+
+    #[test]
+    fn the_page_leaves_out_yokes_note_that_a_message_may_not_have_arrived() {
+        let posted = |id: &str, file: String, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2,
+            file,
+            text: text.into(),
+            by_concierge: false,
+        };
+        let note = crate::chat::unconfirmed_note("AD");
+        let thread = vec![
+            sent("m1", "Fix the login page", None),
+            posted("n1", crate::chat::unconfirmed_file("m1"), &note),
+            posted("c1", "c1.md".into(), "Backup done"),
+        ];
+        assert_eq!(bodies(thread), ["Fix the login page", "Backup done"]);
     }
 }
