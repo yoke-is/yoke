@@ -308,7 +308,8 @@ pub enum Event {
     /// ticket had failed or couldn't be found, so its words went again under the same id and
     /// `ticket` is the new one; otherwise its agent still had it, and `ticket` is a reminder
     /// naming it. The message waits afresh from `at`. `retry`: Yoke asked on its own, and this
-    /// is its retry number, from 1; without one, the person pressed Ask again.
+    /// is its retry number, from 1; without one, the person pressed Ask again. At `FROM_LIST` its
+    /// words went again from the waiting list, which is no retry and isn't shown.
     AskedAgain {
         id: String,
         at: u64,
@@ -321,6 +322,9 @@ pub enum Event {
         author: Author,
     },
 }
+
+/// The `retry` of an `AskedAgain` the waiting list made (`FROM_LIST` in src/thread.ts).
+const FROM_LIST: u8 = 0;
 
 impl Event {
     /// When it was recorded, epoch ms.
@@ -2909,6 +2913,20 @@ impl OpenIndex {
                 reply_to: Some(id), ..
             } => {
                 self.settled.insert(id.clone());
+            }
+            // Sent again from the waiting list: only its ticket changed. An interrupt before that
+            // still leaves Yoke's own retries to the person.
+            Event::AskedAgain {
+                id,
+                at,
+                ticket: Some(ticket),
+                retry: Some(FROM_LIST),
+                ..
+            } => {
+                if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
+                    m.asked = m.asked.max(*at);
+                    m.ticket = Some(ticket.clone());
+                }
             }
             // Asked again, the message waits afresh: polled for its reply and looked up for
             // pickup from then, under the ticket its words went again with. Yoke's own retries

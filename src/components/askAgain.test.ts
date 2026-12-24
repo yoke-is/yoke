@@ -113,6 +113,19 @@ describe("Ask again", () => {
     vi.useRealTimers();
   });
 
+  it("says nothing of a message that went again from the waiting list, and still says the retry before it", async () => {
+    const m = await load();
+    const askedAt = new Date(2026, 11, 21, 14, 7).getTime();
+    vi.setSystemTime(askedAt + 30_000);
+    const sent = { type: "sent", id: "m1", at: askedAt - 3 * MINUTE, text: "Ship the fix", to: "p", label: "Dragon" } as const;
+    const fromList = { type: "asked_again", id: "m1", at: askedAt, resent: true, ticket: "t2", retry: 0 } as const;
+    m.chat.threads.set("p", [sent, fromList]);
+    expect(m.draw().querySelector(".asked-again")).toBeNull();
+    m.chat.threads.set("p", [sent, { ...fromList, at: askedAt - MINUTE, retry: 1 }, fromList]);
+    expect(m.draw().querySelector(".asked-again")!.textContent).toBe("Retry 1 of 13 at 2:06 PM");
+    vi.useRealTimers();
+  });
+
   /** `m1` with Yoke's own retry `n` at 2:07 PM, after `more`, seen `after` ms later. */
   async function retried(n: number, after: number, more: (askedAt: number) => object[] = () => []) {
     const m = await load();
