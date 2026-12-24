@@ -14,9 +14,9 @@
 //! `RESTART_GAP` is a clock change, not a restart. Yoke forgets a kitchen when it suspends one
 //! itself (Stop), so Stop, a restart, then a Resume that leaves that project unticked keeps it
 //! down. The person can start any that stays down with its agents saved, or one whose sous alone
-//! has exited (closing the terminal of a plain `kitchen open` ends it), with [`start`]. A failed reopen stays failed, shown with a Try again, until it is seen running. The
-//! file is read once per run and kept in memory after, so an edit to it while Yoke runs is
-//! overwritten.
+//! has exited (closing the terminal of a plain `kitchen open` ends it), with [`start`]. A failed
+//! reopen stays failed, shown with a Try again, until it is seen running. The file is read once
+//! per run and kept in memory after, so an edit to it while Yoke runs is overwritten.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use crate::store::KitchenRef;

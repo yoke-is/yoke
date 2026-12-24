@@ -710,8 +710,10 @@ describe("agents panel", () => {
     const local = await panel();
     expect(row(local, "Concierge").querySelector(".owner")).toBeNull();
     expect(row(local, "app").querySelector(".owner")!.textContent).toBe("Erica's agent · this Mac");
-    // An earlier account of the viewer's is still them.
-    st.agents[1].owner = { name: "drodio", this_mac: false, user_id: "viewer-before" };
+    // An earlier account the core knows as the viewer's is still them; one with only their name isn't.
+    st.agents[1].owner = { name: "DROdio", this_mac: false, user_id: "viewer-before" };
+    expect(row(await panel(), "app").querySelector(".owner")!.textContent).toBe("DROdio's agent · this Mac");
+    st.agents[1].owner = { name: "DROdio", this_mac: false, user_id: "viewer-before", same_as: "viewer" };
     expect(row(await panel(), "app").querySelector(".owner")).toBeNull();
     const { agentsPanel } = await import("./agentsPanel");
     const remote = agentsPanel({ ...p, kitchen: { ...p.kitchen, host: "imac" } } as never);
@@ -1515,7 +1517,8 @@ describe("remote agents", () => {
   it("lists the person once over all their Macs when their agents were recorded under two sign-ins", async () => {
     const signin = await import("../signin");
     vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_now", name: "DROdio", email: "drodio@example.com", org: null, org_name: null });
-    const by = (user_id: string, name: string) => ({ name, user_id, this_mac: false });
+    // The core marks an earlier account of theirs, whichever name its agents were recorded under.
+    const by = (user_id: string, name: string) => ({ name, user_id, this_mac: false, ...(user_id === "user_before" && { same_as: "user_now" }) });
     app.state.status.set("p", { kitchen_id: "k", agents: [
       { name: "sous", role: "sous", state: "busy", active: null, owner: by("user_now", "drodio@example.com") },
       { name: "researcher-1", role: "researcher", state: "idle", active: null, owner: by("user_before", "drodio@example.com") },

@@ -84,6 +84,7 @@ pub mod machines;
 mod memory_credits;
 pub mod memory_store;
 mod mention;
+mod message_timing;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;
@@ -224,6 +225,7 @@ const HOST_ONLY: &[&str] = &[
     "knightwatch_review",
     "knightwatch_settings",
     "knightwatch_setup",
+    "message_timing_read",
     "nearby_macs",
     "node_agent_start",
     "node_agent_stop",
@@ -363,6 +365,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_ask_again",
     "chat_interrupt",
     "claude_pointer_offer",
+    "codex_accounts",
     "dismiss_project_action",
     "ensure_project_swarms",
     "front_desks",
@@ -2901,7 +2904,7 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
-        let mut st = serde_json::to_value(st).map_err(std::io::Error::other)?;
+        let mut st = owners::for_window(b.store(), st, auth::known_person().as_ref())?;
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)
@@ -3534,6 +3537,20 @@ fn is_message_id(m: &str) -> bool {
     m.len() == 26
         && m.bytes()
             .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c))
+}
+
+/// How long the messages people sent in project `id` in the last 24 hours waited for each stage.
+#[tauri::command]
+async fn message_timing_read(b: State<'_, Bridge>, id: String) -> R<message_timing::Summary> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(message_timing::summary(
+            b.store().dir(),
+            &id,
+            chat::now_ms(),
+        )?)
+    })
+    .await
 }
 
 /// The project's channels, General first, and the channel each message was sent in. The host's:
@@ -8419,6 +8436,15 @@ async fn agent_hire(
     .await
 }
 
+/// Which saved Codex accounts Add agent can offer in a project.
+#[tauri::command]
+async fn codex_accounts(b: State<'_, Bridge>, id: String) -> R<agents::CodexAccounts> {
+    blocking(&b, move |b| {
+        Ok(agents::codex_accounts(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
 /// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
 /// the node, without kitchen, with the default instructions. The agent's id.
 #[tauri::command]
@@ -10316,6 +10342,7 @@ pub fn run() {
             reading_undo,
             reading_retry,
             channels_list,
+            message_timing_read,
             channel_add,
             channel_agents,
             channel_people,
@@ -10464,6 +10491,7 @@ pub fn run() {
             agent_retire,
             agent_retire_finished,
             agent_hire,
+            codex_accounts,
             node_agent_start,
             node_macs,
             node_pair,

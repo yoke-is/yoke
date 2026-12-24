@@ -7,6 +7,12 @@ import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+/** The panel's picture, taken again when a poll drew a new panel in place of the one being taken. */
+const shoot = async (panel, path) => {
+  for (let left = 5; ; left--) {
+    try { return await panel.screenshot({ path, animations: 'disabled' }); } catch (e) { if (!left || !/not attached/.test(e.message)) throw e; }
+  }
+};
 try {
   const errors = [];
   for (const scheme of ['light', 'dark']) {
@@ -28,7 +34,7 @@ try {
       if (flag === 'mac-off') assert.match(text, /Agents on imac aren't running\./);
       const [b, box] = [await start.boundingBox(), await panel.boundingBox()];
       assert.ok(b.x >= box.x && b.x + b.width <= box.x + box.width, `${flag}: the button fits the panel`);
-      await panel.screenshot({ path: `${out}/start-${flag}-${scheme}.png`, animations: 'disabled' });
+      await shoot(panel, `${out}/start-${flag}-${scheme}.png`);
       await start.focus();
       await page.keyboard.press('Enter');
       await page.locator('.concierge-start[aria-disabled=true]').waitFor();
