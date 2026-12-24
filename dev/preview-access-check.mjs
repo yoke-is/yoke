@@ -26,6 +26,17 @@ try {
   const select = page.getByLabel("Preview access");
   assert.equal(await select.inputValue(), "permissioned");
   await page.screenshot({ path: out + "/permissioned.png", fullPage: true });
+  const [field, surface] = await page.evaluate(() => {
+    document.documentElement.dataset.theme = "dark";
+    const probe = document.body.appendChild(document.createElement("i"));
+    probe.style.backgroundColor = "var(--white)";
+    const colours = [document.querySelector(".deploy-preview select"), probe].map((e) => getComputedStyle(e).backgroundColor);
+    probe.remove();
+    return colours;
+  });
+  await page.screenshot({ path: out + "/dark.png", fullPage: true });
+  await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+  assert.equal(field, surface, "in the dark the drop-down has the theme's background");
   await select.focus();
   await select.selectOption("public");
   const ask = page.locator(".deploy-preview .ask-public");

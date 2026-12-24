@@ -92,8 +92,8 @@
   :root:not([data-theme]) { --white: #181715; }
 }
 
-/* A plain field is white by default; dark, the browser would make it grey. Any rule wins. */
-:where(:root[data-theme="dark"]) :where(textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])) { background-color: var(--white); }
+/* A plain field or drop-down is white by default; dark, the browser would make it grey. Any rule wins. */
+:where(:root[data-theme="dark"]) :where(textarea, select, input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])) { background-color: var(--white); }
 
 /* Urgent's badge is --bad, too light for white words here. */
 :root[data-theme="dark"] .prio[style*="--bad"]:not(.outline) { color: var(--white); }
