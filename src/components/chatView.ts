@@ -60,8 +60,8 @@ import { waitingRoom } from "./waitingRoom";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { closeThreadList, dropThread, openThread, setThread, threadUnread } from "../threadOpen";
+import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
@@ -83,7 +83,7 @@ import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
 import { listenButton, redrawListen } from "./listenButton";
-import { chatShown, readNewReply } from "./readAloudSwitch";
+import { chatHidden, chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { icon, iconButton } from "./icons";
@@ -234,7 +234,15 @@ function handlesOf(p: Project, own: (m: Mentionable) => boolean): string[] {
   return [...known.filter(own).map((m) => m.handle), ...accountHandles(p, known.map((m) => m.handle))];
 }
 mentionHandlesFrom(ownHandles);
-channelsFrom(mentionChannels);
+channelsFrom({
+  ...mentionChannels,
+  listed(project) {
+    const p = state.projects.find((x) => x.id === project);
+    if (!p || !threadsListed(project)) return null;
+    const root = openThread(project)?.root;
+    return (id) => !!root && channelThreads(p).threads.top(id) === root;
+  },
+});
 showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
@@ -555,18 +563,21 @@ export function threadsView(p: Project): HTMLElement {
   const all = myThreads(p);
   const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+  const shown = pageOf(all, now.count, (t) => threadWaits(t, answerIds) || listedUnread(p, t));
+  // Replies waiting to be read aloud are the channel's, which is off screen.
+  chatHidden();
   mount(el, sameAsBefore(el, [
     h("h2", {}, "Threads"),
     ...(all.length ? [] : [h("p", { class: "note" }, "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
-    ...all.slice(0, now.count).map((t) => threadRow(p, t, answerIds)),
-    ...(all.length > now.count ? [button(`Show ${Math.min(THREADS_PAGE, all.length - now.count)} more`, () => {
+    ...shown.map((t) => threadRow(p, t, answerIds)),
+    ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       now.count += THREADS_PAGE;
       render();
     }, "link threads-more")] : []),
   ]));
   mount(box, [channelsNav(p, answerIds, asks), el]);
   const problem = unreachableProblem(p);
-  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), box]);
+  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), box, terminalDrawer(p)]);
   // Only the thread open beside the list can be read here.
   const mentioned = unopenedMentions(p, chatTurns(p), answerIds);
   watchMentions = () => watchMentionsRead(null, mentioned.flatMap((t) => {
@@ -577,10 +588,12 @@ export function threadsView(p: Project): HTMLElement {
   return main;
 }
 
+const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => answersInThread(x) && answerIds.has(x.id));
+
 function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTMLElement {
   const { root, channel, sum } = t;
   const unread = listedUnread(p, t);
-  const waiting = t.turns.some((x) => answersInThread(x) && answerIds.has(x.id));
+  const waiting = threadWaits(t, answerIds);
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);

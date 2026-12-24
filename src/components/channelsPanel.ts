@@ -9,7 +9,7 @@ import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, c
 import { isGuestIn } from "../role";
 import type { ChatEvent } from "../thread";
 import { Settings, Lock, Hash } from "lucide";
-import { closeThreadList, listThreads, openThread, setThread, threadsListed } from "../threadOpen";
+import { closeThreadList, listThreads, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
@@ -344,8 +344,7 @@ export const mentionChannels = {
     const view = known(project);
     return view && id in view.placed ? channelOf({ id }, view) : undefined;
   },
-  // The list of threads shows no channel, but for the one of a thread open beside it.
-  shown: (project: string): string | null => (!hasChannels(project) ? null : threadsListed(project) && !openThread(project) ? "" : currentChannel(project)),
+  shown: (project: string): string | null => (hasChannels(project) ? currentChannel(project) : null),
   name: channelName,
   async refresh(project: string) {
     if (!isGuestIn(project)) {

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
-import { threadsOf } from "./threadLogic";
+import { pageOf, threadsOf } from "./threadLogic";
 
 const host = { name: "", role: "host" as const };
 const sam = { role: "guest" as const, id: "m1", name: "Sam" };
@@ -34,4 +34,8 @@ it("says who wrote the newest reply and what, and when someone else last did", (
   const [t] = list(host, [], sent("a", 1), said("a", 2, "From the agent"), sent("a2", 3, { text: "Thanks", ...of("a") }));
   expect(t.sum.newest).toMatchObject({ text: "Thanks", own: true });
   expect([t.sum.last, t.sum.lastOther]).toEqual([3, 2]);
+});
+
+it("shows what waits on the person however far down the list it is", () => {
+  expect(pageOf([1, 2, 3, 4, 5], 2, (n) => n === 4)).toEqual([1, 2, 4]);
 });

@@ -78,6 +78,13 @@ async function run(engine, who) {
     await box.fill('Send it to me first');
     await box.press('Enter');
     await panel.getByText('Send it to me first').first().waitFor();
+    if (!guest) {
+      const terminal = panel.locator('.composer-wrap button[aria-label*="erminal"]');
+      await terminal.click();
+      await page.locator('main .term-drawer').waitFor();
+      await terminal.click();
+      await page.locator('.term-drawer').waitFor({ state: 'detached' });
+    }
     await panel.locator('.side-panel-close').click();
     await panel.waitFor({ state: 'detached' });
     await until([[launch, '#launch', false], ['g', '#General', false]], 'your own reply moves it up, and is not new to you');

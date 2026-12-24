@@ -146,6 +146,9 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
   return out.sort((a, b) => b.sum.last - a.sum.last);
 }
 
+/** The rows of a list that shows `count` at first: every later one that `keep` says matters shows too. */
+export const pageOf = <T>(all: readonly T[], count: number, keep: (x: T) => boolean): T[] => all.filter((x, i) => i < count || keep(x));
+
 /** A whole thread's secret link is a message's, under its first message's id with this before it. */
 const THREAD_LINK = "thread-";
 export const threadLinkId = (root: string): string => `${THREAD_LINK}${root}`;
