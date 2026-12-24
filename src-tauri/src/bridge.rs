@@ -2897,6 +2897,12 @@ impl KitchenBridge {
         })
     }
 
+    /// ssh's arguments to print how it would reach `address`: those of `worker_reach` with `-G`, so
+    /// a config that goes by the host key alias, the command or the session answers the same.
+    pub(crate) fn resolve_args(&self, address: &str, alias: Option<&str>) -> Vec<String> {
+        resolve_args(&self.control_dir, address, alias)
+    }
+
     /// The ssh program the bridge runs.
     pub(crate) fn ssh_program(&self) -> String {
         self.config
@@ -3703,6 +3709,12 @@ fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     ]
 }
 
+pub(crate) fn resolve_args(control_dir: &Path, address: &str, alias: Option<&str>) -> Vec<String> {
+    let mut args = ssh_key_args(ssh_args(control_dir, address), alias);
+    args.insert(0, "-G".into());
+    args
+}
+
 fn ssh_hostname(host: &str) -> &str {
     host.rsplit_once('@').map_or(host, |(_, name)| name)
 }
@@ -3717,6 +3729,24 @@ fn mdns_address(host: &str) -> Option<String> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
     .then(|| format!("{host}.local"))
+}
+
+/// The other names the Mac at `reach` goes by here: `host` as the person gave it, its short and
+/// `.local` names, and the name its key is saved under. Their ssh config can treat each apart.
+pub(crate) fn other_names(host: &str, reach: &WorkerReach) -> Vec<String> {
+    let short = bonjour_name(host).map(|n| with_user(host, n));
+    let local = short.as_deref().and_then(mdns_address);
+    let alias = reach.alias.as_deref().map(|a| with_user(host, a));
+    let mut names = vec![];
+    for name in [Some(host.to_string()), short, local, alias]
+        .into_iter()
+        .flatten()
+    {
+        if name != reach.address && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// The Bonjour name in `host` (`mini` in `mini`, `pat@mini` or `mini.local`), which may be
