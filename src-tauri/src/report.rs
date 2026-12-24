@@ -67,7 +67,7 @@ pub fn to_terminal(text: &str) {
     };
 }
 
-fn recent() -> Vec<String> {
+pub(crate) fn recent() -> Vec<String> {
     RING.lines()
 }
 
@@ -205,7 +205,7 @@ pub fn redact(input: &str, home: Option<&str>) -> String {
         .into()
 }
 
-fn os_line() -> String {
+pub(crate) fn os_line() -> String {
     let version = std::process::Command::new("sw_vers")
         .arg("-productVersion")
         .output()

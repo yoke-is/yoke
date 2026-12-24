@@ -1,4 +1,4 @@
-// Help's side of the chat: opening Help from the account menu, Help's name with its life-buoy, and the card that asks to
+// Help's side of the chat: opening Help from the sidebar, Help's name with its life-buoy, and the card that asks to
 // file the ticket a Help reply ended with. The card shows the exact diagnostics that would go (the same
 // preview as "Report a problem"), and filing posts to yoke.is/support; Help then says so in the chat, and
 // the ticket's link shows under it on this Mac alone.
@@ -17,10 +17,10 @@ type Preview = { diagnostics: string };
 type Card = { email: HTMLInputElement; include: boolean; preview: Preview | null | "failed"; sending: boolean; error: string };
 const cards = new Map<string, Card>();
 
-/** Help's name in the thread, with its own avatar. */
-export const helpName = () => h("b", { class: "help-name" }, icon(LifeBuoy, 14), HELP);
+/** Help's picture in the thread. */
+export const helpFace = () => h("span", { class: "kind", title: HELP, "aria-hidden": "true" }, icon(LifeBuoy, 22));
 
-/** Ask Help in the selected project's chat: from the account menu. */
+/** Ask Help in the selected project's chat: from the sidebar. */
 export function openHelp() {
   // Help answers in the chat, so bring it into view from the board or a form.
   setMode({ kind: "view" });
