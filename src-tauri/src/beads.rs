@@ -112,7 +112,7 @@ pub(crate) type ListCache = std::collections::HashMap<String, CachedList>;
 
 /// The latest list of each project whose store has no `store_key` (on another Mac, or on a Dolt
 /// server), for [`held`] alone: nothing tells whether such a list is still current.
-pub(crate) type UnkeyedLists = std::collections::HashMap<String, Vec<Bead>>;
+pub(crate) type UnkeyedLists = std::collections::HashMap<String, (std::time::Instant, Vec<Bead>)>;
 
 pub(crate) struct CachedList {
     /// The `store_key` the list was read at.
@@ -189,6 +189,28 @@ pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result
 /// near current while the project is open. None until one is read, and for a project whose tasks
 /// aren't in a bd store. With whether the store is known to be as it was when the list was read.
 pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, bool)> {
+    let list = held_since(b, project, None)?;
+    Some((list.beads?, list.current))
+}
+
+/// The list [`held`] gives, unless it is the one read at `known`: then `beads` is none.
+pub(crate) struct HeldList {
+    pub beads: Option<Vec<Bead>>,
+    /// The store is known to be as it was when the list was read.
+    pub current: bool,
+    pub read: std::time::Instant,
+}
+
+pub(crate) fn held_since(
+    b: &KitchenBridge,
+    project: &Project,
+    known: Option<std::time::Instant>,
+) -> Option<HeldList> {
+    let list = |beads: &Vec<Bead>, current, read| HeldList {
+        beads: (known != Some(read)).then(|| beads.clone()),
+        current,
+        read,
+    };
     // A project moved to another task store leaves its last bd list behind.
     if !matches!(TaskStore::for_project(b.store(), &project.id), Ok(None)) {
         return None;
@@ -197,10 +219,10 @@ pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, b
     let key = project.is_local().then(|| store_key(folder)).flatten();
     let Some(key) = key else {
         let lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
-        return lists.get(&project.id).map(|beads| (beads.clone(), false));
+        return (lists.get(&project.id)).map(|(read, beads)| list(beads, false, *read));
     };
     let lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
-    (lists.get(&project.id)).map(|c| (c.beads.clone(), c.key == key))
+    (lists.get(&project.id)).map(|c| list(&c.beads, c.key == key, c.read))
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.
@@ -368,11 +390,11 @@ fn transfer_tasks_with(
             if project_tasks::board::hand_over(server.as_ref(), &task.id, from, to)? {
                 handed.push(task.id.clone());
             }
-            Ok::<_, String>(())
+            Ok::<_, BridgeError>(())
         });
         // Those given before a refusal stay given: the copy shows them either way.
         (moved.catch_up)(project);
-        gave.map_err(BridgeError::Refused)?;
+        gave?;
         tasks.retain(|task| handed.contains(&task.id));
     } else {
         bd(b, project, &args)?;
@@ -478,7 +500,8 @@ fn list_since_within(
     let held = known == Some(version.as_str());
     if unkeyed {
         let mut lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
-        lists.insert(project.id.clone(), beads.clone());
+        let read = std::time::Instant::now();
+        lists.insert(project.id.clone(), (read, beads.clone()));
     }
     Ok((version, (!held).then_some(beads)))
 }
@@ -630,14 +653,9 @@ fn version_of(out: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
-/// What changes whenever the project's embedded Dolt store does: each database's manifest
-/// bytes plus the name and length of every file beside it (a write appends to the journal),
-/// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads. Nor
-/// `journal.idx`, an index of the journal that Dolt rewrites (shrinking it) without a write,
-/// or the empty `LOCK` file, which holds no data.
-/// None unless `<folder>/.beads/metadata.json` says the store is embedded and nothing points
-/// bd elsewhere (a redirect, `BEADS_DIR`, `BEADS_DOLT_*`), so bd always runs.
-fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
+/// The `noms` folder of each embedded Dolt database in `<folder>/.beads`, sorted. None unless
+/// its metadata.json says the store is embedded and nothing points bd elsewhere.
+pub(crate) fn embedded_stores(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
     use std::fs;
     let beads = folder.join(".beads");
     if beads.join("redirect").exists()
@@ -654,11 +672,6 @@ fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
     if metadata.get("dolt_mode")?.as_str()? != "embedded" {
         return None;
     }
-    let mut key = folder.as_os_str().as_encoded_bytes().to_vec();
-    for name in ["config.yaml", "metadata.json"] {
-        key.push(0);
-        key.extend(fs::read(beads.join(name)).unwrap_or_default());
-    }
     let mut dbs: Vec<_> = fs::read_dir(beads.join("embeddeddolt"))
         .ok()?
         .filter_map(|e| Some(e.ok()?.path().join(".dolt/noms")))
@@ -668,6 +681,25 @@ fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
         return None;
     }
     dbs.sort();
+    Some(dbs)
+}
+
+/// What changes whenever the project's embedded Dolt store does: each database's manifest
+/// bytes plus the name and length of every file beside it (a write appends to the journal),
+/// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads. Nor
+/// `journal.idx`, an index of the journal that Dolt rewrites (shrinking it) without a write,
+/// or the empty `LOCK` file, which holds no data.
+/// None unless `<folder>/.beads/metadata.json` says the store is embedded and nothing points
+/// bd elsewhere (a redirect, `BEADS_DIR`, `BEADS_DOLT_*`), so bd always runs.
+fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
+    use std::fs;
+    let beads = folder.join(".beads");
+    let dbs = embedded_stores(folder)?;
+    let mut key = folder.as_os_str().as_encoded_bytes().to_vec();
+    for name in ["config.yaml", "metadata.json"] {
+        key.push(0);
+        key.extend(fs::read(beads.join(name)).unwrap_or_default());
+    }
     for noms in dbs {
         key.push(0);
         key.extend(noms.as_os_str().as_encoded_bytes());
@@ -1512,7 +1544,7 @@ fn hold_with(
             project_tasks::board::label(server.as_ref(), id, crate::asks::ONE_READING, on)
         });
         (moved.catch_up)(project);
-        return held.map_err(BridgeError::Refused);
+        return held;
     }
     let flag = if on { "--add-label" } else { "--remove-label" };
     args.extend([flag, crate::asks::ONE_READING, "--actor", actor]);
@@ -1531,6 +1563,17 @@ pub(crate) struct Moved<'a> {
     /// Brings the project's bd copy up to date from its server now, so what the Board reads right
     /// after a write shows it.
     pub catch_up: &'a dyn Fn(&Project),
+}
+
+impl Moved<'_> {
+    /// `done`, once the bd copy shows it: also when the server may have made the change without
+    /// Yoke knowing, so what is read next says whether it did.
+    fn settled(&self, project: &Project, done: Result<()>) -> Result<()> {
+        if matches!(done, Ok(()) | Err(BridgeError::Unconfirmed(_))) {
+            (self.catch_up)(project);
+        }
+        done
+    }
 }
 
 /// Runs `f` with the real way this Mac reaches a moved project.
@@ -1683,10 +1726,8 @@ fn set_priority_with(
         return store.write(id, Change::Priority(priority), &b.host_author().name);
     }
     if let Some(server) = moved_to(b, project, moved.servers)? {
-        project_tasks::board::priority(server.as_ref(), id, priority)
-            .map_err(BridgeError::Refused)?;
-        (moved.catch_up)(project);
-        return Ok(());
+        let done = project_tasks::board::priority(server.as_ref(), id, priority);
+        return moved.settled(project, done);
     }
     bd(
         b,
@@ -2092,9 +2133,8 @@ fn write_with(
         return store.write(id, Change::Edit(w), actor);
     }
     if let Some(server) = moved_to(b, project, moved.servers)? {
-        project_tasks::board::write(server.as_ref(), id, w).map_err(BridgeError::Refused)?;
-        (moved.catch_up)(project);
-        return Ok(());
+        let done = project_tasks::board::write(server.as_ref(), id, w);
+        return moved.settled(project, done);
     }
     for args in commands {
         bd(
@@ -4694,6 +4734,38 @@ mod tests {
         assert!(remember_with(&rig.bridge, &p, "k", "x", None, "Pat", 0, &moved).is_err());
         assert_eq!(caught.get(), 6);
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_change_the_server_may_have_made_is_unconfirmed_and_the_copy_still_catches_up() {
+        let (rig, p, server) = on_server(true);
+        let caught = std::cell::Cell::new(0);
+        let count = |_: &Project| caught.set(caught.get() + 1);
+        let servers = |_: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+            Ok(Box::new(project_tasks::tests::Unread(server.clone())))
+        };
+        let moved = Moved {
+            servers: &servers,
+            catch_up: &count,
+        };
+        let unsure =
+            |r: Result<()>| assert!(matches!(r, Err(BridgeError::Unconfirmed(_))), "{r:?}");
+        let title = Write::Title {
+            title: "New".into(),
+        };
+        unsure(write_with(&rig.bridge, &p, "p-1", &title, "Pat", &moved));
+        assert_eq!(server.task("p-1")["title"], "New");
+        assert_eq!(caught.get(), 1);
+        unsure(set_priority_with(&rig.bridge, &p, "p-1", 0, &moved));
+        assert_eq!(server.task("p-1")["priority"], 0);
+        assert_eq!(caught.get(), 2);
+        // Worked out from what the task holds: the read before it was answered, the change wasn't.
+        let label = Write::Label { label: "ux".into() };
+        unsure(write_with(&rig.bridge, &p, "p-1", &label, "Pat", &moved));
+        assert_eq!(caught.get(), 3);
+        let held = ["p-1".to_string()];
+        unsure(hold_with(&rig.bridge, &p, &held, true, "Pat", &moved));
+        assert_eq!(caught.get(), 4);
     }
 
     #[test]
