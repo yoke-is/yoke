@@ -28,6 +28,19 @@ it("allows approved origins, XML namespaces, and harmless reads", () => {
   expect(check().status).toBe(0);
 });
 
+it("refuses the emoji names without Unicode's notice and license beside them", () => {
+  writeFileSync(join(dist, "app.js"), 'const names = ["smiling face with open mouth and cold sweat"];');
+  const without = check();
+  expect(without.status).toBe(1);
+  expect(without.stderr).toContain("NOTICE-unicode.txt");
+  expect(without.stderr).toContain("LICENSES/Unicode-3.0.txt");
+
+  writeFileSync(join(dist, "NOTICE-unicode.txt"), "Copyright (c) Unicode, Inc.");
+  mkdirSync(join(dist, "LICENSES"));
+  writeFileSync(join(dist, "LICENSES/Unicode-3.0.txt"), "UNICODE LICENSE V3");
+  expect(check().status).toBe(0);
+});
+
 it("refuses a planted external CDN reference and an approved-host lookalike", () => {
   writeFileSync(join(dist, "app.js"), 'const cdn = "https://cdn.example/loader.js"; const outside = `https://yoke.is.evil.example/${path}`;');
   const result = check();

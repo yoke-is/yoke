@@ -10,7 +10,8 @@
 // features that need one). A solo step that calls a SERVER command fails, and so does one that calls
 // a command in neither list: say which it is, after reading its Rust, before adding it. Launch may
 // call SERVER commands, for the features that show their own state on the screen, as long as no
-// solo flow waits on them.
+// solo flow waits on them. An event the mock itself emits is left out: there it stands in for Rust,
+// which tells the window directly. One the app's page emits is a command like any other.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/soloOffline.check.mjs [OUT_DIR]
 // SOLO_LIST=1 prints the commands each step called.
 import assert from 'node:assert/strict';
@@ -77,12 +78,17 @@ try {
       const reach = new Set(names);
       window.__solo = { step: 'launch', calls: [] };
       let inner;
+      // Who called emit: the first frame past this script's own and Tauri's API (Vite's bundled deps).
+      const fromMock = () => {
+        const frames = new Error().stack.split('\n').filter((l) => /https?:/.test(l) && !l.includes('/.vite/deps/'));
+        return !!frames[0]?.includes('/dev/mock.ts');
+      };
       const internals = {};
       Object.defineProperty(internals, 'invoke', {
         configurable: true,
         set: (f) => { inner = f; },
         get: () => inner && ((cmd, args, options) => {
-          window.__solo.calls.push([window.__solo.step, cmd]);
+          if (cmd !== 'plugin:event|emit' || !fromMock()) window.__solo.calls.push([window.__solo.step, cmd]);
           if (!reach.has(cmd)) return inner(cmd, args, options);
           return server === 'hang' ? new Promise(() => {}) : Promise.reject({ kind: 'failed', message: "Couldn't reach the server." });
         }),
@@ -127,7 +133,7 @@ try {
       await page.keyboard.press('Enter');
       await see(page.locator('.msg.me .bubble', { hasText: 'what is left on the build' }), 'the sent message');
       // The mock's agent answers a moment later, through the same chat files.
-      await see(page.locator('.msg:not(.me)', { hasText: 'You said' }).first(), "the agent's answer", 15_000);
+      await see(page.locator('.thread .thread-bar', { hasText: '1 reply' }).first(), "the agent's answer", 15_000);
     });
     await flow('board', async () => {
       await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
@@ -135,7 +141,7 @@ try {
       await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
     });
     await flow('add agent', async () => {
-      await page.locator('header.app-bar button[aria-label="Add agents"]').click({ timeout: 10_000 });
+      await page.locator('aside.panel .panel-add-agent').click({ timeout: 10_000 });
       const dialog = page.locator('.dialog[aria-label="Add agents to Yoke"]');
       await dialog.getByRole('button', { name: /^On this Mac/ }).click();
       await dialog.locator('button.type-tile', { hasText: 'Claude' }).first().click();
