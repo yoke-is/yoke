@@ -746,7 +746,9 @@ impl Threads {
             // It certainly didn't go, so the file stays queued and goes under a new id after Resume,
             // as one a Stop met before it was recorded.
             Err(BridgeError::NotDelivered(_))
-                if !message.from.person && resend_of.is_none() && !deliver() =>
+                if !message.from.person
+                    && resend_of.is_none()
+                    && crate::remote_recovery::running(bridge).is_err() =>
             {
                 crate::store::write_json(&self.dispatch_path(&id), &HELD)?;
                 self.not_sent_note(
@@ -1426,6 +1428,42 @@ mod tests {
                 assert_eq!(rig.tickets(), usize::from(host == "local"), "{host}");
             }
         }
+    }
+
+    #[test]
+    fn a_request_refused_while_handoffs_are_held_isnt_said_to_be_stopped_or_sent_again() {
+        use crate::agent_transport::{Message, Transport};
+        /// Handoffs are held as the recipient's swarm refuses the request.
+        struct Refused<'a>(&'a std::cell::Cell<bool>);
+        impl Transport for Refused<'_> {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                self.0.set(true);
+                Err(BridgeError::NotDelivered("refused".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "ask.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+        };
+        let held = std::cell::Cell::new(false);
+        assert!(threads
+            .agent_outbox_with_transport(
+                &rig.bridge,
+                &source,
+                &post,
+                &|| !held.get(),
+                &Refused(&held)
+            )
+            .unwrap());
+        let events = threads.load(&source.id).unwrap();
+        assert!(
+            events.iter().any(|e| matches!(e,
+                Event::AgentChat { text, .. } if text.contains("It was not resent automatically"))),
+            "{events:?}"
+        );
     }
 
     #[test]
