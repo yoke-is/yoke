@@ -6,7 +6,7 @@
 //! token), and is undone by moving the agent back the same way.
 //!
 //! Only Claude agents move: a Codex agent's conversation lives in its own
-//! CODEX_HOME, and every Codex agent runs on this Mac's Codex login for now.
+//! CODEX_HOME, and kitchen doesn't move one to another.
 
 use crate::accounts::{self, AccountView, SignIn};
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result, Sent};
@@ -2545,7 +2545,7 @@ impl Hands for LiveHands<'_> {
                 "{HANDOFF_PROBLEM}Ticket {original} was queued to the new agent, but Yoke couldn't save its new Chat reference. Check the new agent's queue before sending any remaining tickets."
             ))
             };
-            let ticket = sent.ticket_id().ok_or_else(&unlinked)?;
+            let ticket = sent.ticket_id().ok_or_else(unlinked)?;
             record_ticket_move(
                 self.b.store(),
                 &self.project.id,
