@@ -38,7 +38,7 @@ const needsPerson = (text: string) => needsAnswer(text) || isUrgent(text) || rea
 
 /** Whether an agent's message asks a question outside code and quotes, for an ask its agent
  *  didn't mark. presence.rs decides the same for Away (test-fixtures/unasked-posts.json). */
-const asksUnmarked = (text: string) =>
+export const asksUnmarked = (text: string) =>
   markerLines(text).some((line) => !line.startsWith(">") && /[？؟]|\?(?:$|[^\p{L}\p{N}])/u.test(line.replace(/"[^"]*"|“[^“”]*”/g, "")));
 
 /** Another person's message, what the Concierge posted unasked when it needs the viewer or

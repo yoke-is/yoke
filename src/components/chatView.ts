@@ -32,12 +32,12 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, isUrgent, isQuiet, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
-import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -77,7 +77,7 @@ import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promp
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
+import { asksUnmarked, firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
@@ -169,6 +169,9 @@ export const CHAT_OPENING = 30;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
 let jump: { project: string; key: string; until: number; thread?: boolean } | null = null;
+/** The message in a channel the last jump went to: shown whole, as what they came for can be anywhere
+ *  in it, and until they go to another, so it isn't cut while they read. */
+let arrived: { project: string; key: string } | null = null;
 /** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
 export const JUMP_MS = 3000;
 /** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
@@ -366,7 +369,10 @@ export function chatView(p: Project): HTMLElement {
       setThread(p.id, root, jump.key);
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
-    else if (t && openThread(p.id)?.root !== root) dropThread();
+    else if (t) {
+      if (openThread(p.id)?.root !== root) dropThread();
+      arrived = { project: p.id, key: jump.key };
+    }
   }
   const reading = openThread(p.id);
   if (reading && chat.threads.has(p.id) && !groups.some(([first]) => first.id === reading.root)) dropThread();
@@ -836,6 +842,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     identity(savedMemoryList(p.id)),
     channelsOf(p.id).channels.map((c) => [c.id, c.name]),
     readAloudOffered(aiStatusNow()),
+    arrived?.project === p.id ? arrived.key : null,
     connectionsRunning(),
     readingsVersion(),
     canShareSecretItem(p.id),
@@ -1365,6 +1372,17 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   return markdown(marked, paint, undefined, scope, tools, p.id, literal);
 }
 
+/** A message's words, which the channel cuts off when they are tall, with Read more to open the whole
+ *  message in its thread. The stylesheet alone tells what is tall, so nothing moves after a draw. */
+function clamped(p: Project, key: string, words: Child[]): HTMLElement {
+  const more = focusKeyed(button("Read more", () => {
+    if (openThreadOf(p, key.split("#")[0], key)) render();
+  }, "link"), `more:${p.id}|${key}`);
+  // Taking the keyboard from the words would cut them again and move this from under the mouse.
+  more.addEventListener("mousedown", (e) => e.preventDefault());
+  return h("div", { class: "clamp" }, h("div", { class: "clamp-body" }, h("div", { class: "clamp-words" }, ...words), h("div", { class: "clamp-more" }, more)));
+}
+
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = turnNodes(p, t, known, after, group);
@@ -1393,6 +1411,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // Drag context names someone else with their role, so a guest called "me" isn't read as the viewer.
   const author = mine ? "me" : `${authorName(t.author)} (${authorPlace(t.author)})`;
   const grouped = group.length > 1;
+  // Help's messages have no thread to open.
+  const cut = (key: string, words: Child[]): Child[] => (isHelpTurn(t) || (arrived?.project === p.id && (arrived.key === key || group.some((x) => x.id === arrived!.key))) ? words : [clamped(p, key, words)]);
   if (!t.posted && t === group[0]) {
     // What the message carries shows as thumbnails under its words, not as its list of paths.
     const files = sentAttachments(t.text);
@@ -1404,6 +1424,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const keepable = hostFiles && p.kitchen.host === "local";
     // Each other person's message carries their photo, or their initials.
     const face = mine ? null : factsIn(p, t.author);
+    const words = sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id));
+    // One that @-mentions the viewer shows whole: seeing it on screen marks the mention read.
+    const tellsViewer = t.text.includes("@") && mentionsAny(t.text, mine ? selfHandles(p) : ownHandles(p));
     const copySent = () => withImages(p.id, t.text);
     const sentText = () => sentWithFiles(t.text);
     // The message as the thread has it now: a kept row outlives the turns it was drawn from.
@@ -1427,7 +1450,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       h(
         "div",
         { class: "bubble" },
-        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
+        ...(tellsViewer ? words : cut(t.id, words)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
@@ -1462,6 +1485,12 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // The Concierge's word that two people's asks need one reading: both asks show above its
     // proposal. Only for this project's own work, whose asks are in this thread.
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
+    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
+    const words = paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey));
+    // A question still waiting for its answer shows whole, as does a reading still to be agreed,
+    // and one that needs the viewer (it @-mentions them, warns of something urgent, or is a post
+    // asking something its agent didn't mark): on screen, it counts as seen.
+    const whole = isUrgent(r.text) || (t.posted && !reading && !isQuiet(r.text) && !needsAnswer(r.text) && asksUnmarked(r.text)) || (r.text.includes("@") && mentionsAny(r.text, ownHandles(p))) || (r.isFinal && needsAnswer(r.text) && settledBy === undefined) || (!!reading && !reading.closed);
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
@@ -1478,14 +1507,13 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
         })),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
-      h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
+      h("div", { class: "reply-body" }, ...(whole ? words : cut(replyKey, words))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
-    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
     return out;

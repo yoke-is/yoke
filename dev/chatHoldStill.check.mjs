@@ -155,6 +155,8 @@ async function run(engine) {
         const top = t.getBoundingClientRect().top;
         const m = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().bottom > top + 1 && m.querySelector('p'));
         const p = [...m.querySelectorAll('p')].at(-1);
+        // Shown whole, as only an open question this tall is.
+        m.querySelector('.clamp')?.classList.remove('clamp');
         for (let i = 0; i < 24; i++) {
           p.append(document.createElement('br'), `A long answer, line ${i}.`);
           if (i === 6) p.append(Object.assign(document.createElement('span'), { className: 'grows-here' }));

@@ -67,7 +67,7 @@ describe("copy on hover", () => {
       { type: "reply", id: "m1", at: 3, file: "review-h.md", seq: null, is_final: true, text: "_Reviewer edit: it is only queued_\n\nQueued to merge.\n\n<!-- yoke:reviews m1.md -->" },
     ]);
     const el = chatView(p as never);
-    const replies = el.querySelectorAll(".msg:not(.me) .reply-body");
+    const replies = el.querySelectorAll(".msg:not(.me) .reply-body .clamp-words");
     expect([...replies].map((r) => r.textContent!.trim())).toEqual(["Queued to merge."]);
     const badges = [...el.querySelectorAll(".who .review-badge")];
     expect(badges.map((b) => b.textContent)).toEqual(["Reviewed"]);
