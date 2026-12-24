@@ -1138,6 +1138,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("site_access_set", "change preview access"),
     ("site_deploy", "deploy a preview"),
     ("site_preview_open", "open a preview"),
+    ("site_product_plan", "check what a folder deploys"),
     ("site_roll_back", "roll a preview back"),
     ("site_take_down", "take a preview down"),
     ("start_plow_chat", "ask a bot"),
@@ -1156,6 +1157,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_plan", "read which agents can move"),
     ("agent_retire", "retire an agent"),
+    ("agent_retire_finished", "retire an agent"),
     ("bd_init", "set up beads"),
     ("change_memory_provider", "change memory storage"),
     ("change_task_tracker", "change task trackers"),
@@ -1206,6 +1208,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("setup_open", "add a project"),
     ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
+    ("support_dm_block", "change who can message you"),
+    ("support_dm_list", "read your messages with the Yoke team"),
+    ("support_dm_send", "send a message to the Yoke team"),
+    ("support_dm_team", "find the Yoke team"),
     ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
@@ -1247,7 +1253,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
-    // Channels are a view of the thread kept on this Mac; adding one sends nothing.
+    // Channels are a view of the thread kept on this Mac, so adding one sends nothing. In a project
+    // on its server a change goes there, and `project_channels::server_of` refuses it.
     "channel_add",
     "channel_agents",
     "channel_people",
@@ -1274,6 +1281,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_add",
     "library_add_attachment",
+    "library_add_sketch",
     "library_content",
     "library_download",
     "library_edit",
@@ -1512,6 +1520,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voices_set",
     "whats_new",
     "whats_new_seen",
+    // The person's own support ticket and reply, as with report_send; reads only when asked.
+    "support_team",
+    "support_ticket_create",
+    "support_ticket_read",
+    "support_ticket_send",
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
@@ -1527,6 +1540,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "sketch_draft",
     "sketch_history",
     "sketch_history_keep",
+    "sketch_history_remove",
+    "sketch_history_removed",
+    "sketch_history_restore",
     "sketch_history_scene",
     "take_join_link",
     "take_shared_item_link",

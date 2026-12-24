@@ -9,7 +9,7 @@ import type { Bead } from "../boardLogic";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn } from "../role";
-import { categoryOf, chatKey, creatorsIn, creditLine, keptKey, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
+import { categoryOf, chatKey, creatorsIn, creditLine, headline, keptKey, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { keepFocus, memoryMap, disposeMemoryMap, thoughtPanel, type ThoughtActions } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
@@ -105,7 +105,7 @@ function feedbackNotes(p: Project, m: MemoryState | "loading"): HTMLElement {
   for (const { action, moment } of dismissed) {
     const undo = focusKeyed(button("Undo dismissal", () => void giveFeedback(p, action.moment, false, action.action)), `mem-undismiss-${action.action}`, "mem-dismissed");
     undo.disabled = feedbackPending.has(p.id) || !!loaded.get(p.id)?.finding;
-    details.append(h("p", {}, moment?.title || moment?.text || "Found moment", ` — dismissed by ${action.actor} on ${new Date(action.at).toLocaleString()}. `, undo));
+    details.append(h("p", {}, moment ? headline(moment) : "Found moment", ` — dismissed by ${action.actor} on ${new Date(action.at).toLocaleString()}. `, undo));
   }
   box.append(details);
   return box;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discussionMessage, discussionOf, discussionSignature, withComments } from "./epicDiscussionLogic";
+import { discussionMessage, discussionOf, discussionSignature, sendingLines, withComments } from "./epicDiscussionLogic";
 import { parseMarkdown } from "./markdown";
 import { HOST, turns, type ChatEvent } from "./thread";
 import type { AgentChat } from "./agentChatLogic";
@@ -68,6 +68,19 @@ describe("discussionOf", () => {
     const one = discussionOf(turns([sent("01A", 1, "re: yoke-ep1 a")]), "yoke-ep1");
     const two = discussionOf(turns([sent("01A", 1, "re: yoke-ep1 a"), reply("01A", 2, "b")]), "yoke-ep1");
     expect(discussionSignature(one)).not.toBe(discussionSignature(two));
+  });
+});
+
+describe("sendingLines", () => {
+  it("shows a card's messages on their way as the thread will, and tells them from ones that have gone", () => {
+    const waiting = [
+      { id: "01A", at: 5, text: "@otter re: task-7k2 is this done?" },
+      { id: "01B", at: 6, text: "re: task-9zz another card" },
+    ];
+    const lines = sendingLines(waiting, "yoke-7k2", { name: "Ana", role: "host" });
+    expect(lines).toEqual([{ key: "01A", turn: "01A", who: "Ana", at: 5, text: "@otter is this done?", reply: false, sending: true }]);
+    // Same id and words once it has gone, so only the mark tells a redraw is due.
+    expect(discussionSignature(lines)).not.toBe(discussionSignature([{ ...lines[0], sending: undefined }]));
   });
 });
 
