@@ -28,6 +28,12 @@ export interface Project {
   on_mac?: true;
 }
 
+/** `now` with where its tasks, memories and chat are kept, as `was` had it: only the project list
+ *  says, and other commands answer with the project alone. */
+export function keepingStorage(now: Project, was: Project | undefined): Project {
+  return { ...now, task_tracker: now.task_tracker ?? was?.task_tracker, storage: now.storage ?? was?.storage };
+}
+
 export interface AgentState {
   name: string;
   role: string;

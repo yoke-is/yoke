@@ -10,7 +10,7 @@ import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { isGuestIn } from "./role";
-import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { keepingStorage, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
   id: string;
@@ -275,15 +275,16 @@ export async function loadProjects() {
       render();
       // One check per Mac, side by side: a Mac slow to answer over SSH holds up only its own projects.
       const messages = new Map<string, string>();
+      const stored = (p: Project) => keepingStorage(p, own.find((x) => x.id === p.id));
       const check = async (host: string) => {
         const result = await call<Project[] | SwarmReport>("ensure_project_swarms", { host });
         if (generation !== projectLoad) return;
         const here = (list: Project[]) => list.filter((p) => p.kitchen.host === host);
         if (Array.isArray(result)) {
-          projects = [...result, ...joined];
+          projects = [...result.map(stored), ...joined];
           for (const p of here(result)) { state.swarmFailures.delete(p.id); readySwarms.set(p.id, swarmKey(p)); }
         } else if (result) {
-          projects = [...result.projects, ...joined];
+          projects = [...result.projects.map(stored), ...joined];
           for (const p of here(result.projects)) state.swarmFailures.delete(p.id);
           for (const p of here(result.ready)) readySwarms.set(p.id, swarmKey(p));
           for (const id of result.blocked) { state.swarmFailures.add(id); readySwarms.delete(id); state.status.set(id, {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."}); }

@@ -151,3 +151,18 @@ it("draws a project once when it's selected, without waiting for any read of it"
  expect(ensureBeadIds).toHaveBeenCalledWith("next");
  expect(invoke).toHaveBeenCalledWith("kitchen_status",{id:"next"});
 });
+
+it("keeps where a project's tasks are when a swarm report or a Concierge's new name answers without it",async()=>{
+ let n=0;
+ for (const report of [(b:unknown[])=>b,(b:unknown[])=>({projects:b,ready:b,failed:[],blocked:[],message:null})]) {
+  // A project of its own each time, so its swarm is still to be checked.
+  const bare={...projects[0],id:`kept${++n}`};
+  invoke.mockReset();
+  invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"?[{...bare,task_tracker:"linear"}]:cmd==="ensure_project_swarms"?report([bare]):cmd==="set_chief"?{...bare,chief:"AD"}:{agents:[]});
+  state.role="host";state.selected=bare.id;await loadProjects();
+  expect(invoke.mock.calls.some(([cmd])=>cmd==="ensure_project_swarms")).toBe(true);
+  expect(state.projects.map(p=>p.task_tracker)).toEqual(["linear"]);
+ }
+ await (await import("./agents")).renameConcierge("kept2","AD");
+ expect(state.projects.map(p=>[p.chief,p.task_tracker])).toEqual([["AD","linear"]]);
+});

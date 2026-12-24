@@ -43,7 +43,7 @@ beforeEach(() => {
       bead: { id: args.bead, title: `Idea ${args.bead}`, description: `Words of ${args.bead}`, status: "open", issue_type: "task", assignee: null, labels: ["yoke:idea"], dependencies: [] },
       comments: [
         { author: "Ana", text: "I like it.", created_at: "2026-12-20T09:00:00Z" },
-        { author: "Ana", text: `Canvas: .yoke/canvas/${args.bead}/c1.excalidraw (drawn in Yoke).`, created_at: "2026-12-20T10:00:00Z" },
+        { author: "Ana", text: `Canvas: .yoke/canvas/${args.bead}/${panels.made[0]?.opts.canvas ?? "c1"}.excalidraw (drawn in Yoke).`, created_at: "2026-12-20T10:00:00Z" },
       ],
     };
     return null;
@@ -100,8 +100,9 @@ it("opens a sketch with no Share or Send to agents, and keeps one not added yet"
   pauseIdeaPages();
   expect(page("p", "y-1").contains((panels.made[0] as unknown as { el: HTMLElement }).el)).toBe(true);
   // Adding it tells no agent: none works on an idea.
+  call.mockClear();
   (opts.onAttached as () => void)();
-  await vi.waitFor(() => expect(call.mock.calls.filter(([cmd]) => cmd === "bead_show").length).toBeGreaterThan(1));
+  await vi.waitFor(() => expect(call.mock.calls.some(([cmd]) => cmd === "bead_show")).toBe(true));
   await new Promise((r) => setTimeout(r, 20));
   expect(tell).not.toHaveBeenCalled();
   panels.made[0].kept = true;

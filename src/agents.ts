@@ -5,7 +5,7 @@ import { call, refreshProject, render, showNotice, state, statusWriter } from ".
 import { SOON } from "./renderSoon";
 import { agentName, unknownTickets } from "./agentLogic";
 import { clockKey, loadAutoRetire, observe, optIn, retires, saveAutoRetire, shortTime, standBy } from "./autoRetire";
-import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
+import { keepingStorage, type AgentState, type KitchenStatus, type Project, type UiError } from "./logic";
 import { shownStatus } from "./statusLights";
 import { ownProjects } from "./role";
 
@@ -71,7 +71,7 @@ export async function renameAgent(project: string, cook: string, alias: string):
 export async function renameConcierge(project: string, name: string): Promise<UiError | null> {
   try {
     const p = await call<Project>("set_chief", { id: project, chief: name });
-    state.projects = state.projects.map((x) => (x.id === p.id ? p : x));
+    state.projects = state.projects.map((x) => (x.id === p.id ? keepingStorage(p, x) : x));
     render();
     return null;
   } catch (e) {
