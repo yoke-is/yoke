@@ -26,9 +26,31 @@ struct Request {
     /// A post to the project's agent thread rather than a one-shot request.
     #[serde(default)]
     thread: bool,
+    /// The chat channel it is posted in, for people to read, rather than sent to an agent.
+    #[serde(default)]
+    channel: Option<String>,
 }
 
-fn chief(project: &Project) -> &str {
+/// An agent-chat request that names a channel, as the plain post it is, and the agent it is from
+/// (None for the project's lead). None for any other request, and for one `agent_outbox` refuses
+/// with the reason.
+pub(super) fn channel_post(
+    bridge: &KitchenBridge,
+    source: &Project,
+    text: &str,
+) -> Option<(String, Option<String>)> {
+    let request = serde_json::from_str::<Request>(text.strip_prefix(MARKER)?.trim()).ok()?;
+    let channel = request.channel.as_deref()?;
+    if request.thread || channel.trim().is_empty() || request.text.trim().is_empty() {
+        return None;
+    }
+    let from = sender(bridge, source, &request.from).ok()?.name;
+    let from = (from != chief(source) && from != "sous").then_some(from);
+    let text = channel_post::plain(channel, from.as_deref(), &request.text);
+    Some((text, from))
+}
+
+pub(super) fn chief(project: &Project) -> &str {
     if project.chief.trim().is_empty() {
         "Concierge"
     } else {
@@ -66,7 +88,7 @@ fn project_matches<'a>(
 /// `from` when it is a session connected to `source`: neither a session nor the project's chief
 /// sees the chat's note. Nothing is written while everything is stopped, and a failed write is
 /// only recorded.
-fn tell_session(
+pub(super) fn tell_session(
     bridge: &KitchenBridge,
     source: &Project,
     from: &str,
@@ -389,6 +411,10 @@ impl Threads {
         let parsed = serde_json::from_str::<Request>(post.text[MARKER.len()..].trim())
             .map_err(|_| invalid("invalid agent request JSON; expected from and text"))
             .and_then(|request| {
+                if request.channel.is_some() {
+                    sender(bridge, source, &request.from)?;
+                    return Err(invalid("a post in a channel needs the channel's name and some text, and can't be a thread post too"));
+                }
                 let routes = if request.thread {
                     thread_routes(bridge, source, &request)?
                 } else {
@@ -523,6 +549,7 @@ impl Threads {
                 from: request.from.clone(),
                 text: request.text.clone(),
                 thread: true,
+                channel: None,
             };
             if !self.dispatch_agent(
                 bridge,
@@ -598,6 +625,7 @@ impl Threads {
                 from: name.clone(),
                 text: text.into(),
                 thread: true,
+                channel: None,
             };
             let went = self.dispatch_agent(
                 bridge,
@@ -780,6 +808,7 @@ impl Threads {
             from: from.name.clone(),
             text: text.clone(),
             thread: thread.is_some(),
+            channel: None,
         };
         // A thread copy goes again to its own participant, with the thread as it is now.
         let route = if from.person {
@@ -1531,6 +1560,7 @@ mod tests {
                     from: "AD".into(),
                     text: text.into(),
                     thread: false,
+                    channel: None,
                 },
             )
         };
@@ -1592,6 +1622,7 @@ mod tests {
                         from: "Dragon".into(),
                         text: text.clone(),
                         thread: false,
+                        channel: None,
                     }
                 )
                 .is_ok(),
