@@ -16,7 +16,7 @@ import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { frontHeaders } from "../selfhost/front.mjs";
 import limiter, { MAX_KEYS } from "../selfhost/ratelimit.js";
-import { packageServer, SECRET_SHAPES } from "./package-selfhost.mjs";
+import { noticesFor, packageServer, SECRET_SHAPES } from "./package-selfhost.mjs";
 import { dir, endAfter, freePort, run, twoPeopleAcrossRestart, until } from "./workerd-local.mjs";
 
 const node = process.execPath;
@@ -86,9 +86,18 @@ function secretShapes() {
   for (const shape of SECRET_SHAPES) assert(!shape.test(code), `${shape} matches ordinary code`);
 }
 
+/** Yoke's own files, a package with several files, and files nobody has listed a notice for. */
+function bundledNotices() {
+  const names = (inputs, files) => noticesFor(inputs, files).map(([name]) => name.split(" ")[0]);
+  assert.deepEqual(names(["src/index.ts", "../src/invitePath.ts"], ["index.js", "ab-yoke-logo.svg", "ab-sign-in.html"]), [], "Yoke's own files need no notice");
+  assert.deepEqual(names(["node_modules/jose/a.js", "node_modules/jose/b.js"], []), ["jose"], "a package is named once");
+  for (const f of ["ab-plow.svg", "ab-redact.wasm"]) assert.throws(() => noticesFor([], [f]), /no license notice listed/, `${f} would ship without a notice`);
+}
+
 async function check() {
   await limiterAlone();
   secretShapes();
+  bundledNotices();
   frontDoor();
   const { tarball, version } = packageServer(join(dir, "package"));
   const unpacked = join(dir, "fresh");
@@ -97,6 +106,9 @@ async function check() {
   assert.equal(untar.status, 0, untar.stderr);
   const folder = join(unpacked, "yoke-server");
   const launcher = join(folder, "yoke-server.mjs");
+  const notices = readFileSync(join(folder, "THIRD-PARTY-LICENSES.txt"), "utf8");
+  for (const notice of ["Copyright (c) 2018 Filip Skokan", "Copyright © 2017 Microlink", "Copyright (c) 2023 LobeHub", "Lucide Icons and Contributors", "CC0 1.0 Universal"]) assert(notices.includes(notice), `the download leaves out "${notice}"`);
+  console.log("PASS the download carries the license notices of what it bundles.");
   console.log(`packaged ${tarball.replace(dir, "$TMP")} (${readdirSync(folder).join(", ")})`);
   const clean = { PATH: process.env.PATH, WORKERD };
   const once = (env, args = []) => spawnSync(node, [launcher, ...args], { encoding: "utf8", env: { ...clean, ...env } });
@@ -185,7 +197,8 @@ async function check() {
   const tls = run(node, [launcher], tlsEnv, { env: tlsEnv });
   tls.stdout.on("data", (c) => String(c).trim().split("\n").forEach(shown));
   const health = await until("the HTTPS server", async () => {
-    const got = spawnSync("curl", ["-sk", "--max-time", "2", `https://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
+    // -f: until workerd is up, the front answers 502, which isn't the health answer.
+    const got = spawnSync("curl", ["-fsk", "--max-time", "2", `https://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
     return got.status === 0 && got.stdout;
   });
   const plain = spawnSync("curl", ["-s", "--max-time", "2", `http://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });

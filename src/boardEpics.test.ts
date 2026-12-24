@@ -86,9 +86,11 @@ describe("the board's layout", () => {
     const el = boardView(room, vi.fn(async () => [epic, ...kids]) as never, true);
     await vi.waitFor(() => expect(el.querySelector(".epic-card")).not.toBeNull());
     const card = el.querySelector(".epic-card")!;
-    // No 'Epic' header line: its #N, its pill row, its title, its tasks' mini board, then the line.
-    expect(card.querySelector(".kind")).toBeNull();
-    expect([...card.children].map((c) => c.className)).toEqual(["rank", "s", "t", "epic-board", "line"]);
+    // Its #N, that it's an epic, its pill row, its title, its tasks' mini board, then the line and its status.
+    expect([...card.children].map((c) => c.className)).toEqual(["rank", "epic-kind", "s", "t", "epic-board", "epic-foot"]);
+    expect(card.querySelector(".epic-kind")!.textContent).toBe("EPIC");
+    const status = card.querySelector<HTMLElement>(".epic-status")!;
+    expect([status.textContent, status.style.getPropertyValue("--dot")]).toEqual(["In progress", "var(--ok, #2a8f52)"]);
     const pill = card.querySelector<HTMLElement>(".s .task-id-pill")!;
     expect(pill.querySelector(".pill-id")!.textContent).toBe("epic-1");
     // Its layered icon in its status colour: a task under way, so on track.
@@ -107,6 +109,18 @@ describe("the board's layout", () => {
     // Its drawing is hidden from assistive tech, whose way in is the panel the card opens.
     expect(card.querySelector(".epic-board")!.getAttribute("aria-hidden")).toBe("true");
     expect(card.textContent).toContain("2 of 3 done");
+  });
+
+  it.each([
+    ["the epic itself needs you", ["needs-you"], [], "var(--bad, #a61b1b)"],
+    ["one of its tasks needs you", [], ["needs-you"], "var(--bad, #a61b1b)"],
+    ["a task is only blocked", [], ["blocked"], "var(--warn-mark, #b05e00)"],
+  ])("colours the status badge for what holds the epic: %s", async (_, own, task, dot) => {
+    const held = { ...beads[0], id: "e-1.4", parent: "e-1", labels: task };
+    const el = boardView(room, vi.fn(async () => [{ ...epic, labels: own }, held]) as never, true);
+    await vi.waitFor(() => expect(el.querySelector(".epic-status")).not.toBeNull());
+    const badge = el.querySelector<HTMLElement>(".epic-status")!;
+    expect([badge.textContent, badge.style.getPropertyValue("--dot")]).toEqual(["Blocked", dot]);
   });
 
   it("opens a task from its bar on the epic's card, not the epic", async () => {

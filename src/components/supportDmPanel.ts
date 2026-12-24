@@ -1,10 +1,11 @@
 // A conversation with Yoke's customer success group, beside any project: who the other person is,
 // the messages, and a box to write the next. yoke.is keeps it and can read it, which the panel says.
 import { MessageCircle } from "lucide";
-import { render } from "../app";
+import { render, state } from "../app";
 import { button, h } from "../dom";
 import { blockSupport, closeSupport, markSupportRead, openConversation, sendSupport, supportAccount, supportOpen, supportReadError } from "../supportDm";
 import { closeDm } from "../dm";
+import { putSettingsBehind, settingsInFront } from "../settingsFront";
 import { hideAgentChatLog } from "./agentChatLogPanel";
 import { closeAgentPanel } from "./agentPanel";
 import { closePersonPanel } from "./personPanel";
@@ -22,10 +23,37 @@ interface Drawn {
   send: HTMLButtonElement;
   error: HTMLElement;
   count: number;
-  /** What the card and the list were built from. */
-  built: string;
+  /** What the card was built from, and the list's lines by what each was built from. */
+  cardOf: string;
+  lines: Map<string, HTMLElement>;
+  /** What the box started with, and whose words it holds (`unsent`'s key), set at each draw. */
+  start: string;
+  draft: string;
+  sending: boolean;
 }
 let drawn: Drawn | null = null;
+
+/** Words typed and not sent in a conversation no longer drawn, by account and person, with why
+ *  their send failed if it did: they are back in the box when it opens again. */
+const unsent = new Map<string, { words: string; error: string | null }>();
+
+/** Keep what `d`'s box holds. A send on its way keeps its own words, once it is known to have failed. */
+function keepWords(d: Drawn, error: string | null = null) {
+  if (d.sending || !d.box.value.trim() || d.box.value === d.start) return;
+  // Others may be waiting already: written since a send that only now failed, or the other way round.
+  const had = unsent.get(d.draft);
+  unsent.set(d.draft, { words: had ? `${d.box.value}\n\n${had.words}` : d.box.value, error: error ?? had?.error ?? null });
+}
+
+/** Put kept words back in `d`'s box, before any typed there since. Returns why their send failed. */
+function restoreWords(d: Drawn): string | null {
+  const kept = unsent.get(d.draft);
+  if (!kept) return null;
+  unsent.delete(d.draft);
+  const since = d.box.value === d.start ? "" : d.box.value;
+  d.box.value = since.trim() ? `${kept.words}\n\n${since}` : kept.words;
+  return kept.error;
+}
 
 function line(m: SupportMessage, name: string): HTMLElement {
   const mine = m.from === "me";
@@ -56,14 +84,21 @@ function make(key: string, prefill: string): Drawn {
   box.value = prefill;
   const error = h("p", { class: "dm-error support-dm-error", role: "alert" });
   error.hidden = true;
-  const d: Drawn = { key, panel: null as unknown as HTMLElement, card: h("div", { class: "support-dm-card" }), list: h("ol", { class: "dm-lines support-dm-lines", "aria-live": "polite" }), box, send: null as unknown as HTMLButtonElement, error, count: -1, built: "" };
+  const d: Drawn = { key, panel: null as unknown as HTMLElement, card: h("div", { class: "support-dm-card" }), list: h("ol", { class: "dm-lines support-dm-lines", "aria-live": "polite" }), box, send: null as unknown as HTMLButtonElement, error, count: -1, cardOf: "", lines: new Map(), start: prefill, draft: "", sending: false };
   const go = () => {
     const text = box.value.trim();
     if (!text || d.send.disabled) return;
     d.send.disabled = true;
+    d.sending = true;
     void sendSupport(text).then((e) => {
+      d.sending = false;
       // Words typed while it was on its way stay.
-      if (!e && drawn === d && box.value.trim() === text) box.value = "";
+      if (!e && box.value.trim() === text) box.value = "";
+      if (drawn !== d) {
+        // Sent as it started, a failed one is still the person's to send again.
+        if (e) d.start = "";
+        keepWords(d, e);
+      }
       render();
     });
   };
@@ -81,18 +116,23 @@ function make(key: string, prefill: string): Drawn {
   return d;
 }
 
-/** Close the side panels that would stand in front of this one, before it opens. */
+/** Close the side panels that would stand in front of this one, before it opens, and put a channel's
+ *  settings behind it. */
 export function clearForSupport(): void {
+  if (state.selected) putSettingsBehind(state.selected);
   hideAgentChatLog();
   closePersonPanel();
   closeDm();
   closeAgentPanel();
 }
 
-/** The open conversation with the Yoke team, beside whichever project is on screen. */
+/** The open conversation with the Yoke team, beside whichever project is on screen. Under a channel's
+ *  settings it isn't drawn: drawing it marks it read. */
 export function supportDmPanel(): HTMLElement | null {
+  if (state.selected && settingsInFront(state.selected)) return null;
   const o = supportOpen();
   if (!o) {
+    if (drawn) keepWords(drawn);
     drawn = null;
     return null;
   }
@@ -106,9 +146,19 @@ export function supportDmPanel(): HTMLElement | null {
   if (drawn?.key.startsWith("null:") && supportAccount()) drawn.key = mine(drawn.key.slice("null:".length));
   const same = drawn && (drawn.key === key || drawn.key === mine("finding") && o.to !== null
     || (drawn.key === mine(`to${o.to?.handle}`) && c?.as === "user" && c.with.handle === o.to?.handle));
-  if (!same) drawn = make(key, o.prefill);
+  if (!same) {
+    if (drawn) keepWords(drawn);
+    drawn = make(key, o.prefill);
+  }
   const d = drawn!;
   d.key = key;
+  const to = c?.as === "user" ? c.with.handle : o.to?.handle;
+  d.draft = mine(to ? `to${to}` : c ? `c${c.id}` : `finding${o.conversation ?? ""}`);
+  // Not while a send from this box is out: once it goes, only its own words may leave the box.
+  if (!d.sending) {
+    const why = restoreWords(d);
+    o.error ??= why;
+  }
   const name = c?.with.name ?? o.to?.name ?? "";
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");
   if (title) title.textContent = name || "Finding the Yoke team…";
@@ -116,14 +166,22 @@ export function supportDmPanel(): HTMLElement | null {
   d.box.placeholder = name ? `Message ${name}` : "";
   d.box.setAttribute("aria-label", name ? `Message to ${name}` : "Message to the Yoke team");
   const messages = c?.messages ?? [];
-  // Built again only when what they say changed: a redraw then keeps the focus on Block and the
-  // words selected in a message, and has nothing new to announce.
-  const built = JSON.stringify([name, c?.as, c?.blocked, messages]);
-  if (built !== d.built) {
-    d.built = built;
+  // Only what changed is built again: a redraw or a new message then keeps the focus on Block and
+  // the words selected in an older message, and only the new line is announced.
+  const cardOf = JSON.stringify([name, c?.as, c?.blocked]);
+  if (cardOf !== d.cardOf) {
+    d.cardOf = cardOf;
     d.card.replaceChildren(...(name ? card(c, name) : []));
-    d.list.replaceChildren(...(messages.length ? messages.map((m) => line(m, name)) : name ? [h("li", { class: "note" }, `No messages with ${name} yet.`)] : []));
   }
+  const lines = new Map<string, HTMLElement>();
+  for (const m of messages) {
+    const of = JSON.stringify([m, name]);
+    lines.set(of, d.lines.get(of) ?? line(m, name));
+  }
+  if (!messages.length && name) lines.set(name, d.lines.get(name) ?? h("li", { class: "note" }, `No messages with ${name} yet.`));
+  d.lines = lines;
+  for (const li of [...d.list.children]) if (![...lines.values()].includes(li as HTMLElement)) li.remove();
+  [...lines.values()].forEach((li, at) => { if (d.list.children[at] !== li) d.list.insertBefore(li, d.list.children[at] ?? null); });
   const error = o.error ?? supportReadError();
   d.error.textContent = error ?? "";
   d.error.hidden = !error;

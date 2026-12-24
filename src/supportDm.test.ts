@@ -333,6 +333,15 @@ describe("messages with the Yoke team", () => {
       expect(await read(page([], 0))).toEqual([]);
       expect(await read(page([withDrodio({ id: 1, from: "them", body: "hi" })], 1))).toEqual([[SOON]]);
       expect(await read(page([], 1))).toEqual([]);
+      // Out and back in between two reads: the screen was drawn with nothing, so the read draws it back.
+      who.id = null;
+      s.supportOpen();
+      who.id = "user_ada";
+      app.render.mockReset();
+      app.call.mockResolvedValueOnce(page([withDrodio({ id: 1, from: "them", body: "hi" })], 1));
+      s.supportOpen();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(app.render.mock.calls).toEqual([[SOON]]);
       // Drawn in the background, so not marked read: the next read draws it again.
       s.openSupportConversation(7);
       await read(page([], 1));

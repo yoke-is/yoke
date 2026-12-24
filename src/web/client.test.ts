@@ -126,6 +126,24 @@ it('carries a link nobody pressed Join on apart from one to join, and reads it o
   s.client.dispose();
 });
 
+it("forgets a link kept for a sign-in that turned out not to be needed, but not one to join", async () => {
+  const s = await setup();
+  const invite = `${cfg.relay}/join/${'a'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=test`;
+  await s.signIn();
+  const again = () => new Promise<void>(resolve => { s.env.navigate = () => resolve(); void s.client.invoke('auth_sign_in'); });
+  // Pressed while the saved session was still being read, which then names someone.
+  const reading = s.client.invoke('auth_person');
+  await s.client.invoke('web_prepare_invite', { link: invite, join: false });
+  expect(await reading).toMatchObject({ user_id: 'B' });
+  await again();
+  expect(takeSignInLink(s.env.session)).toBeNull();
+  await s.client.invoke('web_prepare_invite', { link: invite });
+  await s.client.invoke('auth_person');
+  await again();
+  expect(takeSignInInvite(s.env.session)).toBe(invite);
+  s.client.dispose();
+});
+
 it('does not resume an invite after its sign-in prompt was canceled', async () => {
   const s = await setup();
   const invite = `${cfg.relay}/join/${'a'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=test`;

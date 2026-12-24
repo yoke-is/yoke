@@ -1,6 +1,6 @@
 // Headless check of a channel's settings panel: the gear on the channel on screen opens it beside
-// the chat, Public/Private first; Private for chosen people saves; an invited person not chosen
-// isn't shown a private channel.
+// the chat, Public/Private first; Private for chosen people saves, with no Undo change
+// on offer while it does; an invited person not chosen isn't shown a private channel.
 //   python3 scripts/check-ui.py -- node dev/channelSettings.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -32,6 +32,27 @@ try {
   console.log('launch is now', whom);
   assert.match(whom, /^for you \+ 1$/);
   await page.screenshot({ path: `${out}/channel-settings-saved.png` });
+  // While a second save waits for its answer, the first one's Undo change is gone; then it is back.
+  const undo = page.locator('.channel-row-actions').getByRole('button', { name: 'Undo change' });
+  assert.equal(await undo.count(), 1);
+  await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (cmd, ...rest) => {
+      if (cmd === 'channel_people') await new Promise((go) => { window.answerSave = go; });
+      return invoke(cmd, ...rest);
+    };
+  });
+  await page.locator('.channel-settings').click();
+  await side.locator('.channel-access-public').click();
+  await side.locator('.channel-settings-save').click();
+  await side.getByRole('button', { name: 'Saving…' }).waitFor();
+  await page.screenshot({ path: `${out}/channel-settings-saving.png` });
+  assert.equal(await undo.count(), 0, 'Undo change is hidden while a save goes on');
+  await page.evaluate(() => window.answerSave());
+  await side.waitFor({ state: 'detached' });
+  await undo.waitFor();
+  console.log('Undo change: hidden while saving, back after');
   assert.deepEqual(errors, []);
 
   // An invited person (Sam) is shown only the channels they're in: hiring is for Bo alone.

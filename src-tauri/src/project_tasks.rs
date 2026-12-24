@@ -70,7 +70,7 @@ pub trait Server {
 }
 
 /// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
-/// status but named none), or none when it couldn't be asked.
+/// status but named none), or none when it couldn't be asked or its answer couldn't be read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: Option<String>,
@@ -99,6 +99,17 @@ impl Project {
             url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
             token,
         }
+    }
+}
+
+/// What the person is told when the server answered and its answer couldn't be read. A write may
+/// have been made, so these words don't say it failed; a caller that shows them may put its own
+/// words first (the Board's "Couldn't change …").
+fn unreadable(method: &str) -> &'static str {
+    if method == "GET" {
+        "Yoke couldn't read the project server's answer. Try again in a moment."
+    } else {
+        "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."
     }
 }
 
@@ -131,7 +142,14 @@ impl Server for Project {
                 None => request.call(),
             };
             let failed = match answer {
-                Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
+                Ok(r) => {
+                    return r.into_json().map_err(|e| {
+                        crate::applog::write(&format!(
+                            "the project server's answer to {method} {path} couldn't be read: {e}"
+                        ));
+                        unasked(unreadable(method).into())
+                    })
+                }
                 // The sign-in wasn't taken: like being signed out, the server wasn't asked.
                 Err(ureq::Error::Status(401, _)) => {
                     return Err(unasked(SIGN_IN_AGAIN.into()));

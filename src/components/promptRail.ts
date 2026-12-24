@@ -124,7 +124,8 @@ export interface Rail {
   layout: () => void;
   /** Show `next` instead, keeping any scrub in progress; then `layout`. */
   update: (next: RailPrompt[], answers?: RailAnswer[]) => void;
-  /** Show `mark` as the place the reader came from, or none; then `layout`. */
+  /** Show `mark` as the place the reader came from, or none. It takes its place at the next `layout`,
+   *  which each draw of the chat does once, when the thread is on the page. */
   back: (mark: RailBack | null) => void;
 }
 
@@ -149,9 +150,14 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   let drag: { y0: number; moved: boolean; tick: HTMLButtonElement | null } | null = null;
 
   const layout = () => {
+    // Everything is measured before anything is written: each measure after a write makes the
+    // browser lay the page out again, which a long chat takes tens of milliseconds over.
     tops = prompts.map((p) => p.el.offsetTop);
     const total = thread.scrollHeight;
     const view = thread.clientHeight;
+    const scrolled = thread.scrollTop;
+    const answerTops = answers.map((a) => a.el.offsetTop);
+    const backTop = backMark?.el.offsetTop ?? 0;
     dots = placeDots(tops, total, view);
     hot = null;
     dotEls = dots.map((d) => {
@@ -174,22 +180,22 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     // mark fades away by itself, so the line doesn't stop short for it.
     let end = dots.length ? dots[dots.length - 1].y - 4 : -Infinity;
     for (let i = 0; i < answers.length; i++) {
-      const pos = (answers[i].el.offsetTop / (total || 1)) * view;
+      const pos = (answerTops[i] / (total || 1)) * view;
       y = Math.min(view - gap * (answers.length - i - 0.5), Math.max(y + gap, pos));
       answerEls[i].style.top = `${y}px`;
       answerEls[i].style.height = `${gap}px`;
       end = Math.max(end, y - 1.5);
     }
-    if (backMark && backEl) backEl.style.top = `${(backMark.el.offsetTop / (total || 1)) * view}px`;
+    if (backMark && backEl) backEl.style.top = `${(backTop / (total || 1)) * view}px`;
     if (end > -Infinity) line.style.setProperty("--rail-end", `${Math.max(0, end)}px`);
     else line.style.removeProperty("--rail-end");
-    mark();
+    mark(scrolled, view, total);
     // A redraw under the pointer keeps the card and its tick on the prompt nearest it.
     if (!card.hidden) showCard(nearest(hoverY));
   };
   // On scroll only the current dot changes: nothing is measured or redrawn.
-  const mark = () => {
-    const cur = currentPrompt(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight);
+  const mark = (scrolled = thread.scrollTop, view = thread.clientHeight, total = thread.scrollHeight) => {
+    const cur = currentPrompt(tops, scrolled, view, total);
     dots.forEach((d, i) => dotEls[i].classList.toggle("cur", cur >= d.first && cur <= d.last));
   };
 
@@ -349,7 +355,6 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       }
     }
     backMark = next;
-    layout();
   };
   return { el, layout, update, back };
 }

@@ -30,6 +30,9 @@ use std::time::Duration;
 pub const AGENT_FD: i32 = 3;
 /// What an agent may ask on its per-agent connection.
 pub const AGENT_TOOLS: &[&str] = &["whoami", "report"];
+/// What any agent but a Concierge may ask besides. A Concierge takes no task: ending it with the
+/// task would leave the agents it started for it at work.
+pub const TASK_TOOLS: &[&str] = &["take_task", "finish_task"];
 /// What a Concierge may ask besides: starting an agent in its own project, within its autonomy.
 pub const CONCIERGE_TOOLS: &[&str] = &["start_agent"];
 
@@ -124,9 +127,11 @@ pub struct Agent {
     pub role: Role,
     /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
     /// whether it may start agents, and at what level they start. The person may change a
-    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it;
-    /// that changes what it may start from its next ask, on its connection or over its stdin and
-    /// stdout alike, not the [`access`] it is already running with.
+    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it.
+    /// Whether it may start agents follows its current level from its next ask, on its connection or
+    /// over its stdin and stdout alike; they start at the lower of that and the level it was started
+    /// at. A raise changes its [`access`] at its next start; a lower brings its running
+    /// access down now, or stops it when its runtime can't (`agent_autonomy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -151,16 +156,17 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Whether it is starting or may still run, in `procs` (a [`tree::snapshot`]). `running`
+    /// Whether it is starting or may still run, in `procs` (a [`tree::listed`]). `running`
     /// alone may be out of date: a node that restarted isn't told when an agent it finds still
     /// running exits, so this asks, as [`Agents::list`] does, whether anything in its session, or
-    /// started for it wherever it went, still runs.
+    /// started for it wherever it went, still runs, or its own pid does, which a listing can
+    /// skip as it does a process it can't read.
     pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
         match self.life {
             // A node that stops mid-start saves it as unconfirmed when it loads again, so a
             // start listed by a running node is one under way.
             Life::Starting => true,
-            Life::Running => self.runs(procs),
+            Life::Running => self.runs(procs) || self.leader_may_run(),
             // Spawned, perhaps, before the node stopped: what carries its tag is its process.
             Life::Unconfirmed => tree::tagged_runs(procs, self.tag()),
             Life::Exited | Life::Stopped => false,
@@ -168,8 +174,24 @@ impl Agent {
     }
 }
 
+/// Whether none of `agents` may run, by this Mac's processes as `listed` reads them. With one
+/// saved as running, or whose spawn wasn't confirmed, a listing that fails, or is empty, which a
+/// real one can't be (it would hold the reader), can't tell nothing of it runs, so it may.
+pub fn none_may_run(agents: &[Agent], listed: impl FnOnce() -> Option<Vec<tree::Proc>>) -> bool {
+    let read = |a: &Agent| matches!(a.life, Life::Running | Life::Unconfirmed);
+    let procs = if agents.iter().any(read) {
+        match listed().filter(|p| !p.is_empty()) {
+            Some(procs) => procs,
+            None => return false,
+        }
+    } else {
+        Vec::new()
+    };
+    !agents.iter().any(|a| a.may_run(&procs))
+}
+
 /// How a Stop of one agent ended, as the spec names the four.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Cancelled,
@@ -311,12 +333,17 @@ impl Agents {
             Err(e) => return Err(e),
         };
         // Without a listing nothing seems to run, so a running agent keeps its saved life:
-        // marking it exited here would be saved for good.
-        let procs = listed();
+        // marking it exited here would be saved for good. An empty one is no listing: a real one
+        // holds the node.
+        let procs = listed().filter(|p| !p.is_empty());
         for a in by_id.values_mut() {
             if a.life == Life::Starting {
                 a.life = Life::Unconfirmed;
-            } else if a.life == Life::Running && procs.as_ref().is_some_and(|p| !a.runs(p)) {
+            } else if a.life == Life::Running
+                && procs.as_ref().is_some_and(|p| !a.runs(p))
+                // A listing skips a process it can't read: its own pid still running keeps it.
+                && !a.leader_may_run()
+            {
                 a.life = Life::Exited;
             }
         }
@@ -357,8 +384,9 @@ impl Agents {
         let any = self.by_id.values().any(|a| {
             a.life == Life::Running || (unsure && a.life == Life::Unconfirmed && a.tag.is_some())
         });
+        // An empty listing failed too: a real one holds the node.
         let procs = if any {
-            (self.listed)()
+            (self.listed)().filter(|p| !p.is_empty())
         } else {
             Some(Vec::new())
         };
@@ -393,6 +421,35 @@ impl Agents {
         }
     }
 
+    /// What reads this Mac's processes for this roster.
+    pub(super) fn listing(&self) -> fn() -> Option<Vec<tree::Proc>> {
+        self.listed
+    }
+
+    /// Whether no agent here may run, as [`none_may_run`] tells it from this node's listing. It
+    /// reads the agents as saved: [`Agents::list`] would already show one `exited` by an empty
+    /// listing.
+    pub fn idle(&self) -> bool {
+        let saved: Vec<Agent> = self.saved().cloned().collect();
+        none_may_run(&saved, self.listed)
+    }
+
+    /// Whether anything agent `id` started may still run, whatever its saved life: its session, a
+    /// process carrying its tag wherever it went, or a spawn not yet confirmed. When this Mac's
+    /// processes can't be listed, it may.
+    pub fn may_still_run(&self, id: &str) -> bool {
+        let Some(a) = self.by_id.get(id) else {
+            return false;
+        };
+        if a.life == Life::Starting {
+            return true;
+        }
+        let Some(procs) = (self.listed)().filter(|p| !p.is_empty()) else {
+            return true;
+        };
+        a.session_runs(&procs) || a.tag.is_some() && tree::tagged_runs(&procs, a.tag())
+    }
+
     /// Read this Mac's processes from `listed` from now on.
     #[cfg(test)]
     pub(super) fn set_listing(&mut self, listed: fn() -> Option<Vec<tree::Proc>>) {
@@ -413,11 +470,17 @@ impl Agents {
     /// the node isn't waiting on (it ran from before a restart, or outlived a failed Stop) is left
     /// out only once a listing shows nothing of it runs and its own pid has ended; when the
     /// listing fails, or is empty, which a real one can't be (it would hold the node), it still
-    /// counts. The caller holds the node's lock, so an agent started meanwhile is already
+    /// counts. An unconfirmed one, which may have been spawned before the node stopped, counts the
+    /// same way by the tag its processes carry; one saved with no tag never does, as its bare id
+    /// may be another node's agent. The caller holds the node's lock, so an agent started meanwhile is already
     /// `starting`. Known limit: a pid taken by another process whose start can't be read keeps
     /// the agent's place.
     pub fn live(&self) -> Vec<&Agent> {
-        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let unsure = |a: &Agent| a.life == Life::Unconfirmed && a.tag.is_some();
+        let any = self
+            .by_id
+            .values()
+            .any(|a| a.life == Life::Running || unsure(a));
         let procs = if any {
             (self.listed)().filter(|p| !p.is_empty())
         } else {
@@ -430,9 +493,44 @@ impl Agents {
                 Life::Running => procs
                     .as_ref()
                     .is_none_or(|p| a.runs(p) || a.leader_may_run()),
-                _ => false,
+                Life::Unconfirmed => {
+                    unsure(a) && procs.as_ref().is_none_or(|p| tree::tagged_runs(p, a.tag()))
+                }
+                Life::Exited | Life::Stopped => false,
             })
             .collect()
+    }
+
+    /// Every agent whose own process still runs. One found running when the node started again
+    /// may have ended since and left a process behind, which works on nothing.
+    pub fn working(&self) -> Vec<Agent> {
+        self.working_in((self.listed)())
+    }
+
+    /// [`Agents::working`] by the processes in `listed`; each `running` one when they can't be
+    /// listed, since that says nothing of any agent.
+    pub(super) fn working_in(&self, listed: Option<Vec<tree::Proc>>) -> Vec<Agent> {
+        let procs = listed.filter(|p| !p.is_empty());
+        let leads = |a: &&Agent| {
+            a.life == Life::Running && procs.as_ref().is_none_or(|procs| a.leads(procs))
+        };
+        self.by_id.values().filter(leads).cloned().collect()
+    }
+
+    /// Put back each of `known` the roster doesn't have, or has without its process, so what still
+    /// runs of it can be ended.
+    pub fn restore(&mut self, known: Vec<Agent>) -> io::Result<()> {
+        // Without a listing nothing seems to run, so each keeps the life it had.
+        let procs = (self.listed)().filter(|p| !p.is_empty());
+        for mut a in known {
+            if self.by_id.get(&a.id).is_none_or(|a| a.pid.is_none()) {
+                if procs.as_ref().is_some_and(|procs| !a.runs(procs)) {
+                    a.life = Life::Exited;
+                }
+                self.by_id.insert(a.id.clone(), a);
+            }
+        }
+        self.save()
     }
 
     pub fn output(&self, id: &str) -> PathBuf {
@@ -714,6 +812,10 @@ pub trait Tools {
     /// Start an agent in `by`'s own project and folder as request `id`, within the node's start
     /// budget: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
+    /// Take `task` in `by`'s project from the project server, for `by` to work on.
+    fn take(&self, by: &Agent, task: &str) -> Result<(), String>;
+    /// Say `by` has finished `task`, which it took.
+    fn finish(&self, by: &Agent, task: &str) -> Result<(), String>;
     /// Whether the agent `by` started as request `id` is live, or `None` when it never used `id`.
     fn used(&self, by: &Agent, id: &str) -> Option<bool>;
 }
@@ -727,8 +829,11 @@ pub fn answer(
     params: &Map<String, Value>,
     tools: &dyn Tools,
 ) -> Message {
-    let concierge = agent.role == Role::Concierge && CONCIERGE_TOOLS.contains(&method);
-    if !AGENT_TOOLS.contains(&method) && !concierge {
+    let own = match agent.role {
+        Role::Concierge => CONCIERGE_TOOLS,
+        Role::Agent => TASK_TOOLS,
+    };
+    if !AGENT_TOOLS.contains(&method) && !own.contains(&method) {
         return Message::error(id, &format!("{method:?} isn't one of this agent's tools."));
     }
     // Who it is and where it works come from the connection: a request that names anyone or
@@ -745,6 +850,10 @@ pub fn answer(
             id,
             &format!("A report is at most {} KiB.", REPORT_MAX / 1024),
         );
+    }
+    if method == "report" && text("text").trim().is_empty() {
+        let why = "Nothing was reported. Send what to tell them as words in \"text\".";
+        return Message::error(id, why);
     }
     match method {
         "whoami" => Message::ok(
@@ -765,6 +874,17 @@ pub fn answer(
                 Err(e) => Message::error(id, &e),
             }
         }
+        "take_task" | "finish_task" => {
+            let done = if method == "take_task" {
+                tools.take(agent, text("task"))
+            } else {
+                tools.finish(agent, text("task"))
+            };
+            match done {
+                Ok(()) => Message::ok(id, json!({"task": text("task")})),
+                Err(e) => Message::error(id, &e),
+            }
+        }
         _ => {
             tools.report(json!({
                 "kind": "agent.report",
@@ -778,15 +898,17 @@ pub fn answer(
     }
 }
 
-/// Starts one agent's connection may have under way at once; each runs on a thread of its own.
+/// Starts one agent's connection may have under way at once, and as many calls about its task;
+/// each runs on a thread of its own.
 pub const STARTS_AT_ONCE: usize = 2;
 
 /// One agent's requests, from its per-agent connection or over its own stdin and stdout: each
-/// answered as that agent, with its starts and reports counted across both.
+/// answered as that agent, with its starts, calls about its task and reports counted across both.
 pub struct Served {
     agent: Arc<Agent>,
     tools: Arc<dyn Tools + Send + Sync>,
     starting: Arc<std::sync::atomic::AtomicUsize>,
+    working: Arc<std::sync::atomic::AtomicUsize>,
     reported: Mutex<usize>,
     /// The starts asked for over stdio that are under way or whose agent is live.
     called: Arc<Mutex<Vec<Called>>>,
@@ -807,6 +929,7 @@ impl Served {
             agent: Arc::new(agent),
             tools,
             starting: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            working: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             reported: Mutex::new(0),
             called: Arc::default(),
         })
@@ -873,9 +996,9 @@ impl Served {
         now
     }
 
-    /// Answer request `id`. A start, which checks the runtime's sign-in first, is answered on a
-    /// thread of its own through `later`, so the agent's other requests go on meanwhile; anything
-    /// else is answered here.
+    /// Answer request `id`. A start, which checks the runtime's sign-in first, and a call about a
+    /// task, which waits for the project server, are each answered on a thread of their own through
+    /// `later`, so the agent's other requests go on meanwhile; anything else is answered here.
     pub fn handle(
         &self,
         id: String,
@@ -891,28 +1014,34 @@ impl Served {
                 "an id is 1 to 64 of A-Z, a-z, 0-9, _ and -",
             ));
         }
-        if method == "start_agent" {
+        let slow = match method.as_str() {
+            "start_agent" => Some((
+                &self.starting,
+                "The Concierge is already starting agents; ask again once one has started.",
+                "Starting the agent failed partway. Check the agent list before trying again.",
+            )),
+            "take_task" | "finish_task" => Some((
+                &self.working,
+                "The project server is already being asked; ask again once it has answered.",
+                "Asking the project server failed partway. Ask again.",
+            )),
+            _ => None,
+        };
+        if let Some((count, busy, broke)) = slow {
             use std::sync::atomic::Ordering;
-            if self.starting.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
-                self.starting.fetch_sub(1, Ordering::SeqCst);
-                return Some(Message::error(
-                    &id,
-                    "The Concierge is already starting agents; ask again once one has started.",
-                ));
+            if count.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
+                count.fetch_sub(1, Ordering::SeqCst);
+                return Some(Message::error(&id, busy));
             }
-            let (agent, tools, starting) = (
-                self.agent.clone(),
-                self.tools.clone(),
-                self.starting.clone(),
-            );
-            // one-shot: answers one start, then ends.
+            let (agent, tools, count) = (self.agent.clone(), self.tools.clone(), count.clone());
+            // one-shot: answers one request, then ends.
             std::thread::spawn(move || {
                 // Answered whatever happens: an agent waits on its call until it is.
                 let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _under_way = UnderWay(starting);
+                    let _under_way = UnderWay(count);
                     answer(&agent, &id, &method, &params, tools.as_ref())
                 }))
-                .unwrap_or_else(|_| Message::error(&id, "Starting the agent failed partway. Check the agent list before trying again."));
+                .unwrap_or_else(|_| Message::error(&id, broke));
                 later(reply);
             });
             return None;
@@ -1000,7 +1129,7 @@ pub fn serve_agent(conn: UnixStream, served: Arc<Served>) {
     }
 }
 
-/// One start under way on a connection, counted until it ends, however it ends.
+/// One start or call about a task under way on a connection, counted until it ends, however it ends.
 struct UnderWay(Arc<std::sync::atomic::AtomicUsize>);
 
 impl Drop for UnderWay {
@@ -1024,6 +1153,7 @@ pub const UNLISTED: &str =
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
 /// Errs, ending nothing, when this Mac's processes can't be listed.
+#[cfg(test)]
 pub fn stop(a: Option<&Agent>, grace: Duration) -> Result<(Outcome, bool), &'static str> {
     stop_listing(a, grace, tree::listed)
 }
