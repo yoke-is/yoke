@@ -85,6 +85,9 @@ export interface GuestEnv {
 export class GuestRoom {
   socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0;
   removed = false; deleted = false; left_org = false; problem: string | null = null;
+  /** A join still waiting to finish: whether its last try failed, and the reason once it is refused for good. */
+  joinFailed = false;
+  refused: string | null = null;
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
   private frames = Promise.resolve(); private inbox: { ws: WebSocket; data: string }[] = []; private rejoin = false; private recovered = false;
@@ -126,17 +129,16 @@ export class GuestRoom {
       const refused = r.status === 403 || r.status === 410;
       if (refused) {
         // Whoever finds the join gone says why, so the reason comes first.
-        this.problem = message;
+        this.refused = message;
         await this.store.removePending(this.sub, pending);
       }
-      throw Object.assign(new Error(message), { refused });
+      throw new Error(message);
     }
     const reply = await r.json();
     if (typeof reply.member !== 'string' || typeof reply.name !== 'string') throw new Error("Yoke couldn't join this project just now. Try again.");
     try {
       this.record = await this.store.commitJoin(this.sub, pending, { access: reply.role, admitted: !!reply.admitted, member: reply.member, name: reply.name });
     } catch (e) { this.stoppedWriting(e); throw e; }
-    this.problem = null;
     await this.env.persist();
   }
   async connect(refresh = false) {
@@ -166,7 +168,10 @@ export class GuestRoom {
         else void this.sayReads().catch(() => {});
         this.env.changed();
       }, 20000);
-    } catch { this.retry(refresh); }
+    } catch {
+      if (this.record.secret) { this.joinFailed = true; this.env.changed(); }
+      this.retry(refresh);
+    }
   }
   private retry(refresh = false) {
     if (this.stopped || this.removed) return;
@@ -181,9 +186,9 @@ export class GuestRoom {
     // The key came: connect again at once, so the relay replays what came while waiting for it.
     if (this.rejoin) { this.rejoin = false; void this.connect(); return; }
     if ((code === 4003 || (code === 4001 && reason === 'unauthorized')) && this.record.secret) {
-      try { await this.redeem(); this.retry(); } catch (e) {
-        this.problem = (e as Error).message; this.env.changed();
-        if (!(e as { refused?: boolean }).refused) this.retry();
+      try { await this.redeem(); this.retry(); } catch {
+        this.joinFailed = true; this.env.changed();
+        if (!this.refused) this.retry();
       }
       return;
     }
@@ -588,5 +593,5 @@ export class GuestRoom {
     const now = Array.isArray(choices) ? choices.find((c: any) => c?.id && c.id === this.record.member)?.name : null;
     return typeof now === 'string' && now.trim() && now !== NO_NAME ? now : this.record.name;
   }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem ?? (this.record.secret && this.joinFailed ? "Yoke couldn't join this project yet. Trying again…" : null), outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }

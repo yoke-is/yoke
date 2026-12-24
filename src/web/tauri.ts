@@ -111,9 +111,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (open === room) room = null;
     open?.stop();
     recoveries.delete(id);
-    // A pending join has a problem only when it was refused by the time it is forgotten. That can be
-    // while the page still starts, so the reason waits for its listener.
-    const gone = { room: id, ...(open?.record.secret && open.problem && { why: open.problem }) };
+    // A saved join can be refused while the page still starts, so the reason waits for its listener.
+    const gone = { room: id, ...(open?.refused && { why: open.refused }) };
     if ('why' in gone && !listeners.get('guest-forgotten')?.size) unheard = gone; else emit('guest-forgotten', gone);
     emit('guest-changed');
   };
@@ -258,7 +257,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'guest_join': {
         const link = parseLink(args.link, relay, trusted, true);
         // A saved join finishes by itself on the next load, so none is saved until the sign-in works.
-        if (!records.some(saved => saved.room === link.room)) await env.token();
+        if (!records.some(saved => saved.room === link.room && saved.member && !saved.secret)) await env.token();
         if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
         const { record, existing } = await store.stageJoin(person, { ...link, ...(link.key_token ? { key_ask: newSecret() } : {}), name: String(args.name ?? '') });
         if (existing) {
