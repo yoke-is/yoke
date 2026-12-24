@@ -10,7 +10,7 @@ use crate::auth::{AuthError, Person};
 use crate::bridge::{KitchenBridge, KitchenStatus, Result};
 use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE: &str = "owners.json";
@@ -52,6 +52,11 @@ pub struct Owners {
     pub projects: BTreeMap<String, BTreeMap<String, Owner>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub past: BTreeMap<String, Vec<Past>>,
+    /// Account id → the address Clerk last said it had verified, for each account signed in here;
+    /// empty for one that never had any, or whose address hasn't been read yet. Every account
+    /// recorded as an owner gets an entry with it, so one without was last here before these were kept.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, String>,
 }
 
 /// An owner record that no longer names a current cook: the cook was
@@ -137,6 +142,7 @@ pub fn stamp(
             // A cook retired while `who` was asked still gets an owner here; it
             // lasts only until a cook of that name is hired or retired again.
             all = load(store)?;
+            note_account(&mut all, &who);
             let names = all.projects.entry(project.to_string()).or_default();
             let since = now();
             for a in &st.agents {
@@ -157,6 +163,66 @@ pub fn stamp(
     Ok(())
 }
 
+/// A project's `st` as this window gets it: each owner that is an earlier account of `me`, the
+/// signed-in person, marked with their id now (`same_as`).
+pub fn for_window(
+    store: &Store,
+    st: KitchenStatus,
+    me: Option<&Person>,
+) -> Result<serde_json::Value> {
+    let mut v = serde_json::to_value(st).map_err(std::io::Error::other)?;
+    if let Some(me) = me {
+        // The mark only groups agents under a name: never fail the status for it.
+        if let Err(e) = mark_earlier_accounts(store, me, &mut v) {
+            eprintln!("yoke: couldn't tell which owners are the same person: {e}");
+        }
+    }
+    Ok(v)
+}
+
+/// Someone's account id changes when they sign in through another Clerk instance or make their
+/// account again. Two facts together prove an earlier account is theirs: it signed in on this Mac
+/// (every account in `owners.json` did, see `current`), and under the address Clerk says `me` has
+/// verified. A shown name proves nothing, except for an account with no saved address (see `older`).
+/// This changes whose name the agents show under, never an owner's record or what anyone may do.
+fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
+    let email = if me.email_verified {
+        me.email.trim()
+    } else {
+        ""
+    };
+    let mut all = load(store)?;
+    let known = all.accounts.get(&me.user_id);
+    if known.is_none_or(|k| !email.is_empty() && k != email) {
+        let keep = |all: &mut Owners| all.accounts.insert(me.user_id.clone(), email.to_string());
+        edit(store, |saved| drop(keep(saved)))?;
+        keep(&mut all);
+    }
+    if email.is_empty() {
+        return Ok(());
+    }
+    let kept = (all.accounts.iter()).filter(|(_, address)| address.eq_ignore_ascii_case(email));
+    // An account last here before addresses were kept is known only by its owner records, which
+    // hold its address when it had no name. A person can also type an address as their name, so
+    // this can be wrong; it never applies to an account recorded since, address read or not.
+    let current = all.projects.values().flat_map(BTreeMap::values);
+    let older = current
+        .chain(all.past.values().flatten().map(|p| &p.owner))
+        .filter(|o| o.who.name.trim().eq_ignore_ascii_case(email))
+        .filter_map(|o| o.who.user_id.as_ref())
+        .filter(|id| !all.accounts.contains_key(*id));
+    let theirs: BTreeSet<&String> = kept.map(|(id, _)| id).chain(older).collect();
+    for a in v["agents"].as_array_mut().into_iter().flatten() {
+        let Some(id) = a["owner"]["user_id"].as_str().map(String::from) else {
+            continue;
+        };
+        if id != me.user_id && theirs.contains(&id) {
+            a["owner"]["same_as"] = me.user_id.as_str().into();
+        }
+    }
+    Ok(())
+}
+
 /// Record `who` as the owner of `cook`, just hired by Yoke's Add agent. A
 /// name hired again is a new agent: any earlier owner moves to the past, and
 /// with the person unknown (`None`) the cook has no owner until it is next seen.
@@ -164,6 +230,7 @@ pub fn hired(store: &Store, project: &str, cook: &str, who: Option<Who>) -> Resu
     edit(store, |all| {
         archive(all, project, cook);
         if let Some(who) = who {
+            note_account(all, &who);
             all.projects.entry(project.to_string()).or_default().insert(
                 cook.to_string(),
                 Owner {
@@ -194,6 +261,13 @@ pub fn forget_project(store: &Store, project: &str) -> Result<()> {
             archive(all, project, &cook);
         }
     })
+}
+
+/// Give `who`'s account its entry in `accounts`, leaving an address already there.
+fn note_account(all: &mut Owners, who: &Who) {
+    if let Some(id) = &who.user_id {
+        all.accounts.entry(id.clone()).or_default();
+    }
 }
 
 fn archive(all: &mut Owners, project: &str, cook: &str) {
@@ -473,6 +547,7 @@ mod tests {
             user_id: "user_1".into(),
             name: name.into(),
             email: email.into(),
+            email_verified: true,
             photo: None,
             org: None,
             org_name: None,
@@ -510,6 +585,154 @@ mod tests {
             name: name.into(),
             user_id: Some(id.into()),
         }
+    }
+
+    /// The `same_as` each of `p`'s agents gets in the window, for `me`.
+    fn marked(s: &Store, cooks: &[&str], me: &Person) -> Vec<Option<String>> {
+        let mut st = status(cooks);
+        stamp(s, "p", &mut st, || panic!("every cook is recorded")).unwrap();
+        let v = for_window(s, st, Some(me)).unwrap();
+        (v["agents"].as_array().unwrap().iter())
+            .map(|a| a["owner"]["same_as"].as_str().map(String::from))
+            .collect()
+    }
+
+    #[test]
+    fn a_name_that_reads_as_an_address_never_matches_an_account_whose_address_is_saved() {
+        let (_d, s) = store();
+        let named = |id: &str, email: &str, email_verified| Person {
+            user_id: id.into(),
+            email_verified,
+            ..person("alice@example.com", email)
+        };
+        // Both go by Alice's address; one has verified another, one never verified hers.
+        let other = named("user_other", "al@example.org", true);
+        let typed = named("user_typed", "alice@example.com", false);
+        for (cook, who) in [("other", &other), ("typed", &typed), ("gone", &other)] {
+            let owner = from_sign_in(Ok(Some(who.clone())), "Mac");
+            stamp(&s, "p", &mut status(&[cook]), || owner).unwrap();
+            marked(&s, &[cook], who);
+        }
+        retired(&s, "p", "gone").unwrap();
+        assert_eq!(load(&s).unwrap().accounts["user_other"], "al@example.org");
+
+        let me = named("user_1", "alice@example.com", true);
+        assert_eq!(marked(&s, &["other", "typed"], &me), [None, None]);
+    }
+
+    #[test]
+    fn an_account_recorded_now_is_never_matched_by_name_even_if_its_address_was_never_read() {
+        // Going by Alice's address, they get an agent and sign out before the window reads it.
+        let other = Person {
+            user_id: "user_other".into(),
+            ..person("alice@example.com", "al@example.org")
+        };
+        let who = || from_sign_in(Ok(Some(other.clone())), "Mac");
+        let me = person("Alice", "alice@example.com");
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["seen"]), who).unwrap();
+        assert_eq!(marked(&s, &["seen"], &me), [None]);
+        let (_d, s) = store();
+        hired(&s, "p", "hired", who()).unwrap();
+        assert_eq!(marked(&s, &["hired"], &me), [None]);
+        // Another agent of theirs doesn't lose an address already saved.
+        marked(&s, &["hired"], &other);
+        hired(&s, "p", "again", who()).unwrap();
+        assert_eq!(load(&s).unwrap().accounts["user_other"], "al@example.org");
+    }
+
+    #[test]
+    fn an_account_that_signed_in_here_under_the_verified_email_is_the_persons_whatever_name_it_had()
+    {
+        let (_d, s) = store();
+        let add = |project: &str, cook: &str, who: Who| {
+            stamp(&s, project, &mut status(&[cook]), || Some(who)).unwrap();
+        };
+        // The earlier account, last here before addresses were kept: by email in one project, since
+        // retired, and by name in another.
+        add(
+            "old",
+            "gone",
+            signed_in_as("Dro@Example.com ", "user_before"),
+        );
+        retired(&s, "old", "gone").unwrap();
+        add("p", "before", signed_in_as("DROdio", "user_before"));
+        // Another, known only by an agent it still has.
+        add(
+            "p",
+            "running",
+            signed_in_as("dro@example.com", "user_running"),
+        );
+        edit(&s, |all| all.accounts.clear()).unwrap();
+        add("p", "now", signed_in_as("dro@example.com", "user_1"));
+        add("p", "mac", mac("DROdio"));
+        // Someone else who signed in here, under the same shown name; and another address.
+        add("p", "namesake", signed_in_as("DROdio", "user_other"));
+        add("p", "near", signed_in_as("dro@example.org", "user_near"));
+        let cooks = ["before", "running", "now", "mac", "namesake", "near"];
+
+        let me = person("DROdio", "dro@example.com");
+        let yours = Some("user_1".to_string());
+        assert_eq!(
+            marked(&s, &cooks, &me),
+            [yours.clone(), yours, None, None, None, None]
+        );
+        // Unverified, anyone could have typed the address; with none there is nothing to match.
+        // Neither replaces the verified one kept.
+        let unverified = Person {
+            email_verified: false,
+            ..me.clone()
+        };
+        assert_eq!(marked(&s, &cooks, &unverified), vec![None::<String>; 6]);
+        assert_eq!(marked(&s, &cooks, &person("DROdio", "")), vec![None; 6]);
+        assert_eq!(load(&s).unwrap().accounts["user_1"], "dro@example.com");
+        // The record itself still says which account it was.
+        let kept = &load(&s).unwrap().projects["p"]["before"].who;
+        assert_eq!(kept.user_id.as_deref(), Some("user_before"));
+    }
+
+    #[test]
+    fn an_account_that_always_had_a_name_is_known_by_the_verified_email_kept_when_it_was_here() {
+        let (_d, s) = store();
+        let add = |cook: &str, who: Who| {
+            stamp(&s, "p", &mut status(&[cook]), || Some(who)).unwrap();
+        };
+        add("before", signed_in_as("DROdio", "user_before"));
+        add("other", signed_in_as("dro@example.com", "user_other"));
+        let as_id = |id: &str, email: &str| Person {
+            user_id: id.into(),
+            ..person("DROdio", email)
+        };
+        let cooks = ["before", "other"];
+        // Each is seen here signed in, under its own address, whatever its name says.
+        marked(&s, &cooks, &as_id("user_before", "dro@example.com"));
+        marked(&s, &cooks, &as_id("user_other", "someone@example.com"));
+        assert_eq!(
+            marked(&s, &cooks, &as_id("user_1", "Dro@example.com")),
+            [Some("user_1".to_string()), None]
+        );
+        // One seen here with your address as its name, but never verified, isn't you.
+        add("typed", signed_in_as("dro@example.com", "user_typed"));
+        let typed = Person {
+            email_verified: false,
+            ..as_id("user_typed", "dro@example.com")
+        };
+        marked(&s, &["typed"], &typed);
+        assert_eq!(
+            marked(&s, &["typed"], &as_id("user_1", "dro@example.com")),
+            [None]
+        );
+        // Until Clerk verifies it.
+        marked(&s, &["typed"], &as_id("user_typed", "dro@example.com"));
+        assert_eq!(
+            marked(&s, &["typed"], &as_id("user_1", "dro@example.com")),
+            [Some("user_1".to_string())]
+        );
+        // With nobody signed in there is no one to be.
+        let mut st = status(&cooks);
+        stamp(&s, "p", &mut st, || None).unwrap();
+        let v = for_window(&s, st, None).unwrap();
+        assert!(v["agents"][0]["owner"].get("same_as").is_none());
     }
 
     #[test]
