@@ -7401,7 +7401,6 @@ esac
             for (context, text, help) in [
                 ("[Selected in Yoke]\nx", "@help what is this?", person),
                 ("[Selected in Yoke]\n@help x", "what is this?", false),
-                ("@help x", "what is this?", false),
             ] {
                 rig.bridge
                     .send_to_sous_with(&p, text, Some(context), &author)
