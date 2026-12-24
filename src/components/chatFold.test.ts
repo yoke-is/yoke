@@ -93,15 +93,15 @@ it("stays open, with the keyboard on it, through a redraw that brings a new upda
 });
 
 it("stays open when the answer joins it to an earlier line, and closes when pressed", async () => {
-  const notice = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews joined.1.md -->";
-  const working = [asked("joined", 1, "Write the launch page"), progress("joined", 1, notice), progress("joined", 2, "Drafting the copy."), progress("joined", 3, "Checking links."), progress("joined", 4, "Polishing.")];
+  const working = [asked("joined", 1, "Write the launch page"), progress("joined", 2, "Drafting the copy."), progress("joined", 3, "Checking links."), progress("joined", 4, "Polishing.")];
   const { chat, draw } = await setup(working);
   const fold = () => { const all = draw().querySelectorAll<HTMLDetailsElement>("details.chat-fold"); expect(all).toHaveLength(1); return all[0]; };
   const first = fold();
-  expect([...first.querySelectorAll("[data-msg]")].map((m) => m.getAttribute("data-msg"))).toEqual(["joined#1", "joined#2"]);
+  expect([...first.querySelectorAll("[data-msg]")].map((m) => m.getAttribute("data-msg"))).toEqual(["joined#0", "joined#1"]);
   first.open = true;
   first.dispatchEvent(new Event("toggle"));
-  const answered = [...working, answer("joined", 20, "Done.")];
+  // The first update is read last, along with the answer.
+  const answered = [working[0], progress("joined", 1, "Reading the page."), ...working.slice(1), answer("joined", 20, "Done.")];
   chat.threads.set("p", answered as never);
   const joined = fold();
   expect(joined.querySelectorAll("[data-msg]")).toHaveLength(4);
