@@ -14,8 +14,7 @@
 //   - a PR that was never merged. (Its merge commit isn't compared with the entry's: main's early history was
 //     rewritten, so for older PRs GitHub names a commit that is no longer on main.)
 //   - an account on no list: the run names it, and a person adds it here if it is someone's own.
-// A PR one person wrote alone, where the commit on main names nobody else, isn't read that closely (lookup): a
-// co-author the commit on main dropped is missed there, and commits carried from an earlier PR count.
+// A PR one person wrote alone isn't read that closely (lookup): there, commits carried from an earlier PR count.
 // The drodio account is DROdio's own, and other people's agents commit from it too. Its changes are credited to
 // DROdio all the same, work that others asked for included, unless a commit names them as well.
 // Who merged or opened the PR, who committed it and who is Accountable for the task are never evidence.
@@ -51,9 +50,9 @@ export function creditFor(commits, { people, shared, agents } = LISTS) {
 
 const USER = "user { login databaseId }";
 // GitHub charges by the lists a query could open: 1 point for 40 entries read with ONE, about 2 for each PR
-// read with ALL. CI has 1,000 points an hour. ALL's message is read for its first line only: it can hold
-// email addresses, which go nowhere from here.
-const ONE = `parents { totalCount } author { ${USER} }`;
+// read with ALL. CI has 1,000 points an hour. A message is read for the PR number in its first line and for whom
+// its Co-authored-by lines name: it can hold email addresses, which go nowhere from here.
+const ONE = `message parents { totalCount } author { ${USER} }`;
 const LANDED = "number mergedAt baseRefName";
 const ALL = `parents { totalCount } authors(first: 10) { nodes { ${USER} } } message associatedPullRequests(first: 5) { nodes { ${LANDED} } }`;
 const commitsOf = (pr, fields) => `pullRequest(number: ${pr}) { number mergedAt commits(first: 100) { nodes { commit { ${fields} } } } }`;
@@ -75,6 +74,9 @@ async function ask(fields, token, fetcher) {
 }
 
 const usersOf = (commits) => commits.flatMap((c) => c.authors.nodes.map((a) => a?.user)).filter(Boolean);
+// Whether a commit of the PR names a co-author that the commit on main doesn't.
+const coauthors = (c) => [...(c?.message ?? "").matchAll(/^co-authored-by:.*<([^>]*)>/gim)].map((m) => m[1].toLowerCase());
+const dropped = (pull, main) => pull.commits.nodes.some((n) => coauthors(n?.commit).some((who) => !coauthors(main).includes(who)));
 // The PR a squash commit's subject names, as "(#12)" at its end. It can also be an issue's number, or no
 // number GitHub takes: past 9 digits it could fail the whole request.
 const squashOf = (c) => Number(c?.message?.split("\n")[0].match(/\(#(\d{1,9})\)\s*$/)?.[1]) || null;
@@ -91,7 +93,7 @@ const writtenIn = (pull, named = new Map()) => (pull?.mergedAt ? pull.commits.no
 export async function lookup(asked, token, fetcher = fetch, { shared, agents } = LISTS) {
   const entries = asked.map(({ sha, pr }) => ({ sha, pr: pr < 1e9 ? pr : null }));   // as in squashOf
   const first = await ask(entries.flatMap(({ sha, pr }, i) => [
-    `c${i}: object(oid: "${sha}") { ... on Commit { parents { totalCount } authors(first: 50) { nodes { ${USER} } } } }`,
+    `c${i}: object(oid: "${sha}") { ... on Commit { message parents { totalCount } authors(first: 50) { nodes { ${USER} } } } }`,
     ...(pr ? [`p${i}: ${commitsOf(pr, ONE)}`] : []),
   ]), token, fetcher);
   // A commit pushed without a PR can end in an issue's number, which is no PR's.
@@ -99,13 +101,12 @@ export async function lookup(asked, token, fetcher = fetch, { shared, agents } =
   const written = entries.map((_, i) => (landed[i] ? writtenIn(first(`p${i}`)) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
   // Where that, or the commit on main, names anyone but the shared accounts and agents, the PR's commits are read
   // closely: the commit on main names co-authors and people who only merged or were carried in, all alike. When
-  // one person wrote every commit and the commit on main names nobody else, the first look stands, to stay inside
-  // GitHub's limit. It misses a co-author whose line the commit on main dropped, and commits carried from a PR
-  // that landed earlier.
+  // one person wrote every commit and neither those nor the commit on main name anybody else, the first look
+  // stands, to stay inside GitHub's limit. It misses only commits carried from a PR that landed earlier.
   const close = entries.flatMap((_, i) => {
     if (!landed[i]) return [];
     const named = new Set(usersOf([first(`c${i}`), ...written[i]].filter(Boolean)).map((u) => u.databaseId).filter((id) => ![shared, agents].some((l) => l.has(id))));
-    const alone = named.size === 1 && first(`c${i}`) && written[i].every((c) => named.has(c.authors.nodes[0]?.user?.databaseId));
+    const alone = named.size === 1 && !dropped(first(`p${i}`), first(`c${i}`)) && written[i].every((c) => named.has(c.authors.nodes[0]?.user?.databaseId));
     return named.size && !alone ? [i] : [];
   });
   for (let at = 0; at < close.length; at += 5) {

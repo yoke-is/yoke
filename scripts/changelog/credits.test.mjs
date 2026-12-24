@@ -5,7 +5,7 @@ const sha = (c) => c.repeat(40);
 const person = { login: "ada", databaseId: 11 }, other = { login: "bo", databaseId: 12 };
 const shared = { login: "team", databaseId: 21 }, agent = { login: "claude", databaseId: 31 }, stranger = { login: "newcomer", databaseId: 41 };
 const lists = { people: new Map([[11, "ada"], [12, "bo"]]), shared: new Map([[21, "team"]]), agents: new Map([[31, "claude"]]) };
-const commit = (author, coauthors = [], parents = 1) => ({ parents: { totalCount: parents }, authors: { nodes: [author, ...coauthors].map((user) => ({ user })) } });
+const commit = (author, coauthors = [], parents = 1) => ({ message: ["Change it", "", ...coauthors.map((u) => `Co-authored-by: ${u.login} <${u.login}@example.com>`)].join("\n"), parents: { totalCount: parents }, authors: { nodes: [author, ...coauthors].map((user) => ({ user })) } });
 const ids = (...commits) => creditFor(commits, lists).contributors.map((p) => p.id);
 const answering = (repository, extra = {}) => async () => Response.json({ data: { repository }, ...extra });
 const pull = (commits, o = {}) => ({ number: 7, mergedAt: "2026-12-10T00:00:00Z", commits: { nodes: commits.map((c) => ({ commit: c })) }, ...o });
@@ -59,7 +59,7 @@ describe("lookup", () => {
   const github = (main, pr, asked = [], numbered = {}) => async (_url, init) => {
     const query = JSON.parse(init.body).query;
     asked.push(query);
-    const brief = pr && { ...pr, commits: { nodes: pr.commits.nodes.map(({ commit: c }) => ({ commit: { parents: c.parents, author: c.authors.nodes[0] } })) } };
+    const brief = pr && { ...pr, commits: { nodes: pr.commits.nodes.map(({ commit: c }) => ({ commit: { message: c.message, parents: c.parents, author: c.authors.nodes[0] } })) } };
     return Response.json({ data: { repository: query.includes("c0:") ? { c0: main, p0: brief } : query.includes("p0:") ? { p0: pr } : Object.fromEntries([...query.matchAll(/(n(\d+)):/g)].map(([, k, n]) => [k, numbered[n] ?? null])) } });
   };
   const credited = async (entry, found, main = commit(person), numbered = {}) => ids(...(await lookup([entry], "t", entry.pr ? github(main, found, [], numbered) : answering({ c0: found }), lists))[0]);
@@ -94,9 +94,11 @@ describe("lookup", () => {
     expect(await looks([commit(person), commit(agent, [other])], commit(person))).toEqual([2, ["gh-11", "gh-12"]]);
     expect(await looks([commit(other)], commit(person)), "someone else opened it").toEqual([2, ["gh-12"]]);
     expect(await looks([commit(person), commit(person, [other])], null), "main's commit is gone").toEqual([2, ["gh-11", "gh-12"]]);
-    expect(await looks([commit(person), commit(person, [other])], commit(person)), "main's commit dropped the co-author: missed").toEqual([1, ["gh-11"]]);
+    expect(await looks([commit(person), commit(person, [other])], commit(person)), "main's commit dropped the co-author").toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(person), commit(person, [agent, other])], commit(person, [agent])), "and kept only the agent").toEqual([2, ["gh-11", "gh-12"]]);
+    expect(await looks([commit(person), commit(person)], null), "main's commit is gone, and nobody else is named").toEqual([1, ["gh-11"]]);
   });
-  // Each PR below also has a commit by the shared account, so it is read closely.
+  // Each PR in the next two tests also has a commit by the shared account, so it is read closely.
   const before = "2026-12-09T00:00:00Z", after = "2026-12-11T00:00:00Z";
   it("doesn't credit the squash of a PR that landed before this one", async () => {
     const from = (message) => ({ ...commit(person), message });
@@ -145,12 +147,12 @@ describe("lookup", () => {
     const answer = async (_url, init) => Response.json({ data: { repository: init.body.includes("c0:") ? { c0: commit(person), p0: gaps } : { p0: gaps } } });
     expect(ids(...(await lookup([byPr], "t", answer, lists))[0])).toEqual(["gh-11"]);
   });
-  it("asks for no email or name, nor a message in the first look", async () => {
+  it("asks for no email or name", async () => {
     let body;
     await lookup([byPr, { sha: sha("b"), pr: null }], "t", async (_url, init) => { body = init.body; return Response.json({ data: { repository: { c0: null, p0: null, c1: null } } }); });
     expect(body).toContain("number: 7");
     expect(body).toContain(sha("b"));
-    expect(body).not.toMatch(/email|name\s*}|message/);
+    expect(body).not.toMatch(/email|name\s*}/);
   });
   it("one number that is no PR's doesn't stop the others", async () => {
     const found = await lookup([byPr, direct], "t", answering({ c0: commit(shared), p0: null, c1: commit(person) }, { errors: [{ type: "NOT_FOUND", message: "no such PR" }] }));
