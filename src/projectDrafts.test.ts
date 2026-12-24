@@ -87,6 +87,40 @@ it("words added, saved or cleared are gone after a restart; refused ones stay", 
   expect([back.box(".lib-paste"), back.box(".lib-url"), back.value(".deploy-note-text")]).toEqual([null, null, ""]);
 });
 
+it("a cancelled form's words stay until Yoke quits, and are kept again once it is opened", async () => {
+  const s = await open();
+  await s.press("Paste content");
+  s.type(".lib-title", "Monday");
+  s.type(".lib-paste", "Notes");
+  s.type(".deploy-note-text", "By hand");
+  await s.press("Cancel");
+  expect(JSON.parse(store.get("yoke.settings-drafts")!)).toEqual({ "deploy-note:p": "By hand" });
+  await s.press("Paste content");
+  expect([s.value(".lib-title"), s.value(".lib-paste")]).toEqual(["Monday", "Notes"]);
+  const back = await open("p", true);
+  expect([back.value(".lib-title"), back.value(".lib-paste")], "opened again before the restart").toEqual(["Monday", "Notes"]);
+  await back.press("Cancel");
+  const later = await open("p", true);
+  expect(later.box(".lib-paste"), "cancelled before the restart").toBeNull();
+  await later.press("Paste content");
+  expect([later.value(".lib-title"), later.value(".lib-paste")]).toEqual(["", ""]);
+  await later.press("Add a URL");
+  later.type(".lib-url", "https://example.com");
+  await later.press("Cancel");
+  expect((await open("p", true)).box(".lib-url")).toBeNull();
+});
+
+it("a project left and joined again starts with empty forms", async () => {
+  const s = await open();
+  await s.press("Paste content");
+  s.type(".lib-paste", "Notes");
+  (await import("./settingsDrafts")).forgetProjectDrafts("p");
+  (await import("./components/libraryView")).forgetLibrary("p");
+  expect(s.box(".lib-paste")).toBeNull();
+  await s.press("Paste content");
+  expect(s.value(".lib-paste")).toBe("");
+});
+
 it("words typed while an add is being saved are the ones kept", async () => {
   let done!: (item: unknown) => void;
   answers.library_add = () => new Promise((r) => (done = r));

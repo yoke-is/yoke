@@ -932,7 +932,12 @@ describe("a room forgotten in another browser tab", () => {
 
       await watchJoinLinks();
       expect(forgotten).toBeDefined();
+      const { keepSettingsDraft, settingsDraft } = await import("./settingsDrafts");
+      keepSettingsDraft("library-paste:r", "Notes");
+      keepSettingsDraft("library-paste:next", "Theirs");
       forgotten({ payload: { room: "r" } });
+      expect([settingsDraft("library-paste:r"), settingsDraft("library-paste:next")]).toEqual([undefined, "Theirs"]);
+      keepSettingsDraft("library-paste:next", null);
 
       expect(app.state.projects).toEqual([keptProject]);
       expect(app.state.role).toBe(roleAfter);

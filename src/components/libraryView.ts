@@ -13,7 +13,7 @@ import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMe
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
-import { keptEntry, projectBox, settingsDraft } from "../settingsDrafts";
+import { keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
@@ -60,7 +60,7 @@ interface Editing extends EditState {
 /** Numbers each read of words to edit, so a late answer can't fill a newer editor. */
 let editReads = 0;
 const shelves = new Map<string, Shelf>();
-const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement; memoryFile: HTMLInputElement; kept: Record<"paste" | "pasteTitle" | "url", { sent: () => void }> }>();
+const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement; memoryFile: HTMLInputElement; kept: Record<"paste" | "pasteTitle" | "url", Entry> }>();
 /** Each item's content as a data URL (or its text), once read; kept so a redraw doesn't reload it. */
 const contents = new Map<string, string | "loading" | { error: string }>();
 /** Built previews, reused across redraws so a playing recording keeps playing. */
@@ -104,7 +104,7 @@ let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
 let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
 
-/** The form whose words were typed before a restart and never added, to open again. */
+/** The form whose words were typed before a restart, and neither added nor cancelled, to open again. */
 function unsent(id: string): Adder | null {
   const has = (what: string) => !!settingsDraft(projectBox(what, id));
   return has("library-paste") || has("library-title") ? "paste" : has("library-url") ? "url" : null;
@@ -642,10 +642,18 @@ function libraryViews(views: Node): HTMLElement {
   return withHelpAsk(h("div", { class: "lib-tools" }, name, views), name, "the Library's views");
 }
 
+/** The boxes whose words form `a` keeps. */
+function entries(p: Project, a: Adder | null): Entry[] {
+  const { kept } = inputs(p);
+  return a === "paste" ? [kept.pasteTitle, kept.paste] : a === "url" ? [kept.url] : [];
+}
+
 function adderBar(p: Project, s: Shelf): HTMLElement {
   const f = inputs(p);
   const toggle = (a: Adder) => () => {
     s.adder = s.adder === a ? null : a;
+    // Words a Cancel left in the form are kept again once it is opened.
+    for (const e of entries(p, s.adder)) e.keep();
     s.error = undefined;
     render();
     queueMicrotask(() => (a === "paste" ? f.paste : a === "url" ? f.url : null)?.focus());
@@ -670,7 +678,11 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
 
 function adderPanel(p: Project, s: Shelf): HTMLElement | null {
   const f = inputs(p);
-  const close = button("Cancel", () => ((s.adder = null), render()), "lib-btn");
+  const close = button("Cancel", () => {
+    for (const e of entries(p, s.adder)) e.unkeep();
+    s.adder = null;
+    render();
+  }, "lib-btn");
   if (s.adder === "paste") {
     const find = memoryAllowed(p) ? button("Add and find memories", () => void addPaste(p, true), "lib-btn") : null;
     if (find) requireMemoryConnection(find, "library-memory-paste");
@@ -1137,6 +1149,7 @@ const requested = new Set<string>();
 
 /** Drop a project's Library once this Mac has left it: joined again, it is read afresh. */
 export function forgetLibrary(id: string) {
+  fields.delete(id);
   shelves.delete(id);
   requested.delete(id);
   for (const key of thumbnails.keys()) if (key.startsWith(`${id}/`)) thumbnails.delete(key);

@@ -104,12 +104,17 @@ export function keptBox(name: string, box: Box, saved: () => string | undefined,
   };
 }
 
-/** Keeps what is typed in a box of a form that adds or sends something, until `sent`. */
-export function keptEntry(name: string, box: Box): { sent: () => void } {
+export type Entry = Record<"keep" | "unkeep" | "sent", () => void>;
+
+/** Keeps what is typed in a box of a form that adds or sends something, until `sent`. `unkeep` leaves
+ *  the words in the box alone, for a form that was cancelled, and `keep` keeps them again. */
+export function keptEntry(name: string, box: Box): Entry {
   box.value = settingsDraft(name) ?? "";
   const keep = () => keepSettingsDraft(name, box.value || null);
   box.addEventListener("input", keep);
   return {
+    keep,
+    unkeep: () => keepSettingsDraft(name, null),
     sent: () => {
       // The same form opened since may hold newer words.
       if (settingsDraft(name) === box.value) keepSettingsDraft(name, null);
