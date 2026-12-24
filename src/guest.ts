@@ -24,7 +24,7 @@ import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { ASK_NAME_EVENT, needsName, seenByOthers } from "./joinNameLogic";
-import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
+import { ALREADY_IN, askJoinName, askingName, type NameWords } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
@@ -267,12 +267,55 @@ async function saveName(name: string): Promise<string | null> {
   }
 }
 
+/** Ask for a name; What's new waits while this is open, so draw again once it is answered. */
+const askForName = (words?: NameWords) => askJoinName(saveName, words).finally(render);
+
+/** Join with `invite`. The relay can still find no name it would show (one changed since this Mac
+ *  read it): then ask, and use the same link once more. Null when the person closes the dialog. */
+async function redeemNamed(invite: string): Promise<GuestView | null> {
+  const join = () => call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+  try {
+    return await join();
+  } catch (e) {
+    if ((e as UiError).kind !== "name_needed") throw e;
+    if (!(await askForName())) return null;
+    return await join();
+  }
+}
+
+/** The project this open of it already asked about, so a later read of its room doesn't ask again. */
+let askedOn: string | null = null;
+
+/** Someone whose account has no name opened project `id`, where others know them by it: ask for one,
+ *  once each time they open it, and let them go on without it. Also called when what this depends on
+ *  arrives (the room, the joined project, the account), since the project open at launch can come
+ *  first; one that can't ask yet, behind another dialog or a join, asks at the next. */
+export async function askNameOnOpen(id: string | null = state.selected): Promise<void> {
+  const person = signedInPerson();
+  if (!id || askedOn === id || busy || askingName() || !person || !needsName(person)) return;
+  if (!seenByOthers(state.joined, id, person.user_id)) return;
+  if (document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) return;
+  askedOn = id;
+  await askForName(ALREADY_IN);
+}
+
+window.addEventListener(ASK_NAME_EVENT, () => void askNameOnOpen().catch((e) => console.warn("Yoke: asking for a name:", e)));
+
+/** The person opened project `id`: it may ask again. */
+export function projectOpened(id: string): Promise<void> {
+  askedOn = null;
+  return askNameOnOpen(id);
+}
+
 async function joinRoom(invite: string, joined: () => void, failed: (error: UiError) => void) {
   if (busy) return;
   // The host learns who joined from the account's name, so one without a name adds it first.
   if (needsName(signedInPerson())) {
     busy = true;
-    const named = await askJoinName(saveName).finally(() => (busy = false));
+    const named = await askJoinName(saveName).finally(() => {
+      busy = false;
+      render();
+    });
     if (!named) return;
   }
   busy = true;
@@ -305,43 +348,6 @@ async function joinRoom(invite: string, joined: () => void, failed: (error: UiEr
     busy = false;
     render();
   }
-}
-
-/** Join with `invite`. The relay can still find no name it would show (one changed since this Mac
- *  read it): then ask, and use the same link once more. Null when the person closes the dialog. */
-async function redeemNamed(invite: string): Promise<GuestView | null> {
-  const join = () => call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
-  try {
-    return await join();
-  } catch (e) {
-    if ((e as UiError).kind !== "name_needed") throw e;
-    if (!(await askJoinName(saveName))) return null;
-    return await join();
-  }
-}
-
-/** The project this open of it already asked about, so a later read of its room doesn't ask again. */
-let askedOn: string | null = null;
-
-/** Someone whose account has no name opened project `id`, where others know them by it: ask for one,
- *  once each time they open it, and let them go on without it. Also called when what this depends on
- *  arrives (the room, the joined project, the account), since the project open at launch can come
- *  first; one that can't ask yet, behind another dialog or a join, asks at the next. */
-export async function askNameOnOpen(id: string | null = state.selected): Promise<void> {
-  const person = signedInPerson();
-  if (!id || askedOn === id || busy || askingName() || !person || !needsName(person)) return;
-  if (!seenByOthers(state.joined, id, person.user_id)) return;
-  if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
-  askedOn = id;
-  await askJoinName(saveName, ALREADY_IN);
-}
-
-window.addEventListener(ASK_NAME_EVENT, () => void askNameOnOpen().catch((e) => console.warn("Yoke: asking for a name:", e)));
-
-/** The person opened project `id`: it may ask again. */
-export function projectOpened(id: string): Promise<void> {
-  askedOn = null;
-  return askNameOnOpen(id);
 }
 
 /** The sign-in callback hands this tab the invitation it was opening. Keep it through a retry. */

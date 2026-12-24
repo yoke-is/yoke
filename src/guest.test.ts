@@ -526,6 +526,15 @@ describe("joining with no name on the account", () => {
     expect(document.querySelector("dialog.join-name")).not.toBeNull();
   });
 
+  it("leaves Join ready to press after the person closes it", async () => {
+    await submitJoin(nameless);
+    let drawn: HTMLButtonElement | undefined;
+    app.render.mockImplementation(() => void (drawn = welcome(() => {}).querySelector<HTMLButtonElement>("form button[type=submit]")!));
+    document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+    await new Promise((r) => setTimeout(r));
+    expect([drawn!.textContent, drawn!.disabled]).toEqual(["Join", false]);
+  });
+
   it("says why when the name can't be saved, and stays open to try again", async () => {
     await submitJoin(nameless);
     app.call.mockImplementation(async (cmd: string) => {
@@ -683,7 +692,7 @@ describe("opening a shared project with no name on the account", () => {
   it("waits for another dialog to close, and asks at the next chance", async () => {
     const askNameOnOpen = await signIn(nameless);
     const other = document.body.appendChild(document.createElement("dialog"));
-    other.setAttribute("open", "");
+    other.showModal();
     void askNameOnOpen("r");
     expect(document.querySelectorAll("dialog").length).toBe(1);
     other.remove();
@@ -691,6 +700,14 @@ describe("opening a shared project with no name on the account", () => {
     expect(document.querySelector("dialog.join-name")).not.toBeNull();
   });
 
+  it("asks over a dialog that leaves the window usable, such as a live page", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const page = document.body.appendChild(document.createElement("dialog"));
+    page.setAttribute("aria-modal", "false");
+    page.show();
+    void askNameOnOpen("r");
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+  });
 });
 
 describe("welcome without the relay", () => {

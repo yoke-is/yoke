@@ -14,8 +14,9 @@ await mkdir(out, { recursive: true });
 const tag = process.env.SHOT_TAG ?? 'after';
 const browser = await chromium.launch({ headless: true });
 
-async function mock(flags) {
+async function mock(flags, before) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  if (before) await page.addInitScript(before);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const url = new URL(process.env.YOKE_MOCK_URL);
@@ -76,8 +77,67 @@ try {
     await page.waitForTimeout(300);
     assert.equal(await dialog.count(), 0, 'not asked again once there is a name');
     assert.deepEqual(errors, []);
+    await page.close();
   }
-  console.log('host never asked; guest asked at launch, Not now, asked again on open, saved; creator sees how they came in');
+  // The first launch after an update brings What's new too: one shows at a time, whichever came first.
+  for (const how of ['X', 'Escape', 'outside']) {
+    const { page, errors, dialog } = await mock([['mode', 'guest'], ['updated', '1']], () => {
+      window.both = 0;
+      const look = () => {
+        if (document.querySelector('dialog.join-name') && document.querySelector('.whats-new')) window.both++;
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    const notes = page.locator('.whats-new');
+    const first = await Promise.race([dialog.waitFor().then(() => 'ask'), notes.waitFor().then(() => 'notes')]);
+    await page.waitForTimeout(1000);
+    if (first === 'ask') {
+      assert.equal(await notes.count(), 0, "What's new waits for the ask");
+      if (how === 'X') await page.screenshot({ path: `${out}/${tag}-asked-first.png` });
+      await dialog.getByRole('button', { name: 'Not now' }).click();
+      await notes.waitFor();
+    }
+    // Opening the project again while What's new shows: the ask waits for it to close.
+    await page.evaluate(async () => {
+      const { state } = await import('/src/app.ts');
+      void (await import('/src/guest.ts')).projectOpened(state.selected);
+    });
+    await page.waitForTimeout(300);
+    assert.equal(await dialog.count(), 0, "the ask waits for What's new");
+    if (how === 'X') await notes.getByRole('button', { name: 'Close', exact: true }).first().click();
+    else if (how === 'Escape') await page.keyboard.press('Escape');
+    else await page.mouse.click(5, 855);
+    await dialog.waitFor();
+    assert.equal(await notes.count(), 0, how);
+    assert.equal(await page.evaluate(() => window.both), 0, 'never both at once');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  // A live page open in the chat isn't modal, so it doesn't hold the ask back; expanded, it does.
+  {
+    const { page, errors, dialog } = await mock([['mode', 'guest']]);
+    await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Not now' }).click();
+    const reopen = () => page.evaluate(async () => {
+      const { state } = await import('/src/app.ts');
+      void (await import('/src/guest.ts')).projectOpened(state.selected);
+    });
+    await page.evaluate(() => {
+      const live = document.createElement('dialog');
+      live.id = 'live';
+      document.body.append(live);
+      live.showModal();
+    });
+    await reopen();
+    await page.waitForTimeout(300);
+    assert.equal(await dialog.count(), 0, 'not over a modal dialog');
+    await page.evaluate(() => { const live = document.getElementById('live'); live.close(); live.show(); live.setAttribute('aria-modal', 'false'); });
+    await reopen();
+    await dialog.waitFor();
+    assert.deepEqual(errors, []);
+  }
+  console.log('host never asked; guest asked at launch, Not now, asked again on open, saved; creator sees how they came in; the ask waits for What\'s new and not for a live page');
 } finally {
   await browser.close();
 }

@@ -11,6 +11,8 @@ import { reviewAutonomyAfterUpdate } from "./autonomyReview";
 import { Check } from "lucide";
 import { icon } from "./icons";
 import { menuFocusKey } from "./menuFocus";
+import { ASK_NAME_EVENT } from "../joinNameLogic";
+import { askingName } from "./joinName";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
 type WhatsNew = { version: string; notes: string };
@@ -137,7 +139,7 @@ export function upgradeNoticeOpen(): boolean {
 /** Escape, from the app's one Escape handler (shortcuts.ts): an enlarged demo closes first,
  *  then the dialog. True when What's new was open. */
 export function escapeWhatsNew(): boolean {
-  if (!updates.whatsNew) return false;
+  if (!updates.whatsNew || askingName()) return false;
   if (!closeDemo()) closeWhatsNew();
   return true;
 }
@@ -148,6 +150,8 @@ function closeWhatsNew() {
   closeDemo();
   updates.whatsNew = null;
   render();
+  // The ask for a missing name waits while this is open.
+  window.dispatchEvent(new Event(ASK_NAME_EVENT));
   void call("whats_new_seen", { version: shown.version }).catch(() => {});
 }
 
@@ -155,10 +159,12 @@ function closeWhatsNew() {
 // page and puts it back, and the browser resets the scroll of a box taken out.
 let built: { notes: WhatsNew; el: HTMLElement } | null = null;
 
-/** "What's new in Yoke vX", closed by its X, Escape or a click outside. */
+/** "What's new in Yoke vX", closed by its X, Escape or a click outside. It waits while the ask for
+ *  a missing name is open: both can come at launch. */
 export function whatsNewModal(): HTMLElement | null {
   const w = updates.whatsNew;
   if (!w) return (built = null);
+  if (askingName()) return null;
   if (built?.notes === w) {
     // Still in the page while the render builds: read where the reader is, and put it back
     // once the render (which attaches what this returns in the same task) has run.
