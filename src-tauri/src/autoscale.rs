@@ -199,22 +199,29 @@ fn room_for_one(text: &str, running: usize) -> Option<bool> {
     Some(running < budget(v[0], v[1])? && room(v) > HIRE_IDLE_CPU)
 }
 
-/// Whether `level`, what `kern.memorystatus_level` printed, is under the room rule's floor. One
-/// that can't be read isn't.
-fn under_memory_floor(level: &str) -> bool {
-    (level.trim().parse::<f64>()).is_ok_and(|free| free < crate::preamble::ROOM_MIN_MEMORY)
-}
-
-/// Measured now: whether `host` is too short on memory for its agents to be given work.
+/// Measured now: whether `host` is under the room rule's free-memory floor, where its agents are
+/// given no work. A host that can't be read counts as not short.
 pub(crate) fn short_of_memory(b: &KitchenBridge, host: &str) -> bool {
     let read = "sysctl -n kern.memorystatus_level";
-    b.run(
+    let out = b.run(
         host,
         None,
         &["/bin/sh".into(), "-c".into(), read.into()],
         Duration::from_secs(10),
-    )
-    .is_ok_and(|out| out.success() && under_memory_floor(&out.stdout))
+    );
+    let level = match out {
+        Ok(out) if out.success() => (out.stdout.trim().parse::<f64>())
+            .map_err(|_| format!("sysctl printed {:?}", out.stdout.trim())),
+        Ok(out) => Err(out.stderr.trim().to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    match level {
+        Ok(free) => free < crate::preamble::ROOM_MIN_MEMORY,
+        Err(e) => {
+            crate::applog::write(&format!("Reading the free memory of {host}: {e}"));
+            false
+        }
+    }
 }
 
 /// Measured now: whether `host` has room for one more agent, counting every agent in its
@@ -3556,10 +3563,39 @@ mod tests {
     }
     #[test]
     fn a_mac_is_short_on_memory_under_the_room_rules_floor() {
-        assert!(under_memory_floor("24\n"));
-        assert!(!under_memory_floor("25\n"));
-        assert!(!under_memory_floor("sysctl: unknown oid"));
-        assert!(!under_memory_floor(""));
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::with_status("{}");
+        // Each fake Mac runs the rig's own sysctl, told which Mac it is on.
+        let ssh = rig.dir.path().join("ssh");
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        let host = "host=\"$1\"\n";
+        assert_eq!(script.matches(host).count(), 1);
+        let named = format!("{host}export FAKE_MAC=\"$host\"\n");
+        std::fs::write(&ssh, script.replacen(host, &named, 1)).unwrap();
+        let sysctl = rig.dir.path().join("sysctl");
+        std::fs::write(
+            &sysctl,
+            r#"#!/bin/sh
+[ "$*" = "-n kern.memorystatus_level" ] || exit 1
+case "$FAKE_MAC" in
+  low) echo 24 ;;
+  floor) echo 25 ;;
+  odd) echo none ;;
+  *) echo 10; exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&sysctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (mac, short) in [
+            ("low", true),
+            ("floor", false),
+            ("odd", false),
+            ("broken", false),
+            ("down", false),
+        ] {
+            assert_eq!(short_of_memory(&rig.bridge, mac), short, "{mac}");
+        }
     }
 
     #[test]
