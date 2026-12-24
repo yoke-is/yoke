@@ -62,7 +62,7 @@ try {
   assert.equal(await text.evaluate((e) => e.value), "");
 
   // A card's Discussion box.
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator(".view-toggle button", { hasText: "Build" }).click();
   await page.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
   const box = page.locator(".drawer .discussion-box");
   await box.waitFor();
@@ -101,16 +101,16 @@ try {
   await shot(page.locator(".drawer .card-discussion"), `${out}/7-card-closed-kept${tag}.png`);
 
   // Recording in the chat, then opening a card: the card's box can stop it, and the words go to the chat.
-  await page.getByText("Chat", { exact: true }).first().click();
+  await page.locator(".view-toggle button", { hasText: "Discuss" }).click();
   await composer.getByRole("button", { name: "Record a voice note" }).click();
   await composer.getByRole("timer").waitFor();
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator(".view-toggle button", { hasText: "Build" }).click();
   await page.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
   await box.waitFor();
   await box.getByRole("timer", { name: "Recording a voice note for another box" }).waitFor();
   await shot(box, `${out}/8-stop-from-card${tag}.png`);
   await box.getByRole("button", { name: "Stop", exact: true }).click();
-  await page.getByText("Chat", { exact: true }).first().click();
+  await page.locator(".view-toggle button", { hasText: "Discuss" }).click();
   await page.waitForFunction(() => /^lib-\S+ Ship the Library audio player/.test(document.querySelector(".composer-wrap .vc-text")?.value ?? ""), null, { timeout: 30_000 });
   await text.evaluate((e) => { e.value = ""; e.dispatchEvent(new Event("input")); });
 

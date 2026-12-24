@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -53,6 +53,9 @@ const references = new Set([
   "https://github.com/pmndrs/zustand/discussions/1937",
   "https://github.com/tabler/tabler-icons/blob/652b8a72d96705a6f975cef1ba1552953af001aa/icons/outline/help-square.svg",
   "https://github.com/tabler/tabler-icons/blob/652b8a72d96705a6f975cef1ba1552953af001aa/icons/outline/hexagons.svg",
+  "https://github.com/tabler/tabler-icons/blob/8274fc637765c4219ff3c33bbba3a316d6fd7a3c/icons/outline/sketching.svg",
+  "https://github.com/tailwindlabs/heroicons/blob/71b15b9e72e0211c5dbb28fb75f280deedaec28d/optimized/outline/light-bulb.svg",
+  "https://github.com/tailwindlabs/heroicons/blob/ad0ad1f6d51bd64dcd67e363d2b2833a8de25154/optimized/24/outline/chat-bubble-left.svg",
   "https://github.com/yjs/yjs/issues/438",
   "https://langium.org/docs/reference/configuration-services/#resolving-cyclic-dependencies",
   "https://mermaid.js.org/syntax/classDiagram.html",
@@ -148,13 +151,22 @@ export function originErrors(dist) {
   return [...errors];
 }
 
+/** Unicode's license asks for its notice with every copy of its data: here, the emoji names. */
+export function noticeErrors(dist) {
+  const named = files(dist).some((path) => codeFile.test(path) && readFileSync(path, "utf8").includes("smiling face with open mouth and cold sweat"));
+  if (!named) return [];
+  return ["NOTICE-unicode.txt", "LICENSES/Unicode-3.0.txt"]
+    .filter((name) => !existsSync(join(dist, name)))
+    .map((name) => `${dist}: has Unicode's emoji names without ${name}`);
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [dist = "dist-web", src = "src"] = process.argv.slice(2);
-  const errors = [...originErrors(dist), ...sinkErrors(src)];
+  const errors = [...originErrors(dist), ...noticeErrors(dist), ...sinkErrors(src)];
   if (errors.length) {
     console.error(errors.join("\n"));
     process.exitCode = 1;
   } else {
-    console.log("Web origin and DOM sink checks passed.");
+    console.log("Web origin, notice and DOM sink checks passed.");
   }
 }

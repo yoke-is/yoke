@@ -32,7 +32,8 @@ let waiting = false;
 let error: string | null = null;
 let welcomeName: string | null = null;
 /** The account confirmation on screen, and whose account it was opened for. */
-let account: { action: "remove" | "delete"; owner: string; agreed: boolean; busy: boolean; error: string | null; lost: Lost | null } | null = null;
+/** `paired`: this Mac's node keeps a pairing, null when that can't be read, undefined while it's read. */
+let account: { action: "remove" | "delete" | "signout"; owner: string; agreed: boolean; busy: boolean; error: string | null; lost: Lost | null; paired?: boolean | null; unpaired?: boolean } | null = null;
 /** Whether this build can sign in at all: undefined until asked, and the one ask. */
 let available: boolean | undefined;
 let asking: Promise<void> | null = null;
@@ -187,10 +188,11 @@ export function accountFailure(e: unknown): string {
   return err?.kind === "account" && err.message ? err.message : "Couldn't finish. Check your connection, then try again.";
 }
 
-/** The confirmation for Remove this Mac or Delete account, bound to the person it opened for. */
+/** The confirmation for Sign out, Remove this Mac or Delete account, bound to the person it opened for. */
 function accountDialog(a: NonNullable<typeof account>): HTMLElement {
   const deleting = a.action === "delete";
-  const title = deleting ? "Delete your Yoke account?" : "Remove this Mac?";
+  const leaving = a.action === "signout" ? "sign out" : "remove";
+  const title = deleting ? "Delete your Yoke account?" : a.action === "signout" ? "Sign out?" : "Remove this Mac?";
   const close = () => {
     if (a.busy) return;
     account = null;
@@ -201,8 +203,11 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
   const stale = person?.user_id !== a.owner;
   const other = !!person && person.user_id !== a.owner;
   const gone = !person && !a.busy && !a.error;
-  const go = button(a.busy ? "Working…" : deleting ? "Delete account permanently" : "Remove this Mac", () => void finishAccount(), "btn danger");
-  go.disabled = a.busy || stale || (deleting && (!a.agreed || !a.lost?.projects));
+  const go = button(a.busy ? "Working…" : deleting ? "Delete account permanently" : a.action === "signout" ? "Sign out" : "Remove this Mac", () => void finishAccount(), a.action === "signout" ? "btn" : "btn danger");
+  go.disabled = a.busy || stale || (deleting ? !a.agreed || !a.lost?.projects : a.paired === undefined);
+  // Unpairing needs the sign-in this would end, so it is offered first, whenever it may be paired.
+  const unpair = deleting || a.paired === false || a.paired === undefined ? null : button(`Unpair and ${leaving}`, () => void finishAccount(true), "btn primary");
+  if (unpair) unpair.disabled = a.busy || stale;
   const agree = h("input", { type: "checkbox" }) as HTMLInputElement;
   agree.checked = a.agreed;
   // Only what is on screen can be agreed to.
@@ -219,11 +224,13 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
       { class: "whats-new dialog signin account-confirm", role: "dialog", "aria-modal": "true", "aria-label": title },
       closeX(close),
       h("h2", {}, title),
-      deleting
+      a.action === "signout"
+        ? null
+        : deleting
         ? h(
             "p",
             { class: "help" },
-            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory (except what it was sent with your own Sparkle key, which stays in your Sparkle account), takes down any preview sites you published, and turns off links you shared to messages and tasks, except ones shared through Yoke's test server. Credits left on the account can't be used after this." +
+            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory (except what it was sent with your own Sparkle key, which stays in your Sparkle account), takes down any preview sites you published, disconnects every Mac you paired with Yoke's server, and turns off links you shared to messages and tasks, except ones shared through Yoke's test server. Credits left on the account can't be used after this." +
               (browserGuest
                 ? " It signs you out and deletes this browser's project history and any unsent messages."
                 : " It also deletes what Memory kept for you on this Mac and signs you out. " +
@@ -234,30 +241,75 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
             { class: "help" },
             "This deletes what Memory kept for you on this Mac and signs you out here. Your account, your credits and your Memory at Sparkle stay as they are, and other Macs you're signed in on stay signed in.",
           ),
+      deleting ? null : pairingLine(a),
       a.lost && !stale ? lostProjects(a.lost, a.busy) : null,
       deleting ? h("label", { class: "confirm" }, agree, h("span", {}, agreement(a.lost?.projects ?? []))) : null,
       other ? h("p", { class: "error", role: "alert" }, "A different account is signed in now. Close this and try again.") : null,
       gone ? h("p", { class: "error", role: "alert" }, "You're signed out now, so there's nothing here to do. Close this.") : null,
       a.error ? h("p", { class: "error", role: "alert" }, a.error) : null,
-      h("div", { class: "actions" }, button("Cancel", close, "btn"), go),
+      h("div", { class: "actions" }, button("Cancel", close, "btn"), go, unpair),
     ),
   );
 }
 
-async function finishAccount() {
+/** What Sign out and Remove this Mac say about this Mac's pairing with Yoke's server. */
+function pairingLine(a: NonNullable<typeof account>): HTMLElement | null {
+  if (a.unpaired) return h("p", { class: "help pairing" }, "This Mac is unpaired now.");
+  if (a.paired === undefined) return h("p", { class: "help pairing" }, "Checking whether this Mac is paired with Yoke's server…");
+  const after = a.action === "signout" ? "after you sign out" : "after you remove it";
+  if (a.paired) return h("p", { class: "help pairing" }, `This Mac stays paired with Yoke's server ${after}: its node stays connected whenever it runs and keeps receiving the projects it follows. Unpairing it later needs you signed in, so unpair it now if you don't want that.`);
+  if (a.paired === null) return h("p", { class: "help pairing" }, `Yoke couldn't tell whether this Mac is paired with Yoke's server. If it is, it stays paired and connected ${after}, and unpairing it later needs you signed in.`);
+  return null;
+}
+
+/** Why an unpair failed, in the backend's words when they are written to be shown. */
+function unpairFailure(a: NonNullable<typeof account>, e: unknown): string {
+  const err = e as Partial<UiError> | null;
+  const why = err && ["refused", "invalid", "stopped", "host_only"].includes(err.kind ?? "") && err.message ? err.message : "Try again.";
+  return `Couldn't unpair this Mac, so Yoke didn't ${a.action === "signout" ? "sign you out" : "remove it"}. ${why}`;
+}
+
+/** Whether this Mac's node keeps a pairing; null when that can't be read. */
+async function thisMacPaired(): Promise<boolean | null> {
+  return call<unknown>("node_paired").then((p) => (typeof p === "boolean" ? p : null), () => null);
+}
+
+/** `unpair`: unpair this Mac's node first, and stop there if that fails. */
+async function finishAccount(unpair = false) {
   const a = account;
   if (!a || a.busy || person?.user_id !== a.owner || (a.action === "delete" && !a.agreed)) return;
   if (a.action === "delete" && !a.lost?.projects) return;
   a.busy = true;
   a.error = null;
   render();
+  if (unpair) {
+    try {
+      await call("node_unpair");
+      a.paired = false;
+      a.unpaired = true;
+    } catch (e) {
+      a.error = unpairFailure(a, e);
+      // It may have been unpaired on the server before the node failed, so which is true is unknown.
+      a.paired = null;
+    }
+    // Whoever is signed in now: one who signed in meanwhile isn't signed out for this, and a
+    // sign-in Clerk ended is gone here too.
+    await rereadPerson();
+    if (a.error || person?.user_id !== a.owner) {
+      a.busy = false;
+      render();
+      return;
+    }
+  }
   try {
     if (a.action === "delete") await call("auth_delete_account", { expectedUser: a.owner, erases: a.lost!.projects!.map((p) => p.project) });
+    else if (a.action === "signout") await call("auth_sign_out", { expectedUser: a.owner });
     else await call("auth_remove_mac", { expectedUser: a.owner });
     person = null;
+    unchecked = false;
     account = null;
   } catch (e) {
-    a.error = accountFailure(e);
+    a.error = a.action === "signout" ? signOutFailure(e) : accountFailure(e);
     // What was agreed to may not be what would go now, so it is read and agreed to again.
     if (a.lost) {
       a.agreed = false;
@@ -265,6 +317,8 @@ async function finishAccount() {
     }
     // A deletion that got through can still fail at the last local step: show who is signed in now.
     await rereadPerson();
+    // A sign-out that failed after the session was already gone is done.
+    if (a.action === "signout" && !person) account = null;
   } finally {
     a.busy = false;
     render();
@@ -282,7 +336,24 @@ export function personEdited(p: Person) {
 }
 
 export function openAccount(action: "remove" | "delete", owner: string) {
-  account = { action, owner, agreed: false, busy: false, error: null, lost: action === "delete" ? lostWith(owner) : null };
+  const a: NonNullable<typeof account> = { action, owner, agreed: false, busy: false, error: null, lost: action === "delete" ? lostWith(owner) : null };
+  account = a;
+  if (action === "remove") {
+    a.paired = undefined;
+    void thisMacPaired().then((p) => {
+      a.paired = p;
+      if (account === a) render();
+    });
+  }
+  render();
+}
+
+/** Sign out at once when this Mac's node keeps no pairing; otherwise ask first, offering Unpair. */
+export async function askSignOut(owner: string) {
+  const paired = await thisMacPaired();
+  if (person?.user_id !== owner) return;
+  if (paired === false) return signOut(owner);
+  account = { action: "signout", owner, agreed: false, busy: false, error: null, lost: null, paired };
   render();
 }
 
@@ -313,16 +384,21 @@ export function signInOverlay(): HTMLElement | null {
   );
 }
 
-export async function signOut() {
+/** Only an account error is worded for people; anything else gets plain words. */
+function signOutFailure(e: unknown): string {
+  return (e as UiError)?.kind === "account" ? (e as UiError).message : "Couldn't sign out. Try again.";
+}
+
+/** `owner`: sign out only while they are the one signed in. */
+export async function signOut(owner?: string) {
   try {
-    await call("auth_sign_out");
+    await call("auth_sign_out", owner ? { expectedUser: owner } : undefined);
     person = null;
     unchecked = false;
   } catch (e) {
     // The saved session may still be there (a Keychain refusal): show whoever the Mac still has.
     await rereadPerson();
-    // Only an account error is worded for people; anything else gets plain words.
-    if (person) showNotice((e as UiError)?.kind === "account" ? (e as UiError).message : "Couldn't sign out. Try again.");
+    if (person) showNotice(signOutFailure(e));
   }
   welcomeName = null;
   render();
