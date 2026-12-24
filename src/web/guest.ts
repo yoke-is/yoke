@@ -156,12 +156,13 @@ export class GuestRoom {
       const message = code === 'no_room' ? GONE : code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : LATER;
       if (code === 'invite_used_or_unknown') {
         // Another tab, or an earlier try whose answer never came, may be what used it. With no other
-        // try, someone who is in joined from another app, and only that one gets the project's key.
+        // try, someone who is in joined from another app, and a link without the project's key gives
+        // the key to that app alone.
         this.refused = message;
         if (!await this.save()) throw new Error(message);
         this.refused = null;
         if (this.record.member) return;
-        if ((this.record.tries ?? 0) > 1) {
+        if ((this.record.tries ?? 0) > 1 || !this.record.key_ask) {
           const isIn = await this.askIfIn(token);
           if (isIn) return;
           if (isIn === null) throw new Error(LATER);

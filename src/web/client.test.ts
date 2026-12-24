@@ -284,7 +284,8 @@ it('goes on when another tab used the invite first, and says when the relay is o
   expect(forgotten).toEqual([]);
   client.dispose();
 
-  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'waiting' });
+  // A newer invite to the same project was opened meanwhile.
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'waiting', fallback: { secret: 'newer', key: encode(new Uint8Array(32)) } });
   const gone = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
   await expect.poll(() => sockets.length).toBe(4);
   sockets[3].onclose!({ code: 4005, reason: '' } as CloseEvent);
@@ -324,7 +325,7 @@ it('goes on when another tab used the invite first, and says when the relay is o
   second.dispose(); store.db.close();
 }, 20_000);
 
-for (const answer of ['hello', 'unauthorized', 'nothing', 'joined elsewhere'] as const) it(`asks whether it is in before giving up a used invite (${answer})`, async () => {
+for (const answer of ['hello', 'unauthorized', 'nothing', 'joined elsewhere', 'joined elsewhere, keyed'] as const) it(`asks whether it is in before giving up a used invite (${answer})`, async () => {
   const { encode } = await import('./seal');
   const room = 'c'.repeat(32), key = encode(new Uint8Array(32)), store = await BrowserStore.open(new IDBFactory(), `used-by-me-${answer}`);
   await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
@@ -335,20 +336,20 @@ for (const answer of ['hello', 'unauthorized', 'nothing', 'joined elsewhere'] as
   // Or they had joined with this invite in another app, and nothing else was tried here.
   const transport = { fetch: (async (url: string) => {
     if (!url.endsWith('/redeem')) return Response.json({ projects: [], invites: [] });
-    if (answer !== 'joined elsewhere') await store.updateRoom('A', (await store.rooms('A'))[0], record => { record.tries = (record.tries ?? 0) + 1; });
+    if (!answer.startsWith('joined elsewhere')) await store.updateRoom('A', (await store.rooms('A'))[0], record => { record.tries = (record.tries ?? 0) + 1; });
     return Response.json({ error: 'invite_used_or_unknown' }, { status: 403 });
   }) as typeof fetch,
     socket: () => {
       const socket = { close: () => {}, send: () => {
-        if (answer === 'hello' || answer === 'joined elsewhere') socket.onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: false, access: 'viewer' }) } as MessageEvent);
+        if (answer === 'hello' || answer.startsWith('joined elsewhere')) socket.onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: false, access: 'viewer' }) } as MessageEvent);
         else socket.onclose!({ code: answer === 'nothing' ? 1006 : 4001, reason: answer === 'nothing' ? '' : 'unauthorized' } as CloseEvent);
       } } as unknown as WebSocket;
       setTimeout(() => socket.onopen?.({} as Event));
       return socket;
     }, persist: async () => {}, changed: () => {}, now: () => 1000 };
   const client = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
-  const joining = client.invoke('guest_join', { link: `${cfg.relay}/join/${room}#k=${key}&i=spent`, name: 'Alice' });
-  if (answer === 'hello') {
+  const joining = client.invoke('guest_join', { link: `${cfg.relay}/join/${room}#${answer === 'joined elsewhere' ? `w=${key}` : `k=${key}`}&i=spent`, name: 'Alice' });
+  if (answer === 'hello' || answer === 'joined elsewhere, keyed') {
     await joining;
     await expect.poll(async () => (await store.rooms('A'))[0]).toMatchObject({ room, key, member: 'member-A' });
   } else if (answer !== 'nothing') {
