@@ -230,7 +230,8 @@ describe("who Send DM can write to", () => {
 
   it("words typed before the sign-in is known are back once it is, in a conversation closed meanwhile", async () => {
     who.id = null;
-    const { draw } = await load();
+    const { s, draw } = await load();
+    s.setSupportAccount(() => who.id);
     const { openDm, closeDm } = await import("../dm");
     openDm("p", "user_sam");
     draw().querySelector("textarea")!.value = "early";
@@ -238,6 +239,39 @@ describe("who Send DM can write to", () => {
     who.id = "user_me";
     openDm("p", "user_sam");
     expect(draw().querySelector("textarea")!.value).toBe("early");
+  });
+
+  it("words typed before the sign-in is known are the first account's alone, though it never opens them", async () => {
+    who.id = null;
+    const { s, draw, pick } = await load();
+    s.setSupportAccount(() => who.id);
+    await s.writeToFounder(HEY);
+    draw().querySelector("textarea")!.value = "for the founder";
+    await pick("Sam Ortiz · Demo");
+    draw().querySelector("textarea")!.value = "for Sam";
+    const { openDm, closeDm } = await import("../dm");
+    closeDm();
+    for (const [id, words] of [["user_me", null], ["user_bo", ["", HEY]], ["user_me", ["for Sam", "for the founder"]]] as const) {
+      who.id = id;
+      draw();
+      if (!words) continue;
+      openDm("p", "user_sam");
+      expect(draw().querySelector("textarea")!.value).toBe(words[0]);
+      await s.writeToFounder(HEY);
+      expect(draw().querySelector("textarea")!.value).toBe(words[1]);
+      s.closeSupport();
+      closeDm();
+      draw();
+    }
+  });
+
+  it("says so, and writes to no one yet, when it can't tell whether this person is the founder", async () => {
+    answers.support_dm_list = new Error("offline");
+    const { s, draw } = await load();
+    await s.writeToFounder(HEY);
+    expect(chosen(draw())).toBe("Choose who to write to");
+    expect(draw().querySelector<HTMLElement>(".dm-error")!.hidden).toBe(false);
+    expect(draw().querySelector<HTMLButtonElement>(".support-dm-send")!.disabled).toBe(true);
   });
 
   it("words typed to a person while a message is on its way stay in the box", async () => {

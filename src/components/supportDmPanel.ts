@@ -3,7 +3,7 @@
 import { MessageCircle } from "lucide";
 import { render, state } from "../app";
 import { button, h } from "../dom";
-import { blockSupport, closeSupport, isFounder, markSupportRead, openConversation, sendSupport, supportAccount, supportOpen, supportReadError } from "../supportDm";
+import { blockSupport, closeSupport, isFounder, markSupportRead, openConversation, sendSupport, supportAccount, supportOpen, supportReadError, whenKnown } from "../supportDm";
 import { closeDm } from "../dm";
 import { putSettingsBehind, settingsInFront } from "../settingsFront";
 import { hideAgentChatLog } from "./agentChatLogPanel";
@@ -49,14 +49,24 @@ function keepWords(d: Drawn, error: string | null = null) {
   unsent.set(d.draft, { words: had ? `${d.box.value}\n\n${had.words}` : d.box.value, error: error ?? had?.error ?? null });
 }
 
-/** The words kept as `draft`, or in the same conversation before anyone was known to be signed in. */
+/** The words kept as `draft`, which are then in a box and no longer kept. */
 function takeWords(draft: string) {
-  const from = [draft, `null:${draft.slice(draft.indexOf(":") + 1)}`].find((k) => unsent.has(k));
-  if (from === undefined) return null;
-  const kept = unsent.get(from)!;
-  unsent.delete(from);
+  const kept = unsent.get(draft);
+  unsent.delete(draft);
   return kept;
 }
+
+const NOBODY = "null:";
+whenKnown((account) => {
+  const own = (k: string) => (k.startsWith(NOBODY) ? `${account}:${k.slice(NOBODY.length)}` : k);
+  if (drawn) [drawn.key, drawn.draft] = [own(drawn.key), own(drawn.draft)];
+  for (const [k, kept] of [...unsent]) {
+    if (!k.startsWith(NOBODY)) continue;
+    unsent.delete(k);
+    const had = unsent.get(own(k));
+    unsent.set(own(k), had ? { words: `${had.words}\n\n${kept.words}`, error: had.error ?? kept.error } : kept);
+  }
+});
 
 /** Put kept words back in `d`'s box, before any typed there since. Returns why their send failed. */
 function restoreWords(d: Drawn): string | null {
@@ -160,8 +170,6 @@ export function supportDmPanel(): HTMLElement | null {
   // The same panel, with what is typed in it, only while it is the same conversation: the founder's
   // once the team list came, or made by the site on the first send to that member.
   const mine = (k: string) => `${supportAccount()}:${k}`;
-  // One drawn before anyone was known is the signed-in person's own once they are.
-  if (drawn?.key.startsWith("null:") && supportAccount()) drawn.key = mine(drawn.key.slice("null:".length));
   const same = drawn && (drawn.key === key || drawn.key === mine("finding") && founder
     || (drawn.key === mine(`to${o.to?.handle}`) && c?.as === "user" && c.with.handle === o.to?.handle));
   if (!same) {

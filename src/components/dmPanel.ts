@@ -9,6 +9,7 @@ import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
 import { toPerson } from "../sendDm";
 import { signedInPerson } from "../signin";
+import { whenKnown } from "../supportDm";
 import { sidePanel } from "./sidePanel";
 import { syncTo } from "./toRow";
 
@@ -59,14 +60,23 @@ function keepWords(d: Drawn, error: string | null = null) {
 
 /** Put kept words back in `d`'s box, before any typed there since. */
 function restoreWords(d: Drawn) {
-  // Typed before anyone was known, they are the signed-in person's own once they are.
-  const from = [d.draft, `|${d.key}`].find((k) => unsent.has(k));
-  const kept = from === undefined ? undefined : unsent.get(from);
-  if (from === undefined || !kept || d.sending) return;
-  unsent.delete(from);
+  const kept = unsent.get(d.draft);
+  if (!kept || d.sending) return;
+  unsent.delete(d.draft);
   d.box.value = d.box.value.trim() ? `${kept.words}\n\n${d.box.value}` : kept.words;
   if (kept.error) showError(d, kept.error);
 }
+
+// Words typed before anyone was known, filed under no account ("|project|person").
+whenKnown((account) => {
+  if (drawn?.draft.startsWith("|")) drawn.draft = account + drawn.draft;
+  for (const [k, kept] of [...unsent]) {
+    if (!k.startsWith("|")) continue;
+    unsent.delete(k);
+    const had = unsent.get(account + k);
+    unsent.set(account + k, had ? { words: `${had.words}\n\n${kept.words}`, error: had.error ?? kept.error } : kept);
+  }
+});
 
 function time(at: number): string {
   return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });

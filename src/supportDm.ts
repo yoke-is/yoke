@@ -54,6 +54,13 @@ const reads = (): Record<string, number> => {
 
 export const supportReadError = (): string | null => readError;
 
+const onKnown = new Set<(account: string) => void>();
+/** Run `claim` when an account becomes known where none was: what was typed until then is its own,
+ *  and never a later account's. */
+export function whenKnown(claim: (account: string) => void): void {
+  onKnown.add(claim);
+}
+
 /** Forget everything read for another account (or none) the moment the signed-in one changes:
  *  nothing of one person's messages stays on screen for the next, and the next reads its own from
  *  the start. */
@@ -68,6 +75,7 @@ function sameAccount(): string | null {
     everRead = false;
     team = [];
     readError = null;
+    if (who && !owner) for (const claim of onKnown) claim(who);
     owner = who;
     // A new account reads its messages now, not at the next tick, and a Send DM that couldn't find
     // the team while no one was known looks again.
@@ -248,12 +256,16 @@ export async function writeToFounder(prefill: string): Promise<void> {
   try {
     const found = await call<{ members: SupportMember[] }>("support_dm_team", { expectedUser: me });
     // Whether this person is on the team, the founder included, comes with their messages.
-    if (!everRead) await refreshSupport();
+    const unread = everRead ? null : await refreshSupport();
     if (sameAccount() !== me) return;
     team = found.members;
     // Closed, or another conversation opened, while the list was on its way: that stays, and its To
     // now lists the team.
     if (open !== finding) return render();
+    if (unread) {
+      finding.error = unread;
+      return render();
+    }
     const to = founderOf(team);
     if (to && to.handle === member) {
       sendDmAt(TO_SELF);
