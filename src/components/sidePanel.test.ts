@@ -11,6 +11,9 @@ beforeEach(() => {
 });
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
+/** A box between two edges, as a panel and the view beside it report theirs. */
+const box = (left: number, right: number) => ({ left, right, width: right - left }) as DOMRect;
+
 function mount(onClose = vi.fn()) {
   const host = document.createElement("div");
   host.getBoundingClientRect = () => ({ width: 1200 }) as DOMRect;
@@ -64,14 +67,19 @@ it("resizes from its inner edge by dragging and with the arrow keys, and remembe
   resetSidePanels();
   document.body.replaceChildren();
   expect(mount().panel.style.getPropertyValue("--side-panel-w")).toBe("584px");
+  // One picked in a large window comes back as wide.
+  store.set("yoke.side-panel.test.main", "2264");
+  resetSidePanels();
+  document.body.replaceChildren();
+  expect(mount().panel.style.getPropertyValue("--side-panel-w")).toBe("2264px");
 });
 
 it("keeps the width between its limits and leaves the view beside it its minimum", () => {
   expect(clampPanelWidth(100, 1200)).toBe(280);
-  expect(clampPanelWidth(2000, 1400)).toBe(900);
-  expect(clampPanelWidth(2000, 1000)).toBe(1000 - VIEW_MIN);
+  expect(clampPanelWidth(3000, 2328)).toBe(2264);
+  expect(clampPanelWidth(2000, 1000)).toBe(936);
   // Too narrow for both: they split the space.
-  expect(clampPanelWidth(2000, 500)).toBe(250);
+  expect(clampPanelWidth(2000, 100)).toBe(50);
   expect(clampPanelWidth(400, 0)).toBe(400);
 });
 
@@ -84,16 +92,20 @@ it("measures against the view it sits beside, not the whole window with the side
   const main = document.createElement("main");
   const panel = sidePanel({ name: "log", label: "Log", title: "Log", onClose: vi.fn() });
   const panelWidth = () => Number.parseFloat(panel.style.getPropertyValue("--side-panel-w")) || 420;
-  panel.getBoundingClientRect = () => ({ width: panelWidth() }) as DOMRect;
-  main.getBoundingClientRect = () => ({ width: 1000 - 232 - panelWidth() }) as DOMRect;
-  win.append(sidebar, main, panel);
+  panel.getBoundingClientRect = () => box(1000 - panelWidth(), 1000);
+  // The view keeps 320px and the panel lies over the rest of it.
+  main.getBoundingClientRect = () => box(232, Math.max(552, 1000 - panelWidth()));
+  // An open thread has the agents panel between it and the chat.
+  const agents = document.createElement("aside");
+  agents.getBoundingClientRect = () => box(736, 1000);
+  win.append(sidebar, main, agents, panel);
   document.body.append(win);
   const edge = panel.querySelector<HTMLElement>(".side-panel-resize")!;
   edge.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 600, bubbles: true }));
   window.dispatchEvent(new PointerEvent("pointermove", { clientX: 100 }));
+  window.dispatchEvent(new PointerEvent("pointermove", { clientX: 0 }));
   window.dispatchEvent(new PointerEvent("pointerup", {}));
-  expect(panel.style.getPropertyValue("--side-panel-w")).toBe(`${768 - VIEW_MIN}px`);
-  expect(1000 - 232 - panelWidth()).toBe(VIEW_MIN);
+  expect(panel.style.getPropertyValue("--side-panel-w")).toBe("704px");
 });
 
 it("tells a screen reader the widest the edge can go beside this view, not the absolute limit", async () => {
@@ -101,32 +113,32 @@ it("tells a screen reader the widest the edge can go beside this view, not the a
   const main = document.createElement("main");
   const panel = sidePanel({ name: "range", label: "Range", title: "Range", onClose: vi.fn() });
   const edge = panel.querySelector<HTMLElement>(".side-panel-resize")!;
-  panel.getBoundingClientRect = () => ({ width: 420 }) as DOMRect;
-  main.getBoundingClientRect = () => ({ width: 348 }) as DOMRect;
+  main.getBoundingClientRect = () => box(232, 580);
+  panel.getBoundingClientRect = () => box(580, 1000);
   win.append(main, panel);
   document.body.append(win);
   await new Promise((r) => requestAnimationFrame(r));
-  expect(edge.getAttribute("aria-valuemax")).toBe(String(768 - VIEW_MIN));
+  expect(edge.getAttribute("aria-valuemax")).toBe("704");
   // Its saved width is wider than the cap; the stylesheet draws it at the cap, and so says the edge.
-  panel.getBoundingClientRect = () => ({ width: 448 }) as DOMRect;
-  main.getBoundingClientRect = () => ({ width: 320 }) as DOMRect;
+  panel.getBoundingClientRect = () => box(296, 1000);
+  main.getBoundingClientRect = () => box(232, 552);
   edge.dispatchEvent(new FocusEvent("focus"));
-  expect(edge.getAttribute("aria-valuenow")).toBe("448");
-  panel.getBoundingClientRect = () => ({ width: 420 }) as DOMRect;
-  main.getBoundingClientRect = () => ({ width: 348 }) as DOMRect;
+  expect(edge.getAttribute("aria-valuenow")).toBe("704");
   // The window grows: the range follows when the edge is reached again.
-  main.getBoundingClientRect = () => ({ width: 1100 }) as DOMRect;
+  main.getBoundingClientRect = () => box(232, 2140);
+  panel.getBoundingClientRect = () => box(2140, 2560);
   edge.dispatchEvent(new FocusEvent("focus"));
-  expect(edge.getAttribute("aria-valuemax")).toBe("900");
+  expect(edge.getAttribute("aria-valuemax")).toBe("2264");
   // So narrow that both split the space: the minimum can't exceed the maximum.
-  main.getBoundingClientRect = () => ({ width: 80 }) as DOMRect;
+  main.getBoundingClientRect = () => box(0, 50);
+  panel.getBoundingClientRect = () => box(50, 100);
   edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-  expect(edge.getAttribute("aria-valuemax")).toBe("250");
-  expect(edge.getAttribute("aria-valuemin")).toBe("250");
+  expect(edge.getAttribute("aria-valuemax")).toBe("50");
+  expect(edge.getAttribute("aria-valuemin")).toBe("50");
 });
 
 it("caps a saved width in the stylesheets with the same minimum for the view beside it", () => {
   const css = (name: string) => readFileSync(`${__dirname}/../${name}`, "utf8");
-  expect(css("styles.css")).toContain(`.window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - ${VIEW_MIN}px)); }`);
+  expect(css("styles.css")).toContain(`.window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - ${VIEW_MIN}px));`);
   expect(css("memory.css")).toContain(`max-width: max(50%, calc(100% - ${VIEW_MIN}px));`);
 });
