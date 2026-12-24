@@ -87,6 +87,10 @@ pub struct Definitions {
     pub ask_before_acting_at: Option<Level>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_deploys: Option<bool>,
+    /// At YOLO, whether a PR an admitted Owner asked for follows the merge threshold as the
+    /// host's own does; none is yes. Read only through [`Definitions::owners_merge`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_merges: Option<bool>,
     /// The host's own wording for this level's agent instructions, from
     /// `autonomy-instructions.json` ([`for_ticket`] fills it in); else they're generated.
     #[serde(skip)]
@@ -100,6 +104,7 @@ impl Default for Definitions {
             autonomy: None,
             ask_before_acting_at: None,
             automatic_deploys: None,
+            owner_merges: None,
             instructions: None,
             low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.".into(),
             medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.".into(),
@@ -127,24 +132,23 @@ impl Definitions {
         self.automatic_deploys
             .unwrap_or(self.autonomy == Some(Autonomy::Yolo))
     }
+    /// Whether a PR an admitted Owner asked for merges under the host's threshold without the
+    /// host's own word: only at a YOLO the host picked, never one worked out from an older
+    /// install's threshold, and not once they turned it off.
+    pub fn owners_merge(&self) -> bool {
+        self.autonomy == Some(Autonomy::Yolo) && self.owner_merges != Some(false)
+    }
     pub fn autonomy_label(&self) -> String {
         let profile = self.profile();
         let custom = self.ask_before_merging_at != profile.merge_threshold()
             || self.action_threshold() != profile.action_threshold()
-            || self.deploys_automatically() != (profile == Autonomy::Yolo);
+            || self.deploys_automatically() != (profile == Autonomy::Yolo)
+            || self.owners_merge() != (profile == Autonomy::Yolo);
         format!("{}{}", profile.name(), if custom { "-ish" } else { "" })
     }
 
     fn validate(&self) -> io::Result<()> {
-        for value in [&self.low, &self.medium, &self.high, &self.very_high] {
-            if value.trim().is_empty() || value.chars().count() > 8000 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Each risk definition needs between 1 and 8000 characters",
-                ));
-            }
-        }
-        Ok(())
+        check_definitions([&self.low, &self.medium, &self.high, &self.very_high])
     }
 
     pub fn needs_approval(&self, task_risk: Level) -> bool {
@@ -177,7 +181,7 @@ impl Definitions {
         format!("- Autonomy is {name}. Act on everything below {at} risk without asking the host: pick the option you'd recommend, do it, and say what you chose in your reply. Ask only for work at {at} risk or higher,{deploys} spending money, acting as the host with people outside the project, or a step only a person can do (a sign-in, a password, a device in their hands). Below that, never end with \"Approve?\" or \"Shall I…?\".\n")
     }
 
-    /// The policy a reply reviewer judges against: this level's agent instructions, the host's
+    /// The policy a task reviewer judges against: this level's agent instructions, the host's
     /// own wording included, quoted as data, then the settings that bound them.
     pub fn review_policy(&self) -> String {
         format!(
@@ -217,6 +221,28 @@ impl Definitions {
         text.push_str("  Always ask before unrecoverable loss or irreversible commitments, regardless of overrides. This setting does not authorize reading secrets, acting as another person, or ignoring an explicit instruction. Only the host can change this policy.\n");
         text
     }
+}
+
+pub(crate) fn check_definitions(values: [&String; 4]) -> io::Result<()> {
+    for value in values {
+        if value.trim().is_empty() || value.chars().count() > 8000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Each risk definition needs between 1 and 8000 characters",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_instructions(text: &str) -> io::Result<()> {
+    if text.chars().count() > 8000 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Keep a level's instructions under 8000 characters.",
+        ));
+    }
+    Ok(())
 }
 
 pub fn load(dir: &Path) -> io::Result<Definitions> {
@@ -305,12 +331,7 @@ pub fn instructions_for_settings(
 
 /// Saves the host's wording for `level`; empty text goes back to the generated default.
 pub fn save_instructions(dir: &Path, level: Autonomy, text: &str) -> io::Result<()> {
-    if text.chars().count() > 8000 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Keep a level's instructions under 8000 characters.",
-        ));
-    }
+    check_instructions(text)?;
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut own = saved_instructions(dir)?;
@@ -487,6 +508,31 @@ mod tests {
             .preamble()
             .contains("Deploy reversible work automatically"));
         assert_eq!(next.low, d.low);
+    }
+
+    #[test]
+    fn owners_merges_follow_the_threshold_only_at_a_yolo_the_host_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |autonomy, owner_merges| Definitions {
+            autonomy,
+            owner_merges,
+            ask_before_merging_at: Level::VeryHigh,
+            ..Definitions::default()
+        };
+        assert!(at(Some(Autonomy::Yolo), None).owners_merge());
+        assert!(!at(None, None).owners_merge(), "worked out, not picked");
+        for level in Autonomy::ALL.into_iter().filter(|l| *l != Autonomy::Yolo) {
+            assert!(!at(Some(level), Some(true)).owners_merge(), "{level:?}");
+        }
+        let off = at(Some(Autonomy::Yolo), Some(false));
+        save(dir.path(), &off).unwrap();
+        let saved = for_ticket(dir.path()).unwrap();
+        assert!(!saved.owners_merge());
+        assert_eq!(saved.autonomy_label(), "YOLO-ish");
+        // Left as it comes, nothing is written that an older Yoke couldn't read.
+        save(dir.path(), &at(Some(Autonomy::Yolo), None)).unwrap();
+        let file = fs::read_to_string(dir.path().join("risk-levels.json")).unwrap();
+        assert!(!file.contains("owner_merges"));
     }
 
     #[test]
