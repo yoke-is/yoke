@@ -48,6 +48,13 @@ Error: Transform failed with 1 error:
       Tests  no tests
 """
 
+# What scripts/tests/*.test.sh print: "FAIL <what>", most with what they expected and got.
+SHELL_RED = """ok   an empty list is allowed
+FAIL a stopped agent is refused: expected [2], got [0]
+FAIL the reason is printed
+2 failed
+"""
+
 UNITTEST_UNLOADED = "ERROR: test_mutate (unittest.loader._FailedTest)\nImportError: Failed to import test module\n"
 
 
@@ -164,6 +171,23 @@ class MutateTest(unittest.TestCase):
         self.assertIn("mutate: CAUGHT by:\n  test_mutate.MutateTest.test_refuses\n"
                       "  test_mutate.MutateTest.test_waits\n", out.stdout)
         self.assert_restored()
+
+    def test_shell_test_failures_are_named(self):
+        out = self.run_helper("!stopped()", "true", f"cat <<'X'\n{SHELL_RED}X\nexit 1")
+        self.assertEqual(out.returncode, 1)
+        self.assertTrue(out.stdout.endswith(
+            "mutate: CAUGHT by:\n  a stopped agent is refused: expected [2], got [0]\n  the reason is printed\n"), out.stdout)
+        self.assert_restored()
+
+    def test_a_shell_check_red_without_the_mutation_is_no_catch_whatever_it_got(self):
+        out = self.run_helper("!stopped()", "true", "echo 'FAIL held: expected [2], got [0]'; exit 1", unmutated="echo 'FAIL held: expected [2], got [1]'; exit 1")
+        self.assertEqual(out.returncode, 4)
+        self.assertNotIn("CAUGHT", out.stdout)
+
+    def test_a_shell_test_that_cannot_read_its_subject_is_not_a_caught_mutation(self):
+        out = self.run_helper("!stopped()", "true", "echo \"FAIL can't read the run block in ci.yml\"; exit 1")
+        self.assertNotIn("CAUGHT", out.stdout)
+        self.assertIn("named no failing test", out.stdout)
 
     def test_a_same_length_mutation_of_an_imported_python_module_is_caught(self):
         module = self.dir / "subject.py"

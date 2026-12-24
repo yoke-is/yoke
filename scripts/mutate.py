@@ -46,6 +46,10 @@ VITEST_AT = re.compile(r"^\s*❯\s+(\S+\.(?:[cm]?[jt]sx?):\d+:\d+)", re.M)
 # import shows as a test of unittest.loader._FailedTest, which is no test of the code.
 UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \((\S+)\)$", re.M)
 
+# scripts/tests/*.test.sh: "FAIL <what>", one space, often followed by what it expected and got. "FAIL can't read ..."
+# is a test that couldn't find what it checks, so it is left out like a build error.
+SHELL_FAILED = re.compile(r"^FAIL (?!can't )(\S.*?)\s*$", re.M)
+
 
 def red_tests(output):
     """The failing tests named in `output`, in order: name -> the name with its first failing location when known."""
@@ -70,6 +74,10 @@ def red_tests(output):
             continue
         name = f"{m.group(2)}.{m.group(1)}"
         red.setdefault(name, name)
+    if not red:
+        for m in SHELL_FAILED.finditer(output):
+            # What it got can differ between the two runs, so the name stops before that.
+            red.setdefault(re.split(r": (?:expected|want|\[)", m.group(1))[0], m.group(1))
     return red
 
 
