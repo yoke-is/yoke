@@ -71,6 +71,22 @@ def process_rows(text):
     return rows
 
 
+def written(name):
+    """A name as it is, from how lsof writes it. A character its locale can't print is given byte by
+    byte (\\xc3\\xa9 for an accent under LC_ALL=C), and a backslash in the name itself is doubled."""
+    def byte(match):
+        said = match.group(1)
+        if len(said) == 3:
+            return bytes.fromhex(said[1:].decode())
+        if said not in ESCAPED:
+            raise ValueError("a name in the list of open files can't be read")
+        return ESCAPED[said]
+    return os.fsdecode(re.sub(rb"\\(x[0-9a-f]{2}|.|$)", byte, os.fsencode(name), flags=re.DOTALL))
+
+
+ESCAPED = {b"\\": b"\\", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t"}
+
+
 def process_paths(text):
     rows = {}
     pid = descriptor = kind = None
@@ -96,7 +112,7 @@ def process_paths(text):
         elif line.startswith("t"):
             kind = line[1:]
         elif line[1:].startswith("/"):
-            rows[pid].append(line[1:])
+            rows[pid].append(written(line[1:]))
             if descriptor == "cwd":
                 cwd.add(pid)
         elif not kind and line.endswith(("FD unavailable", "process unavailable")):
@@ -112,8 +128,8 @@ def process_paths(text):
 def activity(cwd):
     """Every path a live process of this user has open or works in."""
     before = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], cwd))
-    result = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-Fpftn"],
-                            cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-Fpftn"], cwd=cwd, stdin=subprocess.DEVNULL,
+                            capture_output=True, encoding="utf-8", errors="surrogateescape", timeout=30)
     if result.returncode or result.stderr.strip():
         raise RuntimeError("process-file visibility is incomplete")
     paths, visible = process_paths(result.stdout)
@@ -350,9 +366,6 @@ class ProjectReader(Reader):
             raise Kept("a waiting ticket names it")
         if any(under(folder, path) for folder in snapshot["agents"]):
             raise Kept("an agent's folder is in it")
-        # The process list writes these characters its own way, so a process there wouldn't be seen.
-        if re.search(r"[\\\x00-\x1f\x7f]", path):
-            raise Kept("its path can't be matched to processes")
         return sorted(cited)
 
 
@@ -387,6 +400,10 @@ def reason(reader, snapshot, tree, now, idle_seconds):
         return "unreadable checkout commit"
     if not git or not stat.S_ISREG(git.st_mode):
         return "not a linked worktree"
+    # lsof writes a control character as a caret and a letter, which a name can also hold as typed, and
+    # some versions leave a backslash single: a process there might not be seen.
+    if re.search(r"[\\\x00-\x1f\x7f]", str(path)):
+        return "its path can't be matched to processes"
     if any(under(item, str(path)) for item in snapshot["paths"]):
         return "live process cwd or open file"
     tokens = re.findall(r"(?:^|-)([0-9a-f]{8,})(?=-|$)", path.name)

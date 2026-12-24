@@ -19,6 +19,9 @@ spec = importlib.util.spec_from_file_location("cleanup", Path(__file__).resolve(
 cleanup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cleanup)
 
+# The real one: most tests here put a stand-in in its place.
+ACTIVITY = cleanup.activity
+
 # Reasons that are an answer. Said to be unchecked, one would have Settings report trouble every day
 # over a folder that is simply kept.
 ANSWERS = {
@@ -984,6 +987,59 @@ class ProjectTest(unittest.TestCase):
         self.worktree("done", "app-a1b")
         self.git("worktree", "move", str(self.repo / "wt" / "done"), str(self.repo / "wt" / "a\\b"))
         self.assertEqual(self.reasons()["a\\b"], "its path can't be matched to processes")
+
+    @contextlib.contextmanager
+    def working_in(self, folder, locale):
+        """A real process that works in `folder`, as the real lsof tells of it in that locale."""
+        real, at_work = subprocess.run, subprocess.Popen(["/bin/sleep", "60"], cwd=folder)
+        def lsof(args, **more):
+            # Of this process alone: what else runs on the Mac must not decide the result.
+            return real([*args, "-p", str(at_work.pid)] if args[0] == "lsof" else args, **more)
+        def table(args, cwd):
+            return f"{at_work.pid} 1 {os.getuid()} S sleep\n" if args[0] == "ps" else self.fake_run(args, cwd)
+        env = {"LC_ALL": locale, "PATH": os.environ["PATH"] + ":/usr/sbin"}
+        try:
+            with patch.object(cleanup, "activity", ACTIVITY), patch.object(cleanup, "run", side_effect=table), \
+                    patch.object(cleanup.subprocess, "run", side_effect=lsof), patch.dict(os.environ, env):
+                yield
+        finally:
+            at_work.kill()
+            at_work.wait()
+
+    @unittest.skipUnless(sys.platform == "darwin", "how a Mac's lsof writes names")
+    def test_a_process_is_seen_in_a_folder_whose_name_lsof_escapes(self):
+        self.worktree("done", "app-a1b")
+        names = {"accent": "jos\u00e9", "joiner": "zwj\U0001f468\u200d\U0001f4bb", "no width": "zw\u200bsp", "soft hyphen": "so\u00adft"}
+        paths = {what: self.worktree(f"b{n}", "app-a1b") for n, what in enumerate(names)}
+        for what, name in names.items():
+            moved = paths[what].with_name(name)
+            self.git("worktree", "move", str(paths[what]), str(moved))
+            paths[what] = moved
+        for locale in ("C", "en_US.UTF-8"):
+            for what, path in paths.items():
+                with self.subTest(what=what, locale=locale), self.working_in(path / "src-tauri", locale):
+                    said = self.reasons()
+                    self.assertEqual(said[path.name], "live process cwd or open file")
+                    self.assertEqual(said["done"], "would-remove")
+                    report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+                    self.assertEqual(self.reasons(report)[path.name], "live process cwd or open file")
+                    self.assertTrue((path / "src-tauri" / "target" / "big").exists())
+
+    def test_a_name_lsof_escaped_is_read_back_exactly_or_not_at_all(self):
+        def paths(name):
+            return cleanup.process_paths(f"p1\nfcwd\ntDIR\nn/{name}\n")[0][1]
+        for written, name in ((r"jos\xc3\xa9", "/jos\u00e9"), (r"a\\x41", r"/a\x41"), (r"a\\\x41", r"/a\A"), (r"a\tb\nc", "/a\tb\nc"), ("a^Ab", "/a^Ab")):
+            self.assertEqual(paths(written), [name], written)
+        for written in (r"a\qb", r"a\x4", "a\\"):
+            with self.subTest(written=written), self.assertRaisesRegex(ValueError, "open files"):
+                paths(written)
+
+    def test_a_folder_that_cannot_be_matched_to_processes_is_kept_with_a_managed_root_too(self):
+        path = self.worktree("done", "app-a1b")
+        tree = {"path": str(path.with_name("a\x1bb")), "head": "1" * 40, "branch": None, "locked": False, "main": False}
+        path.rename(tree["path"])
+        reader = cleanup.Reader(self.repo, self.repo, "acme/app")
+        self.assertEqual(cleanup.reason(reader, {"paths": [], "tickets": set(), "issues": {}}, tree, 0, 0), "its path can't be matched to processes")
 
     def second_repo(self):
         first, self.repo = self.repo, self.home / "second"
