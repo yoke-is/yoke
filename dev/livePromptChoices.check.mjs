@@ -70,7 +70,9 @@ try {
   await load('prompt&calm');
   await page.evaluate(() => { window.__promptChanges(); document.querySelector('.agent-prompt .options button').click(); });
   await chat.locator('.question', { hasText: 'Do you want to make this edit?' }).waitFor({ timeout: 2000 });
-  assert.equal(await page.locator('.prompt-note').textContent(), LATE);
+  // In the chat it is the card's detail, not a line of its own.
+  assert.equal(await page.locator('.prompt-note').count(), 0);
+  assert.equal(await chat.first().getAttribute('title'), LATE);
   assert.deepEqual(await pressed(), []);
 
   // An optional tip that closed by itself takes its Not now away within one check.

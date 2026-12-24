@@ -17,6 +17,9 @@ export const prompts = {
   note: new Map<string, string>(),
   /** The kitchen names of the agents each project's note is about. */
   about: new Map<string, string[]>(),
+  /** The projects whose note only says a press came too late. The chat and the Inbox keep that one as a
+   *  detail of the agent's card, which shows what became of the question. */
+  tooLate: new Set<string>(),
   /** The agent whose prompt a press just found gone, by project, and when. The note saying nothing
    *  was pressed stays until a read finds what that agent asks now, for `ANSWERED_MS` at most: a
    *  screen caught mid-redraw shows nothing yet. */
@@ -73,7 +76,9 @@ function expireClosed(id: string, list: AgentPrompt[]) {
 /** Projects whose read is still out: a slow host skips its next read instead of stacking them. */
 const reading = new Map<string, Promise<void>>();
 
-function say(p: Project, agents: string[], text: string) {
+function say(p: Project, agents: string[], text: string, tooLate: boolean) {
+  if (tooLate) prompts.tooLate.add(p.id);
+  else prompts.tooLate.delete(p.id);
   prompts.note.set(p.id, text);
   prompts.about.set(p.id, agents);
 }
@@ -247,15 +252,15 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
       }, ANSWERED_MS);
     }
     late = r === "gone";
-    if (late) say(p, [ask.agent], pressedTooLate(shownName(p, ask.agent)));
+    if (late) say(p, [ask.agent], pressedTooLate(shownName(p, ask.agent)), true);
     if (!late) takeOff(p.id, ask);
   } catch (e) {
     bump(p.id);
     const err = e as { kind?: string; message?: string };
     const name = shownName(p, ask.agent);
     const why = answerFailed(err?.kind, err?.message ?? String(e), name);
-    say(p, [ask.agent], why);
     late = why === pressedTooLate(name);
+    say(p, [ask.agent], why, late);
   } finally {
     prompts.sending.delete(ask.id);
     if (late) {
