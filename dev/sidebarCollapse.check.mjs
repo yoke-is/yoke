@@ -1,7 +1,8 @@
 // python3 scripts/check-ui.py -- node dev/sidebarCollapse.check.mjs OUT_DIR
 // Folds the sidebar to its icons and opens it again in the mock app: folded, it is the rail's width,
 // shows the Inbox as a bell with its count, a project's initial for each project and no resize
-// handle; the choice survives a reload; opening it restores the width it had.
+// handle; the open project's icon has a border, and a project's shortcut shows beside the rail, not over its
+// icon; the choice survives a reload; opening it restores the width it had.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -43,6 +44,48 @@ try {
   for (const name of ['People', 'Library']) assert.equal(await page.locator('nav.side button', { hasText: name }).first().getAttribute('title'), name);
   assert.equal(await page.locator('nav.side .side-top').getByRole('button', { name: 'Search' }).getAttribute('title'), 'Search (⌘K)');
   await page.screenshot({ path: join(output, `sidebar-collapsed${tag}.png`) });
+  // The open project alone has a border, which stands out from its icon in every status colour, and an outer line
+  // that stands out from the sidebar.
+  const projects = page.locator('nav.side .proj');
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.locator(`html[data-theme="${theme}"]`).waitFor({ state: 'attached' });
+    const { ringed, borders } = await page.evaluate(() => {
+      const rgb = (c) => c.match(/[\d.]+/g).slice(0, 3).map(Number);
+      const light = (c) => rgb(c).map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const contrast = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+      const ring = (row) => getComputedStyle(row.querySelector('.mono')).boxShadow.match(/rgba?\([^)]*\)/g) ?? [];
+      const ringed = [...document.querySelectorAll('nav.side .proj')].filter((row) => ring(row).length).map((row) => row.getAttribute('aria-current'));
+      const row = document.querySelector('nav.side .proj[aria-current="true"]');
+      const mono = row.querySelector('.mono');
+      const was = mono.className;
+      const borders = ['', 'green', 'gray', 'amber', 'red'].map((status) => {
+        mono.className = `mono ${status}`;
+        const [border, line] = ring(row);
+        return { status, icon: border && contrast(border, getComputedStyle(mono).backgroundColor), side: line && contrast(line, getComputedStyle(row).backgroundColor) };
+      });
+      mono.className = was;
+      return { ringed, borders };
+    });
+    assert.deepEqual(ringed, ['true'], `${theme}: only the open project has a border`);
+    for (const b of borders) assert.ok(b.icon >= 3 && b.side >= 3, `${theme}: the border shows ${JSON.stringify(b)}`);
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.locator('html[data-theme="light"]').waitFor({ state: 'attached' });
+  // Pointed at, a project keeps its icon in full, and its shortcut shows beside the rail.
+  const iconBox = await projects.nth(1).locator('.mono').boundingBox();
+  // Inside the icon's rounded corners, which show the row's hover.
+  const icon = { x: iconBox.x + 3, y: iconBox.y + 3, width: iconBox.width - 6, height: iconBox.height - 6 };
+  const beside = { x: rail, y: iconBox.y, width: 40, height: iconBox.height };
+  const shot = (clip) => page.screenshot({ clip });
+  await page.mouse.move(640, 790);
+  const [iconBefore, besideBefore] = [await shot(icon), await shot(beside)];
+  await projects.nth(1).hover();
+  await page.waitForTimeout(300);
+  assert.ok((await shot(icon)).equals(iconBefore), 'nothing covers the icon');
+  assert.ok(!(await shot(beside)).equals(besideBefore), 'the shortcut shows beside the rail');
+  await page.screenshot({ path: join(output, `sidebar-collapsed-shortcut${tag}.png`) });
+  await page.mouse.move(640, 790);
   // The account menu opens whole beside the rail.
   await page.locator('nav.side :is(.account-row[aria-haspopup], .account-more)').first().click();
   const menu = page.locator('.account-menu');
