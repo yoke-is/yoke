@@ -1289,17 +1289,18 @@ function build(): Built {
       if (e.target !== text || e.isComposing) return;
       if (emoji.key(e)) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
-      if (!browserGuest && e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !rows.length && !!text.value.trim();
+      const enter = e.key === "Enter" && !e.shiftKey;
+      if (!browserGuest && enter) steerNext = e.altKey && !rows.length && !!text.value.trim();
       if (rows.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         e.stopPropagation();
         selected = stepRow(selected, e.key === "ArrowDown" ? 1 : -1, rows.length);
         markChoice();
-      } else if (rows.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
+      } else if (rows.length && (e.key === "Tab" || enter)) {
         e.preventDefault();
         e.stopPropagation();
         pick(selected);
-      } else if (steerNext && !sendsNow(e)) {
+      } else if (enter && steerNext && !sendsNow(e)) {
         // ⌥↩ still steers where only ⌘↩ sends.
         e.preventDefault();
         e.stopPropagation();

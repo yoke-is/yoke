@@ -181,6 +181,48 @@ describe("@ a cook", () => {
     expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)![1]).not.toHaveProperty("steer");
   });
 
+  it("⌥↩ pressed while an earlier send is on its way leaves the next keys to the box", async () => {
+    await load();
+    const { setCmdReturnSends } = await import("../sendKey");
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
+    const key = (init: KeyboardEventInit) => {
+      const e = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      text.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const type = (words: string) => {
+      text.value = words;
+      text.dispatchEvent(new Event("input"));
+    };
+    let land = () => {};
+    const held = new Promise<void>((done) => (land = done));
+    const answer = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send") await held;
+      return answer(cmd, a);
+    });
+    const sends = () => call.mock.calls.filter(([c]) => c === "chat_send").length;
+    try {
+      type("@codex-1 the first");
+      key({ key: "Enter" });
+      await vi.waitFor(() => expect(sends()).toBe(1));
+      type("@codex-1 the second");
+      key({ key: "Enter", altKey: true });
+      for (const k of ["a", "Shift", "Backspace"]) expect(key({ key: k })).toBe(false);
+      setCmdReturnSends(true);
+      expect(key({ key: "Enter", altKey: true })).toBe(true);
+      for (const k of ["a", "Shift", "Backspace"]) expect(key({ key: k })).toBe(false);
+      expect(key({ key: "Enter", shiftKey: true })).toBe(false);
+      expect(sends()).toBe(1);
+    } finally {
+      call.mockImplementation(answer);
+      land();
+    }
+  });
+
   it("lets no guest steer: an Owner is told the host approves their requests first", async () => {
     Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
     let m = await load();
