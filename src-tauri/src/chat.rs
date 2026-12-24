@@ -780,6 +780,8 @@ pub struct Threads {
     desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
     activity_errors: Mutex<HashMap<String, String>>,
+    /// Threads whose last activity read failed for any reason, one the person isn't told of too.
+    activity_stale: Mutex<HashSet<String>>,
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
     sending: Mutex<HashMap<String, Arc<Going>>>,
@@ -815,6 +817,7 @@ impl Threads {
             closed_swarms: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
+            activity_stale: Mutex::new(HashSet::new()),
             sending: Mutex::new(HashMap::new()),
             retry_held: Mutex::new(HashMap::new()),
             retrying: Default::default(),

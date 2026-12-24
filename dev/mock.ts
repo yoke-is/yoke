@@ -1705,6 +1705,8 @@ mockIPC(async (cmd, args) => {
     retired.add(a.cook);
     return null;
   }
+  // The sample's idle agents stay on screen however long the page is open.
+  if (cmd === "agent_retire_finished") return { state: "waiting" };
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models" && cmd !== "agent_thread_post") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
