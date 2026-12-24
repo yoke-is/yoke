@@ -6151,7 +6151,7 @@ pub(crate) mod tests {
             _: Option<&str>,
             author: &crate::chat::Author,
             message: Option<String>,
-        ) -> Result<Event, String> {
+        ) -> Result<Event, crate::room::Undelivered> {
             let mut t = self.0.lock().unwrap();
             let id = message.unwrap_or_else(|| format!("T{}", t.len()));
             let e = Event::Sent {

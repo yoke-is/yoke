@@ -148,7 +148,7 @@ fn held_moved(h: &Held, sous: &dyn Sous) -> bool {
 
 /// Why a message couldn't be delivered.
 #[derive(Debug)]
-enum Undelivered {
+pub enum Undelivered {
     /// Stopped before anything was sent, so nobody got it.
     NotSent(String),
     /// Sending it failed, and it may have gone before it did.
@@ -986,13 +986,13 @@ pub trait Sous {
         context: Option<&str>,
         author: &Author,
         message: Option<String>,
-    ) -> Result<Event, String>;
+    ) -> Result<Event, Undelivered>;
     fn send_operations(
         &self,
         text: &str,
         author: &Author,
         message: Option<String>,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, Undelivered> {
         self.send(text, None, author, message)
     }
     /// The agent `send` goes to in place of the Concierge, when the host chose one as Front desk.
@@ -1028,9 +1028,11 @@ pub trait Sous {
         context: Option<&str>,
         author: &Author,
         message: Option<String>,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, Undelivered> {
         let _ = (text, context, author, message);
-        Err(format!("{cook} can't be asked by name here"))
+        Err(Undelivered::NotSent(format!(
+            "{cook} can't be asked by name here"
+        )))
     }
     /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
     /// agent's ticket can name its task by one of them.
@@ -2404,7 +2406,8 @@ impl HostRoom {
             Err(e) => {
                 if first {
                     eprintln!(
-                        "yoke: posting the host's reply from a shared item page: {e}; trying again"
+                        "yoke: posting the host's reply from a shared item page: {}; trying again",
+                        e.why()
                     );
                 }
                 false
@@ -4932,7 +4935,7 @@ impl HostRoom {
             None if operations => sous.send_operations(&h.text, &author, message),
             None => sous.send(&h.text, h.context.as_deref(), &author, message),
         };
-        match sent.map_err(Undelivered::Unsure)? {
+        match sent? {
             Event::Sent { id, .. } => {
                 Ok(Some(self.finish(&m.id, &h.id, Ack::Sent { message: id })))
             }
@@ -5482,11 +5485,13 @@ impl HostRoom {
                         result = Err(match &e {
                             // The move can finish between the check above and this.
                             Undelivered::NotSent(why) if why == CHAT_MOVED => HELD_MOVED.into(),
-                            Undelivered::NotSent(why) => format!(
-                                "{}'s message wasn't sent ({}). They've been told",
-                                m.name,
-                                why.trim_end_matches('.')
+                            Undelivered::NotSent(why) if h.id.starts_with(PAGE_REPLY_ID) => format!(
+                                "{}'s message wasn't sent ({why}). The page they wrote it on can't tell them",
+                                m.name
                             ),
+                            Undelivered::NotSent(why) => {
+                                format!("{}'s message wasn't sent. They'll be told: {why}", m.name)
+                            }
                             Undelivered::Unsure(why) => format!(
                                 "{}'s message may not have gone ({why}); they can send it again",
                                 m.name
@@ -6642,12 +6647,12 @@ impl AppSous<'_> {
         context: Option<&str>,
         author: &Author,
         message: Option<String>,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, Undelivered> {
         let report_failure = |detail: String| {
             eprintln!("yoke: room message failed: {detail}");
             "The host's Yoke couldn't send this message. Try again.".to_string()
         };
-        let p = self.project().map_err(report_failure)?;
+        let p = (self.project()).map_err(|e| Undelivered::NotSent(report_failure(e)))?;
         // Naming the Concierge skips the front desk and goes to the lead.
         let intake = cook != Some("sous");
         let cook = cook.filter(|c| *c != "sous");
@@ -6663,8 +6668,12 @@ impl AppSous<'_> {
             message,
         );
         sent.map_err(|error| match error {
-            crate::bridge::BridgeError::Refused(detail) => detail,
-            other => report_failure(other.to_string()),
+            // Both come only before the message is queued.
+            crate::bridge::BridgeError::Refused(detail) => Undelivered::NotSent(detail),
+            crate::bridge::BridgeError::NotDelivered(detail) => {
+                Undelivered::NotSent(report_failure(detail))
+            }
+            other => Undelivered::Unsure(report_failure(other.to_string())),
         })
     }
 }
@@ -6676,7 +6685,7 @@ impl Sous for AppSous<'_> {
         context: Option<&str>,
         author: &Author,
         message: Option<String>,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, Undelivered> {
         self.send_in_room(None, text, context, author, message)
     }
     fn send_operations(
@@ -6684,7 +6693,7 @@ impl Sous for AppSous<'_> {
         text: &str,
         author: &Author,
         message: Option<String>,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, Undelivered> {
         self.send_in_room(Some("sous"), text, None, author, message)
     }
     fn project_name(&self) -> Option<String> {
@@ -6793,9 +6802,10 @@ impl Sous for AppSous<'_> {
         context: Option<&str>,
         author: &Author,
         message: Option<String>,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, Undelivered> {
         if cook == "sous" {
-            return Err("The project lead can't be asked by name here.".into());
+            let why = "The project lead can't be asked by name here.";
+            return Err(Undelivered::NotSent(why.into()));
         }
         self.send_in_room(Some(cook), text, context, author, message)
     }
@@ -7629,9 +7639,9 @@ pub(crate) mod tests {
             context: Option<&str>,
             author: &Author,
             message: Option<String>,
-        ) -> Result<Event, String> {
+        ) -> Result<Event, Undelivered> {
             if let Some(e) = self.fail.borrow().clone() {
-                return Err(e);
+                return Err(Undelivered::Unsure(e));
             }
             self.contexts.borrow_mut().push(context.map(str::to_string));
             let n = self.sent.borrow().len();
@@ -7670,9 +7680,10 @@ pub(crate) mod tests {
             _: Option<&str>,
             author: &Author,
             message: Option<String>,
-        ) -> Result<Event, String> {
+        ) -> Result<Event, Undelivered> {
             if !["app", "rev", "dragon"].contains(&cook) {
-                return Err(format!("{cook} isn't an agent in P any more."));
+                let why = format!("{cook} isn't an agent in P any more.");
+                return Err(Undelivered::NotSent(why));
             }
             let n = self.to_cook.borrow().len();
             self.to_cook
@@ -7891,7 +7902,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             acks(&h, &out),
-            [Ack::Failed {
+            [Ack::Refused {
                 error: "ghost isn't an agent in P any more.".into()
             }]
         );
@@ -9334,9 +9345,72 @@ pub(crate) mod tests {
         );
         assert_eq!(
             told.unwrap_err(),
-            "Sam's message wasn't sent (Viewers can only look). They've been told"
+            "Sam's message wasn't sent. They'll be told: Viewers can only look"
         );
         assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_held_reply_from_a_shared_page_that_didnt_go_never_says_its_writer_will_be_told() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let id = format!("{PAGE_REPLY_ID}1");
+        let hi = serde_json::json!({"text": "hi"});
+        h.on_frame(send(&h, 1, "m1", &id, hi), &sous, &sam());
+        h.room.members[0].role = RoomRole::Viewer;
+        let (_, told) = h.approve("m1", &id, &sous);
+        assert_eq!(
+            told.unwrap_err(),
+            "Sam's message wasn't sent (Viewers can only look). The page they wrote it on can't tell them"
+        );
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_message_whose_picture_cant_be_kept_is_said_not_sent_and_gives_back_its_place_in_the_day() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let guest = Author::guest("m1", "Sam");
+        // Base64 of a length no picture has: drawn as an image, but holding no bytes.
+        let torn = "Mockups\n\n![Torn](data:image/png;base64,abcde)";
+        let e = sous.send(torn, None, &guest, None).unwrap_err();
+        let Undelivered::NotSent(why) = &e else {
+            panic!("{e:?}")
+        };
+        assert!(
+            why.ends_with("so this message wasn't sent. Try again, or send the picture as a link.")
+        );
+        let e = sous.send_to("sous", "hi", None, &guest, None).unwrap_err();
+        assert!(matches!(e, Undelivered::NotSent(_)), "{e:?}");
+        assert!(rig.calls().iter().all(|call| call[0] != "ticket"));
+
+        // A send that says so gives the agent's request for the day back.
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        limit_of(d.path(), 1, 0);
+        let gone = serde_json::json!({"text": "@ghost hi", "cook": "ghost"});
+        (sous.backends.borrow_mut()).insert("ghost".into(), "claude".into());
+        h.room.auto_approve = true;
+        let out = h.on_frame(send(&h, 1, "m1", "c1", gone), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { .. }]));
+        assert!(!crate::request_cap::full(
+            d.path(),
+            "P",
+            "ghost",
+            "2026-12-20"
+        ));
     }
 
     #[test]
@@ -9344,7 +9418,7 @@ pub(crate) mod tests {
         // What happens to the channel while the message waits, and what its sender and host read.
         type Change = fn(&Path, &str);
         let unread = "The host's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
-        let unread_host = "Sam's message wasn't sent (The host's Yoke couldn't read this project's channels, so the message didn't go. Try again). They've been told";
+        let unread_host = "Sam's message wasn't sent. They'll be told: The host's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
         fn lock(dir: &Path, mode: u32) {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::Permissions::from_mode(mode);
@@ -9357,7 +9431,7 @@ pub(crate) mod tests {
                     crate::channels::set_people(d, "P", id, people, "Dan").unwrap();
                 },
                 "That channel is gone. Choose another one.",
-                "Sam's message wasn't sent (That channel is gone. Choose another one). They've been told",
+                "Sam's message wasn't sent. They'll be told: That channel is gone. Choose another one.",
             ),
             (
                 |d, id| {
@@ -9365,7 +9439,7 @@ pub(crate) mod tests {
                     crate::channels::set_agents(d, "P", id, agents, "Dan").unwrap();
                 },
                 "That agent can't be asked in this channel. Write to one that is in it, or send this in General.",
-                "Sam's message wasn't sent (That agent can't be asked in this channel. Write to one that is in it, or send this in General). They've been told",
+                "Sam's message wasn't sent. They'll be told: That agent can't be asked in this channel. Write to one that is in it, or send this in General.",
             ),
             (
                 |d, _| std::fs::write(d.join("channels/P.json"), "not json").unwrap(),
@@ -11126,7 +11200,9 @@ pub(crate) mod tests {
                 None,
             )
             .unwrap_err();
-        assert_eq!(error, format!("app isn't an agent in {} any more.", p.name));
+        assert!(
+            matches!(&error, Undelivered::NotSent(why) if *why == format!("app isn't an agent in {} any more.", p.name))
+        );
         assert!(threads.load(&p.id).unwrap().is_empty());
     }
 
@@ -11152,7 +11228,9 @@ pub(crate) mod tests {
                 None,
             )
             .unwrap_err();
-        assert_eq!(error, "Yoke is stopped. The message was not delivered.");
+        assert!(
+            matches!(&error, Undelivered::NotSent(why) if why == "Yoke is stopped. The message was not delivered.")
+        );
         assert!(threads.load(&p.id).unwrap().is_empty());
         assert!(rig.calls().iter().all(|call| call[0] != "ticket"));
     }
@@ -11180,7 +11258,7 @@ pub(crate) mod tests {
             )
             .unwrap_err();
         assert_eq!(
-            error,
+            error.why(),
             "The host's Yoke couldn't send this message. Try again."
         );
         assert!(threads.load(&p.id).unwrap().is_empty());
