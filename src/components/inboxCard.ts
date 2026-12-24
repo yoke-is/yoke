@@ -382,7 +382,7 @@ export function inboxCardOverlay(): HTMLElement | null {
   if (!open) return null;
   const source = open;
   if (!shown) {
-    const dialog = h("div", { class: "whats-new dialog hands inbox-card", role: "dialog", "aria-modal": "true", "aria-label": "What this needs from you" }, closeX(closeInboxCard), h("div", { class: "inbox-card-body" }), h("div", { class: "inbox-card-talk" }));
+    const dialog = h("div", { class: "whats-new dialog hands inbox-card", role: "dialog", "aria-modal": "true", "aria-label": "What this needs from you" }, closeX(), h("div", { class: "inbox-card-body" }), h("div", { class: "inbox-card-talk" }));
     shown = h("div", { class: "whats-new-scrim" }, dialog);
     dismissible(shown, { close: closeInboxCard });
     const el = shown;

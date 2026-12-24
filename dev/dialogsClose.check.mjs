@@ -1,5 +1,7 @@
 // Headless check: every dialog over the window closes on Escape and on a click outside it, asks first
-// when words typed into it would go, and has one of the four shared widths, corner and shade.
+// when words typed into it would go, and has one of the four shared widths, corner and shade. Every side
+// panel with a box to write in closes on Escape from that box, asks first unless it keeps the words, and
+// stays open on a click in the view beside it.
 //   python3 scripts/check-ui.py --timeout 240 -- node dev/dialogsClose.check.mjs OUT_DIR [chromium|webkit]
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -108,6 +110,39 @@ const scenes = [
   ['secret-link', run('/src/components/secretShare.ts', "m.openSecretShare({ kind: 'message', id: 'm', title: 'A message', projectName: 'Yoke' }, { loadLinks: async () => [], createLink: async () => ({}) })"), 'dialog.secret-share-dialog[open]', MEDIUM],
 ];
 
+// [name, how it opens, the panel, its box, whether it keeps what is written there]
+const helpCard = (offer) => async (p) => {
+  await p.evaluate(async () => {
+    const app = await import('/src/app.ts');
+    app.setView('chat');
+    await (await import('/src/chat.ts')).startHelp(app.selectedProject());
+  });
+  await p.locator('.help-offers').last().getByRole('button', { name: offer }).click();
+};
+const task = (p) => p.evaluate(async (id) => {
+  const app = await import('/src/app.ts');
+  const beads = await app.call('beads_list', { id });
+  (await import('/src/components/chatTaskPanel.ts')).openChatTask(id, beads.find((b) => b.issue_type === 'task' && b.status !== 'closed').id, null);
+}, P);
+const live = (p) => p.evaluate(async (id) => {
+  const app = await import('/src/app.ts');
+  const { liveCook, openLive } = await import('/src/components/liveView.ts');
+  if (!liveCook()) openLive(app.state.projects.find((x) => x.id === id), app.state.status.get(id).agents[0].name);
+}, P);
+const thread = async (p) => {
+  await p.locator('.thread [data-msg="a"]').hover();
+  await p.locator('.thread [data-msg="a"] .message-reply').click();
+};
+const panels = [
+  ['thread', thread, '.thread-panel', '.vc-text', true],
+  ['message', run('/src/dm.ts', `m.openDm('${P}', 'm0')`), '.dm-panel', 'textarea', false],
+  ['ticket', helpCard('Create ticket'), '.ticket-panel', 'textarea', false],
+  ['team-message', helpCard('Send DM'), '.support-dm-panel', 'textarea', true],
+  ['agents-log', run('/src/components/agentChatLogPanel.ts', `m.openAgentChatLog('${P}')`), '.side-panel[data-panel="agent-chat-log"]', 'textarea', true],
+  ['task', task, '.drawer', '.discussion-box textarea', false],
+  ['live', live, '.live-view', '.live-input', false],
+];
+
 const engine = kind === 'webkit' ? webkit : chromium;
 const browser = await engine.launch({ headless: true });
 const failures = [];
@@ -179,11 +214,66 @@ async function check([name, open, box, width, field, flags = {}, more]) {
   }
 }
 
+async function checkPanel([name, open, box, field, keeps]) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  const problems = [];
+  page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+  try {
+    const url = new URL(process.env.YOKE_MOCK_URL);
+    for (const [k, v] of Object.entries({ relay: 'up', signedin: '1', silent: '1', update: 'none', members: '3', supportdm: '1' })) url.searchParams.set(k, v);
+    await page.goto(url.href);
+    await page.locator('html[data-mock-ready]').waitFor();
+    await page.locator('.composer-wrap .vc-text').first().waitFor();
+    const panel = page.locator(box);
+    if (name === 'thread') {
+      await page.evaluate(([id, sent]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify([sent])), [P, { type: 'sent', id: 'a', at: Date.now() - 60_000, to: P, label: 'Concierge', text: 'Can we ship it?' }]);
+      await page.reload();
+      await page.locator('.thread [data-msg="a"]').waitFor();
+    }
+    const words = panel.locator(field).first();
+    const asks = page.locator('dialog.confirm-dialog', { hasText: 'Discard what you typed?' });
+    const shown = async () => { await open(page); await words.waitFor(); await words.click(); };
+    const gone = () => panel.waitFor({ state: 'detached', timeout: 3000 });
+    await shown();
+    await page.keyboard.press('Escape');
+    await gone();
+    await shown();
+    await page.keyboard.type('typed');
+    await page.locator('main').click({ position: { x: 8, y: 300 } });
+    assert.deepEqual([await panel.count(), await asks.count()], [1, 0], 'a click in the view beside it leaves it open');
+    await words.click();
+    await page.keyboard.press('Escape');
+    if (keeps) {
+      await gone();
+      assert.equal(await asks.count(), 0, 'nothing would go, so nothing is asked');
+      await shown();
+      assert.match(await words.evaluate((el) => el.value ?? el.textContent), /typed/, 'the words are there when it opens again');
+      return;
+    }
+    await asks.waitFor();
+    await page.screenshot({ path: `${out}/${kind}-panel-${name}.png` });
+    await asks.locator('.confirm-dialog-cancel').click();
+    assert.match(await words.inputValue(), /typed/);
+    await panel.locator('[aria-label^="Close"]').first().click();
+    await asks.locator('.confirm-dialog-yes').click();
+    await gone();
+  } catch (e) {
+    problems.push(e.message.split('\n').slice(0, 14).join('\n'));
+    await page.screenshot({ path: `${out}/${kind}-panel-${name}-failed.png` }).catch(() => {});
+  } finally {
+    await context.close();
+    console.log(`${kind} panel ${name}: ${problems.length ? `FAILED ${problems.join('; ')}` : 'ok'}`);
+    if (problems.length) failures.push(`panel ${name}`);
+  }
+}
+
 try {
-  const left = [...scenes];
-  await Promise.all(Array.from({ length: 3 }, async () => { while (left.length) await check(left.shift()); }));
+  const left = [...scenes.map((s) => () => check(s)), ...panels.map((s) => () => checkPanel(s))];
+  await Promise.all(Array.from({ length: 3 }, async () => { while (left.length) await left.shift()(); }));
 } finally {
   await browser.close();
 }
 assert.deepEqual(failures, []);
-console.log(`${kind}: all ${scenes.length} dialogs ok`);
+console.log(`${kind}: all ${scenes.length} dialogs and ${panels.length} side panels ok`);

@@ -3,6 +3,7 @@
 // width the person picks is kept per panel name and window, and outlasts every render.
 import { X } from "lucide";
 import { button, h } from "../dom";
+import { leavable, leave, leaveAround, type Leaving } from "./dismiss";
 import { icon, type Icon } from "./icons";
 
 export const PANEL_MIN = 280;
@@ -10,6 +11,9 @@ export const PANEL_MAX = 900;
 /** The view beside a panel keeps at least this much width; styles.css and memory.css cap the
  *  panel with the same number, so a saved width can't squeeze it in a smaller window either. */
 export const VIEW_MIN = 320;
+
+/** How a panel answers whether closing it loses something. See `Leaving`. */
+export type Losing = Pick<Leaving, "unsaved" | "question" | "stillOpen">;
 
 export interface SidePanelOptions {
   /** Names the remembered width, e.g. "memory". */
@@ -21,6 +25,8 @@ export interface SidePanelOptions {
   icon?: Icon;
   title: string;
   onClose: () => void;
+  /** What closing it would lose, when that isn't simply the words typed into it. */
+  losing?: Losing;
 }
 
 function windowLabel(): string {
@@ -50,20 +56,19 @@ export function clampPanelWidth(px: number, available: number): number {
   return Math.round(Math.min(max, Math.max(Math.min(PANEL_MIN, max), px)));
 }
 
-const closers = new WeakMap<HTMLElement, () => void>();
-
-/** Lets the app's Escape handler close `panel`, a right-hand panel not built by `sidePanel`. */
-export function closesOnEscape(panel: HTMLElement, onClose: () => void): void {
+/** Lets the app's Escape handler close `panel`, a right-hand panel not built by `sidePanel`. Like its
+ *  own close button (`leaveAround`), that asks first when words typed into it, or `losing`, would go. */
+export function closesOnEscape(panel: HTMLElement, onClose: () => void, losing: Losing = {}): void {
   panel.setAttribute("data-closes-on-escape", "");
-  closers.set(panel, onClose);
+  leavable(panel, { close: onClose, ...losing });
 }
 
-/** Close the newest open side panel; false when none is open. The app's one Escape handler
- *  (shortcuts.ts) calls this after dialogs, menus and fields have had the key. */
-export function closeSidePanel(): boolean {
-  const panel = [...document.querySelectorAll<HTMLElement>("[data-closes-on-escape]")].filter((el) => !el.closest("[inert]") && closers.has(el)).at(-1);
+/** Close the newest open side panel, or the one `field` is in; false when there is none. The app's one
+ *  Escape handler (shortcuts.ts) calls this after dialogs, menus and fields have had the key. */
+export function closeSidePanel(field?: Element): boolean {
+  const panel = [...document.querySelectorAll<HTMLElement>("[data-closes-on-escape]")].filter((el) => !el.closest("[inert]") && (!field || el.contains(field))).at(-1);
   if (!panel) return false;
-  closers.get(panel)!();
+  leave(panel);
   return true;
 }
 
@@ -72,7 +77,7 @@ const live = (name: string, fallback: HTMLElement) =>
   document.querySelector<HTMLElement>(`.side-panel[data-panel="${CSS.escape(name)}"]`) ?? fallback;
 
 export function sidePanel(o: SidePanelOptions, ...content: (Node | null)[]): HTMLElement {
-  const close = button(icon(X, 16), o.onClose, "side-panel-close");
+  const close: HTMLButtonElement = button(icon(X, 16), () => leaveAround(close), "side-panel-close");
   close.setAttribute("aria-label", `Close ${o.label}`);
   close.title = "Close (Esc)";
   const edge = h("div", { class: "side-panel-resize", role: "separator", "aria-label": `Resize ${o.label}`, "aria-orientation": "vertical", "data-resize-handle": "", "aria-valuemin": String(PANEL_MIN), "aria-valuemax": String(PANEL_MAX), tabindex: "0" });
@@ -83,7 +88,7 @@ export function sidePanel(o: SidePanelOptions, ...content: (Node | null)[]): HTM
       h("div", { class: "side-panel-titles" }, o.kicker ? h("span", { class: "side-panel-kicker" }, o.kicker) : null, h("h3", {}, o.title)),
       close),
     h("div", { class: "side-panel-body" }, ...content));
-  closesOnEscape(panel, o.onClose);
+  closesOnEscape(panel, o.onClose, o.losing);
   const show = (width: number | null, el = panel) => {
     if (width === null) el.style.removeProperty("--side-panel-w");
     else el.style.setProperty("--side-panel-w", `${width}px`);

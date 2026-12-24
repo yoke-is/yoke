@@ -3,7 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dismissible, holdsUnsaved, keptField, type Leaving } from "./dismiss";
+import { closeX } from "./closeX";
+import { dismissible, holdsUnsaved, keptField, leavable, leave, type Leaving } from "./dismiss";
 
 const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
 const answer = (yes: boolean) => asked()!.querySelector<HTMLButtonElement>(yes ? ".confirm-dialog-yes" : ".confirm-dialog-cancel")!.click();
@@ -138,17 +139,47 @@ it("does nothing on Discard once the dialog has gone some other way", () => {
   expect(close).not.toHaveBeenCalled();
 });
 
-/** Every place in `source` that makes a dialog over the window, named by its file and its class or, for
- *  modal(), what it is given, with whether a dismissible() call takes that same dialog or the shade
- *  around it. Read from the parsed code. A dialog made by writing markup as text isn't seen. */
-function dialogsIn(file: string, source: string): { name: string; closes: boolean }[] {
+it("a dialog's X asks as Escape does, and closes at once with nothing typed", () => {
+  for (const kind of ["shade", "native"] as const) {
+    const { shade, close, field } = layer(kind);
+    const x = closeX();
+    field.after(x);
+    type(field, "typed");
+    x.click();
+    expect(asked()!.querySelector("h2")!.textContent).toBe("Discard what you typed?");
+    answer(false);
+    expect(shade.isConnected).toBe(true);
+    x.click();
+    answer(true);
+    expect(close).toHaveBeenCalledOnce();
+    const empty = layer(kind);
+    const other = closeX();
+    empty.field.after(other);
+    other.click();
+    expect([empty.close.mock.calls.length, asked()]).toEqual([1, null]);
+  }
+});
+
+it("a leavable panel leaves only when told: not on a click outside, nor on the dialogs' Escape", () => {
+  const close = vi.fn();
+  const panel = document.body.appendChild(document.createElement("aside"));
+  leavable(panel, { close });
+  document.body.click();
+  panel.click();
+  expect(escape()).toBe(false);
+  expect(close).not.toHaveBeenCalled();
+  leave(panel);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+/** `source`'s parsed code, with what the lists below ask of it. */
+function parse(file: string, source: string) {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const all: ts.Node[] = [];
   const visit = (n: ts.Node) => { all.push(n); ts.forEachChild(n, visit); };
   visit(tree);
   const text = (n?: ts.Node) => (n && ts.isStringLiteralLike(n) ? n.text : undefined);
   const callee = (n: ts.CallExpression) => (ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : n.expression.getText());
-  const modals = all.filter(ts.isImportSpecifier).filter((n) => (n.propertyName ?? n.name).text === "modal" && /\/modal$/.test(text(n.parent.parent.parent.moduleSpecifier) ?? "")).map((n) => n.name.text);
   const calls = all.filter(ts.isCallExpression);
   const value = (n: ts.Node, key: string) => all.filter(ts.isPropertyAssignment).find((p) => p.parent.parent === n && (text(p.name) ?? p.name.getText()) === key)?.initializer;
   const owner = (n: ts.Node): ts.Node => { let at = n.parent; while (at && !ts.isFunctionLike(at) && !ts.isSourceFile(at)) at = at.parent; return at; };
@@ -157,6 +188,49 @@ function dialogsIn(file: string, source: string): { name: string; closes: boolea
   const given = (n: ts.Node) => all.flatMap((d) =>
     ts.isVariableDeclaration(d) && d.initializer && d.name.getText() === n.getText() && sees(n, owner(d)) ? [d.initializer]
       : ts.isBinaryExpression(d) && d.operatorToken.kind === ts.SyntaxKind.EqualsToken && d.left.getText() === n.getText() && ts.isCallExpression(d.right) ? [d.right] : []);
+  /** Those of `roots` that `n` is or holds. One inside another isn't the outer one's: it needs its own way out. */
+  const holds = (n: ts.Node, roots: Set<ts.Node>, seen = new Set<ts.Node>()): Set<ts.Node> => {
+    if (seen.has(n)) return seen;
+    seen.add(n);
+    if (roots.has(n)) return seen;
+    if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) for (const g of given(n)) holds(g, roots, seen);
+    // Only what is passed along: a handler that merely mentions a dialog doesn't hold it.
+    if (!ts.isFunctionLike(n)) ts.forEachChild(n, (c) => void holds(c, roots, seen));
+    return seen;
+  };
+  return { all, calls, text, callee, value, given, holds };
+}
+
+/** Every panel `source` puts beside a view, with whether Escape closes it: each sidePanel(), by its
+ *  name, which always does; each <aside> made here, by its class; and what else closesOnEscape() is
+ *  given, made in another file or not an <aside>. */
+function panelsIn(file: string, source: string): { name: string; closes: boolean }[] {
+  const { calls, text, callee, value, holds } = parse(file, source);
+  const asides = calls.filter((n) => ["h", "createElement"].includes(callee(n)) && text(n.arguments[0]) === "aside");
+  const roots = new Set<ts.Node>(asides);
+  const closed = calls.filter((n) => callee(n) === "closesOnEscape").map((n) => ({ what: n.arguments[0].getText(), has: holds(n.arguments[0], roots) }));
+  return [
+    ...calls.filter((n) => callee(n) === "sidePanel").map((n) => ({ name: `${file}: side panel ${text(value(n, "name")) ?? "?"}`, closes: true })),
+    ...asides.map((n) => ({ name: `${file}: ${value(n, "class")?.getText().replaceAll('"', "") ?? "no class"}`, closes: closed.some((c) => c.has.has(n)) })),
+    ...closed.filter((c) => !asides.some((n) => c.has.has(n))).map((c) => ({ name: `${file}: given ${c.what}`, closes: true })),
+  ];
+}
+
+const src = join(__dirname, "..");
+const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((d) =>
+  d.isDirectory() ? (d.name === "upstream" ? [] : files(join(dir, d.name))) : /(?<!\.test)\.tsx?$/.test(d.name) ? [join(dir, d.name)] : []);
+/** What `find` sees in the whole app, by name, that closes or doesn't. */
+const inApp = (find: (file: string, source: string) => { name: string; closes: boolean }[]) => {
+  const found = files(src).flatMap((f) => find(relative(src, f), readFileSync(f, "utf8")));
+  return (closes: boolean) => found.filter((d) => d.closes === closes).map((d) => d.name).sort();
+};
+
+/** Every place in `source` that makes a dialog over the window, named by its file and its class or, for
+ *  modal(), what it is given, with whether a dismissible() call takes that same dialog or the shade
+ *  around it. Read from the parsed code. A dialog made by writing markup as text isn't seen. */
+function dialogsIn(file: string, source: string): { name: string; closes: boolean }[] {
+  const { all, calls, text, callee, value, given, holds } = parse(file, source);
+  const modals = all.filter(ts.isImportSpecifier).filter((n) => (n.propertyName ?? n.name).text === "modal" && /\/modal$/.test(text(n.parent.parent.parent.moduleSpecifier) ?? "")).map((n) => n.name.text);
   const made = calls.flatMap((n) => {
     const over = modals.includes(callee(n));
     const set = callee(n) === "setAttribute" && text(n.arguments[0]) === "aria-modal" && text(n.arguments[1]) !== "false";
@@ -170,17 +244,7 @@ function dialogsIn(file: string, source: string): { name: string; closes: boolea
     return [{ name: value(n, "class")?.getText().replaceAll('"', "") ?? "no class", roots: [n as ts.Expression] }];
   });
   const roots = new Set<ts.Node>(made.flatMap((d) => d.roots));
-  /** The dialogs `n` is or holds. One inside another isn't the outer one's: it needs its own way out. */
-  const holds = (n: ts.Node, seen = new Set<ts.Node>()): Set<ts.Node> => {
-    if (seen.has(n)) return seen;
-    seen.add(n);
-    if (roots.has(n)) return seen;
-    if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) for (const g of given(n)) holds(g, seen);
-    // Only what is passed along: a handler that merely mentions a dialog doesn't hold it.
-    if (!ts.isFunctionLike(n)) ts.forEachChild(n, (c) => void holds(c, seen));
-    return seen;
-  };
-  const closed = calls.filter((n) => callee(n) === "dismissible").map((n) => holds(n.arguments[0]));
+  const closed = calls.filter((n) => callee(n) === "dismissible").map((n) => holds(n.arguments[0], roots));
   return made.map((d) => ({ name: `${file}: ${d.name}`, closes: d.roots.some((r) => closed.some((c) => c.has(r))) }));
 }
 
@@ -215,11 +279,7 @@ describe("the list of dialogs", () => {
 
   // dev/dialogsClose.check.mjs opens these in a browser and tries each way.
   it("every dialog in the app closes through dismissible, and each is on this list", () => {
-    const src = join(__dirname, "..");
-    const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((d) =>
-      d.isDirectory() ? (d.name === "upstream" ? [] : files(join(dir, d.name))) : /(?<!\.test)\.tsx?$/.test(d.name) ? [join(dir, d.name)] : []);
-    const found = files(src).flatMap((f) => dialogsIn(relative(src, f), readFileSync(f, "utf8")));
-    const names = (closes: boolean) => found.filter((d) => d.closes === closes).map((d) => d.name).sort();
+    const names = inApp(dialogsIn);
     expect(names(false)).toEqual([
       // The question every other dialog asks through; it has the same two ways out.
       "components/confirmDialog.ts: look",
@@ -254,6 +314,57 @@ describe("the list of dialogs", () => {
       "shortcuts.ts: whats-new shortcut-sheet",
       "signin.ts: whats-new dialog signin",
       "signin.ts: whats-new dialog signin account-confirm",
+    ]);
+  });
+});
+
+describe("the list of side panels", () => {
+  it("sees each kind, and takes an <aside> as closing only when closesOnEscape is given that one", () => {
+    expect(panelsIn("a.ts", `
+      function one() { return sidePanel({ name: "one", title: "One", onClose }, body); }
+      function two() { const el = h("aside", { class: "two" }); closesOnEscape(el, close); }
+      function three() { const el = h("aside", { class: "three" }); return el; }
+      function four(pane) { closesOnEscape(pane, close); }`)).toEqual([
+      { name: "a.ts: side panel one", closes: true },
+      { name: "a.ts: two", closes: true },
+      { name: "a.ts: three", closes: false },
+      { name: "a.ts: given pane", closes: true },
+    ]);
+  });
+
+  // A click outside one is work in the view beside it, so it stays open then.
+  it("every side panel in the app closes on Escape, and each is on this list", () => {
+    const names = inApp(panelsIn);
+    expect(names(false)).toEqual([
+      // board.ts makes this one's way out: "given panel.el" below.
+      "canvas/panel.ts: canvas-panel",
+      // The agents list is part of the chat, folded away with its own button. In a narrow window it is a
+      // pane, which main.ts closes: "given target" below.
+      "components/agentsPanel.ts: panel",
+      "components/agentsPanel.ts: panel",
+      // A step card inside the enlarged demo, whose dialog closes it.
+      "components/demoTour.ts: demo-step-card",
+      // Notices across the web app's page.
+      "guest.ts: web-invites",
+      "guest.ts: web-join-return",
+      "guest.ts: web-mac-banner",
+    ]);
+    expect(names(true)).toEqual([
+      "board.ts: drawer",
+      "board.ts: given panel.el",
+      "components/agentChatLogPanel.ts: side panel agent-chat-log",
+      "components/agentPanel.ts: side panel agent",
+      "components/channelsPanel.ts: side panel channel-settings",
+      "components/dmPanel.ts: side panel dm",
+      "components/liveView.ts: given el",
+      "components/memoryMap.ts: side panel memory",
+      "components/personPanel.ts: side panel person",
+      "components/shippedView.ts: side panel shipped",
+      "components/sidePanel.ts: side-panel",
+      "components/supportDmPanel.ts: side panel support-dm",
+      "components/threadPanel.ts: side panel thread",
+      "components/ticketPanel.ts: side panel ticket",
+      "main.ts: given target",
     ]);
   });
 });

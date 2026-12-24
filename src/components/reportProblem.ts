@@ -64,7 +64,7 @@ function build(): HTMLElement {
     h(
       "form",
       { class: "whats-new report", role: "dialog", "aria-modal": "true", "aria-label": "Report a problem" },
-      closeX(close),
+      closeX(),
       h("h2", {}, "Report a problem"),
       h("p", { class: "help" }, "A person at Yoke reads every report and replies by email."),
       field("Your email", email),

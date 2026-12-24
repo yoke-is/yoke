@@ -6,7 +6,7 @@ import { call, render, showNotice } from "./app";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
-import { dismissible, leave } from "./components/dismiss";
+import { dismissible } from "./components/dismiss";
 import { lostProjects, lostWith, readLost, type Lost } from "./components/lostProjects";
 import { agreement } from "./projectExportLogic";
 import { browserGuest } from "./platform";
@@ -223,7 +223,7 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
     h(
       "div",
       { class: "whats-new dialog signin account-confirm", role: "dialog", "aria-modal": "true", "aria-label": title },
-      closeX(close),
+      closeX(),
       h("h2", {}, title),
       a.action === "signout"
         ? null
@@ -372,7 +372,7 @@ export function signInOverlay(): HTMLElement | null {
     const scrim = h(
       "div",
       { class: "whats-new-scrim" },
-      h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign up or log in" }, closeX(() => leave(scrim)), h("h2", {}, title(pending!.what)), ...body),
+      h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign up or log in" }, closeX(), h("h2", {}, title(pending!.what)), ...body),
     );
     return dismissible(scrim, {
       close: cancel,

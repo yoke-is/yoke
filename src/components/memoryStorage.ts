@@ -32,7 +32,7 @@ export function memoryStorage(p: Project, change: (apply: () => Promise<void>) =
       }
     }, "primary");
     const source = h("select", { "aria-label":"Local memory storage" }, h("option", {value:"beads"}, "Beads"), h("option", {value:"markdown"}, "Markdown"));
-    modal.append(closeX(() => modal.close()), h("h2", {}, `Memory for ${p.name}`),
+    modal.append(closeX(), h("h2", {}, `Memory for ${p.name}`),
       h("p", {}, cloud ? "Disconnect Memory Stack and reopen local memories. The hosted records stay in place." :
         "Memory Stack receives the key, text and priority in a dedicated project on memory-stack.com. Existing memories stay in place. Your API key stays in macOS Keychain."),
       cloud ? source : h("label", {}, "Memory Stack API key", key),

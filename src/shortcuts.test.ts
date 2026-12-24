@@ -359,6 +359,45 @@ it("Escape closes a side panel, but not under a dialog or the shortcut sheet", a
   expect(onClose).toHaveBeenCalledOnce();
 });
 
+it("Escape in a text field closes the side panel the field is in, asking first when typed words would go", async () => {
+  const { sidePanel } = await import("./components/sidePanel");
+  dispose = installShortcuts();
+  const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
+  const closed: string[] = [];
+  const add = (name: string, losing?: { unsaved: () => boolean }) => {
+    const box = document.createElement("textarea");
+    const list = document.createElement("select");
+    document.body.append(sidePanel({ name, label: name, title: name, onClose: () => closed.push(name), losing }, box, list));
+    return { box, list };
+  };
+  const first = add("first");
+  const newest = add("newest");
+  const outside = document.body.appendChild(document.createElement("input"));
+  expect(press("Escape", {}, outside).defaultPrevented, "a field outside keeps the key").toBe(false);
+  expect(press("Escape", {}, first.list).defaultPrevented, "a list closes itself").toBe(false);
+  expect(press("Escape", { repeat: true }, first.box).defaultPrevented, "a held key").toBe(false);
+  first.box.addEventListener("keydown", (e) => e.preventDefault(), { once: true });
+  press("Escape", {}, first.box);
+  expect(closed, "the field took the key for itself").toEqual([]);
+  expect(press("Escape", {}, first.box).defaultPrevented).toBe(true);
+  expect(closed, "its own panel, not the newest").toEqual(["first"]);
+
+  const type = (box: HTMLTextAreaElement) => { box.value = "typed"; box.dispatchEvent(new Event("input", { bubbles: true })); };
+  type(newest.box);
+  press("Escape", {}, newest.box);
+  expect(asked()!.querySelector("h2")!.textContent).toBe("Discard what you typed?");
+  asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+  expect([closed, newest.box.value]).toEqual([["first"], "typed"]);
+  document.querySelector<HTMLButtonElement>('[aria-label="Close newest"]')!.click();
+  asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+  expect(closed).toEqual(["first", "newest"]);
+
+  const kept = add("kept", { unsaved: () => false });
+  type(kept.box);
+  press("Escape", {}, kept.box);
+  expect([closed.at(-1), asked()]).toEqual(["kept", null]);
+});
+
 it("leaves Escape to the Canvas editor while its controls can dismiss the panel", async () => {
   dispose = installShortcuts();
   const { closesOnEscape } = await import("./components/sidePanel");

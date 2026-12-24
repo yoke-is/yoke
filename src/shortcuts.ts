@@ -167,9 +167,12 @@ function closePanel(e: KeyboardEvent): boolean {
   // here would stop that.
   if ((e.target as Element | null)?.closest?.("dialog[open]")) return false;
   if (escapeAccountMenu()) return true;
-  if (e.defaultPrevented || editable(e.target) || shownPopup() || escapeOverPopup === e) return false;
+  if (e.defaultPrevented || shownPopup() || escapeOverPopup === e) return false;
   // Escape in the drawing surface cancels the current tool or selection.
   if ((e.target as Element | null)?.closest?.(".canvas-panel .canvas-host")) return false;
+  // A field that wanted the key (a name edited in place, an open @ menu) has claimed it by now. One
+  // inside a side panel closes that panel; one anywhere else keeps the key to itself.
+  if (editable(e.target)) return !(e.target as Element).closest("select, .xterm") && !e.repeat && closeSidePanel(e.target as Element);
   if (closeSidePanel()) return true;
   if (!["settings", "add", "inbox", "people"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
@@ -240,7 +243,7 @@ export function shortcutSheet(): HTMLElement | null {
     h(
       "div",
       { class: "whats-new shortcut-sheet", role: "dialog", "aria-modal": "true", "aria-label": "Keyboard shortcuts" },
-      closeX(close),
+      closeX(),
       h("h2", {}, "Keyboard shortcuts"),
       ...sheetRows().map(({ group, rows }) =>
         h("section", {}, h("h3", {}, group), h("dl", {}, ...rows.flatMap((r) => [h("dt", {}, r.label), h("dd", {}, h("kbd", { class: "kbd-pill" }, r.keys))]))),

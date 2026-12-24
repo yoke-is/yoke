@@ -33,7 +33,7 @@ export function askJoinName(save: (name: string) => Promise<string | null>): Pro
     const form = h(
       "form",
       { class: "join-name-card" },
-      closeX(() => finish(false)),
+      closeX(),
       h("h2", { id: "join-name-title" }, "Add your name to join"),
       h("p", { id: "join-name-detail" }, "Everyone in the project sees it, and so does anyone in a project you share or join later. You can change it in Edit profile."),
       h("label", { class: "join-name-field" }, h("span", {}, "Name"), name),

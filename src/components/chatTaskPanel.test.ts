@@ -78,6 +78,7 @@ it.each(["task", "epic"])("opens a canonical %s pill alongside Chat, using the B
   conversation.append(replacement);
   document.body.replaceChildren(conversation, panel);
   panel.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-yes")!.click();
   await vi.waitFor(() => expect(chatTaskPanel(p)).toBeNull());
   expect(document.activeElement).toBe(replacement.querySelector("button"));
   expect(chat.beadIds.get(p.id)?.has(b.id)).toBe(true);

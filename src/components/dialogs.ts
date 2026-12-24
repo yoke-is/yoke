@@ -178,7 +178,7 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
   const scrim = h(
     "div",
     { class: "whats-new-scrim" },
-    h("div", { class: "whats-new dialog", role: "dialog", "aria-modal": "true", "aria-label": title }, closeX(closeDialog), h("h2", {}, title), ...body),
+    h("div", { class: "whats-new dialog", role: "dialog", "aria-modal": "true", "aria-label": title }, closeX(), h("h2", {}, title), ...body),
   );
   // Escape in Add agent's rename field cancels the rename, not the dialog.
   return dismissible(scrim, { close: closeDialog, keepsEscape: (at) => at.matches("input.rename") });

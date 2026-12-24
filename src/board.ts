@@ -28,7 +28,8 @@ import { taskTextRuns } from "./taskTextLogic";
 import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
-import { closesOnEscape } from "./components/sidePanel";
+import { leaveAround } from "./components/dismiss";
+import { closesOnEscape, type Losing } from "./components/sidePanel";
 import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleUnit } from "./boardAgeLogic";
 import { hiddenByKindText, keptByKind, readBoardKinds, toggleBoardKind, type BoardKind, type BoardKinds } from "./boardKindsLogic";
 import { anyFacet, hiddenByFacetsText, keptByFacets, NO_FACETS, PRIORITY_VALUES, readBoardFacets, SIZE_CODES, type BoardFacets } from "./boardFacetsLogic";
@@ -1100,6 +1101,11 @@ class Board {
     return this.detail ? this.close() : Promise.resolve(true);
   }
 
+  /** What closing card `id` would lose: a post written in its discussion and not sent. */
+  private unsent(id: string): Losing {
+    return { unsaved: () => !!this.discussionDrafts.get(id)?.trim(), stillOpen: () => this.detail?.id === id };
+  }
+
   /** False when the canvas couldn't save, so the panel stays open. */
   private async close(): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
@@ -1147,7 +1153,7 @@ class Board {
           live,
         });
         this.canvas = panel;
-        closesOnEscape(panel.el, () => void this.close());
+        closesOnEscape(panel.el, () => void this.close(), this.unsent(id));
         this.el.append(panel.el);
         const transferFocus = active instanceof HTMLElement && this.content.contains(active) && document.activeElement === active;
         this.render();
@@ -1429,7 +1435,7 @@ class Board {
       text: bead.description ?? "",
     })) : null;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
-    close.addEventListener("click", () => void this.close());
+    close.addEventListener("click", () => leaveAround(close));
     return h("div", { class: "drawer-head" }, this.idChip(id, data, heading, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
@@ -2653,7 +2659,7 @@ class Board {
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, needsYouSection, note, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .card-comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     if (this.canvas) panel.hidden = true;
-    else closesOnEscape(panel, () => void this.close());
+    else closesOnEscape(panel, () => void this.close(), this.unsent(id));
     return panel;
   }
 

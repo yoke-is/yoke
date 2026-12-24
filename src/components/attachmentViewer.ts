@@ -5,7 +5,7 @@ import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { confirmDialog } from "./confirmDialog";
 import { writeClipboard } from "./copyButton";
-import { dismissible, typedIn } from "./dismiss";
+import { dismissible, leave, typedIn } from "./dismiss";
 import { blogShare } from "./blogShare";
 import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
 import { topLayer } from "./modal";
@@ -118,7 +118,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     annotation = null;
     document.removeEventListener("keydown", key, true);
   };
-  close.addEventListener("click", shut);
+  close.addEventListener("click", () => leave(scrim));
   const annotated = () => !!annotation?.changed();
   const discard = { title: "Discard your annotation?", detail: "The image stays as it was.", yes: "Discard" };
   /** Whether the picture carries an annotation, applied with Done, that is nowhere else. */

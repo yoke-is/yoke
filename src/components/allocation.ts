@@ -119,7 +119,7 @@ export function allocationOverlay(): HTMLElement | null {
     const dialog = h(
       "div",
       { class: "whats-new dialog alloc", role: "dialog", "aria-modal": "true", "aria-label": "Split agents across projects" },
-      closeX(closeAllocation),
+      closeX(),
       h("h2", {}, "Split agents across projects"),
       body,
     );

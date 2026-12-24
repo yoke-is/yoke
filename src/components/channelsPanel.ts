@@ -653,6 +653,7 @@ function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
   });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      e.preventDefault();
       adding = null;
       render();
     }
@@ -803,7 +804,11 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     e.preventDefault();
     void save();
   });
-  const panel = sidePanel({ name: "channel-settings", label: `${channel.name} settings`, kicker: "Channel settings", icon: channel.people ? Lock : Hash, title: channel.name, onClose: closeChannelSettings }, form);
+  const panel = sidePanel({ name: "channel-settings", label: `${channel.name} settings`, kicker: "Channel settings", icon: channel.people ? Lock : Hash, title: channel.name, onClose: closeChannelSettings, losing: {
+    unsaved: () => !now.saving && !(same(chosenOf(now.people), now.opened.people) && same(chosenOf(now.agents), now.opened.agents)),
+    question: () => ({ title: "Discard your changes?", detail: "The channel stays as it was.", yes: "Discard" }),
+    stillOpen: () => settings === now,
+  } }, form);
   panel.classList.add("channel-settings-panel");
   return panel;
 }

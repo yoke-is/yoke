@@ -58,14 +58,9 @@ function make(key: string, beside: string): Drawn {
   const list = h("div", { class: "thread-list", role: "log", "aria-label": "Thread messages", tabindex: "0" });
   followBox(list);
   const box = h("div", { class: "thread-box-slot" });
-  const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close }, list, box);
+  // What is written in a thread waits there until it is opened again.
+  const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close, losing: { unsaved: () => false } }, list, box);
   panel.classList.add("thread-panel");
-  // The box has had the key by now: an open @ menu or a recording took it for itself.
-  panel.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !(e.target as Element).closest(".composer-wrap .vc-text")) return;
-    e.preventDefault();
-    close();
-  });
   return { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, count: -1, beside };
 }
 

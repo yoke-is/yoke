@@ -69,6 +69,18 @@ export function leave(layer: HTMLElement) {
   });
 }
 
+/** Leave the dialog or panel that `el`, its close button, is in. */
+export function leaveAround(el: HTMLElement) {
+  for (let at: HTMLElement | null = el; at; at = at.parentElement) if (ways.has(at)) return leave(at);
+}
+
+/** Give `layer` its way out for `leave`, and nothing else: no key, and no click outside. For a panel
+ *  beside the view, where a click outside is work in the view. */
+export function leavable<T extends HTMLElement>(layer: T, way: Leaving): T {
+  ways.set(layer, way);
+  return layer;
+}
+
 function escape(layer: HTMLElement) {
   if (!ways.get(layer)!.inner?.()) leave(layer);
 }
@@ -90,7 +102,7 @@ function escapes(layer: HTMLElement, target: EventTarget | null): boolean {
 /** Make `layer` close on Escape and on a click outside: the shade around a dialog, or a native
  *  `<dialog>`. Call it once, when the layer is built. */
 export function dismissible<T extends HTMLElement>(layer: T, way: Leaving): T {
-  ways.set(layer, way);
+  leavable(layer, way);
   layer.setAttribute(MARK, "");
   // Text selected by dragging from the dialog out of it, or into it, isn't a click outside.
   let touchedInside = false;

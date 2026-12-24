@@ -160,7 +160,7 @@ function panel(pr: Product, s: Shelf, now: number): HTMLElement {
   const hint = s.loading ? null : switchHint(pr);
   const go = button([icon(Link, 14), "Go to"], () => goTo(pr, s), "btn primary shipped-go");
   go.disabled = s.loading || !canGo(pr);
-  const el = sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; render(); focusTile(productKey(pr)); } },
+  const el = sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; render(); focusTile(productKey(pr)); }, losing: { stillOpen: () => s.open === productKey(pr) } },
     thumbnail(pr, true),
     pr.description ? h("p", {}, pr.description) : null,
     h("dl", { class: "shipped-facts" },

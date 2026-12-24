@@ -139,11 +139,11 @@ describe("composer attachments", () => {
       expect(at.messageFor("A", "This").message).toBe("This\n\nAttached:\n- /tmp/yoke-shots/Drawing-1.png");
     });
 
-    it("Cancel, the close button or Escape outside the drawing drop it, asking first once something is drawn", async () => {
+    it("Cancel, the X, Escape or a click outside drop the drawing, asking first once something is drawn", async () => {
       const escape = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       const close = () => dialog()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
       const cancel = () => dialog()!.querySelector<HTMLButtonElement>(".draw-foot .btn:not(.primary)")!.click();
-      for (const how of [cancel, close]) {
+      for (const how of [cancel]) {
         // Nothing drawn: gone at once.
         icons()[2].click();
         await flush();
@@ -162,7 +162,7 @@ describe("composer attachments", () => {
       }
       const outside = () => document.querySelector<HTMLElement>(".draw-scrim")!.click();
       const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
-      for (const how of [escape, outside]) {
+      for (const how of [close, escape, outside]) {
         icons()[2].click();
         await flush();
         how();
