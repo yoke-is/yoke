@@ -31,15 +31,16 @@ try {
 } finally { await browser.close(); }
 
 // A word longer than its column wraps where it is read, and no column scrolls sideways.
-for (const engine of [chromium, webkit]) {
+for (const engine of [chromium, webkit]) for (const colorScheme of ['light', 'dark']) {
   const browser = await engine.launch({ headless: true });
   try {
     for (const width of [1280, 900, 700]) {
-      const page = await browser.newPage({ viewport: { width, height: 800 } });
+      const page = await browser.newPage({ viewport: { width, height: 800 }, colorScheme });
       await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none`);
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
       await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
       await page.locator('.board-view .epic-card').first().waitFor();
+      assert.equal(await page.locator('html').getAttribute('data-theme'), colorScheme);
       // Written and measured in one step: a redraw puts the mock's own words back.
       const columns = await page.evaluate(() => {
         const long = 'a_slow_sign_in_check_doesnt_hold_the_concierges_connection'.repeat(3);
@@ -55,13 +56,14 @@ for (const engine of [chromium, webkit]) {
           };
         });
       });
-      console.log({ engine: engine.name(), width, columns });
+      console.log({ engine: engine.name(), colorScheme, width, columns });
       assert.equal(columns.length, 4);
       for (const c of columns) {
         assert(c.words > 0, `${c.column} has no card to test`);
         assert(c.inside <= c.outside && c.moved === 0, `${c.column} scrolls sideways at ${width}px in ${engine.name()}`);
         assert.equal(c.cut, 0, `${c.column} cuts off a long word at ${width}px in ${engine.name()}`);
       }
+      await page.screenshot({ path: `${out}/wrapped-${colorScheme}-${engine.name()}-${width}.png` });
       // The copy that follows the pointer is drawn outside the Board, so it wraps by its own rule.
       const dragged = await page.evaluate(() => {
         const card = document.querySelector('.lane-cards .card[data-drag]:not(.epic-card)');
@@ -70,11 +72,22 @@ for (const engine of [chromium, webkit]) {
         fire('pointerdown', card, 20);
         fire('pointermove', document.body, 60);
         const ghost = document.querySelector('.card-ghost');
-        const size = ghost && { inside: ghost.scrollWidth, outside: ghost.clientWidth };
+        const paint = document.createElement('div');
+        paint.style.backgroundColor = 'var(--white)';
+        paint.style.boxShadow = '0 0 0 1px var(--rule-strong), 0 8px 20px rgb(var(--shade) / 0.16)';
+        document.body.append(paint);
+        const size = ghost && {
+          inside: ghost.scrollWidth, outside: ghost.clientWidth,
+          background: getComputedStyle(ghost).backgroundColor, expected: getComputedStyle(paint).backgroundColor,
+          shadow: getComputedStyle(ghost).boxShadow, expectedShadow: getComputedStyle(paint).boxShadow,
+        };
+        paint.remove();
         fire('pointerup', document.body, 60);
         return size;
       });
       assert(dragged, 'Dragging a card must show its copy');
+      assert.equal(dragged.background, dragged.expected, `Dragged card follows ${colorScheme} background`);
+      assert.equal(dragged.shadow, dragged.expectedShadow, `Dragged card follows ${colorScheme} shadow`);
       assert(dragged.inside <= dragged.outside, `A dragged card's long word spills out at ${width}px in ${engine.name()}: ${JSON.stringify(dragged)}`);
       await page.close();
     }
