@@ -33,6 +33,8 @@ const TOO_MANY: &str =
 const FULL: &str = "yoke.is has no room for more log links right now. Try again later.";
 const OFF: &str = "yoke.is isn't making log links right now. You can still paste the copied logs.";
 const LOCAL: &str = "Couldn't save the link on this Mac, so it was deleted again.";
+const LOCAL_LIVE: &str =
+    "Couldn't save the link on this Mac, and couldn't delete it from yoke.is either. No one has the link, and it stops working in 7 days.";
 const UNREADABLE: &str =
     "Couldn't read this Mac's list of log links, so no link was made: the links in it could no longer be deleted.";
 
@@ -237,8 +239,10 @@ impl LogLinks {
         });
         if kept.is_err() {
             // A link that can't be kept can't be deleted later, so it goes now.
-            let _ = self.delete_remote(&link);
-            return Err(LOCAL.into());
+            return Err(match self.delete_remote(&link) {
+                Ok(_) => LOCAL.into(),
+                Err(_) => LOCAL_LIVE.into(),
+            });
         }
         self.log("made", &link, "Delete link");
         Ok(LinkView {
@@ -451,6 +455,32 @@ mod tests {
         assert!(links.make(ann, || true).is_err());
         assert!(links.list().unwrap().is_empty());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_link_this_mac_cant_save_is_said_to_be_deleted_only_when_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        for (answer, said) in [(200, LOCAL), (404, LOCAL), (500, LOCAL_LIVE)] {
+            let d = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            drop(listener);
+            let (base, server) = site_at(
+                &base,
+                vec![(200, made(&base)), (answer, "An answer.\n".into())],
+            );
+            let links = LogLinks::at(d.path().to_path_buf(), &base);
+            links.copy(|| Ok("Yoke 1".into())).unwrap();
+            let allow = |mode| {
+                std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            allow(0o500);
+            let error = links.make(ann, || true).unwrap_err();
+            allow(0o700);
+            assert_eq!(error, said, "a delete answered {answer}");
+            assert!(server.join().unwrap()[1].starts_with("DELETE "));
+            assert!(links.list().unwrap().is_empty());
+        }
     }
 
     #[test]

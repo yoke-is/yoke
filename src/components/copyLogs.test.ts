@@ -188,7 +188,7 @@ describe("copy logs", () => {
     const mod = await copied();
     find(mod, "button.copy-logs-make-link")!.click();
     expect(text(mod)).toContain("Making the link…");
-    expect(find(mod, "button.copy-logs-make-link")!.disabled).toBe(true);
+    expect(find(mod, "button.copy-logs-make-link")!.getAttribute("aria-disabled")).toBe("true");
     find(mod, "button.copy-logs-make-link")!.click();
     // A second call from anywhere else (a key, a stale handler) is refused as well.
     mod.makeLink();
@@ -209,7 +209,24 @@ describe("copy logs", () => {
     await vi.waitFor(() => expect(text(mod)).toContain("yoke.is has no room for more log links right now. Try again later."));
     expect(asked).toBeNull();
     expect(find(mod, "button.copy-logs-link-delete")).toBeNull();
-    expect(find(mod, "button.copy-logs-make-link")!.disabled).toBe(false);
+    expect(find(mod, "button.copy-logs-make-link")!.getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("keeps focus on Make a secret link while it works and after a refusal, and a held Enter presses nothing", async () => {
+    const mod = await copied();
+    find(mod, "button.copy-logs-make-link")!.focus();
+    const on = () => document.activeElement?.className ?? "";
+    (document.activeElement as HTMLElement).click();
+    expect(on()).toContain("copy-logs-make-link");
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    const pressed = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(pressed);
+    expect(pressed.defaultPrevented).toBe(false);
+    pending.log_link_make[0].reject({ kind: "failed", message: "yoke.is isn't making log links right now." });
+    await vi.waitFor(() => expect(text(mod)).toContain("yoke.is isn't making log links right now."));
+    expect(on()).toContain("copy-logs-make-link");
   });
 
   it("signed out, asks to sign in and uploads nothing until then, once", async () => {
@@ -217,7 +234,7 @@ describe("copy logs", () => {
     const mod = await copied();
     find(mod, "button.copy-logs-make-link")!.click();
     expect(asked?.what).toBe("make a secret link");
-    expect(find(mod, "button.copy-logs-make-link")!.disabled).toBe(true);
+    expect(find(mod, "button.copy-logs-make-link")!.getAttribute("aria-disabled")).toBe("true");
     mod.makeLink();
     expect(call).not.toHaveBeenCalledWith("log_link_make");
     signIn();
@@ -250,7 +267,7 @@ describe("copy logs", () => {
     pending.log_link_make[1].reject({ kind: "auth", message: "signed out; sign in again" });
     await vi.waitFor(() => expect(text(mod)).toContain("Your sign-in wasn't accepted, so no link was made."));
     expect(asked).toBeNull();
-    expect(find(mod, "button.copy-logs-make-link")!.disabled).toBe(false);
+    expect(find(mod, "button.copy-logs-make-link")!.getAttribute("aria-disabled")).toBeNull();
   });
 
   it("closed while a refused sign-in is on its way back, asks for nothing", async () => {
@@ -281,7 +298,7 @@ describe("copy logs", () => {
     await vi.waitFor(() => expect(text(mod)).toContain(LINK.url));
     find(mod, "button.copy-logs-link-delete")!.click();
     expect(text(mod)).toContain("Deleting…");
-    expect(find(mod, "button.copy-logs-link-delete")!.disabled).toBe(true);
+    expect(find(mod, "button.copy-logs-link-delete")!.getAttribute("aria-disabled")).toBe("true");
     mod.deleteLink(LINK.url);
     expect(pending.log_link_delete).toHaveLength(1);
     expect(call).toHaveBeenCalledWith("log_link_delete", { url: LINK.url });

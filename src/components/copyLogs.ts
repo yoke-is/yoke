@@ -74,6 +74,8 @@ export function openCopyLogs() {
   const box = h("div", { class: "whats-new copy-logs", "aria-label": "Copy logs" });
   const scrim = h("div", { class: "whats-new-scrim" }, box);
   scrim.addEventListener("click", (e) => e.target === scrim && close());
+  // A held Enter presses once: its repeats would land on whatever has focus by then.
+  box.addEventListener("keydown", (e) => e.key === "Enter" && e.repeat && e.preventDefault());
   const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   state = {
     cleaning: false,
@@ -222,6 +224,13 @@ export function deleteLink(url: string) {
   render();
 }
 
+/** A button that keeps focus while it can't be pressed: disabled, it would hand focus to the X, and
+ *  the next Enter would close the dialog. Its action refuses the press itself. */
+function resting(b: HTMLButtonElement, off: boolean): HTMLButtonElement {
+  if (off) b.setAttribute("aria-disabled", "true");
+  return b;
+}
+
 const day = (iso: string) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -235,7 +244,7 @@ function linkRow(s: State, link: LogLink): HTMLElement {
     h("code", {}, link.url),
     h("span", { class: "muted" }, deleting ? "Deleting…" : `Expires ${day(link.expires_at)}`),
     button("Copy link", () => copyLink(link.url), "btn copy-logs-link-copy"),
-    Object.assign(button("Delete link", () => deleteLink(link.url), "btn copy-logs-link-delete"), { disabled: deleting }),
+    resting(button("Delete link", () => deleteLink(link.url), "btn copy-logs-link-delete"), deleting),
   );
 }
 
@@ -296,7 +305,7 @@ export function copyLogsModal(): HTMLElement | null {
       "div",
       { class: "actions" },
       focusKeyed(button("Close", close, "btn copy-logs-close"), "copy-logs:close"),
-      s.copied ? focusKeyed(Object.assign(button("Make a secret link", makeLink, "btn copy-logs-make-link"), { disabled: s.making || awaitsSignIn(MAKE) }), "copy-logs:make", "copy-logs:close") : null,
+      s.copied ? focusKeyed(resting(button("Make a secret link", makeLink, "btn copy-logs-make-link"), s.making || awaitsSignIn(MAKE)), "copy-logs:make", "copy-logs:close") : null,
       s.text === null && !s.cleaning
         ? Object.assign(button("Try again", clean, "btn primary copy-logs-clean"), { disabled: s.making })
         : Object.assign(button(s.copied ? "Copy again" : "Copy logs", copyLogs, "btn primary copy-logs-copy"), { disabled: s.cleaning }),

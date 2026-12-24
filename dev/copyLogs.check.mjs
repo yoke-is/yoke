@@ -130,6 +130,15 @@ try {
     assert.equal(await dialog.locator('li.copy-logs-link').count(), 0, `${who}: no link is listed`);
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), shown, `${who}: the copy is still on the clipboard`);
     await dialog.screenshot({ path: `${out}/copy-logs-off-${who}.png` });
+    // By keyboard: focus is still on Make a secret link, so Enter tries again, and holding it does no more.
+    const refused = dialog.getByRole('alert');
+    await dialog.locator('button.copy-logs-make-link').focus();
+    await page.keyboard.down('Enter');
+    for (let i = 0; i < 20; i++) await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await refused.waitFor({ state: 'detached' });
+    await refused.waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('copy-logs-make-link')), true, `${who}: focus stays on Make a secret link`);
     await dialog.getByRole('button', { name: 'Copy again' }).click();
     await dialog.getByRole('status').filter({ hasText: 'Your Yoke logs have been copied to your clipboard.' }).waitFor();
     await context.close();

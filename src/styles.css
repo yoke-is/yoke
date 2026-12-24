@@ -1093,6 +1093,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .copy-logs .copy-logs-link { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; }
 .copy-logs .copy-logs-link code { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; font-size: 11px; }
 .copy-logs h3 { margin: 12px 0 0; font-size: 13px; }
+.copy-logs .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .report .diagnostics { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgba(21, 20, 15, 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .report .status.error { color: var(--danger); }
 .report .status .link { padding: 0; font: inherit; text-decoration: underline; }
