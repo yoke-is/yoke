@@ -263,6 +263,17 @@ describe("the web app's start page", () => {
 
 describe("the sidebar's Leave", () => {
   const rocket = { id: "r", name: "Rocket", folder: "", kitchen: { host: "the host's Mac", name: "k" }, chief: "" };
+  it("says that leaving stops the agents this person started for the project here", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    for (const folder of [null, "/Users/me/Projects/Rocket"]) {
+      app.state.joined = view({ admitted: true, host_online: true, folder });
+      const b = guestLeaveButton(rocket as never)!;
+      document.body.replaceChildren(b);
+      b.click();
+      expect(document.querySelector("dialog")!.textContent!.includes("The agents you started for it on this Mac stop; your folder stays.")).toBe(!!folder);
+    }
+  });
+
   it("asks before a guest still in the project leaves", async () => {
     const { guestLeaveButton } = await import("./guest");
     app.state.joined = view({ admitted: true, host_online: true });

@@ -555,7 +555,7 @@ export function addOrJoin(own: HTMLElement): HTMLElement[] {
     // The same check as Leave in the project's own chat.
     const off = (b: HTMLButtonElement) => ((b.disabled = leavePending), b);
     const leave = leavingFor
-      ? h("p", { class: "note" }, `Leave? ${COME_BACK} `,
+      ? h("p", { class: "note" }, `Leave? ${leaveDetail()} `,
         off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn danger")), " ",
         off(button("Stay", () => ((leavingFor = false), render()), "link")))
       : off(button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary"));
@@ -708,7 +708,7 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
   const label = `Leave ${p.name}`;
   const go = () => void leaveRoom(p.id);
   const b = withContext(
-    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: COME_BACK, yes: "Leave project", from: b, act: go })), "trash leave"),
+    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: leaveDetail(), yes: "Leave project", from: b, act: go })), "trash leave"),
     controlContext("Leave this project"),
   );
   (b as HTMLButtonElement).disabled = leavePending;
@@ -720,6 +720,9 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
 /** Leaving isn't for good: the relay lets them in again through a secret link the host hasn't
  *  revoked, as it does anyone who opens one, while a single-use invite works only once. */
 export const COME_BACK = "To come back, you'd need a secret link the host hasn't revoked, or a new invite.";
+
+/** What leaving does, before it is confirmed. */
+const leaveDetail = () => state.joined?.folder ? `The agents you started for it on this Mac stop; your folder stays. ${COME_BACK}` : COME_BACK;
 
 let leaving = false;
 let leavePending = false;
@@ -738,7 +741,7 @@ export function guestFacts(p?: Project): HTMLElement {
     ? h(
         "span",
         {},
-        `Leave? ${COME_BACK} `,
+        `Leave? ${leaveDetail()} `,
         confirmLeave,
         " · ",
         stay,

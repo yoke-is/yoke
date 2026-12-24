@@ -1218,8 +1218,8 @@ impl GuestRoom {
 
     /// The folder an own agent of this person starts in for the project: the one they `picked`, or
     /// a new one under `home`'s `~/Projects`, named after the project, when they picked none. It is
-    /// kept for their next agent. A folder just made stays if the agent doesn't start, and is
-    /// offered again.
+    /// kept for their next agent. One made before that is still empty is used again, so tries that
+    /// fail to start an agent don't each make a folder.
     fn work_in(&mut self, home: &Path, picked: &str) -> Result<String, String> {
         if !self.may_offer() {
             return Err("Only an Owner who has been let in can bring their own agents.".into());
@@ -1228,9 +1228,25 @@ impl GuestRoom {
         if !picked.is_empty() && !(Path::new(picked).is_absolute() && Path::new(picked).is_dir()) {
             return Err("That folder isn't on this Mac. Choose another.".into());
         }
-        let name = self.project().name;
-        let (folder, _) = crate::setup::folder_for_new(home, crate::store::LOCAL, picked, &name)
-            .map_err(|e| e.to_string())?;
+        let unused = |f: &&String| {
+            Path::new(f).parent() == Some(&home.join("Projects"))
+                && std::fs::read_dir(f).is_ok_and(|mut all| all.next().is_none())
+        };
+        let folder = match self
+            .j
+            .folder
+            .as_ref()
+            .filter(|_| picked.is_empty())
+            .filter(unused)
+        {
+            Some(made) => made.clone(),
+            None => {
+                let name = self.project().name;
+                crate::setup::folder_for_new(home, crate::store::LOCAL, picked, &name)
+                    .map_err(|e| e.to_string())?
+                    .0
+            }
+        };
         self.j.folder = Some(folder.clone());
         self.persist();
         Ok(folder)
@@ -8955,7 +8971,10 @@ pub(crate) mod tests {
         let folder = g.work_in(&home, "").unwrap();
         assert_eq!(Path::new(&folder), made);
         assert!(made.is_dir());
-        // Kept for the next agent, and never written over by a second new one.
+        // Kept for the next agent. Tried again while nothing is in it, it is the same folder; a
+        // new one after that is another.
+        assert_eq!(g.work_in(&home, "").unwrap(), folder);
+        std::fs::write(made.join("notes.md"), "work").unwrap();
         assert_eq!(g.view(Instant::now()).folder, Some(folder.clone()));
         let saved: Joined = serde_json::from_slice(&std::fs::read(&g.path).unwrap()).unwrap();
         assert_eq!(saved.folder, Some(folder.clone()));

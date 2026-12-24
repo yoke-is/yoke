@@ -774,6 +774,24 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// Refuses `agent` unless it is one of this Mac's node agents in `project`.
+pub fn must_be_in(home: &Path, project: &str, agent: &str) -> Result<(), String> {
+    match list_agents(home, project)?.iter().any(|a| a["id"] == agent) {
+        true => Ok(()),
+        false => Err("That agent isn't one of yours in this project.".into()),
+    }
+}
+
+/// The ids and names of this Mac's node agents in `project` that may still run.
+pub fn running_in(home: &Path, project: &str) -> Result<Vec<(String, String)>, String> {
+    let text = |a: &Value, key: &str| a[key].as_str().unwrap_or_default().to_string();
+    Ok(list_agents(home, project)?
+        .iter()
+        .filter(|a| !matches!(a["life"].as_str(), Some("exited" | "stopped")))
+        .map(|a| (text(a, "id"), text(a, "name")))
+        .collect())
+}
+
 /// This Mac's own agents that may still run, across its projects: each one's name and kind,
 /// once per name. A Concierge stays with its own project. A node that isn't running, or doesn't
 /// answer, runs none that can be offered.
@@ -1105,6 +1123,39 @@ mod tests {
                 writeln!(out, "{}", m.to_line()).unwrap();
             }
         });
+    }
+
+    #[test]
+    fn a_shared_projects_agents_are_only_those_started_for_it() {
+        let listed = |id: &str| {
+            Message::ok(
+                id,
+                json!({"agents": [
+                    {"id": "a1", "name": "scout", "life": "running", "project": "shared"},
+                    {"id": "a2", "name": "probe", "life": "unconfirmed", "project": "shared"},
+                    {"id": "a3", "name": "old", "life": "exited", "project": "shared"},
+                    {"id": "b1", "name": "atlas", "life": "running", "project": "own"},
+                ]}),
+            )
+        };
+        let home = || {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(contract::dir(d.path())).unwrap();
+            stand_in(&contract::dir(d.path()), listed);
+            d
+        };
+        assert_eq!(must_be_in(home().path(), "shared", "a1"), Ok(()));
+        for (project, agent) in [("shared", "b1"), ("own", "a1"), ("shared", "")] {
+            let e = must_be_in(home().path(), project, agent).unwrap_err();
+            assert!(e.contains("isn't one of yours"), "{project} {agent}: {e}");
+        }
+        assert_eq!(
+            running_in(home().path(), "shared").unwrap(),
+            [("a1".into(), "scout".into()), ("a2".into(), "probe".into())]
+        );
+        // With no node running there are none.
+        let none = tempfile::tempdir().unwrap();
+        assert_eq!(running_in(none.path(), "shared"), Ok(Vec::new()));
     }
 
     #[test]

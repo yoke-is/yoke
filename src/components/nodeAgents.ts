@@ -1,8 +1,8 @@
 // The Agents panel's list of the agents this Mac's node runs for the project: each one's state,
 // read from the node, and Stop for one that runs. They aren't in kitchen's roster. In a project
-// this person joined as an Owner, they are the ones they started here for it.
+// this person joined, they are the ones they started here for it.
 
-import { call, render, showNotice, state } from "../app";
+import { call, render, showNotice } from "../app";
 import { button, h } from "../dom";
 import { SOON } from "../renderSoon";
 import { browserGuest } from "../platform";
@@ -52,8 +52,8 @@ async function load(project: string) {
 /** This Mac's node agents in `p`, hidden when it has none. Read again every few seconds while it
  *  shows. */
 export function nodeAgents(p: Project): HTMLElement | null {
-  // An Owner's stay listed once they are taken out of the project, so they can still stop them.
-  const here = isGuestIn(p.id) ? !browserGuest && !onServer(p.id) && state.joined?.access === "owner" : p.kitchen.host === "local";
+  // Whatever this person's role is now, agents they started as an Owner stay theirs to stop.
+  const here = isGuestIn(p.id) ? !browserGuest && !onServer(p.id) : p.kitchen.host === "local";
   if (!here) return null;
   const got = read.get(p.id);
   if (!reading.has(p.id) && !next.has(p.id) && (!got || Date.now() - got.at >= READ_EVERY_MS)) void load(p.id);

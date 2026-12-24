@@ -1625,7 +1625,38 @@ fn guest_view(g: GuestState<'_>) -> Option<guest::GuestView> {
 #[tauri::command]
 async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.leave())).await
+    blocking(&b, move |b| {
+        let was = g.with("", |r| (r.j.room.clone(), own_actor(r)));
+        from_room(g.leave())?;
+        // The person's own agents for it end too: nothing lists them once it is gone.
+        if let Ok((room, me)) = was {
+            for (id, name) in node_local::running_in(&store::home(), &room).unwrap_or_default() {
+                if let Err(e) = stop_on_node(b, &room, &id, me.clone()) {
+                    applog::write(&format!("{name} not stopped on leaving: {}", e.message));
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// This person in the project they joined, as the audit log names them.
+fn own_actor(r: &mut guest::GuestRoom) -> audit::Actor {
+    audit::Actor {
+        name: r.j.name.clone(),
+        kind: "person".into(),
+        id: Some(r.j.member.clone()),
+    }
+}
+
+/// The person whose Mac this is, as the audit log names them in their own projects.
+fn host_actor(b: &KitchenBridge) -> audit::Actor {
+    audit::Actor {
+        name: audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into()),
+        kind: "person".into(),
+        id: None,
+    }
 }
 
 /// Canvas parts from the host since the last call, and whether to sync again.
@@ -8326,6 +8357,7 @@ fn start_on_node(
     name: &str,
     folder: &str,
     (model, effort): (Option<&str>, Option<&str>),
+    by: audit::Actor,
     unstopped: &dyn Fn() -> bool,
 ) -> R<String> {
     let prompt = instructions::default_text(b.store())?;
@@ -8345,16 +8377,11 @@ fn start_on_node(
         unstopped,
     )
     .map_err(BridgeError::Failed)?;
-    let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
     let mut fact = audit::Fact::new(
         yoked::log::now_secs(),
         "start",
         format!("Started {name} on this Mac's node; Stop it ends it"),
-        audit::Actor {
-            name: host,
-            kind: "person".into(),
-            id: None,
-        },
+        by,
     );
     fact.agent = Some(name.to_string());
     fact.workspace = Some(folder.to_string());
@@ -8397,6 +8424,7 @@ async fn node_agent_start(
             &name,
             folder,
             (model.as_deref(), effort.as_deref()),
+            host_actor(b),
             &unstopped,
         )
     })
@@ -8582,8 +8610,9 @@ async fn guest_own_agent_start(
     let unstopped = s.unstopped_since();
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
+        let me = from_room(g.with(&id, own_actor))?;
         let folder = from_room(g.work_in(&id, &store::home(), &folder))?;
-        let agent = start_on_node(b, &id, &name, &folder, (None, None), &unstopped)?;
+        let agent = start_on_node(b, &id, &name, &folder, (None, None), me, &unstopped)?;
         Ok(OwnStarted { agent, folder })
     })
     .await
@@ -8616,14 +8645,9 @@ async fn guest_own_agent_stop(
 ) -> R<String> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        from_room(g.with(&id, |_| ()))?;
-        let mine = node_local::list_agents(&store::home(), &id).map_err(BridgeError::Failed)?;
-        if !mine.iter().any(|a| a["id"] == agent.as_str()) {
-            return Err(
-                BridgeError::Invalid("That agent isn't yours in this project.".into()).into(),
-            );
-        }
-        stop_on_node(b, &id, &agent)
+        let me = from_room(g.with(&id, own_actor))?;
+        node_local::must_be_in(&store::home(), &id, &agent).map_err(BridgeError::Invalid)?;
+        stop_on_node(b, &id, &agent, me)
     })
     .await
 }
@@ -8632,22 +8656,17 @@ async fn guest_own_agent_stop(
 /// node's outcome: cancelled, already_finished, not_found or unconfirmed.
 #[tauri::command]
 async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<String> {
-    blocking(&b, move |b| stop_on_node(b, &id, &agent)).await
+    blocking(&b, move |b| stop_on_node(b, &id, &agent, host_actor(b))).await
 }
 
 /// End `agent`'s whole process tree on this Mac's node, and log it in project `id`: the outcome.
-fn stop_on_node(b: &KitchenBridge, id: &str, agent: &str) -> R<String> {
+fn stop_on_node(b: &KitchenBridge, id: &str, agent: &str, by: audit::Actor) -> R<String> {
     let outcome = node_local::stop_agent(&store::home(), agent).map_err(BridgeError::Failed)?;
-    let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
     let mut fact = audit::Fact::new(
         yoked::log::now_secs(),
         "stop",
         format!("Stopped an agent on this Mac's node ({outcome})"),
-        audit::Actor {
-            name: host,
-            kind: "person".into(),
-            id: None,
-        },
+        by,
     );
     fact.link = Some(format!("node-agent:{agent}"));
     if let Err(e) = audit::record(b.store().dir(), id, &[fact]) {

@@ -107,15 +107,10 @@ it("leaves its next read alone once the page is gone, as after a test file's env
   expect(reads()).toBe(1);
 });
 
-it("lists and stops an Owner's own agents in a project they joined, and nobody else's there", async () => {
+it.each(["owner", "collaborator", "viewer"])("lists and stops the agents a person started for a project they joined, while they are its %s", async (access) => {
   const { nodeAgents } = await import("./nodeAgents");
   const joined = { ...(p as object), kitchen: { host: "the host's Mac", name: "kitchen" } } as never;
-  for (const access of ["collaborator", "viewer"]) {
-    app.state.joined = { access };
-    expect(nodeAgents(joined), access).toBeNull();
-  }
-  expect(app.call).not.toHaveBeenCalled();
-  app.state.joined = { access: "owner" };
+  app.state.joined = { access };
   listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
   nodeAgents(joined);
   await settle();
