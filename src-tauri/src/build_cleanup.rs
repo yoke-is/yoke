@@ -34,6 +34,8 @@ const DAY: i64 = 24 * 60 * 60;
 const RETRY: i64 = 6 * 60 * 60;
 /// The look walks every candidate folder, so it can take minutes.
 const LOOK: Duration = Duration::from_secs(20 * 60);
+/// How long a Mac has to say which folders on it are the same one.
+const PLACES: Duration = Duration::from_secs(60);
 /// Long, because giving up kills the run and leaves a folder half removed.
 const REMOVE: Duration = Duration::from_secs(60 * 60);
 /// How soon a Mac that couldn't be told to end is told again.
@@ -47,6 +49,22 @@ const SCRIPT: &str = include_str!("../../scripts/worktree-cleanup.py");
 const NO_PYTHON: i32 = 43;
 
 type Result<T> = std::result::Result<T, String>;
+
+/// A project's folder as Yoke has it saved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saved {
+    pub project: String,
+    pub host: String,
+    pub folder: String,
+    pub swarm: String,
+    /// Whether its tasks are in bd. Otherwise nothing on its Mac says which work is finished.
+    pub beads: bool,
+}
+impl Saved {
+    fn place(&self) -> Place {
+        place(&self.host, &self.folder)
+    }
+}
 
 /// A folder whose agents' worktrees are looked at, on the Mac it is on.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +92,8 @@ pub enum Outcome {
     /// Stop or a stricter Autonomy ended it with work left.
     Stopped,
     Failed,
+    /// Not looked at: a project whose tasks aren't in bd has the same folder, under another name.
+    LeftOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,6 +114,31 @@ pub struct Run {
     pub unconfirmed: Option<String>,
     #[serde(default)]
     pub problem: Option<String>,
+    /// The other names, each a Mac and a path, that projects have this same folder saved under.
+    #[serde(default)]
+    pub also: Vec<(String, String)>,
+}
+impl Run {
+    fn new(t: &Target, also: &[(String, String)], now: i64) -> Self {
+        Run {
+            at: now,
+            project: t.project.clone(),
+            host: t.host.clone(),
+            folder: t.folder.clone(),
+            outcome: Outcome::Done,
+            cleared: Vec::new(),
+            free_before: None,
+            free_after: None,
+            unconfirmed: None,
+            problem: None,
+            also: also.to_vec(),
+        }
+    }
+    fn places(&self) -> impl Iterator<Item = Place> + '_ {
+        std::iter::once((&self.host, &self.folder))
+            .chain(self.also.iter().map(|(host, folder)| (host, folder)))
+            .map(|(host, folder)| place(host, folder))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -148,21 +193,49 @@ pub struct Shown {
 }
 
 /// What Settings shows.
-pub fn shown(busy: &Busy, stopped: bool, dir: &Path, targets: &[Target]) -> Result<Shown> {
-    let mut runs = latest(dir)?;
+pub fn shown(busy: &Busy, stopped: bool, dir: &Path, saved: &[Saved]) -> Result<Shown> {
+    let (mut folders, mut runs) = (0, Vec::<Run>::new());
+    for (_, run) in names(saved, &latest(dir)?) {
+        match run {
+            // Told once, whichever of its names it goes by here.
+            Some(run) if run.outcome == Outcome::LeftOut || runs.contains(run) => continue,
+            Some(run) => runs.push(run.clone()),
+            None => {}
+        }
+        folders += 1;
+    }
     Ok(Shown {
         pause: pause(stopped, dir),
-        folders: targets.len(),
+        folders,
         running: busy.running.load(Ordering::SeqCst),
-        runs: targets
-            .iter()
-            .filter_map(|t| runs.remove(&(t.host.clone(), t.folder.clone())))
-            .collect(),
+        runs,
     })
 }
 
+/// Each name a folder is saved under that no project with its tasks elsewhere than bd has too, with
+/// its latest run. One that was left out for a project no longer there counts as never run.
+fn names<'a>(saved: &[Saved], last: &'a BTreeMap<Place, Run>) -> Vec<(Place, Option<&'a Run>)> {
+    let elsewhere: BTreeSet<Place> = saved
+        .iter()
+        .filter(|s| !s.beads)
+        .map(Saved::place)
+        .collect();
+    let mut found: Vec<(Place, Option<&Run>)> = Vec::new();
+    for s in saved {
+        let name = s.place();
+        if elsewhere.contains(&name) || found.iter().any(|(one, _)| *one == name) {
+            continue;
+        }
+        let run = last.get(&name).filter(|run| {
+            run.outcome != Outcome::LeftOut || run.places().any(|p| elsewhere.contains(&p))
+        });
+        found.push((name, run));
+    }
+    found
+}
+
 pub trait World {
-    fn targets(&self) -> Result<Vec<Target>>;
+    fn projects(&self) -> Result<Vec<Saved>>;
     /// Runs `script` on `host`; `None` when `cancelled` ended it.
     fn run(
         &self,
@@ -175,15 +248,15 @@ pub trait World {
     fn tell(&self, host: &str, script: &str) -> Result<()>;
 }
 
-/// The latest run of each folder, by its Mac and path. A line cut off by a crash is passed over.
-fn latest(dir: &Path) -> Result<BTreeMap<(String, String), Run>> {
-    Ok(lines(dir)?
-        .into_iter()
-        .filter_map(|l| match l {
-            Line::Run(run) => Some(((run.host.clone(), run.folder.clone()), run)),
-            _ => None,
-        })
-        .collect())
+/// The latest run of each folder, by every name it had then. A line cut off by a crash is passed over.
+fn latest(dir: &Path) -> Result<BTreeMap<Place, Run>> {
+    let mut last = BTreeMap::new();
+    for line in lines(dir)? {
+        if let Line::Run(run) = line {
+            last.extend(run.places().map(|p| (p, run.clone())));
+        }
+    }
+    Ok(last)
 }
 
 fn lines(dir: &Path) -> Result<Vec<Line>> {
@@ -246,7 +319,7 @@ fn append(dir: &Path, line: &Line) -> Result<()> {
 fn due(last: Option<&Run>, now: i64) -> bool {
     last.is_none_or(|run| {
         let wait = match run.outcome {
-            Outcome::Done => DAY,
+            Outcome::Done | Outcome::LeftOut => DAY,
             Outcome::Failed => RETRY,
             Outcome::Stopped => 0,
         };
@@ -290,6 +363,11 @@ fn script(t: &Target, only: Option<Removal>) -> String {
         }
         args.push_str(&format!(" --stop-file {}", stop_file(r.id)));
     }
+    send(&args)
+}
+
+/// The script, run on a Mac with these arguments.
+fn send(args: &str) -> String {
     // `exec`, so ending the call ends the look itself and not only the shell around it.
     format!(
         "PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin\"; export PATH\n\
@@ -398,6 +476,153 @@ fn report(out: &Output, mode: &str) -> std::result::Result<Report, NoReport> {
     Ok(r)
 }
 
+/// What a Mac says of the folders asked about.
+#[derive(Deserialize)]
+struct Here {
+    mode: String,
+    /// The same whatever name the Mac is reached by.
+    mac: String,
+    login: u64,
+    /// What each leads to there: the same for two names of one folder, none for one not there.
+    folders: BTreeMap<String, Option<String>>,
+    /// Those it couldn't tell of.
+    unread: BTreeSet<String>,
+}
+
+/// Asks `host` which folder each of these is there; `None` when `cancelled` ended it.
+fn ask(
+    world: &dyn World,
+    host: &str,
+    folders: &BTreeSet<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Here>> {
+    let quoted: Vec<_> = folders.iter().map(|f| sh_quote(f)).collect();
+    let args = format!("--places {}", quoted.join(" "));
+    let Some(out) = world.run(host, &send(&args), PLACES, cancelled)? else {
+        return Ok(None);
+    };
+    let told = |h: &Here| {
+        h.mode == "places"
+            && folders
+                .iter()
+                .all(|f| h.folders.contains_key(*f) || h.unread.contains(*f))
+    };
+    match serde_json::from_str::<Here>(&out.stdout) {
+        Ok(here) if told(&here) => Ok(Some(here)),
+        _ => Err(match report(&out, "places") {
+            Err(NoReport::Refused(e) | NoReport::Lost(e)) => e,
+            Ok(_) => "the check's report makes no sense".into(),
+        }),
+    }
+}
+
+/// One folder on one Mac, with every project saved in it.
+struct Group {
+    target: Target,
+    names: Vec<Place>,
+    also: Vec<(String, String)>,
+    beads: bool,
+    /// Why it isn't known which projects share it. Nothing goes then.
+    doubt: Option<String>,
+}
+
+/// Sorts the projects by the folder each is in, as the Macs themselves tell it; `None` when
+/// `cancelled` ended it. Two names of one folder, or of one Mac, can't be told to be that from here.
+fn sort_out(
+    world: &dyn World,
+    saved: &[Saved],
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Vec<Group>> {
+    let folders: BTreeSet<&str> = saved.iter().map(|s| s.folder.as_str()).collect();
+    let mut macs: BTreeMap<String, Result<Here>> = BTreeMap::new();
+    for s in saved {
+        let name = s.host.to_lowercase();
+        if let std::collections::btree_map::Entry::Vacant(mac) = macs.entry(name) {
+            // Every Mac is asked about every folder, since any of them may be this one.
+            mac.insert(match ask(world, &s.host, &folders, cancelled) {
+                Ok(None) => return None,
+                Ok(Some(here)) => Ok(here),
+                Err(e) => Err(e),
+            });
+        }
+    }
+    let mac = |s: &Saved| macs[&s.host.to_lowercase()].as_ref();
+    let at = |s: &Saved| {
+        let here = mac(s).ok()?;
+        let folder = here.folders.get(&s.folder)?.as_deref()?;
+        Some((here.mac.as_str(), folder))
+    };
+    let untold = |s: &Saved| match mac(s) {
+        Ok(here) if here.unread.contains(&s.folder) => Some("its folder can't be looked in"),
+        Ok(_) => None,
+        Err(e) => Some(e.as_str()),
+    };
+    let mut groups: Vec<Vec<&Saved>> = Vec::new();
+    for s in saved {
+        let same = |g: &&mut Vec<&Saved>| match (at(g[0]), at(s)) {
+            (None, None) => g[0].place() == s.place(),
+            (one, other) => one == other,
+        };
+        match groups.iter_mut().find(same) {
+            Some(g) => g.push(s),
+            None => groups.push(vec![s]),
+        }
+    }
+    let doubt = |g: &[&Saved]| {
+        let first = g[0];
+        if let Some(why) = untold(first) {
+            return Some(why.to_string());
+        }
+        let (Ok(here), Some((_, folder))) = (mac(first), at(first)) else {
+            return None;
+        };
+        if g.iter()
+            .any(|s| mac(s).is_ok_and(|h| h.login != here.login))
+        {
+            return Some("projects under two logins of that Mac use this folder".into());
+        }
+        // It could be this same Mac under another name.
+        let other = saved.iter().find(|s| {
+            untold(s).is_some()
+                && (here.unread.contains(&s.folder)
+                    || here.folders.get(&s.folder).and_then(|f| f.as_deref()) == Some(folder))
+        })?;
+        Some(format!(
+            "it can't be told whether {} on {} uses this folder too: {}",
+            other.project,
+            other.host,
+            untold(other)?
+        ))
+    };
+    let group = |g: Vec<&Saved>| {
+        let mut one = Group {
+            target: Target {
+                project: g[0].project.clone(),
+                host: g[0].host.clone(),
+                folder: g[0].folder.clone(),
+                swarms: Vec::new(),
+            },
+            names: Vec::new(),
+            also: Vec::new(),
+            beads: g.iter().all(|s| s.beads),
+            doubt: doubt(&g),
+        };
+        for s in g {
+            if !one.target.swarms.contains(&s.swarm) {
+                one.target.swarms.push(s.swarm.clone());
+            }
+            if !one.names.contains(&s.place()) {
+                if !one.names.is_empty() {
+                    one.also.push((s.host.clone(), s.folder.clone()));
+                }
+                one.names.push(s.place());
+            }
+        }
+        one
+    };
+    Some(groups.into_iter().map(group).collect())
+}
+
 fn cleared(worktree: &str, folder: &str) -> Cleared {
     let undo = match folder {
         "node_modules" => format!("run npm ci in {worktree}"),
@@ -443,28 +668,25 @@ fn ended(dir: &Path, id: &str) {
 fn clean(
     world: &dyn World,
     dir: &Path,
-    t: &Target,
+    group: &Group,
     now: i64,
     paused: &dyn Fn() -> bool,
     lost: &mut Vec<Lost>,
 ) -> Result<Option<Run>> {
-    let mut run = Run {
-        at: now,
-        project: t.project.clone(),
-        host: t.host.clone(),
-        folder: t.folder.clone(),
-        outcome: Outcome::Done,
-        cleared: Vec::new(),
-        free_before: None,
-        free_after: None,
-        unconfirmed: None,
-        problem: None,
-    };
+    let t = &group.target;
+    let mut run = Run::new(t, &group.also, now);
+    if !group.beads {
+        run.outcome = Outcome::LeftOut;
+        return Ok(Some(run));
+    }
     let failed = |mut run: Run, why: String| {
         run.outcome = Outcome::Failed;
         run.problem = Some(why);
         Ok(Some(run))
     };
+    if let Some(why) = &group.doubt {
+        return failed(run, why.clone());
+    }
     let look = match world.run(&t.host, &script(t, None), LOOK, paused) {
         Ok(None) => return Ok(None),
         Ok(Some(out)) => report(&out, "dry-run"),
@@ -656,25 +878,40 @@ fn clean_due(
         return Ok(());
     }
     let last = latest(dir)?;
-    for t in world.targets()? {
+    let saved = world.projects()?;
+    let wanted: BTreeSet<Place> = names(&saved, &last)
+        .into_iter()
+        .filter(|(_, run)| due(*run, now))
+        .map(|(name, _)| name)
+        .collect();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let Some(groups) = sort_out(world, &saved, paused) else {
+        return Ok(());
+    };
+    for group in groups {
         Lost::tell(lost, world, dir);
         if paused() {
             return Ok(());
         }
-        if !due(last.get(&(t.host.clone(), t.folder.clone())), now) {
+        if !group.names.iter().any(|name| wanted.contains(name)) {
             continue;
         }
         let _running = Running::new(&busy.running);
-        if let Some(run) = clean(world, dir, &t, now, paused, lost)? {
+        if let Some(run) = clean(world, dir, &group, now, paused, lost)? {
             append(dir, &Line::Run(run))?;
         }
     }
     Ok(())
 }
 
+/// A Mac's name and a path on it.
+type Place = (String, String);
+
 /// A folder as its Mac's disk compares names: neither letter case nor how an accent is written
 /// counts, nor does case in a Mac's name.
-fn place(host: &str, folder: &str) -> (String, String) {
+fn place(host: &str, folder: &str) -> Place {
     let folded = folder.nfd().flat_map(char::to_lowercase).nfd().collect();
     (host.to_lowercase(), folded)
 }
@@ -682,40 +919,24 @@ fn place(host: &str, folder: &str) -> (String, String) {
 pub struct Live<'a>(pub &'a KitchenBridge);
 
 impl World for Live<'_> {
-    /// Each folder once, with the swarm of every project that shares it. One that holds a project
-    /// whose tasks are kept elsewhere than bd is left out: nothing on its Mac says which work is
-    /// finished.
-    fn targets(&self) -> Result<Vec<Target>> {
+    fn projects(&self) -> Result<Vec<Saved>> {
         let store = self.0.store();
-        let mut elsewhere = BTreeSet::new();
-        let mut found: Vec<Target> = Vec::new();
-        for p in store
-            .load_projects()
-            .map_err(|e| e.to_string())?
+        let projects = store.load_projects().map_err(|e| e.to_string())?;
+        projects
             .unwrap_or_default()
-        {
-            if p.folder.is_empty() {
-                continue;
-            }
-            let tasks = store.storage(&p.id).map_err(|e| e.to_string())?.tasks;
-            if tasks != crate::storage::Tasks::Beads {
-                elsewhere.insert(place(&p.kitchen.host, &p.folder));
-            }
-            let here = place(&p.kitchen.host, &p.folder);
-            let same = |t: &&mut Target| place(&t.host, &t.folder) == here;
-            match found.iter_mut().find(same) {
-                Some(t) if t.swarms.contains(&p.kitchen.name) => {}
-                Some(t) => t.swarms.push(p.kitchen.name),
-                None => found.push(Target {
+            .into_iter()
+            .filter(|p| !p.folder.is_empty())
+            .map(|p| {
+                let tasks = store.storage(&p.id).map_err(|e| e.to_string())?.tasks;
+                Ok(Saved {
                     project: p.name,
                     host: p.kitchen.host,
                     folder: p.folder,
-                    swarms: vec![p.kitchen.name],
-                }),
-            }
-        }
-        found.retain(|t| !elsewhere.contains(&place(&t.host, &t.folder)));
-        Ok(found)
+                    swarm: p.kitchen.name,
+                    beads: tasks == crate::storage::Tasks::Beads,
+                })
+            })
+            .collect()
     }
 
     fn run(
@@ -767,6 +988,31 @@ mod tests {
         deaf: Cell<usize>,
         /// Called at each try to tell one.
         on_tell: Option<Box<dyn Fn()>>,
+        /// What a Mac says of the folders, instead of each name being a folder of its own there.
+        here: Option<fn(&str) -> Result<String>>,
+        /// How many times a Mac was asked that.
+        placed: Cell<usize>,
+    }
+
+    fn saved(targets: &[Target]) -> Vec<Saved> {
+        let each = |t: &Target| {
+            let one = |swarm: &String| Saved {
+                project: t.project.clone(),
+                host: t.host.clone(),
+                folder: t.folder.clone(),
+                swarm: swarm.clone(),
+                beads: !swarm.starts_with("linear"),
+            };
+            t.swarms.iter().map(one).collect::<Vec<_>>()
+        };
+        targets.iter().flat_map(each).collect()
+    }
+
+    /// What Mac `mac` says of these folders: what each leads to there, or that it can't tell.
+    fn places(mac: &str, login: u64, folders: &[(&str, Option<&str>)], unread: &[&str]) -> String {
+        let folders: BTreeMap<_, _> = folders.iter().copied().collect();
+        serde_json::json!({"mode":"places","mac":mac,"login":login,"folders":folders,"unread":unread})
+            .to_string()
     }
 
     fn target(host: &str, folder: &str) -> Target {
@@ -791,6 +1037,8 @@ mod tests {
             told: RefCell::default(),
             deaf: Cell::new(0),
             on_tell: None,
+            here: None,
+            placed: Cell::new(0),
         }
     }
 
@@ -815,8 +1063,8 @@ mod tests {
     }
 
     impl World for Fake {
-        fn targets(&self) -> Result<Vec<Target>> {
-            Ok(self.targets.clone())
+        fn projects(&self) -> Result<Vec<Saved>> {
+            Ok(saved(&self.targets))
         }
         fn run(
             &self,
@@ -827,6 +1075,15 @@ mod tests {
         ) -> Result<Option<Output>> {
             // The command alone: the script after it names its own flags.
             let script = script.split("<<").next().unwrap();
+            if script.contains(" --places ") {
+                self.placed.set(self.placed.get() + 1);
+                if let Some(here) = self.here {
+                    return here(host).map(out);
+                }
+                let folders: Vec<_> = self.targets.iter().map(|t| t.folder.as_str()).collect();
+                let folders: Vec<_> = folders.iter().map(|f| (*f, Some(*f))).collect();
+                return Ok(out(places(host, 501, &folders, &[])));
+            }
             let only = self
                 .found
                 .iter()
@@ -1332,16 +1589,29 @@ mod tests {
         assert_eq!(pause(false, d.path()), Some(Pause::UnreadableAutonomy));
     }
 
+    /// The first lines of a stand-in python3: which folders are the same one is told by the real one.
+    fn stand_in() -> String {
+        let real = std::process::Command::new("python3")
+            .args(["-c", "import sys; print(sys.executable)"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *--places*) exec {} \"$@\" ;; esac\n",
+            sh_quote(real.trim())
+        )
+    }
+
     /// A stand-in python3 that keeps what it was given and answers a look that found nothing.
     fn python(rig: &Rig) {
         let bin = rig.dir.path().join(".local/bin");
         fs::create_dir_all(&bin).unwrap();
         let py = bin.join("python3");
-        fs::write(
-            &py,
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/py-args\"\ncat > \"$HOME/py-script\"\necho '{\"mode\":\"dry-run\",\"items\":[]}'\n",
-        )
-        .unwrap();
+        let keeps = r#"printf '%s\n' "$*" >> "$HOME/py-args"
+cat > "$HOME/py-script"
+echo '{"mode":"dry-run","items":[]}'
+"#;
+        fs::write(&py, stand_in() + keeps).unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&py, fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -1353,8 +1623,6 @@ mod tests {
             python(&rig);
             rig.project(host, "blue", "/it's here");
             let live = Live(&rig.bridge);
-            let targets = live.targets().unwrap();
-            assert_eq!(targets.len(), 1);
             let dir = rig.dir.path().join("log");
             tick(&Busy::default(), &live, &dir, 1000, &|| false).unwrap();
             let run = run_of(&dir);
@@ -1375,13 +1643,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_folder_saved_in_several_ways_is_looked_at_once_for_every_swarm_there() {
+        let rig = Rig::new();
+        python(&rig);
+        let one = rig.dir.path().join("one");
+        fs::create_dir(&one).unwrap();
+        let link = rig.dir.path().join("link");
+        std::os::unix::fs::symlink(&one, &link).unwrap();
+        let (one, link) = (one.to_str().unwrap(), link.to_str().unwrap());
+        rig.project("local", "blue", one);
+        rig.project("local", "red", &format!("{one}/"));
+        rig.project("local", "green", link);
+        // The rig's other Mac is this one under another name.
+        rig.project("box", "gold", one);
+        let dir = rig.dir.path().join("log");
+        tick(&Busy::default(), &Live(&rig.bridge), &dir, 1000, &|| false).unwrap();
+        let asked = fs::read_to_string(rig.dir.path().join("py-args")).unwrap();
+        let swarms: Vec<_> = asked
+            .lines()
+            .map(|l| l.split_once(" --swarm ").unwrap().1)
+            .collect();
+        assert_eq!(swarms, ["blue --swarm red --swarm green --swarm gold"]);
+    }
+
     /// A stand-in python3 whose look finds one folder and whose removal waits to be told to end.
     fn waiting_python(rig: &Rig) {
         python(rig);
         fs::write(
             rig.dir.path().join(".local/bin/python3"),
-            r#"#!/bin/sh
-cat > /dev/null
+            stand_in()
+                + r#"cat > /dev/null
 case "$*" in *--apply*) ;; *)
   echo '{"mode":"dry-run","items":[{"worktree":"/w","artifact":"node_modules","action":"would-remove"}]}'; exit ;;
 esac
@@ -1423,8 +1715,8 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
     fn a_first_run_under_way_is_said_to_be() {
         struct Asks<'a>(Fake, &'a Busy, &'a Path, RefCell<Vec<bool>>);
         impl World for Asks<'_> {
-            fn targets(&self) -> Result<Vec<Target>> {
-                self.0.targets()
+            fn projects(&self) -> Result<Vec<Saved>> {
+                self.0.projects()
             }
             fn run(
                 &self,
@@ -1433,8 +1725,10 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
                 timeout: Duration,
                 cancelled: &dyn Fn() -> bool,
             ) -> Result<Option<Output>> {
-                let now = shown(self.1, false, self.2, &self.0.targets).unwrap();
-                self.3.borrow_mut().push(now.running && now.runs.is_empty());
+                let now = shown(self.1, false, self.2, &saved(&self.0.targets)).unwrap();
+                if !script.contains(" --places ") {
+                    self.3.borrow_mut().push(now.running && now.runs.is_empty());
+                }
                 self.0.run(host, script, timeout, cancelled)
             }
             fn tell(&self, host: &str, script: &str) -> Result<()> {
@@ -1444,7 +1738,11 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         let d = tempfile::tempdir().unwrap();
         let busy = Busy::default();
         let w = Asks(fake(&["/a"]), &busy, d.path(), RefCell::default());
-        let running = || shown(&busy, false, d.path(), &w.0.targets).unwrap().running;
+        let running = || {
+            shown(&busy, false, d.path(), &saved(&w.0.targets))
+                .unwrap()
+                .running
+        };
         assert!(!running());
         tick(&busy, &w, d.path(), 1000, &|| false).unwrap();
         assert_eq!(w.3.borrow().as_slice(), [true, true]);
@@ -1473,6 +1771,7 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
     #[test]
     fn a_shared_folder_is_one_target_and_settings_show_only_folders_still_there() {
         let rig = Rig::new();
+        python(&rig);
         rig.project("local", "blue", "/one");
         rig.project("local", "blue", "/one");
         rig.project("local", "", "/one");
@@ -1481,13 +1780,18 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         // The same folder and Mac, spelled another way.
         rig.project("Box", "", "/One");
         rig.project("box", "", "");
-        let targets = Live(&rig.bridge).targets().unwrap();
-        let at: Vec<_> = targets
+        let live = Live(&rig.bridge);
+        let projects = live.projects().unwrap();
+        let sorted = |saved: &[Saved]| sort_out(&live, saved, &|| false).unwrap();
+        let groups = sorted(&projects);
+        let at: Vec<_> = groups
             .iter()
-            .map(|t| (t.host.as_str(), t.folder.as_str()))
+            .map(|g| (g.target.host.as_str(), g.target.folder.as_str()))
             .collect();
         assert_eq!(at, [("local", "/one"), ("box", "/one")]);
+        assert!(groups.iter().all(|g| g.beads && g.doubt.is_none()));
         // Every swarm there is asked, since any one's agents may be at work in it.
+        let targets: Vec<_> = groups.into_iter().map(|g| g.target).collect();
         assert_eq!(targets[0].swarms, ["blue", "", "it's red"]);
         assert!(
             script(&targets[0], None).contains(r" --swarm blue --swarm '' --swarm 'it'\''s red' ")
@@ -1510,15 +1814,166 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         store
             .add_with_storage(crate::store::new_id(), "Red", "/ONE", kitchen, plan)
             .unwrap();
-        let left = Live(&rig.bridge).targets().unwrap();
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].host, "box");
+        let left = sorted(&live.projects().unwrap());
+        let beads: Vec<_> = left.iter().map(|g| g.beads).collect();
+        assert_eq!(beads, [false, true]);
         let d = tempfile::tempdir().unwrap();
         let mut w = fake(&[]);
         w.targets = vec![target("local", "/one"), target("local", "/gone")];
         w.tick(d.path(), 1000).unwrap();
-        let shown = shown(&Busy::default(), true, d.path(), &targets).unwrap();
+        let settings = |saved: &[Saved]| shown(&Busy::default(), true, d.path(), saved).unwrap();
+        let shown = settings(&projects);
         assert_eq!(shown.pause, Some(Pause::Stopped));
-        assert_eq!(shown.runs.len(), 1);
+        assert_eq!((shown.folders, shown.runs.len()), (2, 1));
+        let shown = settings(&live.projects().unwrap());
+        assert_eq!((shown.folders, shown.runs.len()), (1, 0));
+    }
+
+    /// Two names of one folder on this Mac.
+    fn two_names() -> Fake {
+        let mut w = fake(&[]);
+        w.targets = vec![target("local", "/one"), target("local", "/link")];
+        w.here = Some(|_| {
+            Ok(places(
+                "m1",
+                501,
+                &[("/one", Some("7")), ("/link", Some("7"))],
+                &[],
+            ))
+        });
+        w
+    }
+
+    #[test]
+    fn a_folder_with_two_names_runs_once_a_day_and_is_one_line_in_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let w = two_names();
+        let settings = || shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+        w.tick(d.path(), 1000).unwrap();
+        w.tick(d.path(), 1000 + DAY - 1).unwrap();
+        assert_eq!(w.calls(), ["local look"]);
+        // No Mac is asked about its folders while nothing is due.
+        assert_eq!(w.placed.get(), 1);
+        assert_eq!((settings().folders, settings().runs.len()), (1, 1));
+        w.tick(d.path(), 1000 + DAY).unwrap();
+        assert_eq!(w.calls().len(), 2);
+    }
+
+    #[test]
+    fn one_name_with_tasks_outside_bd_leaves_the_folder_out_until_it_goes() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = two_names();
+        w.targets[1].swarms = vec!["linear".into()];
+        let settings =
+            |w: &Fake| shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+        w.tick(d.path(), 1000).unwrap();
+        w.tick(d.path(), 1001).unwrap();
+        assert!(w.calls().is_empty());
+        assert_eq!(w.placed.get(), 1);
+        assert_eq!((settings(&w).folders, settings(&w).runs.len()), (0, 0));
+        w.targets.pop();
+        assert_eq!((settings(&w).folders, settings(&w).runs.len()), (1, 0));
+        w.tick(d.path(), 1002).unwrap();
+        assert_eq!(w.calls(), ["local look"]);
+    }
+
+    #[test]
+    fn a_folder_that_may_be_another_projects_too_is_not_looked_at() {
+        type Here = fn(&str) -> Result<String>;
+        /// What each Mac says, the calls made then, and each run's problem.
+        type Case = (
+            Here,
+            &'static [&'static str],
+            &'static [Option<&'static str>],
+        );
+        let here: [Case; 6] = [
+            // Another Mac with a folder of the same name.
+            (
+                |host| Ok(places(host, 501, &[("/p", Some("7")), ("/q", None)], &[])),
+                &["local look", "studio look"],
+                &[None, None],
+            ),
+            // One that doesn't answer could be this one, and its folder is this one here.
+            (
+                |host| match host {
+                    "local" => Ok(places(
+                        "m1",
+                        501,
+                        &[("/p", Some("7")), ("/q", Some("7"))],
+                        &[],
+                    )),
+                    _ => Err("asleep".into()),
+                },
+                &[],
+                &[
+                    Some("it can't be told whether App on studio uses this folder too: asleep"),
+                    Some("asleep"),
+                ],
+            ),
+            // Its folder is another here.
+            (
+                |host| match host {
+                    "local" => Ok(places(
+                        "m1",
+                        501,
+                        &[("/p", Some("7")), ("/q", Some("8"))],
+                        &[],
+                    )),
+                    _ => Err("asleep".into()),
+                },
+                &["local look"],
+                &[None, Some("asleep")],
+            ),
+            // Its folder can't be told of here.
+            (
+                |host| match host {
+                    "local" => Ok(places("m1", 501, &[("/p", Some("7"))], &["/q"])),
+                    _ => Err("asleep".into()),
+                },
+                &[],
+                &[
+                    Some("it can't be told whether App on studio uses this folder too: asleep"),
+                    Some("asleep"),
+                ],
+            ),
+            // The same Mac under another login, whose swarm can't be asked from here.
+            (
+                |host| {
+                    let folders = [("/p", Some("7")), ("/q", Some("7"))];
+                    Ok(places("m1", host.len() as u64, &folders, &[]))
+                },
+                &[],
+                &[Some(
+                    "projects under two logins of that Mac use this folder",
+                )],
+            ),
+            // An answer that leaves a folder out.
+            (
+                |_| Ok(places("m1", 501, &[("/p", Some("7"))], &[])),
+                &[],
+                &[
+                    Some("the check's report makes no sense"),
+                    Some("the check's report makes no sense"),
+                ],
+            ),
+        ];
+        for (n, (here, calls, problems)) in here.into_iter().enumerate() {
+            let d = tempfile::tempdir().unwrap();
+            let mut w = fake(&[]);
+            let folder = if n == 0 { "/p" } else { "/q" };
+            w.targets = vec![target("local", "/p"), target("studio", folder)];
+            w.here = Some(here);
+            w.tick(d.path(), 1000).unwrap();
+            assert_eq!(w.calls(), calls, "{n}");
+            let shown = shown(&Busy::default(), false, d.path(), &saved(&w.targets))
+                .unwrap()
+                .runs;
+            let said: Vec<_> = shown.iter().map(|r| r.problem.as_deref()).collect();
+            assert_eq!(said, problems, "{n}");
+            // One that waits for a Mac to answer is tried again as soon as any failed run.
+            assert!(shown
+                .iter()
+                .all(|r| r.problem.is_none() || due(Some(r), 1000 + RETRY)));
+        }
     }
 }

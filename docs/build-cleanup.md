@@ -9,6 +9,11 @@ whether it is on and what the last run on each Mac did.
 Deleting counts as a high-risk action, so it runs only while Autonomy lets those go without asking:
 at Senior and YOLO, unless **Ask before other actions at** is set to High or lower. It never runs on
 a Mac that has joined someone else's project as a guest, or in a folder that holds a project whose tasks aren't in bd.
+Two projects can have one folder saved in two ways: with a slash at the end, through a link, or on one
+Mac under two names. So before a run Yoke asks each Mac which of the saved folders are the same one there, and
+counts those as one folder with every project's agents and tickets. If a Mac doesn't answer, a folder that
+one of its projects may share is left alone and tried again later; so is one that projects under two logins
+of a Mac use.
 The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
 that was asleep, or where something couldn't be checked, is tried again after six hours, and Settings
 says it couldn't check everything. One folder or checkout that can't be checked doesn't hold up the

@@ -699,6 +699,24 @@ def checkouts(folder, swarms):
     return [(Path(path), *rest) for path, rest in found.items()], unread
 
 
+def places(folders):
+    """Which folder each of these names leads to on this Mac, and which Mac and login that is: only the
+    Mac itself can tell that two names, or two addresses it is reached at, are the same one."""
+    hardware = re.search(r'"IOPlatformUUID" = "([^"]+)"', run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], "/"))
+    if hardware is None:
+        raise ValueError("that Mac doesn't say which one it is")
+    found, unread = {}, []
+    for folder in folders:
+        try:
+            info = os.stat(folder)
+            found[folder] = f"{info.st_dev}:{info.st_ino}"
+        except (FileNotFoundError, NotADirectoryError):
+            found[folder] = None
+        except OSError:
+            unread.append(folder)
+    return {"mode": "places", "mac": hardware.group(1), "login": os.getuid(), "folders": found, "unread": unread}
+
+
 @contextlib.contextmanager
 def alone():
     """One cleanup at a time on this Mac. The lock goes with the process, however that ends."""
@@ -899,6 +917,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--project", type=Path, help="a project's folder: looks in every checkout its agents work in, and maps worktrees to the tasks their commits cite")
+    where.add_argument("--places", nargs="+", metavar="FOLDER", help="only say which folder each of these names leads to here, and which Mac this is")
     where.add_argument("--root", type=Path, help="managed worktree parent; also the Beads/Kitchen context")
     parser.add_argument("--swarm", action="append", help="with --project: the name of a swarm that works in the folder (repeatable; '' or none: the folder's own)")
     parser.add_argument("--only", help="with --project: the one worktree to look at, which --apply needs")
@@ -916,13 +935,18 @@ def main():
         parser.error("--apply needs --manifest")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.github_repo):
         parser.error("invalid GitHub repository")
-    if args.root is not None and (args.swarm or args.only or args.stop_file):
+    if args.places and args.apply:
+        parser.error("--places removes nothing")
+    if args.project is None and (args.swarm or args.only or args.stop_file):
         parser.error("--swarm, --only and --stop-file go with --project")
     if args.artifact and not args.only:
         parser.error("--artifact goes with --only")
     if args.project is not None and (args.repo or args.retired_worktree):
         parser.error("--repo and --retired-worktree go with --root")
     try:
+        if args.places:
+            print(json.dumps(places(args.places)))
+            return 0
         if args.project is not None:
             end_cleanly()
             with stoppable(args.stop_file):

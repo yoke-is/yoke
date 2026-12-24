@@ -1549,6 +1549,34 @@ class ProjectTest(unittest.TestCase):
         with patch.object(cleanup, "run", side_effect=gone), self.assertRaises(subprocess.CalledProcessError):
             cleanup.project(self.folder, swarms=["", "blue"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "asks the Mac which one it is")
+    def test_a_mac_says_which_names_lead_to_the_same_folder(self):
+        one, shut = self.home / "one", self.home / "shut"
+        (shut / "in").mkdir(parents=True)
+        one.mkdir()
+        (self.home / "link").symlink_to(one)
+        names = [str(one), str(one) + "/", str(self.home / "link"), str(self.home / "gone"), str(one / "file" / "x"), str(self.home), str(shut / "in")]
+        (one / "file").touch()
+        shut.chmod(0)
+        try:
+            with patch.object(cleanup, "run", self.real_run), patch.object(cleanup.sys, "argv", ["cleanup", "--places", *names]), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cleanup.main(), 0)
+        finally:
+            shut.chmod(0o700)
+        said = json.loads(out.getvalue())
+        same = said["folders"][str(one)]
+        self.assertEqual([said["folders"].get(name) == same for name in names], [True, True, True, False, False, False, False])
+        self.assertEqual([said["folders"].get(name, "") for name in names[3:5]], [None, None])
+        self.assertEqual((said["mode"], said["login"], said["unread"]), ("places", os.getuid(), [str(shut / "in")]))
+        self.assertRegex(said["mac"], r"^[0-9A-F-]{36}$")
+
+    def test_a_mac_that_does_not_say_which_one_it_is_refuses(self):
+        with patch.object(cleanup, "run", return_value="nothing"), patch.object(cleanup.sys, "argv", ["cleanup", "--places", "/"]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cleanup.main(), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"mode": "refused", "reason": "that Mac doesn't say which one it is"})
+
     def test_it_runs_from_standard_input_as_the_app_sends_it(self):
         script = Path(cleanup.__file__).read_text()
         done = subprocess.run([sys.executable, "-I", "-", "--project", str(self.home / "nowhere")],

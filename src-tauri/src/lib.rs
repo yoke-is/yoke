@@ -4756,14 +4756,14 @@ async fn build_cleanup_state(
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
         use build_cleanup::World;
-        let targets = build_cleanup::Live(b)
-            .targets()
+        let saved = build_cleanup::Live(b)
+            .projects()
             .map_err(BridgeError::Failed)?;
         build_cleanup::shown(
             &build_cleanup::BUSY,
             s.is_stopped(),
             b.store().dir(),
-            &targets,
+            &saved,
         )
         .map_err(|e| BridgeError::Failed(e).into())
     })
