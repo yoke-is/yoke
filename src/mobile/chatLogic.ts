@@ -69,6 +69,15 @@ export function lineOf(events: unknown[], id: string): string | null {
   return key ?? (lines.has(`turn|${id}`) ? `turn|${id}` : null);
 }
 
+/** The first line after the older messages a link brought, when nothing says the latest ones follow
+ *  them directly: some may be missing between. Null when the two meet, or there is only one. */
+export function gapBefore(older: unknown[], latest: unknown[]): string | null {
+  const known = new Set(once(latest).map(eventKey));
+  if (!older.length || !latest.length || once(older).some((e) => known.has(eventKey(e)))) return null;
+  const before = new Set(chatLines(older).map((l) => l.key));
+  return chatLines([...older, ...latest]).find((l) => !before.has(l.key))?.key ?? null;
+}
+
 /** A message sent from this phone that the Mac's thread doesn't show yet. */
 export interface Pending {
   /** This page's own number for it. */

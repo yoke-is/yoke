@@ -1,6 +1,6 @@
 // The iPhone app's real page opened by a message link (https://yoke.is/m/<project>/<message>), with a
-// stand-in for its Rust core: at launch, while running, before the Mac answers, and for a message or
-// project the phone doesn't have.
+// stand-in for its Rust core: at launch, while running, before the Mac answers, for a message older
+// than the phone holds, which the Mac sends, and for a message or project the Mac doesn't have.
 // python3 scripts/check-ui.py -- node dev/phoneMessageLink.check.mjs [OUT_DIR]
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
@@ -18,6 +18,9 @@ function core(start) {
     events.push({ type: 'sent', id: `m${i}`, at: at + i * 60_000, text: `Where are we on bed ${i + 1}?`, to: 'p1', label: 'Garden plan', author: { name: 'Sam', role: 'host' } });
     events.push({ type: 'reply', id: `m${i}`, at: at + i * 60_000 + 30_000, file: `m${i}.1.md`, seq: 1, is_final: true, text: `Bed ${i + 1} is dug.` });
   }
+  /** What only the Mac still has: a day older than the rest. */
+  const old = [];
+  for (let i = 0; i < 12; i++) old.push({ type: 'sent', id: `old${i}`, at: at - 86400_000 + i * 60_000, text: `Which seeds for row ${i + 1}?`, to: 'p1', label: 'Garden plan', author: { name: 'Sam', role: 'host' } });
   const full = { version: 2, projects: [{ id: 'p1', name: 'Garden plan', agents: [{}] }, { id: 'p2', name: 'Kitchen', agents: [] }], boards: {}, threads: { p1: events }, asks: [] };
   const mirror = start.answered ? full : { version: 1, projects: null, boards: {}, threads: {}, asks: [] };
   let link = start.link;
@@ -49,6 +52,11 @@ function core(start) {
     account_state: () => ({ kind: 'signed_in', person: { sub: 'u1', name: 'Sam', email: 'sam@example.com' } }),
     link_state: () => ({ kind: 'connected', mac: 'studio' }),
     control_state: () => structuredClone(mirror),
+    read_message: ({ project, message }) => {
+      const has = project === 'p1' && old.some((e) => e.id === message);
+      setTimeout(() => emit('control-command', { id: 'r1', state: { state: 'acked', ack: has ? { status: 'found', events: old } : { status: 'not_here' } } }), 50);
+      return 'r1';
+    },
     take_message_link: () => { const l = link; link = null; return l; },
     'plugin:app|version': () => '0.1.0',
     'plugin:event|listen': ({ event, handler }) => ((on[event] ??= []).push(handler), handler),
@@ -82,8 +90,18 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await page.evaluate(() => window.core.tap({ project: 'p1', message: 'm0' }));
   await page.getByText('Bed 1 is dug.').and(page.locator('.linked *')).first().waitFor();
   await inView(page, /Bed 1 is dug\./);
+  await page.evaluate(() => window.core.tap({ project: 'p1', message: 'old6' }));
+  await page.getByText('Which seeds for row 7?').and(page.locator('.linked *')).first().waitFor();
+  await inView(page, /Which seeds for row 7\?/);
+  assert.ok(await page.locator('.chat-note').isHidden(), 'found, so nothing says it is missing');
+  await shot(page, 'older');
+  // Where the older ones end and the latest begin, the chat says some may be missing.
+  const gap = page.locator('.chat-gap');
+  assert.deepEqual(await gap.evaluate((el) => [el.previousElementSibling, el.nextElementSibling].map((l) => l.querySelector('.bubble').textContent)), ['Which seeds for row 12?', 'Where are we on bed 1?']);
+  await gap.scrollIntoViewIfNeeded();
+  await shot(page, 'older-gap');
   await page.evaluate(() => window.core.tap({ project: 'p1', message: 'gone' }));
-  await page.getByText("That message isn't on this phone.").waitFor();
+  await page.getByText("studio can't show that message here.").waitFor();
   assert.equal(await page.locator('.linked').count(), 0);
   await shot(page, 'not-here');
   await page.evaluate(() => window.core.tap({ project: 'p9', message: 'm1' }));

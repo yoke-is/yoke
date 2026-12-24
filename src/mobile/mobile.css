@@ -66,6 +66,7 @@ html.scanning, html.scanning body { background: transparent; }
 .line.linked .bubble { margin-top: 6px; outline: 2px solid var(--amber); outline-offset: 4px; border-radius: 6px; }
 .chat-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
 .chat-none { padding-top: 18vh; text-align: center; color: var(--muted); }
+.chat-gap { padding: 10px 0; border-top: 1px solid var(--rule); text-align: center; font-size: 13px; color: var(--muted); }
 .line { display: flex; flex-direction: column; align-items: flex-start; }
 .line.mine { align-items: flex-end; }
 .line-who { display: flex; gap: 8px; align-items: baseline; margin-bottom: 3px; font-size: 13px; color: var(--muted); }

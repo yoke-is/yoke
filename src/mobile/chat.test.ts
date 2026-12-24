@@ -16,7 +16,7 @@ const base = (over: Partial<ChatState> = {}): ChatState => ({
 });
 
 function mount(send = vi.fn(async (_p: string, _t: string) => "c1")) {
-  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn() };
+  const deps = { send, fetch: vi.fn(async (_p: string, _m: string) => "f1"), withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn() };
   deps.read.mockResolvedValueOnce({ state: "queued" }).mockResolvedValueOnce(null);
   const chat = createChat(deps);
   document.body.replaceChildren(chat.el);
@@ -95,6 +95,19 @@ describe("the phone's chat", () => {
     expect(lines()).toEqual([]);
   });
 
+  it("dates a message from another day, and one from today once the day is over", () => {
+    vi.useFakeTimers({ now: new Date(2026, 11, 24, 17, 0) });
+    onTestFinished(() => void vi.useRealTimers());
+    const { chat } = mount();
+    const events = [23, 24].map((day) => ({ type: "posted", id: `o${day}`, at: new Date(2026, 11, day, 9, 5).getTime(), file: `${day}.md`, text: "News" }));
+    const times = () => [...chat.el.querySelectorAll("time")].map((t) => /23|24/.exec(t.textContent!)?.[0] ?? "time only");
+    chat.update(base({ events }));
+    expect(times()).toEqual(["23", "time only"]);
+    vi.setSystemTime(new Date(2026, 11, 25, 8, 0));
+    chat.update(base({ events }));
+    expect(times()).toEqual(["23", "24"]);
+  });
+
   it("can't send nothing", () => {
     const { deps, tap, type } = mount();
     type("   ");
@@ -136,6 +149,75 @@ describe("a tapped message link's message", () => {
     chat.update(base({ events }));
     expect(note(chat.el).hidden).toBe(true);
     expect(linked(chat.el)).toEqual(["Say m3"]);
+  });
+
+  /** The chat with only its latest message, m9, and what the Mac answers when asked for `id`. */
+  const seek = async (id: string, ack: { status: string; error?: string; events?: unknown[] }) => {
+    const m = mount();
+    const latest = [{ ...events[0], id: "m9", at: 9, text: "Say m9" }];
+    m.chat.update(base({ events: latest }));
+    m.chat.reveal(id);
+    await flush();
+    m.chat.command("f1", { state: "acked", ack });
+    return { ...m, latest };
+  };
+  const rows = (el: HTMLElement) => [...el.querySelectorAll(".chat-lines > li")].map((l) => l.querySelector(".bubble")?.textContent ?? l.textContent);
+
+  it("older than the phone holds is asked of the Mac once, and shown marked with what surrounds it", async () => {
+    const { chat, deps, latest } = await seek("m2", { status: "found", events });
+    expect(deps.fetch.mock.calls).toEqual([["p1", "m2"]]);
+    expect(linked(chat.el)).toEqual(["Say m2"]);
+    expect(note(chat.el).hidden).toBe(true);
+    const gap = "There may be messages here that aren't on this phone.";
+    expect(rows(chat.el)).toEqual(["Say m1", "Say m2", "Say m3", gap, "Say m9"]);
+    // They stay while the Mac's news comes in, and go with the chat.
+    chat.update(base({ events: [...latest, { ...events[0], id: "m10", at: 10, text: "Say m10" }] }));
+    expect(rows(chat.el)).toEqual(["Say m1", "Say m2", "Say m3", gap, "Say m9", "Say m10"]);
+    chat.left();
+    chat.update(base({ events: latest }));
+    expect(rows(chat.el)).toEqual(["Say m9"]);
+    expect(deps.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no gap when what the Mac sent reaches the latest messages", async () => {
+    const { chat, latest } = await seek("m2", { status: "found", events: [...events, { ...events[0], id: "m9", at: 9, text: "Say m9" }] });
+    expect(rows(chat.el)).toEqual(["Say m1", "Say m2", "Say m3", "Say m9"]);
+    expect(latest).toHaveLength(1);
+  });
+
+  it("the Mac doesn't send is said not to be here, and one an older Yoke can't look up is left to the Mac", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    for (const [status, says] of [
+      ["not_here", "imac can't show that message here. It may have been deleted, or be one that stays on the Mac."],
+      ["refused", "That message isn't on this phone. It has only the latest ones, so open the link on your Mac to see it."],
+    ]) {
+      const { chat, deps, latest } = await seek("m2", { status, error: "no" });
+      expect(note(chat.el).textContent).toBe(says);
+      // The answer stands: no second ask, and the wait's own words don't replace it.
+      chat.update(base({ events: latest, link: { kind: "offline", mac: "imac" } }));
+      chat.update(base({ events: latest }));
+      vi.advanceTimersByTime(60_000);
+      expect(note(chat.el).textContent).toBe(says);
+      expect(note(chat.el).hidden).toBe(false);
+      expect(linked(chat.el)).toEqual([]);
+      expect(deps.fetch).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("is not asked for while the Mac isn't there, and an answer after the person moved on changes nothing", async () => {
+    const { chat, deps, tap, type } = mount();
+    chat.update(base({ link: { kind: "away", mac: "imac" } }));
+    chat.reveal("m2");
+    expect(deps.fetch).not.toHaveBeenCalled();
+    chat.update(base());
+    expect(deps.fetch).toHaveBeenCalledTimes(1);
+    await flush();
+    type("hi");
+    tap("Send");
+    chat.command("f1", { state: "acked", ack: { status: "found", events } });
+    expect(linked(chat.el)).toEqual([]);
+    expect(rows(chat.el)).toEqual(["hi"]);
   });
 
   it("gives way to its answer when that comes after it", () => {
