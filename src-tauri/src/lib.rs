@@ -86,6 +86,7 @@ pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
 pub mod page_publish;
+mod phone_inbox;
 pub mod photo;
 pub mod pinned;
 pub mod preamble;
@@ -382,6 +383,8 @@ const HOST_ONLY: &[&str] = &[
     "machine_update",
     "open_local_web",
     "phone_devices",
+    "phone_inbox_publish",
+    "phone_inbox_result",
     "phone_pair",
     "phone_unpair",
     "point_claude_md",
@@ -7042,6 +7045,18 @@ async fn phone_devices(c: ControlsState<'_>) -> R<control::Phones> {
     on_controls(c, |c| c.phones()).await
 }
 
+#[tauri::command]
+async fn phone_inbox_publish(c: ControlsState<'_>, items: serde_json::Value) -> R<()> {
+    c.inbox.publish(items);
+    Ok(())
+}
+
+#[tauri::command]
+async fn phone_inbox_result(c: ControlsState<'_>, id: String, error: Option<String>) -> R<()> {
+    c.inbox.answer(&id, error);
+    Ok(())
+}
+
 /// Cut off every paired phone: the room key is forgotten.
 #[tauri::command]
 async fn phone_unpair(c: ControlsState<'_>) -> R<()> {
@@ -9711,6 +9726,12 @@ pub fn run() {
         .manage(Arc::clone(&knightwatch_runner))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
+            let phone_window = app.handle().clone();
+            paired.inbox.attach(Box::new(move |request| {
+                phone_window
+                    .emit_to("main", "phone-inbox-action", request)
+                    .map_err(|e| e.to_string())
+            }));
             use tauri_plugin_deep_link::DeepLinkExt;
             // A link opened Yoke, or reached it while it runs.
             if let Ok(Some(urls)) = app.deep_link().get_current() {
@@ -9899,6 +9920,8 @@ pub fn run() {
             relay_up,
             phone_pair,
             phone_devices,
+            phone_inbox_publish,
+            phone_inbox_result,
             phone_unpair,
             auth_person,
             auth_available,

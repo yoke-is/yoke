@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { HOST, NEEDS_ANSWER_MARKER, eventKey, type ChatEvent } from "../thread";
 
 const app = vi.hoisted(() => ({
-  state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
+  state: { role: "host", status: new Map(), projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
   call: vi.fn(async () => "DROdio"),
   render: vi.fn(),
   select: vi.fn(),
@@ -18,25 +18,26 @@ const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer
 vi.mock("../chat", () => ({
   chat,
   savedThread: (id: string) => chat.threads.get(id),
+  threadTurns: () => [],
   writableAgents: () => new Set<string>(),
   notedBeads: () => [],
   beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined),
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
-const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
+const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false, items: [] as import("./hands").HandsItem[] }));
 vi.mock("./hands", () => ({ markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
   return s;
-} }));
+}, phoneHands: () => hands.items, setDone: vi.fn(async () => true) }));
 const needs = vi.hoisted(() => ({ ids: [] as string[], q: [] as string[] }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? needs.ids : p === "q" ? needs.q : []) }));
 const showInChat = vi.hoisted(() => vi.fn());
 const handles = vi.hoisted(() => ({ own: [] as string[], self: [] as string[] }));
 const showAnswerInChat = vi.hoisted(() => vi.fn());
 vi.mock("./chatView", () => ({ showInChat, showAnswerInChat, ownHandles: () => handles.own, selfHandles: () => handles.self }));
-const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
+const card = vi.hoisted(() => ({ openInboxCard: vi.fn(), approveTaskDetail: vi.fn(async () => ({ reached: true, note: "", actor: "Sam" })) }));
 vi.mock("./inboxCard", () => card);
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p }));
@@ -47,7 +48,7 @@ const room = vi.hoisted(() => ({
 const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 const wholeLights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 vi.mock("../statusLights", () => ({ lightOf: (p: { id: string }) => wholeLights.get(p.id) ?? null, lightBesidesInbox: (p: { id: string }) => lights.get(p.id) ?? null }));
-vi.mock("../room", () => ({ heldRequests: () => room.held, answerHeld: room.answerHeld }));
+vi.mock("../room", () => ({ roomMembers: () => [], heldRequests: () => room.held, answerHeld: room.answerHeld }));
 
 const events: ChatEvent[] = [
   { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" },
@@ -66,6 +67,7 @@ beforeEach(async () => {
   handles.self = [];
   hands.count = 0;
   hands.tasks = [];
+  hands.items = [];
   hands.hide = false;
   lights.clear();
   wholeLights.clear();
@@ -765,6 +767,99 @@ it("counts and lists a held request beside what only you can do and the tasks th
 it("leaves Requests to your agents out when nobody you invited is waiting on your Approve", async () => {
   const { inboxView } = await import("./inboxView");
   expect(inboxView().querySelector("section[aria-label='Requests to your agents']")).toBeNull();
+});
+
+it("keeps approval news unread when GitHub has not confirmed its PR", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  const { phoneInboxEntries } = await import("./inboxView");
+  const { phoneInbox } = await import("../phoneInboxLogic");
+  const detail = { bead: { id: "unchecked-news", title: "Release", description: "Release now?", status: "blocked", priority: 1, issue_type: "task", labels: [], dependencies: [] }, comments: [{ author: "fern", text: "Unblock: approve merging https://github.com/yoke-is/yoke/pull/52.", created_at: null }] };
+  addTaskNews("p", [{ change: { id: "unchecked-news", title: "Release", to: "blocked" }, why: "accountable" }], Date.now());
+  const usual = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (...args: unknown[]) => (args[0] === "bead_show" ? detail : args[0] === "pull_request" ? { state: null } : await usual()) as never);
+  try {
+    const inbox = phoneInbox(phoneInboxEntries);
+    let item = inbox.items().find((i) => i.id === "task:p:unchecked-news")!;
+    await inbox.act({ item: item.id, revision: item.revision, view: "phone", action: "open" });
+    item = inbox.items().find((i) => i.id === item.id)!;
+    expect(item.actions.some((a) => a.id === "approve")).toBe(false);
+    expect(item.actions.some((a) => a.id === "seen"), "an unconfirmed PR must not let reading dismiss its approval request").toBe(false);
+  } finally { app.call.mockImplementation(usual); }
+});
+
+it("keeps approval available after opening blocked task news without a needs-you label", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  const { phoneInboxEntries } = await import("./inboxView");
+  const { phoneInbox } = await import("../phoneInboxLogic");
+  const detail = { bead: { id: "approve-news", title: "Release", description: "Release now?", status: "blocked", priority: 1, issue_type: "task", labels: [], dependencies: [] }, comments: [{ author: "fern", text: "Unblock: approve the release.", created_at: null }] };
+  addTaskNews("p", [{ change: { id: "approve-news", title: "Release", to: "blocked" }, why: "accountable" }], Date.now());
+  const usual = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (...args: unknown[]) => (args[0] === "bead_show" ? detail : await usual()) as never);
+  const inbox = phoneInbox(phoneInboxEntries);
+  let item = inbox.items().find((i) => i.id === "task:p:approve-news")!;
+  const request = { item: item.id, revision: item.revision, view: "phone" };
+  await inbox.act({ ...request, action: "open" });
+  item = inbox.items().find((i) => i.id === item.id)!;
+  const seen = item.actions.find((a) => a.id === "seen");
+  if (seen) await inbox.act({ ...request, revision: item.revision, action: seen.id });
+  item = inbox.items().find((i) => i.id === item.id)!;
+  expect(item.actions.some((a) => a.id === "approve"), "reading task news must preserve its approval").toBe(true);
+  await inbox.act({ ...request, revision: item.revision, action: "approve" });
+  expect(card.approveTaskDetail).toHaveBeenCalledWith(app.state.projects[0], detail);
+  app.call.mockImplementation(usual);
+});
+
+it("publishes the Mac's Inbox sources to the phone without changing the Mac's selection", async () => {
+  const { inboxView, phoneInboxEntries } = await import("./inboxView");
+  const { addTaskNews } = await import("../taskNews");
+  const { dmLists } = await import("../dm");
+  const { prompts } = await import("../agentPrompts");
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "sent|s1", n: 0 } } }));
+  chat.threads = new Map([["p", [...events, { type: "sent", id: "mention", at: 40, to: "p", label: "AD", text: "@DROdio, the full message.", author: { role: "guest", id: "sam", name: "Sam" } }]]]);
+  needs.ids = ["hands-task", "labelled"];
+  hands.tasks = ["hands-task"];
+  hands.items = [{ id: "h1", project: "p", source: "task/p/hands-task", need: { title: "Do this step", steps: ["The complete step"] }, done: false, active: true }];
+  addTaskNews("p", [{ change: { id: "blocked", title: "A blocked task", to: "blocked" }, why: "accountable" }], Date.now());
+  room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "sam", id: "request", text: "Please ask the agent", cook: "fern" }, who: "Sam", admitted: true }];
+  lights.set("p", { color: "red", why: "A project needs attention" });
+  dmLists.set("p", { me: "me", conversations: [{ with: "sam", unread: 1, last: { id: "dm1", from: "sam", to: "me", text: "A private question", at: 60, when: 60, delivered: true } }] });
+  prompts.open.set("p", [{ id: "prompt1", project: "p", agent: "fern", question: "Allow this?", options: ["Yes", "No"] }]);
+  try {
+    await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
+    const items = phoneInboxEntries();
+    expect(items.map((i) => i.id)).toEqual([
+      "request:p:sam:request", "card:p:q1", "hands:h1", "prompt:p:prompt1", "task:p:labelled", "task:p:blocked",
+      "project:p", "dm:p:sam", "chat:p:mention", "chat:p:s1",
+    ]);
+    expect(items.find((i) => i.id === "task:p:hands-task")).toBeUndefined();
+    expect(items.find((i) => i.id === "chat:p:mention")!.body).toBe("@DROdio, the full message.");
+    const mac = sections(inboxView());
+    for (const section of ["Needs you", "Tasks that need you", "Projects that need you", "Direct messages", "Mentions", "New in your threads"]) {
+      expect(items.filter((i) => i.section === section)).toHaveLength(mac[section].length);
+    }
+    await items[0].actions.find((a) => a.id === "approve")!.run("");
+    expect(room.answerHeld).toHaveBeenCalledExactlyOnceWith(room.held[0], true);
+    expect(app.select).not.toHaveBeenCalled();
+    expect(app.setMode).not.toHaveBeenCalled();
+    const seen = items.find((i) => i.id === "chat:p:mention")!.actions.find((a) => a.id === "seen");
+    expect(seen, "reading a phone mention publishes the Mac read handler").toBeDefined();
+    chat.threads.set("p", [...chat.threads.get("p")!, { type: "sent", id: "later", at: 80, to: "p", label: "AD", text: "@DROdio, a later message", author: { role: "guest", id: "sam", name: "Sam" } }]);
+    await seen!.run("");
+    expect(phoneInboxEntries().some((i) => i.id === "chat:p:mention")).toBe(false);
+    expect(phoneInboxEntries().some((i) => i.id === "chat:p:s1"), "opening one phone item must preserve an older unread reply").toBe(true);
+    expect(phoneInboxEntries().find((i) => i.id === "card:p:q1")?.actions.some((a) => a.id === "seen"), "reading a question does not clear its unread state").toBe(false);
+    expect(phoneInboxEntries().some((i) => i.id === "chat:p:later")).toBe(true);
+    const task = phoneInboxEntries().find((i) => i.id === "task:p:blocked")!;
+    app.call.mockResolvedValueOnce({ bead: { id: "blocked", title: "A blocked task", description: "Full task", status: "blocked", priority: 1, issue_type: "task", labels: [], dependencies: [] }, comments: [] } as never);
+    await task.actions.find((a) => a.id === "read")!.run("");
+    const taskSeen = phoneInboxEntries().find((i) => i.id === "task:p:blocked")!.actions.find((a) => a.id === "seen");
+    expect(taskSeen, "a loaded task update has read bookkeeping").toBeDefined();
+    await taskSeen!.run("");
+    expect(phoneInboxEntries().some((i) => i.id === "task:p:blocked")).toBe(false);
+    addTaskNews("p", [{ change: { id: "blocked", title: "A later update", to: "blocked" }, why: "accountable" }], Date.now() + 1);
+    await taskSeen!.run("");
+    expect(phoneInboxEntries().some((i) => i.id === "task:p:blocked")).toBe(true);
+  } finally { dmLists.clear(); prompts.open.clear(); }
 });
 
 it("searching shows only the items holding every word typed, and Show all brings back the rest", async () => {

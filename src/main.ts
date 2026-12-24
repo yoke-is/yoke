@@ -1,4 +1,5 @@
 import { markNarrowChat } from "./chatNarrow";
+import { startPhoneInbox } from "./phoneInbox";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
@@ -386,6 +387,7 @@ function start() {
   startLights();
   startPolling();
   startDmPolling();
+  void startPhoneInbox().catch(() => {});
   provideTicket(roomForTicket);
   startHandsPolling();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);

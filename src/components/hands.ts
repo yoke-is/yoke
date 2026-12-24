@@ -20,6 +20,7 @@ interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [] };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
+export const phoneHands = () => snapshot.items.filter(i => i.active);
 const screenCount = () => state.projects.reduce((n, p) => n + realPrompts(p.id).length, 0);
 
 /** What only the person can do, for the Inbox's count: unhandled checklist items and agents' open on-screen choices. */
@@ -76,17 +77,20 @@ export async function refreshHands(force = false) {
   }
 }
 
-async function setDone(item: HandsItem) {
-  if (saving) return;
+export async function setDone(item: HandsItem): Promise<boolean> {
+  if (saving) return false;
   saving = true; version++; render();
+  let saved = false;
   try {
     const next = await call<Snapshot>("hands_set_done", { id: item.id, done: !item.done });
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
     snapshot = next; error = next.problem ?? "";
+    saved = true;
   } catch { error = "That change wasn't saved. Try again."; }
   version++; saving = false;
   render();
   queueMicrotask(() => document.querySelector<HTMLButtonElement>(`[data-hands-id="${CSS.escape(item.id)}"] button`)?.focus());
+  return saved;
 }
 
 /** Leaves the Inbox for a project, as opening anything from it does. */

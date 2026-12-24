@@ -490,6 +490,7 @@ mod tests {
         let Rig { dir: _dir, bridge } = t.rig;
         let dir = bridge.store().dir().to_path_buf();
         let host = crate::control::AppHost {
+            inbox: Default::default(),
             bridge: bridge.into(),
             threads: std::sync::Arc::new(crate::chat::Threads::new(&dir)),
             stop: std::sync::Arc::new(crate::stop::Stop::load(&dir)),

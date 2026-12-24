@@ -27,6 +27,7 @@ function actions(): ShellActions {
     signIn: vi.fn(),
     signOut: vi.fn(),
     stop: vi.fn(),
+    openItem: vi.fn(), closeItem: vi.fn(), draft: vi.fn(), inboxAction: vi.fn(), withdrawInbox: vi.fn(),
   };
 }
 
@@ -80,10 +81,10 @@ describe("the phone shell's frame", () => {
   it("marks the current tab, titles the page after it, and switches tabs on a tap", () => {
     const act = actions();
     const el = shellView(state({ tab: "waiting", link: { kind: "connected", mac: "imac" } }), act);
-    expect(el.querySelector("h1")!.textContent).toBe("Waiting");
+    expect(el.querySelector("h1")!.textContent).toBe("Inbox");
     expect(el.querySelector(".link")!.textContent).toBe("Connected to imac");
     const current = el.querySelectorAll('[aria-current="page"]');
-    expect([...current].map((b) => b.textContent)).toEqual(["Waiting"]);
+    expect([...current].map((b) => b.textContent)).toEqual(["Inbox"]);
     tap(el, "Settings");
     expect(act.go).toHaveBeenCalledWith("settings");
   });
@@ -173,6 +174,8 @@ describe("what the Mac said", () => {
     boards: {},
     threads: {},
     asks: [{ id: "a1", project: "p1", agent: "eng1", question: "Do you want to run this?" }],
+    inbox: [{ id: "a1", revision: "r1", project: "yoke", section: "Needs you", title: "Do you want to run this?", body: "The prompt", actions: [] }],
+    inbox_owner: "owner",
   };
   const rows = (el: HTMLElement) => [...el.querySelectorAll(".rows li")].map((li) => li.textContent);
 
@@ -182,8 +185,8 @@ describe("what the Mac said", () => {
       "yoke2 agents",
       "siteAgents couldn't be read",
     ]);
-    expect(rows(shellView(state({ tab: "waiting", link, control }), actions()))).toEqual([
-      "Do you want to run this?yoke, eng1",
+    expect(rows(shellView(state({ tab: "waiting", link, control, account: { kind: "signed_in", person: { sub: "owner", name: "Sam", email: "sam@example.test" } } }), actions()))).toEqual([
+      "Do you want to run this?yoke",
     ]);
   });
 

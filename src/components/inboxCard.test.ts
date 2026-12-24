@@ -75,6 +75,22 @@ const shown = async () => {
 };
 const buttonNamed = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name);
 
+it("shares an approval already being saved by the Mac card or the phone", async () => {
+  const { approveTaskDetail } = await import("./inboxCard");
+  const current = { ...detail, bead: { ...detail.bead, id: "shared-approval" } };
+  let release!: (actor: string) => void;
+  let writes = 0;
+  app.call.mockImplementation(async () => ++writes === 1 ? new Promise<string>((resolve) => { release = resolve; }) : "Sam");
+  chat.tellConcierge.mockResolvedValue(true);
+  const project = app.state.projects[0] as unknown as import("../logic").Project;
+  const mac = approveTaskDetail(project, current);
+  const phone = approveTaskDetail(project, current);
+  release("Sam");
+  await Promise.all([mac, phone]);
+  expect(writes).toBe(1);
+  expect(chat.tellConcierge).toHaveBeenCalledTimes(1);
+});
+
 it("Approve on a blocked task posts the approval on the task and tells the Concierge", async () => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : cmd === "bead_write" ? "DROdio" : null));
   const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");

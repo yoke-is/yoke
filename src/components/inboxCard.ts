@@ -53,6 +53,8 @@ let opening = 0;
 /** Asks approved on their task whose Concierge wasn't told, by project, task and Unblock note: Approve
  *  again only tells it. A task blocked anew has a new note, so its approval is posted again. */
 const untold = new Map<string, string>();
+type TaskApproval = { reached: boolean; note: string; actor: string };
+const approvingTasks = new Map<string, Promise<TaskApproval>>();
 
 const project = (id: string) => state.projects.find((p) => p.id === id);
 
@@ -197,6 +199,26 @@ async function cardChannel(p: Project, source: CardSource, toLead = false): Prom
   return toLead && channel && !forChosenPeople(p.id, channel) ? false : channel;
 }
 
+/** Record once on the task; if telling its lead fails, a retry only delivers that
+ * saved approval. Both the Mac card and the paired phone use this receipt. */
+export async function approveTaskDetail(p: Project, detail: BeadDetail): Promise<TaskApproval> {
+  const { bead, comments } = detail;
+  const unblock = [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
+  const key = JSON.stringify([p.id, bead.id, unblock?.created_at ?? null, unblock?.text ?? null]);
+  const pending = approvingTasks.get(key);
+  if (pending) return pending;
+  const work = (async () => {
+    const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
+    untold.set(key, actor);
+    const reached = await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
+    if (reached) untold.delete(key);
+    return { reached, actor, note: reached ? "" : "Approved on the task, but the Concierge wasn't told. Discuss it on the Board so its agent sees it." };
+  })();
+  approvingTasks.set(key, work);
+  try { return await work; }
+  finally { approvingTasks.delete(key); }
+}
+
 /** Record the approval: in the chat for a question, as a task comment for a blocked task. */
 export async function approve(source: CardSource): Promise<boolean> {
   if (posting !== null) return false;
@@ -216,16 +238,10 @@ export async function approve(source: CardSource): Promise<boolean> {
       reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false, undefined, [], channel);
       if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
     } else if (bead) {
-      const comments = task && typeof task !== "string" ? task.detail.comments : [];
-      // The note unblockPlan reads, found the same way.
-      const unblock = [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
-      const key = JSON.stringify([p.id, bead.id, unblock?.created_at ?? null, unblock?.text ?? null]);
-      const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
+      const receipt = await approveTaskDetail(p, { bead, comments: task && typeof task !== "string" ? task.detail.comments : [] });
       ok = true;
-      untold.set(key, actor);
-      reached = await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
-      if (reached) untold.delete(key);
-      if (!reached) note = "Approved on the task, but the Concierge wasn't told. Discuss it on the Board so its agent sees it.";
+      reached = receipt.reached;
+      note = receipt.note;
     }
   } catch (e) {
     note = isUnconfirmed(e)

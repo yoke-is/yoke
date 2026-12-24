@@ -141,6 +141,7 @@ fn the_phones_look_skips_the_menu_but_its_answer_does_not() {
     let store = rig.bridge.store().dir().to_path_buf();
     let Rig { dir, bridge } = rig;
     let host = crate::control::AppHost {
+        inbox: Default::default(),
         bridge: std::sync::Arc::new(bridge),
         threads: std::sync::Arc::new(crate::chat::Threads::new(&store)),
         stop: std::sync::Arc::new(crate::stop::Stop::load(&store)),

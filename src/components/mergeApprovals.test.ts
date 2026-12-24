@@ -24,7 +24,7 @@ vi.mock("../chat", () => ({
   beadTitle: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.title,
   beadPriority: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.priority,
 }));
-vi.mock("./hands", () => ({ handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
+vi.mock("./hands", () => ({ phoneHands: () => world.hands.map((id) => ({ id: `hands-${id}`, project: "p", source: `task/p/${id}`, need: { title: "Merge it", steps: ["Check the release checklist", "Confirm the release"] }, done: false, active: true })), setDone: async (item: { id: string }) => { world.handled(item.id); return true; }, handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => ((world.beads[p] ?? []) as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
@@ -193,4 +193,16 @@ it("offers a gone project's source only for a repository GitHub could have", asy
   const { inboxView } = await import("./inboxView");
   const sourced = [...inboxView().querySelectorAll(".unavailable")].filter((a) => a.querySelector(".merge-source"));
   expect(sourced.map((a) => text(a.querySelector(".merge-ask-title")))).toEqual(["acme/.github"]);
+});
+
+
+it("the phone merge entry keeps its checklist steps and Mark handled", async () => {
+  world.hands = ["t-1"];
+  const { phoneInboxEntries } = await inbox();
+  const item = phoneInboxEntries().find((i) => i.id === "task:p:t-1")!;
+  expect(item.body).toContain("Check the release checklist");
+  expect(item.body).toContain("Confirm the release");
+  await item.actions.find((a) => a.id === "handled")!.run("");
+  expect(world.handled).toHaveBeenCalledWith("hands-t-1");
+  expect(phoneInboxEntries().some((i) => i.id === "hands:hands-t-1")).toBe(false);
 });

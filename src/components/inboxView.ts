@@ -5,7 +5,7 @@ import { button, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
-import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
+import { eventKey, stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine, REF_LINE } from "../attention";
 import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
@@ -15,7 +15,11 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
+import { handsCount, handsSection, handsTaskIds, markTaskHandled, phoneHands, setDone } from "./hands";
+import { phoneChat, phoneDm, phoneTask } from "../phoneInboxActions";
+import type { PhoneInboxEntry } from "../phoneInboxLogic";
+import { realPrompts, shownName } from "../agentPrompts";
+import { setAskHandled } from "../mergeAskStore";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { needsYouTasks } from "./needsYouTasks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
@@ -162,6 +166,7 @@ export function currentInbox(now = Date.now()): Inbox {
   const handles = own.map(ownHandles);
   const selves = own.map(selfHandles);
   const opened = own.map((p) => openedIn(browserStore(), p.id));
+  const phoneOpened = new Map(own.map((p) => [p.id, openedIn(phoneReadStore(), p.id)]));
   let read = readCursors(chat.viewer);
   const start = startCursors(projects, threads, read);
   if (start) read = saveCursors(chat.viewer, start);
@@ -173,7 +178,7 @@ export function currentInbox(now = Date.now()): Inbox {
     read,
     projects.map((p, i) => {
       const events = threads.get(p.id) ?? [];
-      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]]];
+      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]], [...phoneOpened.get(p.id)!]];
     }),
     // A mention stops being marked once it is older than the marks reach.
     Math.floor(now / 3_600_000),
@@ -188,7 +193,8 @@ export function currentInbox(now = Date.now()): Inbox {
   // A mention inside a card is read there. The lead's answers there stay listed: the main chat hides
   // them, and the person's card message already took the question off Needs you, so this row
   // is the only way back to that card.
-  const inbox = { ...marked, mentions: marked.mentions.filter((i) => !cardOf(i)) };
+  const unreadPhoneItem = (i: InboxItem) => !phoneOpened.get(i.project)?.has(phoneReadKey(i));
+  const inbox = { ...marked, mentions: marked.mentions.filter((i) => !cardOf(i) && unreadPhoneItem(i)), replies: marked.replies.filter(unreadPhoneItem) };
   memo = { from, inbox };
   return inbox;
 }
@@ -229,6 +235,114 @@ const nameKnown = () => !!myName;
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
   return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount() + projectsNeedingYou().length;
+}
+
+/** The same unfiltered sources as the Mac's Inbox, with phone-sized details. Selection
+ * and actions live on the phone; producing this list never navigates the Mac window. */
+export function phoneInboxEntries(): PhoneInboxEntry[] {
+  if (state.role !== "host") return [];
+  const now = Date.now();
+  const inbox = currentInbox(now);
+  const waiting = waitingTasks();
+  readMergeAsks(waiting, now);
+  const merges = mergeAsks(waiting);
+  rememberMergeAsks(merges, waiting, now);
+  const merging = new Set(merges.map((a) => `${a.project} ${a.id}`));
+  const entries: PhoneInboxEntry[] = merges.map((a) => phoneTaskChecklist(phoneTask(a.project, a.id, a.title, "Merge approvals", () => {
+    if (a.news) seenTaskNews([a.news]);
+    rereadMergeAsks(a.project);
+  }), a.project, a.id));
+  for (const a of orphanMergeAsks(now)) entries.push({
+    id: `orphan:${a.project}:${a.id}`, project: a.project, section: "Merge approvals", title: a.title,
+    body: "This project is no longer available on the Mac. Check its source before approving anything.",
+    actions: [{ id: "handled", label: a.handled === undefined ? "Mark handled" : "Undo", run: async () => { setAskHandled(a, a.handled === undefined, Date.now()); render(); } }],
+  });
+  for (const x of requests()) entries.push({
+    id: `request:${x.project.id}:${x.held.member}:${x.held.id}`, project: x.project.name,
+    section: "Requests to your agents", title: `${x.who} → ${heldTo(x.held)}`,
+    body: [x.held.text, x.held.context, x.held.capped,
+      x.held.hire || x.held.offer ? "Manage agents on the Mac." : !x.admitted ? "Admit them first, in Share on the Mac." : ""].filter(Boolean).join("\n\n"),
+    actions: x.held.hire || x.held.offer ? [] : [
+      ...(x.admitted ? [{ id: "approve", label: "Approve", run: async () => { const error = await answerHeld(x, true); if (error) throw new Error(error); } }] : []),
+      { id: "deny", label: "Deny", run: async () => { const error = await answerHeld(x, false); if (error) throw new Error(error); } },
+    ],
+  });
+  entries.push(...inbox.answer.map((i) => phoneChat(i, "Needs you", cardOf(i))));
+  for (const item of phoneHands()) {
+    const task = item.source.startsWith("task/") ? item.source.split("/").at(-1) : null;
+    if (!item.done && task && merging.has(`${item.project} ${task}`)) continue;
+    entries.push({ id: `hands:${item.id}`, project: state.projects.find((p) => p.id === item.project)?.name ?? item.project,
+      section: "Only you can do", title: item.need.title, body: item.need.steps.join("\n\n"),
+      actions: [{ id: "handled", label: item.done ? "Undo" : "Mark handled", run: async () => {
+        if (!await setDone(item)) throw new Error("That change wasn't saved. Check the checklist on the Mac.");
+      } }],
+    });
+  }
+  for (const p of state.projects) for (const ask of realPrompts(p.id)) entries.push({
+    id: `prompt:${p.id}:${ask.id}`, project: p.name, section: "Only you can do", title: `${shownName(p, ask.agent)}: ${ask.question}`,
+    body: [ask.subject, ask.excerpt, !ask.options?.length ? "This prompt must be answered in the agent's terminal on the Mac." : ""].filter(Boolean).join("\n\n"),
+    actions: (ask.options ?? []).map((label, i) => ({ id: `option:${i + 1}`, label, run: async () => {
+      const result = await call<string>("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: i + 1 });
+      if (result !== "pressed") throw new Error("Nothing was pressed: this question changed or left the agent's screen.");
+    } })),
+  });
+  for (const t of tasksNeedingYou()) if (!merging.has(`${t.project} ${t.id}`)) entries.push(phoneTask(t.project, t.id, beadTitle(t.project, t.id) ?? t.id, "Tasks that need you"));
+  for (const n of newsToList()) if (!merging.has(`${n.project} ${n.id}`)) entries.push(phoneSeen(phoneTask(n.project, n.id, n.title, "Tasks that need you", () => seenTaskNews([n])), () => {
+    if (readTaskNews().some((now) => now.project === n.project && now.id === n.id && now.at === n.at)) seenTaskNews([n]);
+  }, n));
+  for (const p of projectsNeedingYou()) entries.push({
+    id: `project:${p.project}`, project: p.name, section: "Projects that need you", title: p.why, body: p.why, actions: [],
+  });
+  entries.push(...directMessages().map((d) => phoneDm(d)));
+  entries.push(...inbox.mentions.map((i) => phoneChatRead(i, "Mentions")), ...inbox.replies.map((i) => phoneChatRead(i, "New in your threads")));
+  if (!nameKnown()) entries.push({ id: "notice:name", project: "", section: "Inbox", title: "Mentions are still being checked",
+    body: "Mentions of you show once Yoke knows your name.", actions: [] });
+  return entries;
+}
+
+/** A merge row also stands for its checklist, including the saved completion action. */
+function phoneTaskChecklist(entry: PhoneInboxEntry, project: string, task: string): PhoneInboxEntry {
+  const item = phoneHands().find((i) => i.source === `task/${project}/${task}`);
+  return {
+    ...entry,
+    body: [entry.body, ...(item?.need.steps ?? [])].join("\n\n"),
+    actions: [...entry.actions, ...(item && !item.done ? [{ id: "handled", label: "Mark handled", run: async () => {
+      if (!await setDone(item)) throw new Error("That change wasn't saved. Check the checklist on the Mac.");
+    } }] : [])],
+    refresh: () => { const next = entry.refresh?.(); return next ? phoneTaskChecklist(next, project, task) : null; },
+  };
+}
+
+/** Mark only the copy the phone drew, retaining its detail after its unread row leaves. */
+function phoneSeen(entry: PhoneInboxEntry, seen: () => void, identity?: unknown): PhoneInboxEntry {
+  return { ...entry, version: JSON.stringify([entry.version, identity]),
+    actions: [...entry.actions, ...(entry.canMarkRead !== false && entry.actions.some((a) => a.text) && !entry.actions.some((a) => a.id === "approve") ? [{ id: "seen", label: "Mark read", run: async () => { seen(); render(); } }] : [])],
+    refresh: () => { const next = entry.refresh?.(); return next ? phoneSeen(next, seen, identity) : null; },
+  };
+}
+
+function phoneChatRead(item: InboxItem, section: string, discussion: CardChat | null = null): PhoneInboxEntry {
+  const viewer = chat.viewer;
+  return phoneSeen(phoneChat(item, section, discussion), () => {
+    if (JSON.stringify(chat.viewer) !== JSON.stringify(viewer)) return;
+    if (item.mention) markOpened(browserStore(), item.project, item.mention);
+    markOpened(phoneReadStore(), item.project, phoneReadKey(item));
+  }, [item.at, item.mention]);
+}
+
+function phoneReadKey(item: InboxItem): string {
+  const events = savedThread(item.project) ?? [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if ("id" in e && e.id === item.key && "text" in e && e.text === item.text && e.at === item.at) return JSON.stringify([eventKey(e), item.at]);
+  }
+  return JSON.stringify([item.key, item.at]);
+}
+
+// Phone read receipts have their own marks, independent of rail mention keys.
+function phoneReadStore() {
+  const store = browserStore();
+  return { getItem: (_key: string) => store.getItem("yoke.phoneInbox.read"), setItem: (_key: string, value: string) => store.setItem("yoke.phoneInbox.read", value) };
 }
 
 /** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
