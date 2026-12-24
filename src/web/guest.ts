@@ -130,7 +130,7 @@ export class GuestRoom {
       if (refused) {
         // Whoever finds the join gone says why, so the reason comes first.
         this.refused = message;
-        await this.store.removePending(this.sub, pending);
+        if (!await this.store.removePending(this.sub, pending).catch(() => false)) this.refused = null;
       }
       throw new Error(message);
     }
@@ -195,6 +195,7 @@ export class GuestRoom {
     if (code === 4005 || code === 4004 || code === 4003 || (code === 4001 && reason === 'unauthorized')) {
       this.library.stop(); this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004; this.env.changed(); return;
     }
+    if (this.record.secret && code !== 4002) { this.joinFailed = true; this.env.changed(); }
     this.retry(code === 4002 || code === 4013);
   }
   /** Takes what has arrived, in order. Frames that only change the stored room go together: a new
@@ -593,5 +594,10 @@ export class GuestRoom {
     const now = Array.isArray(choices) ? choices.find((c: any) => c?.id && c.id === this.record.member)?.name : null;
     return typeof now === 'string' && now.trim() && now !== NO_NAME ? now : this.record.name;
   }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem ?? (this.record.secret && this.joinFailed ? "Yoke couldn't join this project yet. Trying again…" : null), outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  private joinTrouble() {
+    if (!this.record.secret || this.refused) return this.refused;
+    if (this.removed) return "This project can't be opened any more. Ask the host for a new link.";
+    return this.joinFailed ? "Yoke couldn't join this project yet. Trying again…" : null;
+  }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem ?? this.joinTrouble(), outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }

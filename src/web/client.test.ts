@@ -252,6 +252,46 @@ it('says a waiting join is in trouble only while it waits, and gives a reason on
   down.dispose(); store.db.close();
 }, 15_000);
 
+it('goes on when another tab used the invite first, and says when the relay is out of reach or the project is gone', async () => {
+  const { encode } = await import('./seal');
+  const room = 'c'.repeat(32), store = await BrowserStore.open(new IDBFactory(), 'join-elsewhere');
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'used' });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (async () => new Response(JSON.stringify({ access_token: `h.${btoa(JSON.stringify({ sub: 'A' }))}.s`, refresh_token: 'refresh', expires_in: 3600 }))) as typeof fetch };
+  const sockets: WebSocket[] = [];
+  let used = async () => {};
+  const transport = { fetch: (async (url: string) => {
+    if (!url.endsWith('/redeem')) return new Response(JSON.stringify({ projects: [], invites: [] }));
+    await used();
+    return new Response('{}', { status: 403 });
+  }) as typeof fetch,
+    socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, now: () => 1000 };
+  const client = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(1);
+  const problem = async () => (await client.invoke<{ problem: string | null }>('guest_view')).problem;
+  sockets[0].onclose!({ code: 1006, reason: '' } as CloseEvent);
+  await expect.poll(problem).toBe("Yoke couldn't join this project yet. Trying again…");
+  await expect.poll(() => sockets.length, { timeout: 5000 }).toBe(2);
+  // Another tab joins with the same invite while this one is being told it was used.
+  used = async () => { await store.commitJoin('A', (await store.rooms('A'))[0], { access: 'viewer', admitted: true, member: 'member-A', name: 'Alice' }); };
+  const forgotten: unknown[] = [];
+  await client.listen('guest-forgotten', ({ payload }) => forgotten.push(payload));
+  sockets[1].onclose!({ code: 4003, reason: 'not a member' } as CloseEvent);
+  await expect.poll(async () => client.invoke('guest_view'), { timeout: 5000 }).toMatchObject({ member: 'member-A', problem: null });
+  await expect.poll(() => sockets.length, { timeout: 8000 }).toBe(3);
+  expect(forgotten).toEqual([]);
+  client.dispose();
+
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'waiting' });
+  const gone = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(4);
+  sockets[3].onclose!({ code: 4005, reason: '' } as CloseEvent);
+  await expect.poll(async () => (await gone.invoke<{ problem: string | null }>('guest_view')).problem).toBe("This project can't be opened any more. Ask the host for a new link.");
+  gone.dispose(); store.db.close();
+}, 20_000);
+
 for (const recovery of ['hello', 'not-member']) it(`recovers a pending join after reloading the whole client (${recovery})`, async () => {
   const { encode } = await import('./seal');
   const factory = new IDBFactory(), database = 'reload-pending';

@@ -97,11 +97,14 @@ export class BrowserStore {
       return { record, existing: false };
     });
   }
+  /** False when the join had already moved on: finished in another tab, or given a newer invite. */
   async removePending(sub: string, pending: RoomRecord) {
     return this.transaction(async (r, rooms, tx) => {
       signedIn(r, sub);
       const current = rooms.find(room => sameJoin(room, pending));
-      if (current && !current.member && current.secret === pending.secret) tx.objectStore('rooms').delete(pending.room);
+      const waits = !!current && !current.member && current.secret === pending.secret;
+      if (waits) tx.objectStore('rooms').delete(pending.room);
+      return waits;
     });
   }
   /** Mutate the current incarnation with other tabs' edits already present. A read also fences a stale join. */
