@@ -5345,8 +5345,32 @@ mod tests {
         // Past the owner check: busy below 98%, it finishes its turn before it is replaced.
         let waits = live.apply(&mv("eng", "work"), "auto");
         assert!(matches!(waits.unwrap(), Applied::Waits));
-        let refused = live.apply(&mv("qa", "work"), "auto").err().unwrap();
-        assert!(refused.to_string().contains("owner or runtime changed"));
+        // Qa's owner only goes by the person's name: it stays while they haven't said whether it is
+        // theirs and after a no, and is theirs to move after a yes.
+        let qa_moves = || {
+            let plan = move_plan(&rig.bridge).unwrap();
+            let planned = plan
+                .iter()
+                .any(|p| p.cook == "qa" && p.how != PlanHow::NotYours);
+            let (cooks, _, _) = live.read().unwrap();
+            let qa = cooks.iter().find(|c| c.name == "qa").unwrap();
+            let read = same_person(qa.owner.as_ref().unwrap(), &me);
+            let owner_refused = live
+                .apply(&mv("qa", "work"), "auto")
+                .is_err_and(|e| e.to_string().contains("owner or runtime changed"));
+            assert_eq!((planned, read), (!owner_refused, !owner_refused));
+            read
+        };
+        assert!(!qa_moves());
+        let answer = |yours| {
+            crate::owners::claim(store, "user_now", "user_other", yours).unwrap();
+        };
+        answer(Some(false));
+        assert!(!qa_moves());
+        answer(None);
+        assert!(!qa_moves());
+        answer(Some(true));
+        assert!(qa_moves());
     }
 
     /// The log names agents, and a name is used again: once a replacement took over, a new agent

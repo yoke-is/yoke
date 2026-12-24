@@ -9,6 +9,9 @@ export interface AgentOwner {
   /** The signed-in person's id, when this is an earlier account of theirs (`mark_earlier_accounts`
    *  in src-tauri/src/owners.rs says what proves it). */
   same_as?: string | null;
+  /** The signed-in person's id, when only a matching name links this account to them and they
+   *  haven't said whether its agents are theirs (src/components/ownerAsk.ts asks). */
+  ask?: string | null;
 }
 
 /** The signed-in person. */

@@ -1,0 +1,84 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+
+const call = vi.fn();
+const refreshProject = vi.fn(async () => {});
+const state = { role: "host", projects: [] as unknown[], status: new Map<string, unknown>() };
+vi.mock("../app", () => ({ call, refreshProject, render: vi.fn(), state }));
+vi.mock("../agents", () => ({ agents: { aliases: { p: { eng1: "Ada" } } } }));
+
+const { ownerAskBar, forgetOwnerAsk } = await import("./ownerAsk");
+const settle = () => new Promise((r) => setTimeout(r));
+const text = () => ownerAskBar()?.textContent ?? null;
+const buttons = () => [...ownerAskBar()!.querySelectorAll("button")];
+const press = (label: string) => buttons().find((b) => b.textContent === label)!.click();
+const agent = (name: string, was: string, ask: string | null = "me") => ({ name, role: "eng", state: "idle", owner: { name: "DROdio", user_id: was, this_mac: false, ask } });
+const show = (...agents: unknown[]) => state.status.set("p", { kitchen_id: "k", agents });
+const QUESTION = "Are these 2 agents yours? Ada and birch were added under another Yoke account named “DROdio”. If that was you, say yes, and Yoke can move them off a full Claude account. If not, they stay where they are.";
+
+beforeEach(() => {
+  forgetOwnerAsk();
+  call.mockReset().mockResolvedValue(null);
+  refreshProject.mockClear();
+  state.role = "host";
+  state.projects = [{ id: "p", name: "Garden", chief: null }];
+  show(agent("eng1", "old"), agent("birch", "old"), agent("cy", "me", null));
+});
+
+it("asks once about the agents linked only by a name, and saves nothing until an answer", async () => {
+  expect(text()).toBe(`${QUESTION}Yes, they're mineNo`);
+  await settle();
+  expect(call).not.toHaveBeenCalled();
+  show(agent("cy", "me", null));
+  expect(ownerAskBar()).toBeNull();
+});
+
+it("a yes is sent for that account and the question goes, with Undo asking again", async () => {
+  press("Yes, they're mine");
+  await settle();
+  expect(call.mock.calls).toEqual([["agent_owner_claim", { me: "me", was: "old", yours: true }]]);
+  expect(refreshProject).toHaveBeenCalledWith("p");
+  // The status on screen is still the one from before the answer.
+  expect(text()).toBe("Ada and birch count as yours now. Yoke can move them off a full Claude account.UndoOK");
+  press("Undo");
+  await settle();
+  expect(call).toHaveBeenLastCalledWith("agent_owner_claim", { me: "me", was: "old", yours: null });
+  expect(text()).toBe(`${QUESTION}Yes, they're mineNo`);
+});
+
+it("a no is sent as no, and OK clears the note without asking again", async () => {
+  press("No");
+  await settle();
+  expect(call.mock.calls).toEqual([["agent_owner_claim", { me: "me", was: "old", yours: false }]]);
+  expect(text()).toBe("Ada and birch stay as they are. Yoke won't ask about them again.UndoOK");
+  press("OK");
+  expect(ownerAskBar()).toBeNull();
+});
+
+it("while an answer is being saved takes no second one, whatever a status read brings, and a failed save keeps the question", async () => {
+  let fail!: (e: unknown) => void;
+  call.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  press("Yes, they're mine");
+  expect(buttons().every((b) => b.disabled)).toBe(true);
+  show(agent("eng1", "old"), agent("birch", "old"));
+  expect(buttons().every((b) => b.disabled)).toBe(true);
+  press("No");
+  expect(call).toHaveBeenCalledTimes(1);
+  fail({ kind: "failed", message: "The disk is full." });
+  await settle();
+  expect(text()).toBe(`${QUESTION}Yes, they're mineNoThe disk is full.`);
+  expect(buttons().every((b) => !b.disabled)).toBe(true);
+});
+
+it("asks about one account at a time and names at most three of its agents", async () => {
+  show(...["a", "b", "c", "d", "e"].map((n) => agent(n, "old")), agent("zed", "older"));
+  expect(text()).toContain("Are these 5 agents yours? a, b, c and 2 more were added");
+  press("No");
+  await settle();
+  expect(text()).toContain("Is this agent yours? zed was added under another Yoke account named “DROdio”. If that was you, say yes, and Yoke can move it off");
+});
+
+it("never asks a guest", () => {
+  state.role = "guest";
+  expect(ownerAskBar()).toBeNull();
+});

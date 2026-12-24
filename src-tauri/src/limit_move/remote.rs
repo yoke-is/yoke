@@ -659,6 +659,17 @@ mod tests {
         assert_eq!(out, super::super::Outcome::Nothing);
         let refused = remote.apply(&moved, "auto").err().unwrap();
         assert!(refused.to_string().contains("owner or runtime changed"));
+        // So does it once the person says it isn't theirs; it moves when they say it is.
+        let answer = |yours| {
+            crate::owners::claim(store, "user_now", "user_other", yours).unwrap();
+        };
+        answer(Some(false));
+        let out = super::super::move_next(&remote, now, "auto").unwrap();
+        assert_eq!(out, super::super::Outcome::Nothing);
+        answer(None);
+        answer(Some(true));
+        let out = super::super::move_next(&remote, now, "auto").unwrap();
+        assert!(matches!(out, super::super::Outcome::Moved { moved } if moved.cook == "eng1"));
     }
 
     #[test]
