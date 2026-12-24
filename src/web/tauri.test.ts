@@ -535,6 +535,16 @@ describe('projects on the server', () => {
     return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
 
+  it('opens on a project of theirs with an invite waiting, and still offers the invite', async () => {
+    const f = await serverBridge();
+    const mine = { project: 'o'.repeat(32), name: 'Orchard', role: 'owner', admitted: true, host: 'Alice' };
+    f.net.list = async () => ({ projects: [mine], invites: [garden] });
+    try {
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ room: { room: mine.project } });
+      expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [garden] });
+    } finally { f.end(); }
+  });
+
   it("passes on which of the person's own addresses can't use an invite", async () => {
     const f = await serverBridge();
     f.net.list = async () => ({ projects: [], invites: [], uncounted: ['alice@acme.example'] });

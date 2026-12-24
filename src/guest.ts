@@ -184,6 +184,8 @@ let waitingInvites: Invitation[] = [];
 /** Their own addresses that can't use an invite sent to them. */
 let uncounted: string[] = [];
 let listFailed = false;
+/** What the web app says where projects would be, when none are listed. */
+export const noneListed = () => (listFailed ? "Couldn't load your projects" : "No projects yet");
 let accepting: string | null = null;
 let acceptError: { project: string; message: string } | null = null;
 
@@ -222,6 +224,7 @@ async function accept(i: Invitation, start: () => void) {
     ++browserOpen;
     openingRoom = null;
     leaving = false;
+    webStep = "choose";
     becomeGuest(room);
     state.selected = room.room;
     state.mode = { kind: "view" };
@@ -404,7 +407,7 @@ export function welcome(start: () => void): HTMLElement {
         h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => p.on_mac ? showLater(p.id) : void openBrowserRoom(p.id, enter), "btn"),
           p.on_mac ? h("span", { class: "note web-room-later" }, p.subtitle ?? "") : null)))) : null,
       person && !adding && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
-        h("h2", {}, listFailed ? "Couldn't load your projects" : "No projects yet"),
+        h("h2", {}, noneListed()),
         h("p", { class: "note" }, listFailed
           ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
           : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),

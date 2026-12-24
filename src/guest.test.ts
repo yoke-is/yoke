@@ -121,6 +121,22 @@ describe("the web app's window once signed in", () => {
     expect(app.select).not.toHaveBeenCalled();
   });
 
+  it("opens Add project on its two choices after an emailed invite is taken from the Join step", async () => {
+    const { invitations, loadInvitations } = await import("./guest");
+    const invite = { project: "srv", name: "Garden", role: "viewer", host: "Hana" };
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [invite], failed: false } : cmd === "web_accept_invite" ? view({ room: "srv" }) : cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : null);
+    await (await import("./signin")).loadPerson();
+    await loadInvitations();
+    const start = vi.fn();
+    [...welcome(start).querySelectorAll<HTMLButtonElement>(".web-choice")].find((b) => b.textContent!.includes("Join project"))!.click();
+    expect(welcome(start).querySelector("textarea[name=link]")).not.toBeNull();
+    const row = document.createElement("div");
+    row.append(...[invitations(start)].flat().filter((x): x is HTMLElement => !!x));
+    [...row.querySelectorAll("button")].find((b) => b.textContent === "Join")!.click();
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    expect([...welcome(start).querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
+  });
+
   it("starts the window when the first project opens, and only then", async () => {
     const { openBrowserRoom, setBrowserStart, watchGuest } = await import("./guest");
     const start = vi.fn(() => watchGuest());

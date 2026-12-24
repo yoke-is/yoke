@@ -19,7 +19,7 @@ import { accountMenu } from "./accountMenu";
 import { openHelp } from "./helpCard";
 import { withShortcut } from "../shortcuts";
 import { featuresIn, guestWindow, isGuestIn, onServer } from "../role";
-import { guestLeaveButton, openBrowserRoom, showLater } from "../guest";
+import { guestLeaveButton, noneListed, openBrowserRoom, showLater } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
@@ -199,7 +199,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   const trigger = button(
     [
       h("span", { class: `mono ${light?.color ?? ""}` }, p ? initial(p.name) : "?"),
-      h("span", { class: "name" }, h("span", { class: "name-text" }, p?.name ?? (rows.length ? "Choose a project" : "No projects yet"))),
+      h("span", { class: "name" }, h("span", { class: "name-text" }, p?.name ?? (rows.length ? "Choose a project" : noneListed()))),
       p ? h("span", { class: "sub" }, subtitle(p)) : null,
       marks,
       icon(ChevronDown),
