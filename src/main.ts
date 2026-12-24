@@ -15,7 +15,7 @@ import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
-import { button, h, keepingFocus, mount } from "./dom";
+import { button, focusKeyed, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel, agentsPanelOpener } from "./components/agentsPanel";
@@ -115,6 +115,7 @@ function guestPaneButton(pane: GuestPane, target: HTMLElement) {
       render();
     }, "guest-pane-toggle");
     toggle.setAttribute("aria-controls", target.id);
+    focusKeyed(toggle, `guest-${pane}`);
     guestPaneButtons.set(pane, toggle);
   }
   toggle.setAttribute("aria-expanded", String(guestPane === pane));

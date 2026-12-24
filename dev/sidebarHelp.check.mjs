@@ -40,6 +40,20 @@ try {
       await report.waitFor({ state: 'detached' });
     }
     assert.equal(await focused(from), true, `${name}: focus is on the control that opened Help`);
+
+    // The same dialog, opened by keyboard from the sidebar's Search. Opening it redraws the sidebar.
+    const projects = page.getByRole('button', { name: 'Projects', exact: true }).first();
+    if (width < 720) await projects.click();
+    const search = page.locator('nav.side').getByRole('button', { name: 'Search', exact: true });
+    await search.focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('combobox', { name: 'Search commands' }).fill('report a problem');
+    await page.keyboard.press('Enter');
+    await report.waitFor({ timeout: 5000 });
+    assert.equal(await focused(report.getByLabel('Your email')), true, `${name}: focus is in the dialog opened from Search`);
+    await page.keyboard.press('Escape');
+    await report.waitFor({ state: 'detached' });
+    assert.equal(await focused(width < 720 ? projects : search), true, `${name}: focus goes back from the dialog opened from Search`);
     await page.close();
   }
 
