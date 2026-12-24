@@ -38,6 +38,8 @@
     "resources": {
       "../NOTICE-sparkle": "NOTICE-sparkle",
       "../NOTICE-kitchen": "NOTICE-kitchen",
+      "../NOTICE-unicode": "NOTICE-unicode",
+      "../LICENSES/Unicode-3.0.txt": "LICENSES/Unicode-3.0.txt",
       "../LICENSES/Apache-2.0.txt": "LICENSES/Apache-2.0.txt"
     },
     "macOS": {
