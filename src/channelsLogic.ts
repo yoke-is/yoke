@@ -19,6 +19,8 @@ export interface ChannelsView {
   placed: Record<string, string>;
   /** The channels on the project's server, where a private one can't be opened to everyone again. */
   on_server?: string[];
+  /** Message id → since when what comes for it is the host's alone (ms): who it was for isn't known. */
+  host_only?: Record<string, number>;
 }
 
 /** A project before its channels are read: General alone. */
@@ -39,7 +41,14 @@ export function readChannels(x: unknown): ChannelsView | null {
   if (!channels.some((c) => c.id === GENERAL)) return null;
   const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
   const there = Array.isArray(v.on_server) ? v.on_server.filter((c): c is string => typeof c === "string") : [];
-  return { channels, placed, ...(there.length ? { on_server: there } : {}) };
+  const hosts = Object.entries(v.host_only ?? {}).filter((e): e is [string, number] => typeof e[1] === "number");
+  return { channels, placed, ...(there.length ? { on_server: there } : {}), ...(hosts.length ? { host_only: Object.fromEntries(hosts) } : {}) };
+}
+
+/** Why the host alone sees an answer to `message` that came at `at`; null when others may see it too. */
+export function hostOnlyLine(view: ChannelsView, message: string, at: number): string | null {
+  const since = view.host_only?.[message];
+  return since !== undefined && at >= since ? "Only you can see this answer: an older Yoke didn't keep who its message was for." : null;
 }
 
 /** The channel a message is in: the one it was sent in, or General. Something posted unasked, and

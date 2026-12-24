@@ -24,7 +24,7 @@ import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel } from "./channelsPanel";
-import { splitChannelTags } from "../channelsLogic";
+import { hostOnlyLine, splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { STILL, whenStill } from "../scrollStill";
@@ -606,6 +606,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     [...chat.beadsUnread].map(([project, messages]) => [project, ...messages.keys()]),
     identity(savedMemoryList(p.id)),
     channelsOf(p.id).channels.map((c) => [c.id, c.name]),
+    channelsOf(p.id).host_only,
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
@@ -1268,6 +1269,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
+    const hostOnly = r.isFinal ? hostOnlyLine(channelsOf(p.id), t.id, r.at) : null;
+    if (hostOnly) out.push(h("div", { class: "working note host-only" }, hostOnly));
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));

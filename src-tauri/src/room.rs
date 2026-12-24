@@ -10629,74 +10629,55 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_owner_gets_no_memory_of_what_0_1_34_had_private_without_them() {
+    fn an_owner_gets_no_memory_from_a_channel_whose_people_0_1_34_changed() {
         use crate::library_room::Reply;
-        // Whether the channel's log is still there to say who it was for.
-        for (first, log, shown) in [
-            ("m1", true, &["private", "open"][..]),
-            ("m2", true, &["open"]),
-            ("m1", false, &[]),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut h = host_with_memory(dir.path());
-            let project = h.room.project.clone();
-            h.room.members[0].role = RoomRole::Owner;
-            let mut owner = sam();
-            owner.0[0].role = RoomRole::Owner;
-            let id = |at: u64| ulid::Ulid::from_parts(at, 7).to_string();
-            let (private, open) = (id(200), id(400));
-            let find = |find: &str, message: &str| {
-                serde_json::json!({
-                    "id": find, "kind": "decision", "title": null, "text": find,
-                    "speaker": {"key": "person:AD", "name": "AD"}, "at": 1,
-                    "turn_ids": [format!("sent-{message}")], "message": message,
-                })
-            };
-            let finds = [find("private", &private), find("open", &open)];
-            let cache = serde_json::json!({"turn_ids": [], "moments": finds});
-            let file = dir.path().join("memory").join(format!("{project}.json"));
-            std::fs::write(file, cache.to_string()).unwrap();
-            let channels = dir.path().join("channels");
-            std::fs::create_dir_all(&channels).unwrap();
-            let mut placed = serde_json::json!({});
-            placed[&private] = "c".into();
-            placed[&open] = "c".into();
-            let saved = serde_json::json!({
-                "channels": [{"id": "c", "name": "Plans", "at": 100}], "placed": placed,
-            });
-            std::fs::write(channels.join(format!("{project}.json")), saved.to_string()).unwrap();
-            if log {
-                let line = |at: u64, action: &str, before: Option<&str>, people: Option<&str>| {
-                    let list = |p: Option<&str>| p.map(|p| vec![p.to_string()]);
-                    let mut line = serde_json::json!({
-                        "at": at, "project": project, "action": action, "channel": "c",
-                        "name": "Plans", "by": "Dan", "people": list(people), "undo": "",
-                    });
-                    if action == "channel_people" {
-                        line["before"] = serde_json::json!(list(before));
-                    }
-                    format!("{line}\n")
-                };
-                let lines = [
-                    line(100, "channel_add", None, Some(first)),
-                    line(300, "channel_people", Some(first), None),
-                ];
-                std::fs::write(channels.join(format!("{project}.jsonl")), lines.concat()).unwrap();
-            }
-            let line = |id: &String, at: u64| Event::Cancelled {
-                id: id.clone(),
-                at,
-                deleted: false,
-            };
-            crate::chat::Threads::new(dir.path())
-                .add_from_server(&project, &[line(&private, 200), line(&open, 400)])
-                .unwrap();
-            let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
-                panic!("an admitted Owner gets the host's Memory");
-            };
-            let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
-            assert_eq!(got, shown, "for {first}, log kept: {log}");
-        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        h.room.members[0].role = RoomRole::Owner;
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        let find = |channel: &str| {
+            serde_json::json!({
+                "id": channel, "kind": "decision", "title": null, "text": channel,
+                "speaker": {"key": "person:AD", "name": "AD"}, "at": 1,
+                "turn_ids": [format!("sent-{channel}")], "message": channel,
+            })
+        };
+        // Each channel holds one message, under the channel's own id.
+        let ids = ["opened", "always-open", "always-sams", "unlogged"];
+        let cache = serde_json::json!({"turn_ids": [], "moments": ids.map(find)});
+        let file = dir.path().join("memory").join(format!("{project}.json"));
+        std::fs::write(file, cache.to_string()).unwrap();
+        let channel = |id: &str| match id {
+            "always-sams" => serde_json::json!({"id": id, "name": id, "at": 1, "people": ["m1"]}),
+            _ => serde_json::json!({"id": id, "name": id, "at": 1}),
+        };
+        let placed: BTreeMap<_, _> = ids.iter().map(|id| (id, id)).collect();
+        let saved = serde_json::json!({"channels": ids.map(channel), "placed": placed});
+        let log = [
+            r#"{"at":1,"action":"channel_add","channel":"opened","people":["m1"]}"#,
+            r#"{"at":1,"action":"channel_add","channel":"always-open","people":null}"#,
+            r#"{"at":1,"action":"channel_add","channel":"always-sams","people":["m1"]}"#,
+            r#"{"at":2,"action":"channel_people","channel":"opened","people":null,"before":["m1"]}"#,
+        ];
+        let channels = dir.path().join("channels");
+        std::fs::create_dir_all(&channels).unwrap();
+        std::fs::write(channels.join(format!("{project}.json")), saved.to_string()).unwrap();
+        std::fs::write(channels.join(format!("{project}.jsonl")), log.join("\n")).unwrap();
+        let line = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 1,
+            deleted: false,
+        };
+        crate::chat::Threads::new(dir.path())
+            .add_from_server(&project, &ids.map(line))
+            .unwrap();
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+            panic!("an admitted Owner gets the host's Memory");
+        };
+        let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(got, ["always-open", "always-sams"]);
     }
 
     #[test]
