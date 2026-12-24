@@ -226,9 +226,11 @@ const LIBRARY: &str =
 
 /// For a message posted in a card's Discussion: how to grill or brainstorm the card there.
 const CARD_DISCUSSION: &str =
-    "- This message was posted in a card's Discussion: the \"re: epic-…\" or
-  \"re: task-…\" at its start names the card. Your reply shows there under it, and
-  the person's answer comes back as another message from that Discussion.
+    "- This message was posted in a card's Discussion: the \"re: epic-…\",
+  \"re: task-…\" or \"re: idea-…\" at its start names the card. Your reply shows there
+  under it, and the person's answer comes back as another message from that Discussion.
+  With \"re: idea-…\" people are only talking it over: it isn't a task, so don't start
+  work on it.
   When it asks you to grill an idea or a plan, or to brainstorm it, use your own
   grilling or brainstorming skill if you have one; otherwise:
   Grill: walk the decisions the card leaves open, one round at a time. Ask a few
@@ -243,8 +245,8 @@ const CARD_DISCUSSION: &str =
   outcome, and keep each reply short enough to read on the card.
 ";
 
-/// Whether `text` was posted in a card's Discussion: it begins "re: epic-…" or
-/// "re: task-…", after any leading @mention.
+/// Whether `text` was posted in a card's Discussion: it begins "re: epic-…",
+/// "re: task-…" or "re: idea-…", after any leading @mention.
 fn in_card_discussion(text: &str) -> bool {
     let t = text.trim_start();
     let t = match t.strip_prefix('@') {
@@ -254,7 +256,9 @@ fn in_card_discussion(text: &str) -> bool {
             .trim_start(),
         None => t,
     };
-    t.starts_with("re: epic-") || t.starts_with("re: task-")
+    ["re: epic-", "re: task-", "re: idea-"]
+        .iter()
+        .any(|re| t.starts_with(re))
 }
 
 /// The retro line for a project with Keep improving on.
@@ -1343,6 +1347,7 @@ mod tests {
         for text in [
             "re: epic-74a7i grill this plan",
             "@birch re: task-74a7i.2 brainstorm it",
+            "re: idea-74a7i brainstorm it",
             "  @birch   re: epic-x1 grill me",
         ] {
             let t = brief(text);

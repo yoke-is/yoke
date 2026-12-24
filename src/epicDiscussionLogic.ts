@@ -2,7 +2,7 @@
 // tasks filed from each, and its comments. It is the project's own chat seen through one card, so
 // people and agents reach it the way they reach the chat.
 import type { AgentChat } from "./agentChatLogic";
-import { beadLabel, type Comment } from "./boardLogic";
+import { beadLabel, ideaLabel, type Comment } from "./boardLogic";
 import { afterPrefix } from "./markdown";
 import { authorName, beadMentions, leadingMention, namesBead, stripMarkers, type Author, type Turn } from "./thread";
 
@@ -33,7 +33,7 @@ export const AGENT_LINE = "agent_chat|";
  */
 export function discussionOf(turns: Turn[], id: string, agentLines: readonly AgentChat[] = []): DiscussionLine[] {
   const about = new Set(beadMentions(turns, id).map((m) => m.key.split("#")[0]));
-  const names = [id, beadLabel(id, true), beadLabel(id, false)].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const names = [id, beadLabel(id, true), beadLabel(id, false), ideaLabel(id)].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   const ownRef = new RegExp(`^(?:(@\\S+) )?re: (?:${names})([ \\n])`);
   const agents = agentLines
     .filter((e) => namesBead(stripMarkers(e.text), id))
@@ -87,13 +87,13 @@ export function discussionSignature(lines: DiscussionLine[]): string {
 }
 
 /**
- * The chat message a post in card `id`'s discussion sends: "re: epic-…" (or "re: task-…") ahead of
- * the words, so it is part of the discussion, after a leading @agent so that agent still gets it.
+ * The chat message a post in card `id`'s discussion sends: "re: epic-…" (or "re: task-…", or
+ * "re: idea-…" for an `idea`) ahead of the words, so it is part of the discussion, after a leading @agent so that agent still gets it.
  * Words that open with no @-mention go to `holder`, the agent that has the card, when there is one.
  * `recipient` is the words, which choose who it goes to. A bare "@agent" goes as written, for the
  * chat to turn away as it does there.
  */
-export function discussionMessage(id: string, words: string, cooks: readonly { name: string }[], epic = true, holder?: string | null): { message: string; recipient: string } {
+export function discussionMessage(id: string, words: string, cooks: readonly { name: string }[], epic = true, holder?: string | null, idea = false): { message: string; recipient: string } {
   const typed = words.trim();
   const cook = (name: string | undefined | null) => cooks.find((c) => c.name.toLowerCase() === name?.trim().toLowerCase());
   const held = leadingMention(typed) ? undefined : cook(holder);
@@ -102,5 +102,5 @@ export function discussionMessage(id: string, words: string, cooks: readonly { n
   const split = lead && cook(lead[1]) ? lead[0].length : 0;
   const rest = text.slice(split).trim();
   if (split && !rest) return { message: text, recipient: text };
-  return { message: afterPrefix([text.slice(0, split).trim(), `re: ${beadLabel(id, epic)}`].filter(Boolean).join(" "), rest), recipient: text };
+  return { message: afterPrefix([text.slice(0, split).trim(), `re: ${idea ? ideaLabel(id) : beadLabel(id, epic)}`].filter(Boolean).join(" "), rest), recipient: text };
 }

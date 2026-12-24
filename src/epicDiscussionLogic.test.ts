@@ -116,6 +116,13 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-7k2", "done yet?", [], false).message).toBe("re: task-7k2 done yet?");
   });
 
+  it("names an idea as an idea, and its own discussion drops that", () => {
+    const { message } = discussionMessage("yoke-i1", "who joins first?", [{ name: "otter" }], false, null, true);
+    expect(message).toBe("re: idea-i1 who joins first?");
+    expect(discussionMessage("yoke-i1", "@otter look into it", [{ name: "otter" }], false, null, true).message).toBe("@otter re: idea-i1 look into it");
+    expect(discussionOf(turns([sent("030", 3, message)]), "yoke-i1").map((l) => l.text)).toEqual(["who joins first?"]);
+  });
+
   it("sends words that name no agent to the agent that has the card", () => {
     const cooks = [{ name: "otter" }, { name: "ash" }];
     expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, "Otter")).toEqual({ message: "@otter re: task-7k2 done yet?", recipient: "@otter done yet?" });

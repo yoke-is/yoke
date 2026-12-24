@@ -1,4 +1,4 @@
-// Project-aware adapter for the shared task/epic pill.
+// Project-aware adapter for the shared task/epic/idea pill.
 import { state } from "../app";
 import { openProjectTask } from "./chatTaskPanel";
 import { pillDot, pillWords } from "../boardLogic";
@@ -7,6 +7,15 @@ import { controlContext, withContext } from "../context";
 import { taskIdPill } from "./taskIdPill";
 
 export function beadChip(id: string, project: string, { beforeOpen }: { beforeOpen?: () => void } = {}): HTMLElement {
+  const idea = chat.ideas.get(project)?.get(id);
+  if (idea !== undefined) {
+    const pill = taskIdPill({ id, idea }, () => {
+      beforeOpen?.();
+      void import("./ideasView").then((m) => m.openIdea(project, id));
+    }, { action: "Open in Ideas" });
+    pill.dataset.beadId = id;
+    return withContext(pill, controlContext(`Open idea ${id} in Ideas`));
+  }
   const inProject = state.selected === project;
   const column = chat.beadColumns.get(project)?.get(id);
   const needsYou = chat.beadNeedsYou.get(project)?.has(id) ?? false;
