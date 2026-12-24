@@ -706,6 +706,8 @@ Someone with no name who isn't in the project yet then gets 409 `name_needed`, b
 recorded, and the same request works once they have a name. An app that doesn't send it lets them in as before. Nobody
 already in is refused for having no name, and Clerk not answering is 503 `identity_unavailable`, never "no name". The
 hosted sign-in page also asks for a missing name when the person continues; if Clerk won't save it, sign-in goes on.
+An older team's room asks Clerk's team list about someone before it can tell that they have no name; what it saved of them
+from that (role, email and photo address) is deleted as it answers `name_needed`, or 503 when the lookup of their username fails.
 
 Until a member has a name, the project's creator alone is told how they came in: `joined` on `GET /members` and on `member`
 frames is `{by?, domain?, at}`, where `by` is `link` (single use), `reusable`, `address` (an invite to an address, which is
