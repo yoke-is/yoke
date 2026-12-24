@@ -201,10 +201,14 @@ describe("inline formats", () => {
     }
     const { text } = read("[*~~**Owner:** Sam~~*]");
     expect([...formatsAt(text, 0, text.length)].sort()).toEqual(["del", "em"]);
-    expect(press("[*~~**Owner:** Sam~~*]", "del")).toBe("[***Owner:** Sam*]");
+    // The italic changes its marker, or its star would run into the bold's.
+    expect(press("[*~~**Owner:** Sam~~*]", "del")).toBe("_[**Owner:** Sam_]");
+    expect(press("*~~**v2.0 [plan]** this~~ ships*", "del")).toBe("_**v2.0 [plan]** this ships_");
+    expect(press("*~~**Owner:** S|am~~*", "del")).toBe("_**Owner:** S|am_");
   });
 
   it("takes the whole of a code block the selection cuts through into a new one", () => {
+    expect(press("~~~\na\n~~~[\nb]", "fence")).toBe("```\n~~~\na\n~~~[\nb]\n```");
     expect(press("a\n```\n[x\n```\nb]", "fence")).toBe("a\n````\n```\n[x\n```\nb]\n````");
   });
 

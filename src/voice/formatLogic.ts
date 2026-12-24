@@ -159,6 +159,38 @@ function holding(spans: readonly FormatSpan[], f: Format, p: Line, caret: boolea
   }
 }
 
+/** The draft with the markers of `gone` off. Formats those kept apart can then run into each other
+ *  (`*~~**a** b~~*` would leave `***a** b*`): one that no longer reads as it did gets its other
+ *  marker, the outermost first, since the ones inside may be right once it is. */
+function withoutFormats(text: string, spans: readonly FormatSpan[], gone: FormatSpan[], sel: Line): DraftEdit | null {
+  const off = gone.flatMap((s) => takeOff(text, s));
+  const removed = new Uint8Array(text.length);
+  for (const c of off) removed.fill(1, c.at, c.at + c.remove);
+  /** Where each offset of `text` is once they are off. */
+  const place = new Int32Array(text.length + 1);
+  for (let i = 0; i < text.length; i++) place[i + 1] = place[i] + 1 - removed[i];
+  const left = new Set(gone);
+  const others = spans.filter((s) => (s.kind === "strong" || s.kind === "em" || s.kind === "del") && !left.has(s));
+  const swapped = new Set<FormatSpan>();
+  for (let round = 0; round < 4; round++) {
+    const changes = [...off, ...[...swapped].flatMap((s) => {
+      const insert = (text[s.start] === "*" ? "_" : "*").repeat(s.open);
+      return [{ at: s.start, remove: s.open, insert }, { at: s.end - s.close, remove: s.close, insert }];
+    })];
+    const edit = asEdit(text, changes, sel);
+    if (!edit) return null;
+    const drawn = new Set(formatSpans(text.slice(0, edit.start) + edit.insert + text.slice(edit.end)).map((s) => `${s.kind} ${s.start} ${s.end}`));
+    const lost = others.filter((s) => !drawn.has(`${s.kind} ${place[s.start]} ${place[s.end]}`));
+    if (!lost.length) return edit;
+    let end = 0;
+    for (const s of lost) {
+      if (s.start >= end && s.kind !== "del") swapped.add(s);
+      end = Math.max(end, s.end);
+    }
+  }
+  return asEdit(text, off, sel);
+}
+
 /** What pressing format `f` does to the draft with `start` to `end` selected, or null for nothing. */
 export function toggleFormat(text: string, start: number, end: number, f: Format): DraftEdit | null {
   if (f === "fence") return toggleFence(text, start, end);
@@ -177,7 +209,7 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   if (f !== "code" && spans.some((s) => s.kind === "code" && covers(inside(s), sel))) return null;
   if (start === end) {
     const on = holding(spans, f, sel, true);
-    if (on) return asEdit(text, takeOff(text, on), sel);
+    if (on) return withoutFormats(text, spans, [on], sel);
     // Beside another marker a pair can run into it, and inside one it would break it: words typed in
     // the pair have to take the format, and leave no more marks showing than there were.
     const shown = showing(text);
@@ -190,7 +222,7 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   }
   const parts = pieces(text, start, end, spans);
   const on = parts.map((p) => holding(spans, f, p, false));
-  if (parts.length && on.every(Boolean)) return asEdit(text, [...new Set(on as FormatSpan[])].flatMap((s) => takeOff(text, s)), sel);
+  if (parts.length && on.every(Boolean)) return withoutFormats(text, spans, [...new Set(on as FormatSpan[])], sel);
   const off = parts.filter((_, i) => !on[i]);
   const markers = f === "code" ? ["`"] : MARKERS[f];
   // Every part starts with the same markers, and the ones that don't come out right take the next.
@@ -314,7 +346,7 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
     return { start: on.start, end: on.end, insert, from: put(start), to: put(end) };
   }
   // A block the selection cuts through goes in whole: half of its fence would close this one.
-  const cut = spans.filter((s) => s.kind === "fence" && s.start < end && start < s.end);
+  const cut = spans.filter((s) => s.kind === "fence" && s.start < end && start <= s.end);
   const lines = linesAt(text, Math.min(start, ...cut.map((s) => s.start)), Math.max(end, ...cut.map((s) => s.end)));
   const from = lines[0].start;
   const to = lines[lines.length - 1].end;
