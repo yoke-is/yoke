@@ -114,18 +114,27 @@ describe("the composer's attachments", () => {
     }
   });
 
-  it.each(["success", "failure"])("a double Send leaves a later file in the box after %s", async (outcome) => {
+  it.each([
+    ["success", false, 1, true],
+    ["failure", false, 1, true],
+    ["success", true, 2, false],
+    ["failure", true, 1, true],
+  ] as const)("a later file after %s needs its own Send (pressed: %s)", async (outcome, pressAgain, sends, kept) => {
     const { observeStop } = await import("../stopSignal");
     observeStop(false);
     const usual = call.getMockImplementation()!;
     let settle = () => {};
+    let held = false;
     call.mockClear();
     call.mockImplementation(async (cmd, args) => {
-      if (cmd === "chat_send") return new Promise((resolve, reject) => {
-        settle = () => outcome === "success"
-          ? resolve({ type: "sent", id: "m-double", at: Date.now(), text: args!.text, to: "p", label: "AD" })
-          : reject({ kind: "send", message: "offline" });
-      });
+      if (cmd === "chat_send" && !held) {
+        held = true;
+        return new Promise((resolve, reject) => {
+          settle = () => outcome === "success"
+            ? resolve({ type: "sent", id: "m-double", at: Date.now(), text: args!.text, to: "p", label: "AD" })
+            : reject({ kind: "send", message: "offline" });
+        });
+      }
       return usual(cmd, args);
     });
     try {
@@ -144,10 +153,11 @@ describe("the composer's attachments", () => {
       await flush();
       expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1);
       await attach("later.png");
+      if (pressAgain) document.querySelector<HTMLButtonElement>(".vc-send")!.click();
       settle();
       await flush();
-      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1);
-      expect(document.querySelector('.attach-strip [aria-label="Remove later.png"]')).not.toBeNull();
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(sends);
+      expect(document.querySelector('.attach-strip [aria-label="Remove later.png"]') !== null).toBe(kept);
     } finally {
       call.mockImplementation(usual);
     }

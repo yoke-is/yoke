@@ -482,7 +482,10 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(c.view().problem?.kind).toBe("send");
   });
 
-  it("a second press for an attachment doesn't send the next file attached", async () => {
+  it.each([
+    [false, ["first.png"], ["later.png"]],
+    [true, ["first.png", "later.png"], []],
+  ] as const)("a later attachment needs its own Send (pressed: %s)", async (pressAgain, sentAfter, left) => {
     const fb = fakeBackend();
     const attached = ["first.png"];
     const sent: string[] = [];
@@ -501,11 +504,12 @@ describe("hands-free sends (yoke-07q)", () => {
     c.sendNow();
     expect(sent).toEqual(["first.png"]);
     attached.push("later.png");
+    if (pressAgain) c.sendNow();
     finish();
     await flush();
-    expect(sent).toEqual(["first.png"]);
-    expect(attached).toEqual(["later.png"]);
-    c.sendNow();
+    expect(sent).toEqual(sentAfter);
+    expect(attached).toEqual(left);
+    if (!pressAgain) c.sendNow();
     await flush();
     expect(sent).toEqual(["first.png", "later.png"]);
   });
