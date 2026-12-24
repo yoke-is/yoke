@@ -331,14 +331,15 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     }, { capture: true });
   } else {
     main.inert = false;
-    if (panel) panel.inert = false;
+    // The thread is where the panel was; it comes back as it was when the thread closes.
+    if (panel) panel.inert = !!thread;
     if (taskPanel) taskPanel.inert = false;
     if (thread) thread.inert = false;
   }
-  const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
+  const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${thread ? " thread-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
-    compact ? bar : nav, compact ? nav : bar, main, panel, thread, taskPanel,
-    settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side ? paneHandle("panel") : null), liveOverlay(),
+    compact ? bar : nav, compact ? nav : bar, main, thread, panel, taskPanel,
+    settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side && !thread ? paneHandle("panel") : null), liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
   // Add agents opened from its Mac setup among them.

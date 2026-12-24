@@ -1,7 +1,6 @@
 // python3 scripts/check-ui.py -- node dev/replyThreads.check.mjs [OUT_DIR]
 // Reply threads in Chromium and WebKit: what answers a message leaves the channel, the message says
-// how many replies it has and from whom, and its thread opens over the right of the chat, as a
-// task's details do, with the message box writing in it. The channel keeps its own words.
+// how many replies it has and from whom, and its thread opens beside the chat, with the message box writing in it. The channel keeps its own words.
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
@@ -60,7 +59,7 @@ async function run(engine) {
     await panel.locator('[data-msg="c#0"]').waitFor();
     assert.deepEqual((await keys(panel)).filter((k) => k !== 'a#0'), ['a', 'a#1', 'b', 'c', 'c#0'], 'the whole thread, oldest first');
     const [p, m] = [await panel.boundingBox(), await page.locator('main').boundingBox()];
-    assert.ok(Math.abs(p.x + p.width - 1280) <= 1 && p.x > m.x && p.x < m.x + m.width, `laid over the right of the chat (${JSON.stringify({ p, m })})`);
+    assert.ok(Math.abs(p.x + p.width - 1280) <= 1 && Math.abs(p.x - (m.x + m.width)) <= 1, `beside the chat (${JSON.stringify({ p, m })})`);
     assert.equal(await panel.locator('.reply-quote').count(), 0, 'no quote of what is right above');
     await box(panel).waitFor();
     await page.waitForFunction(() => !document.querySelector('.thread-panel .vc-text')?.textContent?.includes('channel'));

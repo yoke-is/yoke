@@ -61,6 +61,7 @@ import { waitingRoom } from "./waitingRoom";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
+import { opensOnClick } from "./threadClick";
 import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
@@ -1411,6 +1412,10 @@ function scroller(id: string): Scroller {
       made.anchor = made.below = null;
       made.win.atBottom = false;
       made.top = el.scrollTop;
+    });
+    opensOnClick(el, (msg) => {
+      const p = state.projects.find((x) => x.id === id);
+      if (p && openThreadOf(p, msg)) render();
     });
     // WebKit can give a picture above the reader its height after the redraw put them back: put
     // them back again as it loads, before the next frame, and on any other growth.
