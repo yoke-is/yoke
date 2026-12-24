@@ -347,7 +347,7 @@ fn open_in(
     host: &str,
     folder: &str,
     name: &str,
-    mut storage: crate::storage::Setup,
+    storage: crate::storage::Setup,
     made: Option<&Path>,
 ) -> BResult<Project> {
     let _guard = b.swarm_lock();
@@ -1125,6 +1125,7 @@ mod tests {
             )
             .unwrap();
         crate::project_forget::tests::seed(&rig.bridge, &other.id, true);
+        crate::project_forget::tests::seed_sketch(&rig.bridge, &other.id);
         std::fs::create_dir_all(rig.bridge.store().dir().join("project-actions.json")).unwrap();
         let e = super::open_in(
             &rig.bridge,

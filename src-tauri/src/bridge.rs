@@ -55,7 +55,7 @@ pub enum BridgeError {
     /// A refusal worded for the person; the UI may show it as is.
     Refused(String),
     /// `kitchen ticket` ran but didn't confirm: it may have queued the message, so it must
-    /// not be sent again without checking.
+    /// not be sent again without checking, or saying it may be a second copy.
     Unconfirmed(String),
 }
 
@@ -83,6 +83,10 @@ impl From<std::io::Error> for BridgeError {
         BridgeError::Store(e.to_string())
     }
 }
+
+/// Why a cancel didn't go, when the message's file can't be removed from the waiting folder.
+pub const NOT_WITHDRAWN: &str =
+    "Yoke couldn't take that message back from the agent, so it isn't cancelled. Try again.";
 
 pub type Result<T> = std::result::Result<T, BridgeError>;
 
@@ -349,6 +353,9 @@ pub struct KitchenBridge {
     /// call timeout.
     canvas_lock: Mutex<()>,
     recovery_locks: Mutex<RecoveryLocks>,
+    /// The Macs this launch has written the next-task script to (`publish_keep_busy`), so a
+    /// ticket there can name it.
+    next_task_hosts: Mutex<std::collections::BTreeSet<String>>,
     /// Whether each project was idle (`beads::is_idle`) at its latest bead read, and when.
     idle: Mutex<HashMap<String, (bool, Instant)>>,
     /// Each local project's latest bead list, under the key of the bd store it was read from
@@ -425,6 +432,7 @@ impl KitchenBridge {
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
+            next_task_hosts: Mutex::default(),
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
             unkeyed_lists: Mutex::new(HashMap::new()),
@@ -629,7 +637,7 @@ impl KitchenBridge {
     fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
             return Err(BridgeError::Failed(
-                "Only the host's Mac can run these tools.".into(),
+                "Only the owner's Mac can run these tools.".into(),
             ));
         }
         Ok(())
@@ -795,6 +803,7 @@ impl KitchenBridge {
             builder_index::record_consent(&mut next, has_key, crate::limit_move::now_secs());
         } else {
             next.builder_index_consented_at = None;
+            next.builder_index_consent_terms = None;
         }
         self.save_config(&next)?;
         *config = next;
@@ -851,6 +860,20 @@ impl KitchenBridge {
         Ok(Some(id.to_string()))
     }
 
+    /// Record that the Builder Index stored the 180-day backfill for `client_id`, unless that is
+    /// no longer the pinned id.
+    pub fn mark_builder_index_backfilled(&self, client_id: &str) -> Result<()> {
+        let mut config = self.config.lock().unwrap();
+        if config.builder_index_client_id.as_deref() != Some(client_id) {
+            return Ok(());
+        }
+        let mut next = config.clone();
+        next.builder_index_backfilled = Some(client_id.to_string());
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
+    }
+
     /// Turn the Builder Index report off and forget its account: the key leaves the Keychain
     /// first, and nothing else changes if it can't.
     pub fn forget_builder_index(&self, keys: &dyn builder_index::Keys) -> Result<()> {
@@ -865,7 +888,9 @@ impl KitchenBridge {
         next.builder_index = false;
         next.builder_index_username = None;
         next.builder_index_consented_at = None;
+        next.builder_index_consent_terms = None;
         next.builder_index_client_id = None;
+        next.builder_index_backfilled = None;
         self.save_config(&next)?;
         *config = next;
         Ok(())
@@ -1805,6 +1830,7 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
         let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.");
+        let body = format!("{body}\n\n{}", crate::waiting::ahead(&project.id, agent));
         self.kitchen_call(
             &k.host,
             &k.name,
@@ -1840,7 +1866,7 @@ impl KitchenBridge {
         .map_err(|e| {
             crate::report::record(&format!("an invited person's image couldn't be kept: {e}"));
             BridgeError::Refused(
-                "The host's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
+                "The owner's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
             )
         })
     }
@@ -1889,8 +1915,9 @@ impl KitchenBridge {
     ) -> Result<Option<String>> {
         crate::agents::check_cook(agent)?;
         let k = self.kitchen_of(project)?;
+        let body = format!("{body}\n\n{}", crate::waiting::ahead(&project.id, agent));
         let out = self
-            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, body])
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
             .map_err(|error| match error {
                 BridgeError::Failed(detail) if refused_before_queueing(&detail) => {
                     BridgeError::NotDelivered(detail)
@@ -1971,6 +1998,7 @@ impl KitchenBridge {
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
+        scope.owner = self.asked_by_owner(project, author);
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -1980,6 +2008,14 @@ impl KitchenBridge {
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
+        // After the line that names the ticket's own message, ahead of all it asks for.
+        let body = match body.split_once('\n') {
+            Some((top, rest)) if !person => {
+                let ahead = crate::waiting::ahead(&project.id, agent);
+                format!("{top}\n{ahead}\n{rest}")
+            }
+            _ => body,
+        };
         if project.kitchen.host != LOCAL {
             crate::remote_recovery::running(self).map_err(|e| {
                 if author.role == Role::Guest {
@@ -2007,6 +2043,7 @@ impl KitchenBridge {
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));
                     }
+                    self.wait_first(project, agent, id, &body, thread, &ticket);
                 }
                 sent
             }
@@ -2074,6 +2111,20 @@ impl KitchenBridge {
         })
     }
 
+    /// Whether `author` is an invited person let in to `project` as an Owner, by the host or by
+    /// another Owner.
+    pub(crate) fn asked_by_owner(&self, project: &Project, author: &Author) -> bool {
+        author.role == Role::Guest
+            && crate::room::is_admitted_owner(self.store.dir(), &project.id, &author.id)
+    }
+
+    /// Whether a PR for what `author` asks of `project` merges under the host's threshold though
+    /// they are invited. Settings that can't be read say no.
+    pub(crate) fn owner_merges(&self, project: &Project, author: &Author) -> bool {
+        self.asked_by_owner(project, author)
+            && crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge())
+    }
+
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
     pub(crate) fn send_desk_prompt(
         &self,
@@ -2131,7 +2182,7 @@ impl KitchenBridge {
     ) -> Option<Sent> {
         let dir = self.store.dir();
         let ahead = crate::waiting::last_ticket(dir, &project.id, agent)?;
-        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some("queued") {
+        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some(crate::waiting::QUEUED) {
             return None;
         }
         let entry = crate::waiting::Entry {
@@ -2140,9 +2191,11 @@ impl KitchenBridge {
             project: project.id.clone(),
             agent: agent.into(),
             ticket: ahead.clone(),
-            at: crate::chat::now_ms(),
+            at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
             body: body.into(),
             resent: false,
+            first: false,
+            copy: crate::waiting::Copied::No,
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2150,13 +2203,80 @@ impl KitchenBridge {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            let _ = crate::waiting::forget(dir, id);
+            let _ = crate::waiting::take(dir, id);
             return None;
         }
         Some(Sent {
             message_id: id.into(),
             ticket: serde_json::json!({ "ticket": ahead }).to_string(),
         })
+    }
+
+    /// Keeps message `id`, just sent as `ticket`, so that while it waits behind others the chat's
+    /// poll puts a copy in `agent`'s waiting folder ([`Self::copy_waiting`]), which the tickets
+    /// Yoke sends say to answer first.
+    fn wait_first(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        body: &str,
+        thread: &str,
+        ticket: &str,
+    ) {
+        let dir = self.store.dir();
+        let kept = crate::waiting::keep(
+            dir,
+            crate::waiting::Entry {
+                id: id.into(),
+                thread: thread.into(),
+                project: project.id.clone(),
+                agent: agent.into(),
+                ticket: ticket.into(),
+                at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
+                body: body.into(),
+                resent: false,
+                first: true,
+                copy: crate::waiting::Copied::No,
+            },
+        );
+        if let Err(e) = kept {
+            crate::report::record(&format!(
+                "waiting messages: {id} waits only as its ticket: {e}"
+            ));
+        }
+    }
+
+    /// Writes the copy of `e`, whose own ticket is queued, in its agent's waiting folder. The
+    /// message itself went, so one that can't be written only leaves it to wait its turn, or for
+    /// the next look at its ticket to write.
+    pub(crate) fn copy_waiting(&self, k: &KitchenRef, e: &crate::waiting::Entry) {
+        use crate::waiting::Copied;
+        let dir = self.store.dir();
+        // Said first: a file nothing here knows of would never be deleted.
+        if !matches!(crate::waiting::set_copied(dir, e, Copied::Maybe), Ok(true)) {
+            return;
+        }
+        let written = self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body);
+        // Cancelled, or sent again, while it was being written. One that joined another ticket
+        // meanwhile has its own file under this name.
+        let stale = !crate::waiting::is_kept(dir, e)
+            && crate::waiting::kept(dir, &e.id).is_none_or(|now| now.own_ticket());
+        let done = match written {
+            _ if stale => self.delete_waiting(k, e),
+            Ok(()) => {
+                let _ = crate::waiting::set_copied(dir, e, Copied::Yes);
+                Ok(())
+            }
+            failed => failed,
+        };
+        // Once, not at every look that tries again.
+        if let Err(err) = done.or_else(|err| match e.copy {
+            Copied::No => Err(err),
+            _ => Ok(()),
+        }) {
+            crate::report::record(&format!("waiting messages: the copy of {}: {err}", e.id));
+        }
     }
 
     /// A ticket's status in its swarm, or `None` when the swarm has no such ticket.
@@ -2273,13 +2393,48 @@ impl KitchenBridge {
         }
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
-        let body = cancel_notice(message_id, text, cook, guest);
-        self.kitchen_call(
-            &k.host,
-            &k.name,
-            &["ticket", "--notice", "--", agent, &body],
-        )?;
-        Ok(())
+        let body = format!(
+            "{}\n\n{} Message {message_id} is cancelled: skip its file if it is still there.",
+            cancel_notice(message_id, text, cook, guest),
+            crate::waiting::ahead(&project.id, agent)
+        );
+        // Out of the folder before the agent is told to answer what is there. One whose file can't
+        // be removed isn't cancelled: once it was, nothing would be sure to remove it later.
+        let dir = self.store.dir();
+        let kept = crate::waiting::take(dir, message_id)?;
+        let deleted = kept.as_ref().map_or(Ok(()), |e| self.delete_waiting(&k, e));
+        let gone = deleted.is_ok();
+        let told = deleted
+            .map_err(|err| {
+                crate::report::record(&format!("waiting messages: {message_id} stays: {err}"));
+                BridgeError::NotDelivered(NOT_WITHDRAWN.into())
+            })
+            .and_then(|()| {
+                let args = ["ticket", "--notice", "--", agent, &body];
+                self.kitchen_call(&k.host, &k.name, &args).map(drop)
+            });
+        if let Some(mut e) = kept.filter(|_| told.is_err()) {
+            // The poll writes the copy of a ticket of its own again. One that joined another
+            // ticket has only this file, for that ticket's turn.
+            if gone && !e.own_ticket() {
+                if let Err(err) = self.write_waiting(&k, &e.project, &e.agent, e.at, &e.id, &e.body)
+                {
+                    crate::report::record(&format!(
+                        "waiting messages: {message_id} waits for its ticket to end: {err}"
+                    ));
+                }
+            }
+            if e.copy != crate::waiting::Copied::No {
+                e.copy = match gone {
+                    true => crate::waiting::Copied::No,
+                    false => crate::waiting::Copied::Maybe,
+                };
+            }
+            if let Err(e) = crate::waiting::keep(dir, e) {
+                crate::report::record(&format!("waiting messages: {message_id} isn't kept: {e}"));
+            }
+        }
+        told
     }
 
     /// Tell each project's sous its new share of agents when the person's split changed it,
@@ -2308,6 +2463,7 @@ impl KitchenBridge {
                 continue;
             };
             let (_, agent) = chief_of_staff(p);
+            let body = format!("{body}\n\n{}", crate::waiting::ahead(&p.id, agent));
             let sent = self.kitchen_of(p).and_then(|k| {
                 self.kitchen_call(
                     &k.host,
@@ -2371,6 +2527,7 @@ impl KitchenBridge {
                 .ok()
                 .and_then(|l| l.agents_brief());
         }
+        scope.next_task_script = self.next_task_script(&project.kitchen.host);
         scope
     }
 
@@ -2606,7 +2763,16 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Writes the idle check and backlog drain scripts (`keep_busy::install`) on `host`.
+    /// Whether `host` has this version's next-task script. Until it does, a ticket spells the
+    /// command out.
+    pub(crate) fn next_task_script(&self, host: &str) -> bool {
+        self.next_task_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(host)
+    }
+
+    /// Writes the next-task, idle check and backlog drain scripts (`keep_busy::install`) on `host`.
     pub fn publish_keep_busy(&self, host: &str) -> Result<()> {
         self.no_guest()?;
         // Bounded as presence's write is: both run on the presence loop.
@@ -2622,6 +2788,10 @@ impl KitchenBridge {
                 out.stderr.trim()
             )));
         }
+        self.next_task_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host.to_string());
         Ok(())
     }
 
@@ -3005,6 +3175,8 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         asked: Vec::new(),
         waiting: None,
         hand_off: false,
+        owner: false,
+        next_task_script: false,
     }
 }
 
@@ -4339,6 +4511,38 @@ pub(crate) mod tests {
         assert!(left.is_empty(), "{left:?}");
     }
 
+    /// A ticket names the next-task script only on a Mac this launch wrote it to; before that,
+    /// after a failed write, and on any other Mac it spells the command out.
+    #[test]
+    fn a_ticket_names_the_next_task_script_only_where_it_is_written() {
+        let mut rig = Rig::new();
+        let here = rig.project("local", "k", "/project");
+        let there = rig.project("box", "k", "/project");
+        let command = |rig: &Rig, p: &Project| {
+            let t =
+                preamble::render_with("01J", &rig.bridge.scope(p), &Author::default(), "", "hi", 0);
+            let spelled = t.contains(&format!("`{}`", preamble::pull_next()));
+            let named = t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE));
+            assert_ne!(spelled, named, "one or the other");
+            if named {
+                "named"
+            } else {
+                "spelled out"
+            }
+        };
+        assert_eq!(command(&rig, &here), "spelled out");
+        let home = rig.dir.path().join("agents-home");
+        fs::write(&home, "a file where the folder should be").unwrap();
+        rig.bridge.local_home = Some(home.clone());
+        assert!(rig.bridge.publish_keep_busy(LOCAL).is_err());
+        assert_eq!(command(&rig, &here), "spelled out");
+        fs::remove_file(&home).unwrap();
+        rig.bridge.publish_keep_busy(LOCAL).unwrap();
+        assert!(home.join(".yoke/keep-busy/pull-next.sh").is_file());
+        assert_eq!(command(&rig, &here), "named");
+        assert_eq!(command(&rig, &there), "spelled out");
+    }
+
     #[test]
     fn presence_for_agents_replaces_the_whole_file_and_leaves_no_temporary_one() {
         let home = tempfile::tempdir().unwrap();
@@ -5346,6 +5550,19 @@ case "$1" in
       [ $i -lt 50 ] || : > {dir}/comments-alone
     fi
     [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
+  # `export` prints each task with a `comments-<id>.json` file on one line, closed if it has a
+  # `closed-<id>` file too. Each run is a line in exports.log. An `export-delay` file holds how many
+  # seconds it takes, and an `export-fails` file makes it fail after its first lines.
+  export) echo run >> {dir}/exports.log
+    [ -e {dir}/export-delay ] && sleep "$(cat {dir}/export-delay)"
+    for f in {dir}/comments-*.json; do
+      [ -e "$f" ] || continue
+      id=${{f##*/comments-}}; id=${{id%.json}}; st=open
+      [ -e {dir}/closed-$id ] && st=closed
+      printf '{{"id":"%s","status":"%s","comments":%s}}\n' "$id" "$st" "$(tr '\n' ' ' < "$f")"
+    done
+    [ -e {dir}/export-fails ] && {{ echo "database is locked" >&2; exit 1; }}
+    exit 0 ;;
   list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
     [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
@@ -5400,7 +5617,7 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             let mut config = Config {
                 user_name: "Pat".into(),
-                // Most fixtures test transport, not the asynchronous reply reviewer.
+                // Most fixtures test transport, not the review of tasks that need the person.
                 no_reply_review: true,
                 tools: tools.clone(),
                 ..Default::default()
@@ -7230,7 +7447,7 @@ esac
             assert_eq!(error.kind, "failed");
             assert_eq!(
                 error.message,
-                "command failed: Only the host's Mac can run these tools."
+                "command failed: Only the owner's Mac can run these tools."
             );
         }
         assert!(rig.bridge.status(&p).is_err() && rig.bridge.send_to_sous(&p, "hi").is_err());
@@ -7974,7 +8191,7 @@ esac
     }
 
     /// A project whose embedded store the test changes by hand: rig, project, manifest file.
-    fn embedded_project(gap: Duration) -> (Rig, Project, PathBuf) {
+    pub(crate) fn embedded_project(gap: Duration) -> (Rig, Project, PathBuf) {
         let mut rig = Rig::new();
         rig.bridge.bead_list_gap = gap;
         let folder = rig.dir.path().join("proj");
@@ -7988,15 +8205,73 @@ esac
     }
 
     /// The tasks as the window, the phone and guests are shown them.
-    fn shown(rig: &Rig, p: &Project) -> Result<Vec<crate::beads::Bead>> {
+    pub(crate) fn shown(rig: &Rig, p: &Project) -> Result<Vec<crate::beads::Bead>> {
         crate::beads::recent(&rig.bridge, p, crate::beads::READ_TIMEOUT)
     }
 
-    fn lists_run(rig: &Rig) -> usize {
+    pub(crate) fn lists_run(rig: &Rig) -> usize {
         rig.calls()
             .iter()
             .filter(|c| c.first().is_some_and(|a| a == "list"))
             .count()
+    }
+
+    /// `look`, begun while a list from before another agent's write runs, reads the changed store
+    /// in a list of its own, after that one ends.
+    pub(crate) fn reads_in_turn(rig: &Rig, p: &Project, manifest: &Path, look: impl FnOnce()) {
+        rig.kitchen_cases(
+            r#"  list) log="$(dirname "$0")/turns"; echo start >> "$log"; sleep 2; echo end >> "$log"; exit 99 ;;"#,
+        );
+        let turns = || fs::read_to_string(rig.dir.path().join("turns")).unwrap_or_default();
+        std::thread::scope(|s| {
+            let before = s.spawn(|| shown(rig, p));
+            let began = Instant::now();
+            while turns().is_empty() && began.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(turns(), "start\n", "the first list is running");
+            fs::write(manifest, "root-2").unwrap();
+            look();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(turns(), "start\nend\nstart\nend\n");
+    }
+
+    #[test]
+    fn a_background_look_shares_a_running_bead_list_of_an_unchanged_store() {
+        let (rig, p, _) = embedded_project(Duration::from_secs(3600));
+        fs::write(rig.dir.path().join("list-delay"), "2").unwrap();
+        // Long enough that the first reader is still parsing it when a waiter would look for it.
+        let task = r#"{"id":"r-1","title":"Remote bead","status":"open","issue_type":"task"}"#;
+        let many = format!("[{}]", vec![task; 50_000].join(","));
+        fs::write(rig.dir.path().join("list.json"), many).unwrap();
+        std::thread::scope(|s| {
+            let before = s.spawn(|| shown(&rig, &p));
+            std::thread::sleep(Duration::from_millis(700));
+            assert_eq!(lists_run(&rig), 1, "the first list is running");
+            crate::beads::list_in_turn(&rig.bridge, &p).unwrap();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(lists_run(&rig), 1);
+    }
+
+    #[test]
+    fn a_bead_list_that_ends_late_doesnt_replace_one_started_after_it() {
+        let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        let delay = rig.dir.path().join("list-delay");
+        fs::write(&delay, "4").unwrap();
+        std::thread::scope(|s| {
+            let late = s.spawn(|| shown(&rig, &p));
+            std::thread::sleep(Duration::from_millis(1000));
+            fs::remove_file(&delay).unwrap();
+            fs::write(&manifest, "root-2").unwrap();
+            crate::beads::list(&rig.bridge, &p).unwrap();
+            assert!(!late.is_finished(), "the newer list ended first");
+            late.join().unwrap().unwrap();
+        });
+        assert_eq!(lists_run(&rig), 2);
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists_run(&rig), 2, "the newer list is still the kept one");
     }
 
     #[test]
