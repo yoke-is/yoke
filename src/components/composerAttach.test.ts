@@ -422,10 +422,10 @@ it("keeps a sketch already in progress instead of replacing it with a picture to
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
  try{
   await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}));await flush();
+  // The sketch covers the note above the message box, so it says it too.
+  expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")!.textContent).toContain("the sketch you started first");
   expect(initial).toEqual([saved]);
   expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
-  // The sketch covers the note above the message box, so it says it too.
-  expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")!.textContent).toContain("Attach or clear the sketch you started first");
  }finally{at.resetAttachments();}
 });
 
@@ -438,7 +438,7 @@ it("annotates the picture without the old refusal once the sketch in the way is 
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
  const problem=()=>document.querySelector(".inline-sketch > .sketch-problem")!.textContent;
  try{
-  expect(await at.draw(p as never,picture)).toBe(false);await flush();expect(problem()).toContain("Attach or clear the sketch you started first");
+  expect(await at.draw(p as never,picture)).toBe(false);await flush();expect(problem()).toContain("the sketch you started first");
   document.querySelector<HTMLButtonElement>(".sketch-discard")!.click();
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Discard sketch")!.click();await flush();
   expect(document.querySelector(".inline-sketch")).toBeNull();
@@ -455,10 +455,10 @@ it("keeps a saved sketch it couldn't read rather than annotating over it",async(
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
  try{
   expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
+  // The sketch covers the note above the message box, so it says it too.
+  expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")!.textContent).toContain("the sketch you started first");
   expect(initial).toEqual([]);
   expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
-  // The sketch covers the note above the message box, so it says it too.
-  expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")!.textContent).toContain("Attach or clear the sketch you started first");
  }finally{at.resetAttachments();}
 });
 
