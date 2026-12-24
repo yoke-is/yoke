@@ -36,8 +36,16 @@ pub(crate) fn left_running(report: &str) -> bool {
     report.contains(RUNNING) && report.trim_end().ends_with(RUNNING_END)
 }
 
-/// Whether `cook`'s last report says jobs it started still run. An earlier agent of its name
-/// that left doesn't count.
+/// Whether the swarm runtime filed `report` because something the agent runs waits at a permission
+/// prompt, as in "Claude blocked, needs approval: Bash". It says nothing about the agent's jobs.
+pub(crate) fn at_prompt(report: &str) -> bool {
+    report
+        .split_once(" blocked, needs approval: ")
+        .is_some_and(|(runtime, _)| !runtime.contains(char::is_whitespace))
+}
+
+/// Whether `cook`'s last report of its own says jobs it started still run ([`at_prompt`] ones are
+/// passed over). An earlier agent of its name that left doesn't count.
 fn has_job_running(history: &[Event], cook: &str) -> bool {
     history
         .iter()
@@ -48,7 +56,7 @@ fn has_job_running(history: &[Event], cook: &str) -> bool {
                 from,
                 text,
                 ..
-            } if from.name == cook => Some(left_running(text)),
+            } if from.name == cook && !at_prompt(text) => Some(left_running(text)),
             Event::AgentChat {
                 activity: Some(AgentActivity::Hired | AgentActivity::ClockedOut),
                 to,
@@ -531,6 +539,25 @@ mod tests {
         s.heard(AgentActivity::Report, JOBS);
         s.heard(AgentActivity::Hired, "Joined.");
         assert_eq!(s.look(WAITS[0]), Look::Retired);
+    }
+
+    #[test]
+    fn a_job_waiting_at_a_permission_prompt_still_keeps_the_agent() {
+        for prompt in [
+            "Claude blocked, needs approval: PermissionRequest\nLook at its screen with kitchen peek ph-74.",
+            "Codex blocked, needs approval: npm test",
+        ] {
+            let s = Swarm::new(EMPTY);
+            s.heard(AgentActivity::Report, JOBS);
+            s.heard(AgentActivity::Report, prompt);
+            s.kept();
+            // Its own next report still settles it, one that mentions a prompt included.
+            s.heard(
+                AgentActivity::Report,
+                "The tests passed. Claude blocked, needs approval: was the prompt I saw.",
+            );
+            assert_eq!(s.look(WAITS[0]), Look::Retired, "{prompt}");
+        }
     }
 
     #[test]
