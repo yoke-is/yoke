@@ -70,7 +70,7 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
       halt.disabled = true;
       const why = await stopOwnerAgent(p, a);
       halt.disabled = false;
-      showNotice(why ? `Couldn't stop ${a.name}: ${why}` : `Told ${a.owner || "its person"}'s Mac to stop what messages from ${p.name} had ${a.name} doing. ${a.name} stays in the project.`);
+      showNotice(why ? `Couldn't stop ${a.name}: ${why}` : `Messages from ${p.name} give ${a.name} nothing more to do for now. Anything under way ends once ${a.owner || "its person"}'s Mac hears. ${a.name} stays in the project.`);
     }, "btn owner-agent-stop");
     halt.title = `End what messages from ${p.name} have ${a.name} doing. It stays in the project.`;
     actions = h(
