@@ -591,6 +591,49 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
 }
 
 #[test]
+fn a_message_never_reaches_an_agent_added_under_its_name_after_it_came() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    let add = |t: &Two, id: &str| t.g.lock().unwrap().pin_offer("scout", Some(id.into()));
+    // One added before Yoke kept ids: a new scout is added before the message is first looked at.
+    t.g.lock().unwrap().j.offers[0].node = None;
+    t.kim_asks("one", None).unwrap();
+    add(&t, "node-2");
+    t.step(&node);
+    assert!(node.asked_for.borrow().is_empty() && node.messages.borrow().is_empty());
+    t.trade();
+    assert_eq!(
+        t.last(),
+        pair_of(
+            "note",
+            "scout didn't answer: its owner needs to add it to this project again."
+        )
+    );
+    // One that came for node-2 is for node-2 after a restart and a newer scout too.
+    t.kim_asks("two", None).unwrap();
+    let kept = GuestRoom::load(&t.d.path().join("guest")).unwrap().unwrap();
+    *t.g.lock().unwrap() = kept;
+    add(&t, "node-3");
+    t.step(&node);
+    assert_eq!(*node.asked_for.borrow(), ["node-2"]);
+}
+
+#[test]
+fn a_message_waiting_for_approve_keeps_the_agent_it_came_for() {
+    let mut t = Two::new();
+    let node = FakeNode::new(false);
+    let id = t.kim_asks("wait", None).unwrap();
+    t.step(&node);
+    t.g.lock()
+        .unwrap()
+        .pin_offer("scout", Some("node-9".into()));
+    t.g.lock().unwrap().answer_held(&id, true).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["wait"]);
+    assert!(node.asked_for.borrow().iter().all(|n| n == "node-1"));
+}
+
+#[test]
 fn adding_an_agent_the_hosts_list_named_takes_this_macs_kind_and_needs_an_owner() {
     let t = Two::new();
     let mut g = t.g.lock().unwrap();

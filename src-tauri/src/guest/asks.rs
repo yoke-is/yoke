@@ -39,6 +39,10 @@ pub(super) struct HeldAsk {
     /// The host's app asked for it to end.
     #[serde(default)]
     halt: bool,
+    /// The node's id for the agent when the message came: it goes to that one alone, whichever has
+    /// the name by the time it runs. None for one added before Yoke kept ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node: Option<String>,
     /// How it stands went to the host's app on this connection.
     #[serde(skip)]
     told: bool,
@@ -245,7 +249,9 @@ impl GuestRoom {
             Step::New
         };
         self.log_ask("asked", &ask, None);
+        let node = (self.offer_at(&ask.agent).ok()).and_then(|at| self.j.offers[at].node.clone());
         self.j.asks.push(HeldAsk {
+            node,
             run: run_id(&self.j.room, &ask.id),
             ask,
             at: now_ms(),
@@ -558,8 +564,8 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
             continue;
         }
         let Some(offer) = offer else { continue };
-        // Added before Yoke kept which agent it was: by name it could be another one now.
-        let Some(pinned) = &offer.node else {
+        // By name it could be another agent now.
+        let Some(pinned) = &a.node else {
             let why = "its owner needs to add it to this project again.";
             to(Step::failed(why), "refuse", Some(why));
             continue;
