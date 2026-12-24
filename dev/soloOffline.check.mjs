@@ -135,7 +135,7 @@ try {
       await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
     });
     await flow('add agent', async () => {
-      await page.locator('header.app-bar button[aria-label="Add agents"]').click({ timeout: 10_000 });
+      await page.locator('aside.panel .panel-add-agent').click({ timeout: 10_000 });
       const dialog = page.locator('.dialog[aria-label="Add agents to Yoke"]');
       await dialog.getByRole('button', { name: /^On this Mac/ }).click();
       await dialog.locator('button.type-tile', { hasText: 'Claude' }).first().click();
