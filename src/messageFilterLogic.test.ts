@@ -1,0 +1,73 @@
+import { expect, it } from "vitest";
+import type { ChannelsView } from "./channelsLogic";
+import { messageMatches } from "./commandPaletteLogic";
+import { keeps, parseSearch, withoutThread, type Filters, type Toggle, type Viewpoint } from "./messageFilterLogic";
+import type { Author, ChatEvent } from "./thread";
+
+const quote = (id: string) => `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id, source: `message|${id}`, from: "Owner", text: "x" })}\n[End quoted Yoke message]`;
+const dan: Author = { name: "", role: "host" };
+const kim: Author = { id: "u2", name: "Kim Lee", role: "guest" };
+const kima: Author = { id: "u3", name: "Kima Obi", role: "guest" };
+const view = { channels: [], placed: {} } as unknown as ChannelsView;
+let at = 0;
+const sent = (id: string, author: Author, text: string, more: object = {}): ChatEvent => ({ type: "sent", id, at: ++at, text, to: "p", label: "AD", author, ...more }) as ChatEvent;
+const reply = (id: string, text: string, more: object = {}): ChatEvent => ({ type: "reply", id, at: ++at, file: `${id}-${at}`, seq: null, is_final: true, text, ...more }) as ChatEvent;
+const find = (events: ChatEvent[], f: { on?: Toggle[]; with?: string[] }, words = "", v: Partial<Viewpoint> = {}) => {
+  const filters: Filters = { on: new Set(f.on ?? []), with: f.with ?? [] };
+  const names = (a: Author) => (a.role === "host" ? ["Dan"] : a.id === "u2" ? ["Kim", "Kim-Lee"] : ["Kima", "Kima-Obi"]);
+  const full: Viewpoint = { viewer: dan, handles: ["Dan", "all"], names, view, inbox: [], ...v };
+  return messageMatches([{ id: "p", chief: "AD" }], new Map([["p", events]]), words, 50, (_p, e, m) => keeps(filters, e, m, full)).map((m) => m.key).sort();
+};
+const talk = () => [
+  sent("ask", dan, "Is the build green?"), reply("ask", "Green: https://ci.example.com/9"),
+  sent("kims", kim, "Ship it?"), sent("under", kima, "Not yet", { context: quote("kims") }),
+  sent("ping", kim, "@Dan look at http://a.io"),
+  sent("mine", dan, "Note to all"),
+  sent("setup", dan, "Yoke's own setup", { unwatched: true }),
+];
+
+it("splits a search into its words and modifiers, whatever their case or order", () => {
+  expect(parseSearch(" IS:thread red with:@Kim-Lee   build with:Émile ")).toEqual({ words: "red build", thread: true, with: ["kim-lee", "emile"] });
+  expect(parseSearch("this:thread is:threads")).toEqual({ words: "this:thread is:threads", thread: false, with: [] });
+  // Still being typed: not a word to look for, and no filter yet.
+  for (const q of ["build with:", "build with:@"]) expect(parseSearch(q)).toEqual({ words: "build", thread: false, with: [] });
+  expect(withoutThread("red is:thread with:@kim")).toBe("red with:@kim");
+});
+it("keeps what each toggle names", () => {
+  expect(find(talk(), { on: ["mine"] })).toEqual(["ask", "mine"]);
+  expect(find(talk(), { on: ["link"] })).toEqual(["ask#0", "ping"]);
+  expect(find(talk(), { on: ["thread"] })).toEqual(["ask", "ask#0", "kims", "under"]);
+  expect(find(talk(), { on: ["me"] })).toEqual(["ask", "ask#0", "ping"]);
+});
+it("counts a thread the viewer was only @-mentioned in as including them, and their own @all as not", () => {
+  const events = [sent("a", kim, "Plan"), sent("b", kima, "@Dan thoughts?", { context: quote("a") }), sent("c", dan, "@all hello")];
+  expect(find(events, { on: ["me"] })).toEqual(["a", "b"]);
+});
+it("keeps the threads a person or agent wrote in, whole names before beginnings of names", () => {
+  expect(find(talk(), { with: ["kima"] })).toEqual(["kims", "under"]);
+  expect(find(talk(), { with: ["ki"] })).toEqual(["kims", "under"]);
+  expect(find(talk(), { with: ["me"] })).toEqual(["ask", "ask#0"]);
+  expect(find(talk(), { with: ["dan"] })).toEqual(["ask", "ask#0"]);
+  expect(find(talk(), { with: ["ad"] })).toEqual(["ask", "ask#0"]);
+  expect(find(talk(), { with: ["nobody"] })).toEqual([]);
+  const both = [...talk(), sent("k", kima, "Lunch"), sent("l", dan, "Yes", { context: quote("k") })];
+  expect(find(both, { with: ["kim"] })).toEqual(["kims", "under"]);
+  expect(find(both, { with: ["kima", "me"] })).toEqual(["k", "l"]);
+});
+it("combines filters with each other and with the words", () => {
+  expect(find(talk(), { on: ["link", "thread"] })).toEqual(["ask#0"]);
+  expect(find(talk(), { on: ["mine"] }, "build")).toEqual(["ask"]);
+  expect(find(talk(), { on: ["mine"], with: ["kim"] })).toEqual([]);
+});
+it("keeps the very answer the Inbox lists, and nothing it doesn't", () => {
+  const events = [sent("q", dan, "Status?"), reply("q", "Working on it", { is_final: false }), reply("q", "Done"), sent("r", kim, "Hi @Dan")];
+  const done = events[2].at;
+  expect(find(events, { on: ["inbox"] }, "", { inbox: [{ key: "q", at: done }, { key: "gone", at: 1 }] })).toEqual(["q#1"]);
+  expect(find(events, { on: ["inbox"] }, "", { inbox: [{ key: "r", at: events[3].at }] })).toEqual(["r"]);
+});
+it("lists a message sent to several agents once, and takes a thread channel by channel", () => {
+  const twice = [sent("x", dan, "Both of you", { group_id: "g" }), sent("y", dan, "Both of you", { group_id: "g" })];
+  expect(find(twice, { on: ["mine"] })).toEqual(["x"]);
+  const apart = { channels: [{ id: "c2", name: "Two" }], placed: { under: "c2" } } as unknown as ChannelsView;
+  expect(find(talk(), { on: ["thread"] }, "", { view: apart })).toEqual(["ask", "ask#0"]);
+});
