@@ -307,31 +307,35 @@ fn load(dir: &Path, project: &str) -> Result<Saved> {
     Ok(saved)
 }
 
-/// Whether the project's `log` shows `channel` was for the people it is for now ever since it was
-/// added. Not when the log lacks its adding, or has a line that can't be read.
-fn never_changed(log: &str, channel: &Channel) -> bool {
+/// Whether `channel`, open now, was private once as far as an older Yoke's files say: its room kept
+/// keys for it, or the project's `log` has it for chosen people. So it counts when `log` lacks its
+/// adding or has a line that can't be read, or the room can't be read.
+fn once_private(dir: &Path, project: &str, log: &str, channel: &str) -> bool {
+    let keys = |room: serde_json::Value| room["channel_keys"].get(channel).is_some();
+    let room = read_json(&crate::room::path(dir, project));
+    if room.map_or(true, |r| r.is_some_and(keys)) {
+        return true;
+    }
     let mut added = false;
     for line in log.lines() {
         let Ok(line) = serde_json::from_str::<serde_json::Value>(line) else {
-            return false;
+            return true;
         };
-        if line["channel"] != channel.id.as_str() {
+        if line["channel"] != channel {
             continue;
         }
-        let people = || serde_json::from_value::<Option<Vec<String>>>(line["people"].clone());
         match line["action"].as_str() {
             Some("channel_agents") => {}
-            Some("channel_add") if !added && people().is_ok_and(|p| p == channel.people) => {
-                added = true;
-            }
-            _ => return false,
+            // One from before channels could be private names no people.
+            Some("channel_add") if line["people"].is_null() => added = true,
+            _ => return true,
         }
     }
-    added
+    !added
 }
 
-/// Settle what a Yoke that kept nothing of what was private leaves open. Unless a channel's people
-/// never changed, no one can tell who what is in it so far was for: it is nobody's but the host's,
+/// Settle what a Yoke that kept nothing of what was private leaves open. In a channel that is
+/// private, or was, nothing shows who what is in it so far was for: it is nobody's but the host's,
 /// and so are the keys that Yoke kept, all times' together, as the first time's (`spell_id` in
 /// `room.rs`).
 fn settle_unkept(dir: &Path, project: &str, saved: &mut Saved) -> Result<()> {
@@ -341,7 +345,8 @@ fn settle_unkept(dir: &Path, project: &str, saved: &mut Saved) -> Result<()> {
     let log = file(dir, project)?.with_extension("jsonl");
     let log = std::fs::read_to_string(log).unwrap_or_default();
     let unknown: Vec<&Channel> = (saved.channels.iter())
-        .filter(|c| !saved.private.contains_key(&c.id) && !never_changed(&log, c))
+        .filter(|c| !saved.private.contains_key(&c.id))
+        .filter(|c| c.people.is_some() || once_private(dir, project, &log, &c.id))
         .collect();
     if !unknown.is_empty() {
         let len = crate::chat::Threads::new(dir).load(project)?.len();
@@ -1252,8 +1257,8 @@ pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Opt
 
 /// `place_new`, for a message that waited since it was written; `private` when `channel` was
 /// private then, the `nth` time, so it stays its people's though the channel is open, or for
-/// others, by now. When that isn't known, and there was more than one, it is nobody's; so it is
-/// when `private` is none, as no one can tell.
+/// others, by now. When that isn't known, and there was more than one, it is nobody's. So it is
+/// when `private` is none, as an older Yoke leaves it, unless the channel was never private.
 pub fn place_held(
     dir: &Path,
     project: &str,
@@ -1265,24 +1270,15 @@ pub fn place_held(
     if let (Some(message), Some(channel), true) = (&message, channel, private != Some(false)) {
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let mut saved = load(dir, project)?;
+        if private.is_none() && !saved.private.contains_key(channel) {
+            return Ok(Some(message.clone()));
+        }
         let p = saved.private.entry(channel.into()).or_default();
         let nth = private.and_then(|_| nth.or(p.only()));
         p.note(nth.unwrap_or(UNKNOWN), message.clone());
         save(dir, project, &saved)?;
     }
     Ok(message)
-}
-
-/// Whether `channel` is private, and was ever since it was added; none when its people changed, or
-/// nothing shows that they didn't.
-pub fn always_private(dir: &Path, project: &str, channel: &str) -> Option<bool> {
-    let saved = load(dir, project).ok()?;
-    let c = saved.channels.iter().find(|c| c.id == channel)?;
-    let log = std::fs::read_to_string(file(dir, project).ok()?.with_extension("jsonl")).ok()?;
-    let private = c.people.is_some();
-    // A change whose line couldn't be logged shows here.
-    let kept = (saved.private.get(channel)).is_none_or(|p| private && p.ended.is_empty());
-    (kept && never_changed(&log, c)).then_some(private)
 }
 
 /// The one time `channel` was private, if there was only one and that can be read.
@@ -1397,7 +1393,8 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_never_changed_only_when_its_log_shows_it() {
+    fn an_open_channel_was_once_private_unless_its_log_and_room_show_otherwise() {
+        let d = tempfile::tempdir().unwrap();
         let line = |action: &str, channel: &str, people: &str| {
             format!(r#"{{"at":1,"action":"{action}","channel":"{channel}","people":{people}}}"#)
         };
@@ -1409,38 +1406,28 @@ mod tests {
         let agents = r#"{"at":2,"action":"channel_agents","channel":"c","agents":["bo"]}"#;
         let opened = line("channel_people", "c", "null");
         let other = line("channel_people", "d", ana);
+        let old = r#"{"at":1,"action":"channel_add","channel":"c"}"#;
         let torn = &private[..30];
-        let of = |lines: &[&str], people: Option<&str>| {
-            let c = Channel {
-                id: "c".into(),
-                people: people.map(|p| vec![p.to_string()]),
-                ..general()
-            };
-            never_changed(&lines.join("\n"), &c)
-        };
-        assert!(of(&[&open], None));
-        assert!(of(&[&private, agents, &other], Some("m1")));
-        assert!(!of(&[], None));
-        assert!(!of(&[&other], None));
-        assert!(!of(&[&private, &opened], None));
-        assert!(!of(&[&private], None));
-        assert!(!of(&[&open], Some("m1")));
-        assert!(!of(&[&open, torn], None));
-    }
+        let of = |lines: &[&str]| once_private(d.path(), "P", &lines.join("\n"), "c");
+        assert!(!of(&[&open]));
+        assert!(!of(&[&open, agents, &other]));
+        assert!(!of(&[old]));
+        assert!(of(&[]));
+        assert!(of(&[&other]));
+        assert!(of(&[&private]));
+        assert!(of(&[&open, &opened]));
+        assert!(of(&[&open, torn]));
 
-    #[test]
-    fn a_channel_isnt_always_private_once_opened_though_its_log_lacks_that() {
-        let d = tempfile::tempdir().unwrap();
-        let ana = || Some(vec!["m1".to_string()]);
-        let (c, _) = add(d.path(), "P", "Plans", None, ana(), "Dan").unwrap();
-        let log = file(d.path(), "P").unwrap().with_extension("jsonl");
-        let added = std::fs::read(&log).unwrap();
-        assert_eq!(always_private(d.path(), "P", &c.id), Some(true));
-        for people in [None, ana()] {
-            set_people(d.path(), "P", &c.id, people, "Dan").unwrap();
+        let room = crate::room::path(d.path(), "P");
+        std::fs::create_dir_all(room.parent().unwrap()).unwrap();
+        for (kept, once) in [
+            (r#"{"channel_keys": {"d": {}}}"#, false),
+            (r#"{"channel_keys": {"c": {}}}"#, true),
+            ("not json", true),
+        ] {
+            std::fs::write(&room, kept).unwrap();
+            assert_eq!(of(&[&open]), once, "{kept}");
         }
-        std::fs::write(&log, added).unwrap();
-        assert_eq!(always_private(d.path(), "P", &c.id), None);
     }
 
     #[test]

@@ -300,7 +300,7 @@ pub struct Held {
     pub channel: Option<String>,
     /// That channel was private when the host's app took this in: so it stays its people's,
     /// though the channel is opened before this goes. None when a Yoke that didn't keep it held
-    /// this, and the channel's people changed: no one can tell, so it is the host's alone.
+    /// this: it is the host's alone, unless the channel was never private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_private: Option<bool>,
     /// Which time it was private (`channels::Spell`); none when that isn't known.
@@ -1798,16 +1798,11 @@ impl HostRoom {
         let key = room
             .sealing_key()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
-        // Held by a Yoke that didn't keep whether its channel was private, or which time: known
-        // while its people never changed, or while there was only one.
-        for h in &mut room.held {
-            let Some(c) = &h.channel else { continue };
-            let always = || crate::channels::always_private(app_dir, &room.project, c);
-            h.in_private = h.in_private.or_else(always);
-            if h.in_private == Some(true) {
-                let only = || crate::channels::only_spell(app_dir, &room.project, c);
-                h.spell = h.spell.or_else(only);
-            }
+        // Held by a Yoke that didn't keep which time its channel was private: known while there was
+        // only one.
+        for h in (room.held.iter_mut()).filter(|h| h.in_private == Some(true)) {
+            let only = |c: &String| crate::channels::only_spell(app_dir, &room.project, c);
+            h.spell = h.spell.or_else(|| h.channel.as_ref().and_then(only));
         }
         Ok(HostRoom {
             path: path(app_dir, &room.project),
@@ -10635,7 +10630,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_owner_gets_no_memory_from_a_channel_whose_people_0_1_34_changed() {
+    fn an_owner_gets_no_memory_from_a_channel_that_was_private_on_0_1_34() {
         use crate::library_room::Reply;
         let dir = tempfile::tempdir().unwrap();
         let mut h = host_with_memory(dir.path());
@@ -10657,12 +10652,13 @@ pub(crate) mod tests {
             "always-sams",
             "unlogged",
             "now-sams",
+            "made-sams",
         ];
         let cache = serde_json::json!({"turn_ids": [], "moments": ids.map(find)});
         let file = dir.path().join("memory").join(format!("{project}.json"));
         std::fs::write(file, cache.to_string()).unwrap();
         let channel = |id: &str| match id {
-            "always-sams" | "now-sams" => {
+            "always-sams" | "now-sams" | "made-sams" => {
                 serde_json::json!({"id": id, "name": id, "at": 1, "people": ["m1"]})
             }
             _ => serde_json::json!({"id": id, "name": id, "at": 1}),
@@ -10674,6 +10670,7 @@ pub(crate) mod tests {
             r#"{"at":1,"action":"channel_add","channel":"always-open","people":null}"#,
             r#"{"at":1,"action":"channel_add","channel":"always-sams","people":["m1"]}"#,
             r#"{"at":2,"action":"channel_people","channel":"opened","people":null,"before":["m1"]}"#,
+            r#"{"at":1,"action":"channel_add","channel":"made-sams","people":null}"#,
             r#"{"at":1,"action":"channel_add","channel":"now-sams","people":["m2"]}"#,
             r#"{"at":2,"action":"channel_people","channel":"now-sams","people":null,"before":["m2"]}"#,
             r#"{"at":3,"action":"channel_people","channel":"now-sams","people":["m1"],"before":null}"#,
@@ -10694,7 +10691,7 @@ pub(crate) mod tests {
             panic!("an admitted Owner gets the host's Memory");
         };
         let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(got, ["always-open", "always-sams"]);
+        assert_eq!(got, ["always-open"]);
     }
 
     #[test]

@@ -12407,12 +12407,19 @@ pub(crate) mod tests {
         kept_by_an_older_yoke(host_dir, id, None);
         let mut room = serde_json::to_value(&h.room).unwrap();
         let mut together = serde_json::json!({"keys": [], "holders": []});
-        for (_, k) in std::mem::take(room["channel_keys"].as_object_mut().unwrap()) {
+        let keys = room["channel_keys"].as_object().cloned();
+        let (theirs, mut others): (Vec<_>, Vec<_>) = (keys.unwrap_or_default().into_iter())
+            .partition(|(spell, _)| spell.split('@').next() == Some(id));
+        let private = !theirs.is_empty();
+        for (_, k) in theirs {
             let keys = k["keys"].as_array().unwrap().clone();
             together["keys"].as_array_mut().unwrap().extend(keys);
             together["holders"] = k["holders"].clone();
         }
-        room["channel_keys"][id] = together;
+        if private {
+            others.push((id.into(), together));
+        }
+        room["channel_keys"] = serde_json::Value::Object(others.into_iter().collect());
         let mut h = HostRoom::new(host_dir, serde_json::from_value(room).unwrap()).unwrap();
         let hello = Frame {
             channels: Some(true),
@@ -12507,12 +12514,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_answer_in_a_channel_whose_people_never_changed_on_0_1_34_still_reaches_them() {
+    fn an_answer_in_a_channel_0_1_34_kept_the_same_reaches_everyone_only_when_it_is_open() {
         const SEALED: &str = crate::room::CHANNEL;
         for (people, kind, reads) in [
-            (Some("m1"), SEALED, vec!["the plan", "late"]),
+            (Some("m1"), SEALED, vec!["the plan"]),
             (Some("m2"), SEALED, vec![]),
-            (None, "event", vec!["the plan", "late"]),
+            (None, "event", vec!["the plan", "a progress note", "late"]),
         ] {
             let d = tempfile::tempdir().unwrap();
             let (mut h, mut g, mut plans) = private_channel(d.path(), &[people.unwrap_or("m2")]);
@@ -12528,12 +12535,34 @@ pub(crate) mod tests {
             assert_eq!(round(&host_dir, &mut h, &mut g, &mut seq, &new), [kind]);
             // Its keys are already under its id alone.
             kept_by_an_older_yoke(&host_dir, &plans, None);
-            let new = [replied("s1", "late")];
-            assert_eq!(round(&host_dir, &mut h, &mut g, &mut seq, &new), [kind]);
+            let new = [progress("s1"), replied("s1", "late")];
+            let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
+            assert_eq!(kinds, [kind, kind]);
             assert_eq!(lines(&g), reads, "Sam, for a channel for {people:?}");
             let view = crate::channels::view(&host_dir, "P").unwrap();
-            assert!(view.host_only.is_empty());
+            assert_eq!(view.host_only.contains_key("s1"), people.is_some());
         }
+    }
+
+    #[test]
+    fn an_answer_in_a_channel_0_1_34_had_private_is_the_hosts_alone_though_its_log_lacks_that() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let mut seq = 0;
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        let new = [said("s1", "the plan")];
+        round(&host_dir, &mut h, &mut g, &mut seq, &new);
+        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+        let log = serde_json::json!({
+            "at": 1, "action": "channel_add", "channel": plans, "people": null,
+        });
+        std::fs::write(host_dir.join("channels/P.jsonl"), log.to_string()).unwrap();
+        let mut h = left_by_0_1_34(&host_dir, h, &plans);
+        let new = [replied("s1", "late")];
+        let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
+        assert_eq!(kinds, [crate::room::CHANNEL]);
+        assert!(lines(&g).is_empty());
     }
 
     #[test]
@@ -12576,20 +12605,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_message_0_1_34_held_is_the_hosts_alone_unless_its_channels_people_never_changed() {
+    fn a_message_0_1_34_held_is_the_hosts_alone_unless_its_channel_was_never_private() {
         const SEALED: &str = crate::room::CHANNEL;
         type People = Option<&'static str>;
         type Case<'a> = (&'a [People], &'a [People], &'a str, Vec<&'a str>, bool);
-        let whole = vec!["wait", "its answer"];
         // Who the channel was for on 0.1.34, first to last, and after the update; how the message
         // then goes, what Sam reads of it, and whether it is the host's alone.
         #[rustfmt::skip]
-        let cases: [Case; 5] = [
+        let cases: [Case; 6] = [
             (&[Some("m1"), None], &[], SEALED, vec![], true),
             (&[Some("m1"), None, Some("m2"), None], &[], SEALED, vec![], true),
-            (&[Some("m1")], &[], SEALED, whole.clone(), false),
-            (&[Some("m1")], &[None], SEALED, whole.clone(), false),
-            (&[None], &[Some("m2"), None], "event", whole.clone(), false),
+            (&[Some("m1")], &[], SEALED, vec![], true),
+            (&[Some("m1")], &[None], SEALED, vec![], true),
+            (&[None], &[Some("m2"), None], SEALED, vec![], true),
+            (&[None], &[], "event", vec!["wait", "its answer"], false),
         ];
         for (on_0_1_34, after, kind, reads, host_only) in cases {
             let d = tempfile::tempdir().unwrap();
