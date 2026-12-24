@@ -523,6 +523,10 @@ impl Round {
             return Ok(false);
         };
         if looked && now.saturating_sub(sent.at) < ASK_SWARM_MS {
+            if sent.unknown_since.take().is_some() {
+                let id = sent.id.clone();
+                update_ticket(bridge, swarm, &id, Some(sent))?;
+            }
             return Ok(true);
         }
         let stands = match looked {
@@ -981,11 +985,27 @@ mod failure_tests {
         let (rig, p, threads, _) = setup();
         let task = (&p, "Sign in.");
         scan(&rig, &threads, &[task]);
-        let path = tickets_path(&rig.bridge);
-        let mut all = sent_tickets(&rig.bridge).unwrap();
+        let ticket = || sent_tickets(&rig.bridge).unwrap()["box/chef"].clone();
+        let named = |id: &str| {
+            let all = SentTickets::from([(
+                "box/chef".to_string(),
+                SentTicket {
+                    id: id.into(),
+                    ..ticket()
+                },
+            )]);
+            store::write_json(&tickets_path(&rig.bridge), &all).unwrap();
+        };
+        let id = ticket().id;
         // An ID no message can have, so looking for its answer fails.
-        all.get_mut("box/chef").unwrap().id = "../no".into();
-        store::write_json(&path, &all).unwrap();
+        named("../no");
+        scan(&rig, &threads, &[task]);
+        assert!(ticket().unknown_since.is_some());
+        // A good look ends that, however young the ticket is.
+        named(&id);
+        scan(&rig, &threads, &[task]);
+        assert_eq!(ticket().unknown_since, None);
+        named("../no");
         // Held that long by a paused Concierge, say, one look that fails doesn't replace it.
         for (waited, tickets) in [
             (2 * UNKNOWN_MS, 1),
