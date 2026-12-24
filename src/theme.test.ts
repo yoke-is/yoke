@@ -113,7 +113,7 @@ describe("the stylesheets", () => {
   it("give every colour token a dark value, or say it is the same in both", () => {
     const theme = css("src/theme.css");
     const dark = new Set([...theme.match(/:root\[data-theme="dark"\] \{([\s\S]*?)\n\}/)![1]!.matchAll(/(--[\w-]+):/g)].map((m) => m[1]!));
-    const same = new Set(["--amber", "--amber-strong", "--sheet", "--on-light", "--art", "--on-colour", "--alarm"]);
+    const same = new Set(["--amber", "--amber-strong", "--sheet", "--on-light", "--on-colour", "--alarm"]);
     const light = lightRoots
       .flatMap((body) => [...body.matchAll(/(--[\w-]+):\s*(?:#|\d+ \d+ \d+)/g)].map((t) => t[1]!));
     expect(light.length).toBeGreaterThan(40);

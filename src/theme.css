@@ -30,10 +30,9 @@
   --toast: #15140f;
   --toast-ink: #ffffff;
   /* The same in both themes. Paper a drawing, a web page or a QR code sits on, and the ink on it
-     and on amber; a What's new drawing's paper; words on a coloured badge or over a photo. */
+     and on amber; words on a coloured badge or over a photo. */
   --sheet: #ffffff;
   --on-light: #15140f;
-  --art: #faf8f2;
   --on-colour: #ffffff;
   /* The bar that says everything is stopped. */
   --alarm: #a61b1b;
