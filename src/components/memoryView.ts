@@ -337,6 +337,10 @@ async function madeAnyway(p: Project, e: unknown, who: string | null, shows: (sa
   return saved !== undefined && shows(saved);
 }
 
+/** Whether `saved` has memory `key` with these words and this priority. */
+const holds = (saved: SavedMemory[], key: string, text: string, priority: number | null) =>
+  saved.some((m) => m.key === key && m.text === text.trim() && (m.priority ?? null) === priority);
+
 /** Saved memories being deleted, by project and key, so a second click doesn't delete twice. */
 const deleting = new Set<string>();
 
@@ -402,7 +406,7 @@ function undoForget(p: Project): Promise<void> {
     try {
       await call("memory_restore", { id: p.id, provider: provider(p), memory });
     } catch (e) {
-      reread = await madeAnyway(p, e, who, (saved) => saved.some((m) => m.key === memory.key));
+      reread = await madeAnyway(p, e, who, (saved) => holds(saved, memory.key, memory.text, memory.priority ?? null));
       if (!reread) {
         const got = current();
         const unsure = isUnconfirmed(e);
@@ -444,14 +448,18 @@ async function write(p: Project, key: string, text: string, priority: number | n
   try {
     await call("memory_save", { id: p.id, provider: provider(p), key, text, priority });
   } catch (e) {
-    reread = await madeAnyway(p, e, who, (saved) => saved.some((m) => m.key === key && m.text === text.trim() && (m.priority ?? null) === priority));
+    reread = await madeAnyway(p, e, who, (saved) => holds(saved, key, text, priority));
     if (!reread) {
       // The failure is the last person's, and says what they typed: not for whoever is signed in now.
       if (who !== account()) { render(); return; }
       const unsure = isUnconfirmed(e);
       // The editor that saved shows its own failure; if the person has moved on, the list says it.
-      if (session === mine) saveError = unsure ? "Yoke can't tell whether this was saved." : (e as UiError).message;
-      else {
+      if (session === mine) {
+        saveError = unsure ? "Yoke can't tell whether this was saved." : (e as UiError).message;
+        // Saved without a change, it has no draft yet; the list may no longer have its words.
+        const id = draftKey(p.id, key);
+        if (!drafts.has(id)) drafts.set(id, { text, priority });
+      } else {
         const got = loaded.get(p.id);
         if (got) (got.failed ??= new Map()).set(key, unsure ? `Yoke can't tell whether mem:${key} ("${text}") was saved.` : `Couldn't save mem:${key} ("${text}"): ${(e as UiError).message}`);
       }
@@ -660,6 +668,14 @@ async function allowAgents(p: Project) {
 const PRIORITIES: (number | null)[] = [null, 0, 1, 2, 3, 4];
 const pLabel = (n: number | null | undefined) => (n === null || n === undefined ? "No priority" : `P${n}`);
 
+/** The project's unsaved edits to memories that `saved` doesn't have, so no row opens them. */
+function unlistedDrafts(project: string, saved: SavedMemory[]): SavedMemory[] {
+  return [...drafts]
+    .map(([id, d]) => ({ id: JSON.parse(id) as [string, string], d }))
+    .filter(({ id }) => id[0] === project && !saved.some((m) => m.key === id[1]))
+    .map(({ id, d }) => ({ key: id[1], ...d, said: null }));
+}
+
 /** `shown`: the timeline lists entries for this filter, so "none" would contradict it. */
 function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTMLElement {
   const raw = got.saved;
@@ -674,7 +690,9 @@ function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTM
   if (got.deleteError) list.append(h("p", { class: "mem-empty mem-error", role: "alert" }, got.deleteError));
   if (got.stale) list.append(h("p", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("p", { class: "mem-empty mem-error" }, why));
-  if (focusKey && got.memory !== "loading" && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
+  const unlisted = Array.isArray(raw) ? unlistedDrafts(p.id, raw) : [];
+  for (const it of savedItems(unlisted, new Set())) list.append(h("p", { class: "mem-empty" }, `mem:${it.key} isn't in the saved list now. What you typed is still here.`), editor(p, it, false));
+  if (focusKey && got.memory !== "loading" && Array.isArray(raw) && ![...raw, ...unlisted].some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   return list;
 }
 
@@ -700,12 +718,13 @@ function savedRow(p: Project, it: Item): HTMLElement {
   return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), libs, memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));
 }
 
-function editor(p: Project, it: Item): HTMLElement {
+/** `listed`: `it` is what the saved list has; otherwise it is only an unsaved edit, which stays until saved or cancelled. */
+function editor(p: Project, it: Item, listed = true): HTMLElement {
   const id = draftKey(p.id, it.key!);
   const d = drafts.get(id) ?? { text: it.text, priority: it.priority ?? null };
   const remember = () => {
     // The original value can be new unsaved work while a different value is being saved.
-    if (!pendingDrafts.has(id) && d.text === it.text && d.priority === (it.priority ?? null)) drafts.delete(id);
+    if (listed && !pendingDrafts.has(id) && d.text === it.text && d.priority === (it.priority ?? null)) drafts.delete(id);
     else drafts.set(id, d);
   };
   if (drafts.has(id)) remember();
@@ -718,7 +737,7 @@ function editor(p: Project, it: Item): HTMLElement {
   return h(
     "div",
     { class: "mem-edit on", "data-id": it.id },
-    h("div", { class: "mem-edit-head" }, memoryPill(it.key!, undefined, { project: p.id, text: it.text }), credit(it, true)),
+    h("div", { class: "mem-edit-head" }, memoryPill(it.key!, undefined, { project: p.id, text: it.text }), listed ? credit(it, true) : null),
     text,
     h(
       "div",
@@ -728,14 +747,16 @@ function editor(p: Project, it: Item): HTMLElement {
         d.text = text.value;
         d.priority = pri.value === "" ? null : Number(pri.value);
         remember();
+        // So its failure shows here, not in another editor that is open.
+        if (editing !== it.key) edit(it.key!);
         void save(p, it.key!, d.text, d.priority);
       }, "primary"),
       button("Cancel", () => {
         drafts.delete(id);
-        edit(null);
+        if (editing === it.key) edit(null);
         render();
       }),
-      saveError ? h("span", { class: "mem-error" }, saveError) : null,
+      saveError && editing === it.key ? h("span", { class: "mem-error" }, saveError) : null,
     ),
   );
 }

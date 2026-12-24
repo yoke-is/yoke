@@ -95,7 +95,10 @@
 .memory .mem-history-select { display: block; width: 100%; padding: 0; text-align: left; font: inherit; cursor: pointer; }
 .memory .mem-saved-notes { flex: none; }
 .memory .mem-saved-notes:empty { display: none; }
-.memory .mem-saved-notes p { margin: 4px 22px; }
+/* An unsaved edit whose memory left the list: room for its editor, and the timeline still below it. */
+.memory .mem-body:has(.mem-saved-notes .mem-edit) { grid-template-rows: minmax(0, 40fr) minmax(0, 60fr); }
+.memory .mem-saved-notes:has(.mem-edit) { max-height: 75%; overflow-y: auto; }
+.memory .mem-saved-notes p, .memory .mem-saved-notes .mem-edit { margin: 4px 22px; }
 
 /* A still-at-rest plex: full records stay beside the canvas. */
 .memory .mem-map { display: flex; flex-direction: column; overflow: hidden; }

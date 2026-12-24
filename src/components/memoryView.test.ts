@@ -77,6 +77,8 @@ vi.mock("../app", () => ({
       if (saveFails) throw { kind: "failed", message: "bd is locked" };
       if (unsure === "lost") throw cantTell;
       saved = saved.map((m) => (m.key === a?.key ? { ...m, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
+      // As the core does: a key that isn't there is saved as new.
+      if (!saved.some((m) => m.key === a?.key)) saved = [...saved, { key: String(a?.key), text: String(a?.text), priority: (a?.priority as number | null) ?? null, said: null }];
       if (unsure) throw cantTell;
       return null;
     }
@@ -1353,6 +1355,78 @@ describe("editing and deleting a saved memory from its card", () => {
       expect(after.querySelector(".mem-edit .mem-error")).toBeNull();
       expect(after.querySelector(".mem-history")!.textContent).toContain(`Yoke can't tell whether mem:crawl-cap ("Cap srch-44 at 8x") was saved.`);
       expect(after.textContent).not.toContain("Couldn't");
+    });
+
+    describe("when the list no longer has the memory", () => {
+      const note = "mem:crawl-cap isn't in the saved list now. What you typed is still here.";
+      const lose = async () => {
+        unsure = "lost";
+        await saveEdit();
+        saved = before.filter((m) => m.key !== "crawl-cap");
+        return settle();
+      };
+
+      it("keeps what was typed in an editor that says it can't tell", async () => {
+        const after = await lose();
+        const box = after.querySelector(".mem-saved-notes .mem-edit")!;
+        expect(box.querySelector("textarea")!.value).toBe("Cap srch-44 at 8x");
+        expect(box.querySelector(".mem-error")!.textContent).toBe("Yoke can't tell whether this was saved.");
+        expect(after.textContent).toContain(note);
+        expect(after.textContent).not.toMatch(/Couldn't|Nothing is saved as/);
+        // Saving it from there works, and leaves one row and no editor.
+        unsure = null;
+        press(box, "Save");
+        const again = await settle();
+        expect(again.querySelector(".mem-edit")).toBeNull();
+        expect(again.querySelector('.mem-history [data-id="mem:crawl-cap"]')!.textContent).toContain("Cap srch-44 at 8x");
+        expect(again.textContent).not.toContain(note);
+      });
+
+      it("still has it after Memory was closed and opened again, until Cancel", async () => {
+        await lose();
+        const { leaveMemory } = await import("./memoryView");
+        leaveMemory();
+        await drawn();
+        const after = await settle();
+        const box = after.querySelector(".mem-saved-notes .mem-edit")!;
+        expect(box.querySelector("textarea")!.value).toBe("Cap srch-44 at 8x");
+        expect(box.querySelector(".mem-error")).toBeNull();
+        press(box, "Cancel");
+        const closed = await settle();
+        expect(closed.querySelector(".mem-edit")).toBeNull();
+        expect(closed.textContent).not.toContain(note);
+      });
+
+      it("keeps the words of a memory saved without a change", async () => {
+        focusMemory("crawl-cap");
+        const el = await drawn();
+        const words = before.find((m) => m.key === "crawl-cap")!.text;
+        unsure = "lost";
+        press(el.querySelector(".mem-edit")!, "Save");
+        saved = before.filter((m) => m.key !== "crawl-cap");
+        const after = await settle();
+        expect(after.querySelector<HTMLTextAreaElement>(".mem-saved-notes .mem-edit textarea")!.value).toBe(words);
+      });
+
+      it("shows a failure of the one saved, not in another open editor", async () => {
+        await lose();
+        focusMemory("never-idle");
+        let after = await settle();
+        press(after.querySelector(".mem-saved-notes .mem-edit")!, "Save");
+        after = await settle();
+        const errors = [...after.querySelectorAll(".mem-edit .mem-error")];
+        expect(errors.map((e) => e.closest<HTMLElement>(".mem-edit")!.dataset.id)).toEqual(["mem:crawl-cap"]);
+      });
+    });
+
+    it.each([["words", { text: "Someone else's words" }], ["priority", { priority: 4 }]])("an Undo isn't counted as made when the list has the key with another %s", async (_what, other) => {
+      remove(await drawn());
+      let after = await settle();
+      unsure = "lost";
+      saved = [...saved, { ...before.find((m) => m.key === "crawl-cap")!, ...other }];
+      press(after.querySelector(".mem-deleted")!, "Undo");
+      after = await settle();
+      expect(after.querySelector(".mem-deleted")!.textContent).toBe("Deleted mem:crawl-cap. Undo Yoke can't tell whether mem:crawl-cap was restored.");
     });
 
     it("a delete the list then shows keeps its Undo", async () => {
